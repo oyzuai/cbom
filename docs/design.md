@@ -475,7 +475,10 @@ front, which is the extension both standards provide.
 ![An artifact identifies a library and version. Configuration takes precedence before an exact release is looked up.](library-defaults.svg)
 
 The [defaults table](../knowledge/key-exchange-defaults.json) records what the
-makers ship. Each row links to its release notes, manual or tagged source.
+makers ship. A range lists every checked tag, with its first and last tag
+included. The listed files have the same Git blob IDs at every tag in that
+range. The source links point to the tag read for the row. The reader requires
+an exact version match, so a missing or later tag does not inherit a list.
 Distribution patches, policies on the machine, and choices made at runtime can
 change what a program offers. A library offers groups to its peer, which also
 has to agree on a group.
@@ -484,7 +487,10 @@ The Go reader uses the toolchain and module versions in Go build information.
 It leaves out a default for a replaced module and for a version with no row.
 For `x/crypto/ssh`, the module version is evidence in the finding. The reader
 leaves out a default while it cannot follow the program's `Config.KeyExchanges`.
-Build-time GODEBUG options that affect TLS take precedence. In amd64 and arm64
+Recognized build-time GODEBUG settings filter the verified list. The finding names
+the build settings and the groups they leave enabled. Unknown choices give no
+group list. The Go 1.20 and 1.21 rows include the server's TLS 1.0 and 1.1
+defaults. Their clients start at TLS 1.2. In amd64 and arm64
 programs the reader can recognize a write to `CurvePreferences` near a local
 `tls.Config` allocation. It says “set by the program, not followed” and leaves
 the default out. It does not follow a settings object through calls, reflection,

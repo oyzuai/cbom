@@ -1,70 +1,1327 @@
 {
   "checked": "2026-12-27",
-  "crypto/tls": {
-    "1.24.0": {
-      "sources": [
-        "https://go.dev/doc/go1.24#crypto/tls",
-        "https://github.com/golang/go/blob/go1.24.0/src/crypto/tls/defaults.go",
-        "https://github.com/golang/go/blob/go1.24.0/src/crypto/tls/common.go"
-      ],
-      "protocols": ["TLS 1.2", "TLS 1.3"],
-      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"]
-    },
-    "1.26.12": {
-      "sources": [
-        "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/defaults.go",
-        "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/common.go"
-      ],
-      "protocols": ["TLS 1.2", "TLS 1.3"],
-      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"]
-    },
-    "1.27.5": {
-      "sources": [
-        "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults.go",
-        "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/common.go"
-      ],
-      "protocols": ["TLS 1.2", "TLS 1.3"],
-      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"]
-    }
-  },
-  "OpenSSL": {
-    "3.5.0": {
-      "sources": [
-        "https://github.com/openssl/openssl/blob/openssl-3.5.0/ssl/t1_lib.c",
-        "https://github.com/openssl/openssl/blob/openssl-3.5.0/providers/common/capabilities.c",
-        "https://docs.openssl.org/3.5/man3/SSL_CTX_set_min_proto_version/"
-      ],
+  "crypto/tls": [
+    {
+      "first": "go1.20",
+      "last": "go1.20",
+      "tags": ["go1.20"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "007f0f47b233c637ba440c05861172fb1d8abf30",
+        "src/crypto/tls/handshake_client.go": "7cf906c91d8ee132bf7960ba5f0cd8045a417d49",
+        "src/crypto/tls/handshake_server.go": "682cfc20619f684aa2632821b37940e5bbc3891f",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.20"],
+      "sources": ["https://github.com/golang/go/blob/go1.20/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20/src/crypto/tls/notboring.go"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
-      "groups": ["X25519MLKEM768", "X25519", "secp256r1", "X448", "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.20.1",
+      "last": "go1.20.6",
+      "tags": ["go1.20.1", "go1.20.2", "go1.20.3", "go1.20.4", "go1.20.5", "go1.20.6"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "5394d64ac6c810957ef66726f7a8d2bef775ec9c",
+        "src/crypto/tls/handshake_client.go": "63d86b9f3a7ef1b4155b45f559ac41a787f4b5cb",
+        "src/crypto/tls/handshake_server.go": "e22f284cfb428a63cdd7b2db0314a3b9e1b29605",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.6/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.20.7",
+      "last": "go1.20.7",
+      "tags": ["go1.20.7"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "5394d64ac6c810957ef66726f7a8d2bef775ec9c",
+        "src/crypto/tls/handshake_client.go": "0ef87d4d775aab7cb661b842e4373149abbe312e",
+        "src/crypto/tls/handshake_server.go": "9def927314815e64f4577d6e50d19f6c14613c1e",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.20.7"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.7/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.20.8",
+      "last": "go1.20.12",
+      "tags": ["go1.20.8", "go1.20.9", "go1.20.10", "go1.20.11", "go1.20.12"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "5394d64ac6c810957ef66726f7a8d2bef775ec9c",
+        "src/crypto/tls/handshake_client.go": "0bb6a0aaef2fff63842e30db457e7ca6eb9b3762",
+        "src/crypto/tls/handshake_server.go": "b6a3c9c207d5c11ea1cf30ba155340a4a9ad6150",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.20.8", "1.20.9", "1.20.10", "1.20.11", "1.20.12"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.12/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.20.13",
+      "last": "go1.20.13",
+      "tags": ["go1.20.13"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "aad96b1c74778487daae99e7a9094551a1053415",
+        "src/crypto/tls/common.go": "5394d64ac6c810957ef66726f7a8d2bef775ec9c",
+        "src/crypto/tls/handshake_client.go": "aee451ad7aa10ff5c9cac0dee361cd8822db37ce",
+        "src/crypto/tls/handshake_server.go": "b6a3c9c207d5c11ea1cf30ba155340a4a9ad6150",
+        "src/crypto/tls/notboring.go": "edccb44d87a5535fd64fe7e556187bc28b9e3faf"
+      },
+      "versions": ["1.20.13"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.13/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.20.14",
+      "last": "go1.20.14",
+      "tags": ["go1.20.14"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "5394d64ac6c810957ef66726f7a8d2bef775ec9c",
+        "src/crypto/tls/handshake_client.go": "0bb6a0aaef2fff63842e30db457e7ca6eb9b3762",
+        "src/crypto/tls/handshake_server.go": "b6a3c9c207d5c11ea1cf30ba155340a4a9ad6150",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.20.14"],
+      "sources": ["https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.20.14/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.21.0",
+      "last": "go1.21.0",
+      "tags": ["go1.21.0"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "e0885a0da94434f1328d84348e3efcf92afbcabf",
+        "src/crypto/tls/handshake_client.go": "f6911d458f9cbaae28d94b9538996ca210af1acd",
+        "src/crypto/tls/handshake_server.go": "89a16a8967dcb5c738c62aa3dfddc1857fb824ee",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.21.0"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.0/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.21.1",
+      "last": "go1.21.5",
+      "tags": ["go1.21.1", "go1.21.2", "go1.21.3", "go1.21.4", "go1.21.5"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "e0885a0da94434f1328d84348e3efcf92afbcabf",
+        "src/crypto/tls/handshake_client.go": "4649f36dea6773d0fbe0969ee0dc8cda46b4682c",
+        "src/crypto/tls/handshake_server.go": "996b23b1f523416a30b2c1e1da66bba008fdbb45",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.5/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.21.6",
+      "last": "go1.21.6",
+      "tags": ["go1.21.6"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "aad96b1c74778487daae99e7a9094551a1053415",
+        "src/crypto/tls/common.go": "e0885a0da94434f1328d84348e3efcf92afbcabf",
+        "src/crypto/tls/handshake_client.go": "e81764a91277eff9d3a2faac07af628a303e1ad4",
+        "src/crypto/tls/handshake_server.go": "996b23b1f523416a30b2c1e1da66bba008fdbb45",
+        "src/crypto/tls/notboring.go": "edccb44d87a5535fd64fe7e556187bc28b9e3faf"
+      },
+      "versions": ["1.21.6"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.6/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.21.7",
+      "last": "go1.21.13",
+      "tags": ["go1.21.7", "go1.21.8", "go1.21.9", "go1.21.10", "go1.21.11", "go1.21.12", "go1.21.13"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "e0885a0da94434f1328d84348e3efcf92afbcabf",
+        "src/crypto/tls/handshake_client.go": "4649f36dea6773d0fbe0969ee0dc8cda46b4682c",
+        "src/crypto/tls/handshake_server.go": "996b23b1f523416a30b2c1e1da66bba008fdbb45",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11", "1.21.12", "1.21.13"],
+      "sources": ["https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.21.13/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.22.0",
+      "last": "go1.22.4",
+      "tags": ["go1.22.0", "go1.22.1", "go1.22.2", "go1.22.3", "go1.22.4"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "849e8b0a209d330f6f902509387d1d0fd5a2cfbe",
+        "src/crypto/tls/handshake_client.go": "f016e01b4b5182dccff5944b70ef431983c63f25",
+        "src/crypto/tls/handshake_server.go": "8129e9c6164af9341dc4b0857fb5263b8193dd48",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.22.0", "1.22.1", "1.22.2", "1.22.3", "1.22.4"],
+      "sources": ["https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.22.4/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.22.5",
+      "last": "go1.22.12",
+      "tags": ["go1.22.5", "go1.22.6", "go1.22.7", "go1.22.8", "go1.22.9", "go1.22.10", "go1.22.11", "go1.22.12"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "1827f764589b583fc72382ba3e9acc218a7ce4e1",
+        "src/crypto/tls/common.go": "849e8b0a209d330f6f902509387d1d0fd5a2cfbe",
+        "src/crypto/tls/handshake_client.go": "08a2d47974c20e24cf7cfec1516a42c3c47223df",
+        "src/crypto/tls/handshake_server.go": "4e84aa9d8f0a1dc2ddca607e26b0a2f8e4ce5f46",
+        "src/crypto/tls/notboring.go": "7d85b39c59319ed19c76193544f5476a79cdfd5e"
+      },
+      "versions": ["1.22.5", "1.22.6", "1.22.7", "1.22.8", "1.22.9", "1.22.10", "1.22.11", "1.22.12"],
+      "sources": ["https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.22.12/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.23.0",
+      "last": "go1.23.12",
+      "tags": ["go1.23.0", "go1.23.1", "go1.23.2", "go1.23.3", "go1.23.4", "go1.23.5", "go1.23.6", "go1.23.7", "go1.23.8", "go1.23.9", "go1.23.10", "go1.23.11", "go1.23.12"],
+      "blobs": {
+        "src/crypto/tls/boring.go": "c44ae92f2528f3c43aabfff0fc849ce737b6be77",
+        "src/crypto/tls/common.go": "5fd92d3c639b53fd41a405347fa6fe57b0b0d032",
+        "src/crypto/tls/defaults.go": "9b28acdc2d866af5f38997c319626308dd5938a1",
+        "src/crypto/tls/handshake_client.go": "5025657590d32c5a9fab8d4ade234820b123a7dc",
+        "src/crypto/tls/handshake_server.go": "ac3d915d1746d754f2e110a605faca5e6aedb6cb",
+        "src/crypto/tls/notboring.go": "bdbc32e05b35ddee82b0414a200e1ef50c394a91"
+      },
+      "versions": ["1.23.0", "1.23.1", "1.23.2", "1.23.3", "1.23.4", "1.23.5", "1.23.6", "1.23.7", "1.23.8", "1.23.9", "1.23.10", "1.23.11", "1.23.12"],
+      "sources": ["https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/boring.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.23.12/src/crypto/tls/notboring.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519Kyber768Draft00", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519Kyber768Draft00"],
+      "fips-groups": ["P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.24.0",
+      "last": "go1.24.1",
+      "tags": ["go1.24.0", "go1.24.1"],
+      "blobs": {
+        "src/crypto/tls/common.go": "d6942d2ef14a27b532dee6d1b502f5632e156ea0",
+        "src/crypto/tls/defaults.go": "f25d0d3ce3f9eb976d1fbbedb7595191bc8d1c5b",
+        "src/crypto/tls/handshake_client.go": "38bd417a0dca7258c923cd454479b28b53a6d3f1",
+        "src/crypto/tls/handshake_server.go": "7c75977ad3ffb217e55308bd0df70e653ed6e817"
+      },
+      "versions": ["1.24.0", "1.24.1"],
+      "sources": ["https://github.com/golang/go/blob/go1.24.1/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.24.1/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.24.1/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.24.1/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["P-256", "P-384"]
+    },
+    {
+      "first": "go1.24.2",
+      "last": "go1.24.7",
+      "tags": ["go1.24.2", "go1.24.3", "go1.24.4", "go1.24.5", "go1.24.6", "go1.24.7"],
+      "blobs": {
+        "src/crypto/tls/common.go": "d6942d2ef14a27b532dee6d1b502f5632e156ea0",
+        "src/crypto/tls/defaults.go": "ab346e18b3f4f1e8d888b0b8d2aeca737592f0a7",
+        "src/crypto/tls/handshake_client.go": "38bd417a0dca7258c923cd454479b28b53a6d3f1",
+        "src/crypto/tls/handshake_server.go": "7c75977ad3ffb217e55308bd0df70e653ed6e817"
+      },
+      "versions": ["1.24.2", "1.24.3", "1.24.4", "1.24.5", "1.24.6", "1.24.7"],
+      "sources": ["https://github.com/golang/go/blob/go1.24.7/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.24.7/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.24.7/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.24.7/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.24.8",
+      "last": "go1.24.11",
+      "tags": ["go1.24.8", "go1.24.9", "go1.24.10", "go1.24.11"],
+      "blobs": {
+        "src/crypto/tls/common.go": "d6942d2ef14a27b532dee6d1b502f5632e156ea0",
+        "src/crypto/tls/defaults.go": "ab346e18b3f4f1e8d888b0b8d2aeca737592f0a7",
+        "src/crypto/tls/handshake_client.go": "38bd417a0dca7258c923cd454479b28b53a6d3f1",
+        "src/crypto/tls/handshake_server.go": "6aebb742229a50b0172b4a0210b3f4c021530b20"
+      },
+      "versions": ["1.24.8", "1.24.9", "1.24.10", "1.24.11"],
+      "sources": ["https://github.com/golang/go/blob/go1.24.11/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.24.11/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.24.11/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.24.11/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.24.12",
+      "last": "go1.24.12",
+      "tags": ["go1.24.12"],
+      "blobs": {
+        "src/crypto/tls/common.go": "6b73796920882eaa35854769116bbe572f52e3e8",
+        "src/crypto/tls/defaults.go": "ab346e18b3f4f1e8d888b0b8d2aeca737592f0a7",
+        "src/crypto/tls/handshake_client.go": "ef4e01a4c6982fa379bf52219044424630e0b574",
+        "src/crypto/tls/handshake_server.go": "cdb15afc02ff6aaaf87529a1a08c9d1a66382b6e"
+      },
+      "versions": ["1.24.12"],
+      "sources": ["https://github.com/golang/go/blob/go1.24.12/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.24.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.24.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.24.12/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.24.13",
+      "last": "go1.24.13",
+      "tags": ["go1.24.13"],
+      "blobs": {
+        "src/crypto/tls/common.go": "ce6a8c8e4b1178c8c729cd94f8694339e082ea32",
+        "src/crypto/tls/defaults.go": "ab346e18b3f4f1e8d888b0b8d2aeca737592f0a7",
+        "src/crypto/tls/handshake_client.go": "33d9a5be5487bc5d099e20b5820aab6588ab5f3a",
+        "src/crypto/tls/handshake_server.go": "69307e95b6b1011dfed8144df4d7fa14111ae075"
+      },
+      "versions": ["1.24.13"],
+      "sources": ["https://github.com/golang/go/blob/go1.24.13/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.24.13/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.24.13/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.24.13/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.25.0",
+      "last": "go1.25.1",
+      "tags": ["go1.25.0", "go1.25.1"],
+      "blobs": {
+        "src/crypto/tls/common.go": "6fe6f34cd210d8bdffb6b8e32e0c8051a08d4256",
+        "src/crypto/tls/defaults.go": "489a2750dff390823c1db1edf712502773cde28e",
+        "src/crypto/tls/defaults_fips140.go": "00176795eba6b727ee159686e0c63f199a69b757",
+        "src/crypto/tls/handshake_client.go": "90c5bdacd823188935a5b729346683a57daf7ded",
+        "src/crypto/tls/handshake_server.go": "1e0b5f06672d15e10da14197f615613b4198fe50"
+      },
+      "versions": ["1.25.0", "1.25.1"],
+      "sources": ["https://github.com/golang/go/blob/go1.25.1/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.25.1/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.25.1/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.25.1/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.25.1/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["X25519MLKEM768", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.25.2",
+      "last": "go1.25.5",
+      "tags": ["go1.25.2", "go1.25.3", "go1.25.4", "go1.25.5"],
+      "blobs": {
+        "src/crypto/tls/common.go": "6fe6f34cd210d8bdffb6b8e32e0c8051a08d4256",
+        "src/crypto/tls/defaults.go": "489a2750dff390823c1db1edf712502773cde28e",
+        "src/crypto/tls/defaults_fips140.go": "00176795eba6b727ee159686e0c63f199a69b757",
+        "src/crypto/tls/handshake_client.go": "90c5bdacd823188935a5b729346683a57daf7ded",
+        "src/crypto/tls/handshake_server.go": "088c66fadb2a4446453b6b8852966ad3006e47e1"
+      },
+      "versions": ["1.25.2", "1.25.3", "1.25.4", "1.25.5"],
+      "sources": ["https://github.com/golang/go/blob/go1.25.5/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.25.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.25.5/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.25.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.25.5/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["X25519MLKEM768", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.25.6",
+      "last": "go1.25.6",
+      "tags": ["go1.25.6"],
+      "blobs": {
+        "src/crypto/tls/common.go": "d6d4c91740204daf8d120d53fe0cb16403265c18",
+        "src/crypto/tls/defaults.go": "489a2750dff390823c1db1edf712502773cde28e",
+        "src/crypto/tls/defaults_fips140.go": "00176795eba6b727ee159686e0c63f199a69b757",
+        "src/crypto/tls/handshake_client.go": "8d09d186529904ac91b0dfac14904773d925744c",
+        "src/crypto/tls/handshake_server.go": "f244fc176b4668ccf527c27e480750b971b6234a"
+      },
+      "versions": ["1.25.6"],
+      "sources": ["https://github.com/golang/go/blob/go1.25.6/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.25.6/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.25.6/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.25.6/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.25.6/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["X25519MLKEM768", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.25.7",
+      "last": "go1.25.12",
+      "tags": ["go1.25.7", "go1.25.8", "go1.25.9", "go1.25.10", "go1.25.11", "go1.25.12"],
+      "blobs": {
+        "src/crypto/tls/common.go": "18096201aebfeb6974f35769b358a67e37a178ca",
+        "src/crypto/tls/defaults.go": "489a2750dff390823c1db1edf712502773cde28e",
+        "src/crypto/tls/defaults_fips140.go": "00176795eba6b727ee159686e0c63f199a69b757",
+        "src/crypto/tls/handshake_client.go": "b1bbff23632890d122e76a0c6d1a8ded1af0d847",
+        "src/crypto/tls/handshake_server.go": "2f321f859468d95f40848bee90202ecb38cad428"
+      },
+      "versions": ["1.25.7", "1.25.8", "1.25.9", "1.25.10", "1.25.11", "1.25.12"],
+      "sources": ["https://github.com/golang/go/blob/go1.25.12/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.25.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.25.12/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.25.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.25.12/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["X25519MLKEM768", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.25.13",
+      "last": "go1.25.14",
+      "tags": ["go1.25.13", "go1.25.14"],
+      "blobs": {
+        "src/crypto/tls/common.go": "18096201aebfeb6974f35769b358a67e37a178ca",
+        "src/crypto/tls/defaults.go": "489a2750dff390823c1db1edf712502773cde28e",
+        "src/crypto/tls/defaults_fips140.go": "00176795eba6b727ee159686e0c63f199a69b757",
+        "src/crypto/tls/handshake_client.go": "1db2aaf0be511482545460d91960b1f3b0df456d",
+        "src/crypto/tls/handshake_server.go": "704768264b3512a893d404c2c3ff260679e9774b"
+      },
+      "versions": ["1.25.13", "1.25.14"],
+      "sources": ["https://github.com/golang/go/blob/go1.25.14/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.25.14/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.25.14/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.25.14/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.25.14/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768"],
+      "fips-groups": ["X25519MLKEM768", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.26.0",
+      "last": "go1.26.5",
+      "tags": ["go1.26.0", "go1.26.1", "go1.26.2", "go1.26.3", "go1.26.4", "go1.26.5"],
+      "blobs": {
+        "src/crypto/tls/common.go": "f6926f1aa5a4d215767f611aa81baf66395bb617",
+        "src/crypto/tls/defaults.go": "8de8d7e0934b07ed68c2b513fde7e6f263a6ad13",
+        "src/crypto/tls/defaults_fips140.go": "19132607938a26d5ea9d29395d1cb86c714aab6f",
+        "src/crypto/tls/handshake_client.go": "7d4bd5bcceba4f288599baf6e10874df0357aa17",
+        "src/crypto/tls/handshake_server.go": "34dfb13b672f79a2966577c5cb8c80877ff00fea"
+      },
+      "versions": ["1.26.0", "1.26.1", "1.26.2", "1.26.3", "1.26.4", "1.26.5"],
+      "sources": ["https://github.com/golang/go/blob/go1.26.5/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.26.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.26.5/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.26.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.26.5/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"],
+      "fips-groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.26.6",
+      "last": "go1.26.11",
+      "tags": ["go1.26.6", "go1.26.7", "go1.26.8", "go1.26.9", "go1.26.10", "go1.26.11"],
+      "blobs": {
+        "src/crypto/tls/common.go": "f6926f1aa5a4d215767f611aa81baf66395bb617",
+        "src/crypto/tls/defaults.go": "8de8d7e0934b07ed68c2b513fde7e6f263a6ad13",
+        "src/crypto/tls/defaults_fips140.go": "19132607938a26d5ea9d29395d1cb86c714aab6f",
+        "src/crypto/tls/handshake_client.go": "b644819fb42bbc804e9ca45b5009062125ee18f4",
+        "src/crypto/tls/handshake_server.go": "469139457710724de6cc871d50d578948c3fdc40"
+      },
+      "versions": ["1.26.6", "1.26.7", "1.26.8", "1.26.9", "1.26.10", "1.26.11"],
+      "sources": ["https://github.com/golang/go/blob/go1.26.11/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.26.11/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.26.11/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.26.11/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.26.11/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"],
+      "fips-groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.26.12",
+      "last": "go1.26.12",
+      "tags": ["go1.26.12"],
+      "blobs": {
+        "src/crypto/tls/common.go": "9cb49c83d3a5db3824b77435752043854c9623a7",
+        "src/crypto/tls/defaults.go": "31b2324ad41661464e13646dc0447aabe9ed478d",
+        "src/crypto/tls/defaults_fips140.go": "19132607938a26d5ea9d29395d1cb86c714aab6f",
+        "src/crypto/tls/handshake_client.go": "c8eb1ecf938b011d1923cf2b5a819bc1ff5bbf29",
+        "src/crypto/tls/handshake_server.go": "f1b71adfa684a601cdd0c2b5a7f5e5761dc4c131",
+        "src/crypto/tls/policy.go": "fdf914a488417a9e60bcbb6ebc52fa67f135b2c4"
+      },
+      "versions": ["1.26.12"],
+      "sources": ["https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.26.12/src/crypto/tls/policy.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"],
+      "fips-groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-256", "P-384", "P-521"],
+      "kex-policy": true
+    },
+    {
+      "first": "go1.27.0",
+      "last": "go1.27.3",
+      "tags": ["go1.27.0", "go1.27.1", "go1.27.2", "go1.27.3"],
+      "blobs": {
+        "src/crypto/tls/common.go": "dd4aaf546c6208e559018a083026c12a2880298d",
+        "src/crypto/tls/defaults.go": "c89036047ad5a385d3a84d07aba359fb1d618d78",
+        "src/crypto/tls/defaults_fips140.go": "1c713898ed1832b7176ba670e6585fb62b9834be",
+        "src/crypto/tls/handshake_client.go": "74389458f5b2147db0d4bbf1b0d969f180dac9a0",
+        "src/crypto/tls/handshake_server.go": "a05d6c896bf02ffdffe7cd199744b989d85aecf4"
+      },
+      "versions": ["1.27.0", "1.27.1", "1.27.2", "1.27.3"],
+      "sources": ["https://github.com/golang/go/blob/go1.27.3/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.27.3/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.27.3/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.27.3/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.27.3/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"],
+      "fips-groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.27.4",
+      "last": "go1.27.4",
+      "tags": ["go1.27.4"],
+      "blobs": {
+        "src/crypto/tls/common.go": "981ea48ac3b6bc9b72b4d7b37f1676c839bbfec7",
+        "src/crypto/tls/defaults.go": "c89036047ad5a385d3a84d07aba359fb1d618d78",
+        "src/crypto/tls/defaults_fips140.go": "1c713898ed1832b7176ba670e6585fb62b9834be",
+        "src/crypto/tls/handshake_client.go": "74389458f5b2147db0d4bbf1b0d969f180dac9a0",
+        "src/crypto/tls/handshake_server.go": "a05d6c896bf02ffdffe7cd199744b989d85aecf4"
+      },
+      "versions": ["1.27.4"],
+      "sources": ["https://github.com/golang/go/blob/go1.27.4/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.27.4/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.27.4/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.27.4/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.27.4/src/crypto/tls/handshake_server.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "X25519", "P-256", "P-384", "P-521"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"],
+      "fips-groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024", "P-256", "P-384", "P-521"]
+    },
+    {
+      "first": "go1.27.5",
+      "last": "go1.27.5",
+      "tags": ["go1.27.5"],
+      "blobs": {
+        "src/crypto/tls/common.go": "8b0a380aba18bb3fa2d9fc4789a5e0a028a25ba7",
+        "src/crypto/tls/defaults.go": "460caba17ab7279c645383189a337417d493db5f",
+        "src/crypto/tls/defaults_fips140.go": "1c713898ed1832b7176ba670e6585fb62b9834be",
+        "src/crypto/tls/handshake_client.go": "ad00a18f3ac12d67addc8d78bdb8eee48dea44de",
+        "src/crypto/tls/handshake_server.go": "c21edbe07aed70f56a676cb0e2aedc4bed974943",
+        "src/crypto/tls/policy.go": "dd05e5f1f1a3f3f6e03adfab71b109becd254be0"
+      },
+      "versions": ["1.27.5"],
+      "sources": ["https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.27.5/src/crypto/tls/policy.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"],
+      "fips-groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024", "P-256", "P-384", "P-521"],
+      "kex-policy": true
+    },
+    {
+      "first": "go1.28rc1",
+      "last": "go1.28rc1",
+      "tags": ["go1.28rc1"],
+      "blobs": {
+        "src/crypto/tls/common.go": "752600a98e1f2599d56219ce525663bbe103c2a1",
+        "src/crypto/tls/defaults.go": "c4ed918d6ad6f5bec6461ada74b243319bf25045",
+        "src/crypto/tls/defaults_fips140.go": "1c713898ed1832b7176ba670e6585fb62b9834be",
+        "src/crypto/tls/handshake_client.go": "0b6a708c576cc11daf4389359275982c87724c90",
+        "src/crypto/tls/handshake_server.go": "7b6aeeb77f7067b4812357b4bf4b1eff8ebc51c4",
+        "src/crypto/tls/policy.go": "dd05e5f1f1a3f3f6e03adfab71b109becd254be0"
+      },
+      "versions": ["1.28rc1"],
+      "sources": ["https://github.com/golang/go/blob/go1.28rc1/src/crypto/tls/defaults.go", "https://github.com/golang/go/blob/go1.28rc1/src/crypto/tls/common.go", "https://github.com/golang/go/blob/go1.28rc1/src/crypto/tls/defaults_fips140.go", "https://github.com/golang/go/blob/go1.28rc1/src/crypto/tls/handshake_client.go", "https://github.com/golang/go/blob/go1.28rc1/src/crypto/tls/handshake_server.go", "https://github.com/golang/go/blob/go1.28rc1/src/crypto/tls/policy.go"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "P-384", "P-521", "X25519", "P-256"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"],
+      "fips-groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024", "P-256", "P-384", "P-521"],
+      "kex-policy": true
+    }
+  ],
+  "OpenSSL": [
+    {
+      "first": "openssl-3.0.0",
+      "last": "openssl-3.0.0",
+      "tags": ["openssl-3.0.0"],
+      "blobs": {
+        "providers/common/capabilities.c": "f6d95197f07c0fdc066d23f175c1b7f737fba3ae",
+        "ssl/t1_lib.c": "9345838f6ab1ac0abcca52cf8c279601f1c54646"
+      },
+      "versions": ["3.0.0"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.0/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.0/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.1",
+      "last": "openssl-3.0.1",
+      "tags": ["openssl-3.0.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "f6d95197f07c0fdc066d23f175c1b7f737fba3ae",
+        "ssl/t1_lib.c": "fc32bb35567fddd30cb8297c772db6517a9867ac"
+      },
+      "versions": ["3.0.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.1/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.2",
+      "last": "openssl-3.0.2",
+      "tags": ["openssl-3.0.2"],
+      "blobs": {
+        "providers/common/capabilities.c": "f6d95197f07c0fdc066d23f175c1b7f737fba3ae",
+        "ssl/t1_lib.c": "41fddf22a7278d26ef141301046bbd8a2203185e"
+      },
+      "versions": ["3.0.2"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.2/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.2/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.3",
+      "last": "openssl-3.0.3",
+      "tags": ["openssl-3.0.3"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "41fddf22a7278d26ef141301046bbd8a2203185e"
+      },
+      "versions": ["3.0.3"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.3/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.3/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.4",
+      "last": "openssl-3.0.4",
+      "tags": ["openssl-3.0.4"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "af39d69c696cdd5bc632336e762bcda78bb896c0"
+      },
+      "versions": ["3.0.4"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.4/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.4/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.5",
+      "last": "openssl-3.0.5",
+      "tags": ["openssl-3.0.5"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "48a0b7f6e5908e62b433a306c49a3f2ff7e8df76"
+      },
+      "versions": ["3.0.5"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.5/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.5/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.6",
+      "last": "openssl-3.0.8",
+      "tags": ["openssl-3.0.6", "openssl-3.0.7", "openssl-3.0.8"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "51c2283db915d792fa3020a2d7cbdc0d91fc9dca"
+      },
+      "versions": ["3.0.6", "3.0.7", "3.0.8"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.8/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.8/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.9",
+      "last": "openssl-3.0.9",
+      "tags": ["openssl-3.0.9"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "e6f4bcc04533ce93de9190a02b35b9bf3d61db6b"
+      },
+      "versions": ["3.0.9"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.9/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.9/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.10",
+      "last": "openssl-3.0.13",
+      "tags": ["openssl-3.0.10", "openssl-3.0.11", "openssl-3.0.12", "openssl-3.0.13"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "8be00a4f3405986e26b436a76387991cea494caa"
+      },
+      "versions": ["3.0.10", "3.0.11", "3.0.12", "3.0.13"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.13/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.13/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.14",
+      "last": "openssl-3.0.14",
+      "tags": ["openssl-3.0.14"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "673e2f0f0248d7d7caae1f5e2c23461b88e227f3"
+      },
+      "versions": ["3.0.14"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.14/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.14/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.15",
+      "last": "openssl-3.0.18",
+      "tags": ["openssl-3.0.15", "openssl-3.0.16", "openssl-3.0.17", "openssl-3.0.18"],
+      "blobs": {
+        "providers/common/capabilities.c": "7223d55164cdbc33d2df412f16e683c8cdafb577",
+        "ssl/t1_lib.c": "bbb3b514d77f14e74bad1065fc8e0483c5c6c397"
+      },
+      "versions": ["3.0.15", "3.0.16", "3.0.17", "3.0.18"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.18/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.18/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.19",
+      "last": "openssl-3.0.21",
+      "tags": ["openssl-3.0.19", "openssl-3.0.20", "openssl-3.0.21"],
+      "blobs": {
+        "providers/common/capabilities.c": "d661353660bf018ad4b0ffc64557c6ec72580f88",
+        "ssl/t1_lib.c": "ac5ae3da2e5bac44cb3a5f5301d7eb894afdb6ad"
+      },
+      "versions": ["3.0.19", "3.0.20", "3.0.21"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.21/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.21/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.0.22",
+      "last": "openssl-3.0.22",
+      "tags": ["openssl-3.0.22"],
+      "blobs": {
+        "providers/common/capabilities.c": "d661353660bf018ad4b0ffc64557c6ec72580f88",
+        "ssl/t1_lib.c": "ef28d2d90ddf8e0add6e94f593358528a30af777"
+      },
+      "versions": ["3.0.22"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.0.22/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.0.22/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.1.0",
+      "last": "openssl-3.1.0",
+      "tags": ["openssl-3.1.0"],
+      "blobs": {
+        "providers/common/capabilities.c": "ed37e7696989ce4d3963c67e04648ce422c226dd",
+        "ssl/t1_lib.c": "51c2283db915d792fa3020a2d7cbdc0d91fc9dca"
+      },
+      "versions": ["3.1.0"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.1.0/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.1.0/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.1.1",
+      "last": "openssl-3.1.1",
+      "tags": ["openssl-3.1.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "ed37e7696989ce4d3963c67e04648ce422c226dd",
+        "ssl/t1_lib.c": "e6f4bcc04533ce93de9190a02b35b9bf3d61db6b"
+      },
+      "versions": ["3.1.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.1.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.1.1/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.1.2",
+      "last": "openssl-3.1.5",
+      "tags": ["openssl-3.1.2", "openssl-3.1.3", "openssl-3.1.4", "openssl-3.1.5"],
+      "blobs": {
+        "providers/common/capabilities.c": "ed37e7696989ce4d3963c67e04648ce422c226dd",
+        "ssl/t1_lib.c": "8be00a4f3405986e26b436a76387991cea494caa"
+      },
+      "versions": ["3.1.2", "3.1.3", "3.1.4", "3.1.5"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.1.5/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.1.5/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.1.6",
+      "last": "openssl-3.1.6",
+      "tags": ["openssl-3.1.6"],
+      "blobs": {
+        "providers/common/capabilities.c": "ed37e7696989ce4d3963c67e04648ce422c226dd",
+        "ssl/t1_lib.c": "673e2f0f0248d7d7caae1f5e2c23461b88e227f3"
+      },
+      "versions": ["3.1.6"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.1.6/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.1.6/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.1.7",
+      "last": "openssl-3.1.8",
+      "tags": ["openssl-3.1.7", "openssl-3.1.8"],
+      "blobs": {
+        "providers/common/capabilities.c": "ed37e7696989ce4d3963c67e04648ce422c226dd",
+        "ssl/t1_lib.c": "bbb3b514d77f14e74bad1065fc8e0483c5c6c397"
+      },
+      "versions": ["3.1.7", "3.1.8"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.1.8/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.1.8/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.2.0",
+      "last": "openssl-3.2.1",
+      "tags": ["openssl-3.2.0", "openssl-3.2.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "631e1fdef93cef7648a794a856854368daab1aa8"
+      },
+      "versions": ["3.2.0", "3.2.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.2.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.2.1/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.2.2",
+      "last": "openssl-3.2.2",
+      "tags": ["openssl-3.2.2"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "ea1e256d6f92793ab2bf94feb06bf9db71ac23dd"
+      },
+      "versions": ["3.2.2"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.2.2/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.2.2/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.2.3",
+      "last": "openssl-3.2.3",
+      "tags": ["openssl-3.2.3"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "2e6b720dca53e29e180a3eec3fbaf47bb0ae9134"
+      },
+      "versions": ["3.2.3"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.2.3/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.2.3/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.2.4",
+      "last": "openssl-3.2.4",
+      "tags": ["openssl-3.2.4"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "67fa15250f7f7c9df9c336af62aec13db4f01dec"
+      },
+      "versions": ["3.2.4"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.2.4/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.2.4/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.2.5",
+      "last": "openssl-3.2.6",
+      "tags": ["openssl-3.2.5", "openssl-3.2.6"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "cebf5003359d1c9e6dcd4d505e3441965a45d102"
+      },
+      "versions": ["3.2.5", "3.2.6"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.2.6/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.2.6/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.3.0",
+      "last": "openssl-3.3.1",
+      "tags": ["openssl-3.3.0", "openssl-3.3.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "e9aa0785de8bf8c1f77d3e3bd71299bd9f9a0cdb"
+      },
+      "versions": ["3.3.0", "3.3.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.3.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.3.1/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.3.2",
+      "last": "openssl-3.3.2",
+      "tags": ["openssl-3.3.2"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "4646311714f12d346f449c620037b60379362a9f"
+      },
+      "versions": ["3.3.2"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.3.2/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.3.2/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.3.3",
+      "last": "openssl-3.3.3",
+      "tags": ["openssl-3.3.3"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "3f3b8ec997b846f4a80c45d514ff87869570f0d9"
+      },
+      "versions": ["3.3.3"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.3.3/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.3.3/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.3.4",
+      "last": "openssl-3.3.5",
+      "tags": ["openssl-3.3.4", "openssl-3.3.5"],
+      "blobs": {
+        "providers/common/capabilities.c": "f7234615e4ca00e465e05fb7042b1f98633e9975",
+        "ssl/t1_lib.c": "088dd421c7e6f2bf319a78aef963060c4537305d"
+      },
+      "versions": ["3.3.4", "3.3.5"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.3.5/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.3.5/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.3.6",
+      "last": "openssl-3.3.7",
+      "tags": ["openssl-3.3.6", "openssl-3.3.7"],
+      "blobs": {
+        "providers/common/capabilities.c": "6031956c2423efb64c6f1a26b9c6c2a3fd4f7ea2",
+        "ssl/t1_lib.c": "b752fda0ec5a1d8a7ba73a26b8574a379ef7ddb0"
+      },
+      "versions": ["3.3.6", "3.3.7"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.3.7/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.3.7/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.4.0",
+      "last": "openssl-3.4.0",
+      "tags": ["openssl-3.4.0"],
+      "blobs": {
+        "providers/common/capabilities.c": "550eca1af743853a56fd9637e79a9d775aa421f9",
+        "ssl/t1_lib.c": "4e4671d01302a0667fb716a4db2d761b1c0f0768"
+      },
+      "versions": ["3.4.0"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.4.0/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.4.0/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.4.1",
+      "last": "openssl-3.4.1",
+      "tags": ["openssl-3.4.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "550eca1af743853a56fd9637e79a9d775aa421f9",
+        "ssl/t1_lib.c": "0919c85d075561e5e5a54dc5c3fc3ecc43d1ef7e"
+      },
+      "versions": ["3.4.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.4.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.4.1/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.4.2",
+      "last": "openssl-3.4.3",
+      "tags": ["openssl-3.4.2", "openssl-3.4.3"],
+      "blobs": {
+        "providers/common/capabilities.c": "550eca1af743853a56fd9637e79a9d775aa421f9",
+        "ssl/t1_lib.c": "e5877dd5f514303d732711566d35c4edda158b2e"
+      },
+      "versions": ["3.4.2", "3.4.3"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.4.3/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.4.3/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.4.4",
+      "last": "openssl-3.4.6",
+      "tags": ["openssl-3.4.4", "openssl-3.4.5", "openssl-3.4.6"],
+      "blobs": {
+        "providers/common/capabilities.c": "bf01915c1843e3b5acf87b476c0723fe49634e86",
+        "ssl/t1_lib.c": "737a531821ecea55c3f2a8e675063837a9430ed7"
+      },
+      "versions": ["3.4.4", "3.4.5", "3.4.6"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.4.6/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.4.6/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.4.7",
+      "last": "openssl-3.4.8",
+      "tags": ["openssl-3.4.7", "openssl-3.4.8"],
+      "blobs": {
+        "providers/common/capabilities.c": "bf01915c1843e3b5acf87b476c0723fe49634e86",
+        "ssl/t1_lib.c": "12e7d2d7bf95b91e3ef31de9990f5270f88086e0"
+      },
+      "versions": ["3.4.7", "3.4.8"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.4.8/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.4.8/providers/common/capabilities.c"],
+      "groups": ["X25519", "P-256", "X448", "P-521", "P-384", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+    },
+    {
+      "first": "openssl-3.5.0",
+      "last": "openssl-3.5.0",
+      "tags": ["openssl-3.5.0"],
+      "blobs": {
+        "providers/common/capabilities.c": "0c3a0daa41825986e1ebfa940f712c8b75383c7a",
+        "ssl/t1_lib.c": "8d0c2647b79cfa0e4f59c3092199dacc1b8351a3"
+      },
+      "versions": ["3.5.0"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.0/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.0/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
       "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
     },
-    "3.5.10": {
-      "sources": [
-        "https://github.com/openssl/openssl/blob/openssl-3.5.10/ssl/t1_lib.c",
-        "https://github.com/openssl/openssl/blob/openssl-3.5.10/providers/common/capabilities.c",
-        "https://docs.openssl.org/3.5/man3/SSL_CTX_set_min_proto_version/"
-      ],
+    {
+      "first": "openssl-3.5.1",
+      "last": "openssl-3.5.4",
+      "tags": ["openssl-3.5.1", "openssl-3.5.2", "openssl-3.5.3", "openssl-3.5.4"],
+      "blobs": {
+        "providers/common/capabilities.c": "0c3a0daa41825986e1ebfa940f712c8b75383c7a",
+        "ssl/t1_lib.c": "2f71f954382d3671865093bdfc26364f6741c5fb"
+      },
+      "versions": ["3.5.1", "3.5.2", "3.5.3", "3.5.4"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.4/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.4/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
       "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
-      "groups": ["X25519MLKEM768", "X25519", "secp256r1", "X448", "secp384r1", "secp521r1", "ffdhe2048", "ffdhe3072"],
       "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.5.5",
+      "last": "openssl-3.5.5",
+      "tags": ["openssl-3.5.5"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "cd471a636db16281789c8f1493541211b8a1130b"
+      },
+      "versions": ["3.5.5"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.5/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.5/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.5.6",
+      "last": "openssl-3.5.6",
+      "tags": ["openssl-3.5.6"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "ded6a1eadfb87f3b523464568dffe71ccf053f70"
+      },
+      "versions": ["3.5.6"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.6/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.6/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.5.7",
+      "last": "openssl-3.5.7",
+      "tags": ["openssl-3.5.7"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "e11fa8bc638ec56ced976fffc333429ef644a883"
+      },
+      "versions": ["3.5.7"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.7/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.7/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.5.8",
+      "last": "openssl-3.5.8",
+      "tags": ["openssl-3.5.8"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "ef1114172a283d5b4ef92a519f5290cdb4903f45"
+      },
+      "versions": ["3.5.8"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.8/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.8/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.5.9",
+      "last": "openssl-3.5.9",
+      "tags": ["openssl-3.5.9"],
+      "blobs": {
+        "providers/common/capabilities.c": "48bc7eb79d406d193e44cf5a62a147d1f7f17360",
+        "ssl/t1_lib.c": "ef1114172a283d5b4ef92a519f5290cdb4903f45"
+      },
+      "versions": ["3.5.9"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.9/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.9/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.5.10",
+      "last": "openssl-3.5.10",
+      "tags": ["openssl-3.5.10"],
+      "blobs": {
+        "providers/common/capabilities.c": "48bc7eb79d406d193e44cf5a62a147d1f7f17360",
+        "ssl/t1_lib.c": "cc00be5c2909634ab855be21c52a6c64a78cee41"
+      },
+      "versions": ["3.5.10"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.5.10/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.5.10/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.6.0",
+      "last": "openssl-3.6.0",
+      "tags": ["openssl-3.6.0"],
+      "blobs": {
+        "providers/common/capabilities.c": "0c3a0daa41825986e1ebfa940f712c8b75383c7a",
+        "ssl/t1_lib.c": "e556bff26318b6230eaed7a8f1a46ffa0dce9136"
+      },
+      "versions": ["3.6.0"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.6.0/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.6.0/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.6.1",
+      "last": "openssl-3.6.1",
+      "tags": ["openssl-3.6.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "9ece318950351d22f5f6cc75a15111fb89ce4fa4"
+      },
+      "versions": ["3.6.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.6.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.6.1/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.6.2",
+      "last": "openssl-3.6.2",
+      "tags": ["openssl-3.6.2"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "cd40fd13e8fd5ee02285d41f6d6a851538ee6dfc"
+      },
+      "versions": ["3.6.2"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.6.2/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.6.2/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.6.3",
+      "last": "openssl-3.6.3",
+      "tags": ["openssl-3.6.3"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "13f9af753950e6941d78fc03c42bf20eb40ae8b7"
+      },
+      "versions": ["3.6.3"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.6.3/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.6.3/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.6.4",
+      "last": "openssl-3.6.4",
+      "tags": ["openssl-3.6.4"],
+      "blobs": {
+        "providers/common/capabilities.c": "eb96627a67e241e10f7e9d59821e5cad37d5f582",
+        "ssl/t1_lib.c": "73bd70cb412994823faf44a24a261bf76e08cf5d"
+      },
+      "versions": ["3.6.4"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.6.4/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.6.4/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-3.6.5",
+      "last": "openssl-3.6.5",
+      "tags": ["openssl-3.6.5"],
+      "blobs": {
+        "providers/common/capabilities.c": "48bc7eb79d406d193e44cf5a62a147d1f7f17360",
+        "ssl/t1_lib.c": "73bd70cb412994823faf44a24a261bf76e08cf5d"
+      },
+      "versions": ["3.6.5"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-3.6.5/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-3.6.5/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-4.0.0",
+      "last": "openssl-4.0.0",
+      "tags": ["openssl-4.0.0"],
+      "blobs": {
+        "providers/common/capabilities.c": "b97d4d6bcdb9f6633e5e6fc70e4547c913dc2199",
+        "ssl/t1_lib.c": "ee33c43be607188a6814faf5a48254b9b1da4bc5"
+      },
+      "versions": ["4.0.0"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-4.0.0/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-4.0.0/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "SM2", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-4.0.1",
+      "last": "openssl-4.0.1",
+      "tags": ["openssl-4.0.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "b97d4d6bcdb9f6633e5e6fc70e4547c913dc2199",
+        "ssl/t1_lib.c": "9dd87dc4acb5d82cdf125c14bb4f07e53ba35006"
+      },
+      "versions": ["4.0.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-4.0.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-4.0.1/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "SM2", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-4.0.2",
+      "last": "openssl-4.0.2",
+      "tags": ["openssl-4.0.2"],
+      "blobs": {
+        "providers/common/capabilities.c": "b97d4d6bcdb9f6633e5e6fc70e4547c913dc2199",
+        "ssl/t1_lib.c": "4bc2748e971549234ba490a54923ccc2b04157c4"
+      },
+      "versions": ["4.0.2"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-4.0.2/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-4.0.2/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "SM2", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-4.0.3",
+      "last": "openssl-4.0.3",
+      "tags": ["openssl-4.0.3"],
+      "blobs": {
+        "providers/common/capabilities.c": "7465d31c6339c57dd1def62e8a43a2a31f680100",
+        "ssl/t1_lib.c": "4bc2748e971549234ba490a54923ccc2b04157c4"
+      },
+      "versions": ["4.0.3"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-4.0.3/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-4.0.3/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "SM2", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-4.0.4",
+      "last": "openssl-4.0.4",
+      "tags": ["openssl-4.0.4"],
+      "blobs": {
+        "providers/common/capabilities.c": "7465d31c6339c57dd1def62e8a43a2a31f680100",
+        "ssl/t1_lib.c": "433645c79d74d4149d454f055ffc78c32e3d86ef"
+      },
+      "versions": ["4.0.4"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-4.0.4/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-4.0.4/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "SM2", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-4.1.0",
+      "last": "openssl-4.1.0",
+      "tags": ["openssl-4.1.0"],
+      "blobs": {
+        "providers/common/capabilities.c": "1f281695f9c4b7b15cf8fe43301f1167397d0da2",
+        "ssl/t1_lib.c": "e9575fdfe6086b9a6d0fb104866339f5cdcbedbc"
+      },
+      "versions": ["4.1.0"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-4.1.0/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-4.1.0/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "SM2", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
+    },
+    {
+      "first": "openssl-4.1.1",
+      "last": "openssl-4.1.1",
+      "tags": ["openssl-4.1.1"],
+      "blobs": {
+        "providers/common/capabilities.c": "1f281695f9c4b7b15cf8fe43301f1167397d0da2",
+        "ssl/t1_lib.c": "64a095c686a22529492709e1f670c7b0c03d9162"
+      },
+      "versions": ["4.1.1"],
+      "sources": ["https://github.com/openssl/openssl/blob/openssl-4.1.1/ssl/t1_lib.c", "https://github.com/openssl/openssl/blob/openssl-4.1.1/providers/common/capabilities.c"],
+      "groups": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "X25519", "P-256", "X448", "P-384", "P-521", "SM2", "ffdhe2048", "ffdhe3072"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768", "SecP256r1MLKEM768", "SM2MLKEM768", "SM2", "ffdhe2048", "ffdhe3072"]
     }
-  },
+  ],
   "OpenSSH": {
     "9.0p1": {
       "sources": [
         "https://github.com/openssh/openssh-portable/blob/V_9_0_P1/myproposal.h",
         "https://www.openssh.org/txt/release-9.0"
       ],
-      "protocols": ["SSH 2"],
-      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+      "protocols": [
+        "SSH 2"
+      ],
+      "groups": [
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group-exchange-sha256",
+        "diffie-hellman-group16-sha512",
+        "diffie-hellman-group18-sha512",
+        "diffie-hellman-group14-sha256"
+      ]
     },
     "9.9p1": {
       "sources": [
         "https://github.com/openssh/openssh-portable/blob/V_9_9_P1/myproposal.h",
         "https://www.openssh.org/txt/release-9.9"
       ],
-      "protocols": ["SSH 2"],
-      "groups": ["sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+      "protocols": [
+        "SSH 2"
+      ],
+      "groups": [
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "mlkem768x25519-sha256",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group-exchange-sha256",
+        "diffie-hellman-group16-sha512",
+        "diffie-hellman-group18-sha512",
+        "diffie-hellman-group14-sha256"
+      ]
     },
     "10.0p2": {
       "sources": [
@@ -72,39 +1329,874 @@
         "https://github.com/openssh/openssh-portable/blob/V_10_0_P2/version.h",
         "https://www.openssh.org/txt/release-10.0"
       ],
-      "protocols": ["SSH 2"],
-      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
-      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+      "protocols": [
+        "SSH 2"
+      ],
+      "groups": [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "diffie-hellman-group-exchange-sha256",
+        "diffie-hellman-group16-sha512",
+        "diffie-hellman-group18-sha512",
+        "diffie-hellman-group14-sha256"
+      ],
+      "server-groups": [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521"
+      ]
     }
   },
-  "SunJSSE": {
-    "25.0.4": {
-      "sources": [
-        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.4-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java",
-        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.4-ga/src/java.base/share/conf/security/java.security"
-      ],
-      "protocols": ["TLS 1.2", "TLS 1.3"],
-      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"]
+  "SunJSSE": [
+    {
+      "first": "jdk-11+28",
+      "last": "jdk-11+28",
+      "tags": ["jdk-11+28"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "3e6ea40bc7a85c7bdeb9b2cb4436c3bfb188365c",
+        "src/java.base/share/conf/security/java.security": "c37551ef8f6c8b472512d88cf6c0dd83d99d46d8"
+      },
+      "versions": ["11"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11%2B28/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11%2B28/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
     },
-    "25.0.5": {
-      "sources": [
-        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java",
-        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5-ga/src/java.base/share/conf/security/java.security"
-      ],
-      "protocols": ["TLS 1.2", "TLS 1.3"],
+    {
+      "first": "jdk-11.0.2-ga",
+      "last": "jdk-11.0.2-ga",
+      "tags": ["jdk-11.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "ad17f1a4e9036785f3ff018a1d415a48addba2c9",
+        "src/java.base/share/conf/security/java.security": "520cb5c664fc56bd288f97f12aae0da3c04aa059"
+      },
+      "versions": ["11.0.2"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.3-ga",
+      "last": "jdk-11.0.3-ga",
+      "tags": ["jdk-11.0.3-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "ad17f1a4e9036785f3ff018a1d415a48addba2c9",
+        "src/java.base/share/conf/security/java.security": "438120c0da0ef0d141c5936f6b9fbbd25898f784"
+      },
+      "versions": ["11.0.3"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.3-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.3-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.4-ga",
+      "last": "jdk-11.0.4-ga",
+      "tags": ["jdk-11.0.4-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "565b60fac806548a8d06941bb1f31d6a4df53e08",
+        "src/java.base/share/conf/security/java.security": "438120c0da0ef0d141c5936f6b9fbbd25898f784"
+      },
+      "versions": ["11.0.4"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.4-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.4-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "sect283k1", "sect283r1", "sect409k1", "sect409r1", "sect571k1", "sect571r1", "secp256k1", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.5-ga",
+      "last": "jdk-11.0.5-ga",
+      "tags": ["jdk-11.0.5-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "df21c4f82157b4228e19eb2e967eaa33da01d9b0",
+        "src/java.base/share/conf/security/java.security": "e4afe9e3ceb2f8742ddea5983ea7e196b1fc2e47"
+      },
+      "versions": ["11.0.5"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.5-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.5-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.6-ga",
+      "last": "jdk-11.0.7-ga",
+      "tags": ["jdk-11.0.6-ga", "jdk-11.0.7-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "440ba0560c85e87fe7f6b6d03cc3b4c63f48f3a3",
+        "src/java.base/share/conf/security/java.security": "6a7c71d87aa787e7359372e50a792d4e1841faed"
+      },
+      "versions": ["11.0.6", "11.0.7"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.7-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.7-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.8-ga",
+      "last": "jdk-11.0.8-ga",
+      "tags": ["jdk-11.0.8-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "c074ded55f501544235c42f0aa1cbd522210692f",
+        "src/java.base/share/conf/security/java.security": "ef8ba580f62e03d0b3ed8e8fb45db248664d9a21"
+      },
+      "versions": ["11.0.8"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.8-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.8-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.9-ga",
+      "last": "jdk-11.0.9.1-ga",
+      "tags": ["jdk-11.0.9-ga", "jdk-11.0.9.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "c074ded55f501544235c42f0aa1cbd522210692f",
+        "src/java.base/share/conf/security/java.security": "57af08aeefe1380c7229acf339e7488a2ac98057"
+      },
+      "versions": ["11.0.9", "11.0.9.1"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.9.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.9.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["P-256", "P-384", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.10-ga",
+      "last": "jdk-11.0.10-ga",
+      "tags": ["jdk-11.0.10-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7c80dcb3873e50d3e5af819cf99fc81e60671cb8",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "baf36de9f9202b596d7bb1c9f9c81a3e8348fa4a",
+        "src/java.base/share/conf/security/java.security": "57af08aeefe1380c7229acf339e7488a2ac98057"
+      },
+      "versions": ["11.0.10"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.10-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.10-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.10-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.11-ga",
+      "last": "jdk-11.0.11-ga",
+      "tags": ["jdk-11.0.11-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7c80dcb3873e50d3e5af819cf99fc81e60671cb8",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "baf36de9f9202b596d7bb1c9f9c81a3e8348fa4a",
+        "src/java.base/share/conf/security/java.security": "72e98c94d495672cbb2b6e595b69e4e0dac1a119"
+      },
+      "versions": ["11.0.11"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.11-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.11-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.11-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.12-ga",
+      "last": "jdk-11.0.12-ga",
+      "tags": ["jdk-11.0.12-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7b5fca31906c1487e657b483a774ae6886890708",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "efbaa5be9c179a8bf96f1532ecfd1640a491ff97"
+      },
+      "versions": ["11.0.12"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.12-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.12-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.12-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.13-ga",
+      "last": "jdk-11.0.13-ga",
+      "tags": ["jdk-11.0.13-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "efbaa5be9c179a8bf96f1532ecfd1640a491ff97"
+      },
+      "versions": ["11.0.13"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.13-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.13-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.13-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.14-ga",
+      "last": "jdk-11.0.16.1-ga",
+      "tags": ["jdk-11.0.14-ga", "jdk-11.0.14.1-ga", "jdk-11.0.15-ga", "jdk-11.0.16-ga", "jdk-11.0.16.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "097517926d1f119e541212c3abd37c43c331dfd4"
+      },
+      "versions": ["11.0.14", "11.0.14.1", "11.0.15", "11.0.16", "11.0.16.1"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.16.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.16.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.16.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.17-ga",
+      "last": "jdk-11.0.19-ga",
+      "tags": ["jdk-11.0.17-ga", "jdk-11.0.18-ga", "jdk-11.0.19-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "9af64321c4086678e811bfb0485fc42601ff6700"
+      },
+      "versions": ["11.0.17", "11.0.18", "11.0.19"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.19-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.19-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.19-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.20-ga",
+      "last": "jdk-11.0.20.1-ga",
+      "tags": ["jdk-11.0.20-ga", "jdk-11.0.20.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "ecd95b116b591d21cf916fe727503ca8e7058f29"
+      },
+      "versions": ["11.0.20", "11.0.20.1"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.20.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.20.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.20.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.21-ga",
+      "last": "jdk-11.0.22-ga",
+      "tags": ["jdk-11.0.21-ga", "jdk-11.0.22-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "c0eed3f8847f1fe6e24e1faba6a40683c30280fc"
+      },
+      "versions": ["11.0.21", "11.0.22"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.22-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.22-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.22-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.23-ga",
+      "last": "jdk-11.0.23-ga",
+      "tags": ["jdk-11.0.23-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "c871d72bd518e8bbb1ec1946637549150a8242f3"
+      },
+      "versions": ["11.0.23"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.23-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.23-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.23-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.24-ga",
+      "last": "jdk-11.0.24-ga",
+      "tags": ["jdk-11.0.24-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "087b81b9fe9605abed7e5eb5040396065ad09d5d"
+      },
+      "versions": ["11.0.24"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.24-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.24-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.24-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.25-ga",
+      "last": "jdk-11.0.26-ga",
+      "tags": ["jdk-11.0.25-ga", "jdk-11.0.26-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "6f3f5448b93729502c3be81500c9f5efb26d6955"
+      },
+      "versions": ["11.0.25", "11.0.26"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.26-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.26-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.26-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.27-ga",
+      "last": "jdk-11.0.29-ga",
+      "tags": ["jdk-11.0.27-ga", "jdk-11.0.28-ga", "jdk-11.0.29-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "7d4366836c5307b3ab043c3a657973f62d20b3f5"
+      },
+      "versions": ["11.0.27", "11.0.28", "11.0.29"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.29-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.29-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.29-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.30-ga",
+      "last": "jdk-11.0.30-ga",
+      "tags": ["jdk-11.0.30-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "ea098a494d05f5301ba5b44adebf9034e6fcd895"
+      },
+      "versions": ["11.0.30"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.30-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.30-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.30-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.31-ga",
+      "last": "jdk-11.0.31-ga",
+      "tags": ["jdk-11.0.31-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "2a7e58df1f70ee264827f2e94385db6041a6f1af"
+      },
+      "versions": ["11.0.31"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.31-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.31-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.31-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.32-ga",
+      "last": "jdk-11.0.32.1-ga",
+      "tags": ["jdk-11.0.32-ga", "jdk-11.0.32.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "d6003a35a2de075ab1b1a31c5614c097bf46650d"
+      },
+      "versions": ["11.0.32", "11.0.32.1"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.32.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.32.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.32.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.33-ga",
+      "last": "jdk-11.0.33-ga",
+      "tags": ["jdk-11.0.33-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "139c7402c2dd0df391a833baa4479587c57338ae"
+      },
+      "versions": ["11.0.33"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.33-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.33-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.33-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-11.0.33.1-ga",
+      "last": "jdk-11.0.33.1-ga",
+      "tags": ["jdk-11.0.33.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d7931ebe04bd2aa562986a1e40c7208ddf3607bf",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "943ac61ad5193e3dfa5bc0c50ab86da19bf36f6c",
+        "src/java.base/share/conf/security/java.security": "782e5b4c4838e1c485dc867e448fff767376d9b8"
+      },
+      "versions": ["11.0.33.1"],
+      "sources": ["https://github.com/openjdk/jdk11u/blob/jdk-11.0.33.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.33.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk11u/blob/jdk-11.0.33.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17-ga",
+      "last": "jdk-17-ga",
+      "tags": ["jdk-17-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "8febedbe9894e9edd3d5d20d01eeba0fa5d5e9a5",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "6d91e3f8e4e847f3939fd471fd2ac374c70f54a8"
+      },
+      "versions": ["17"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.1-ga",
+      "last": "jdk-17.0.4.1-ga",
+      "tags": ["jdk-17.0.1-ga", "jdk-17.0.2-ga", "jdk-17.0.3-ga", "jdk-17.0.4-ga", "jdk-17.0.4.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "6d91e3f8e4e847f3939fd471fd2ac374c70f54a8"
+      },
+      "versions": ["17.0.1", "17.0.2", "17.0.3", "17.0.4", "17.0.4.1"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.4.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.4.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.4.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.5-ga",
+      "last": "jdk-17.0.6-ga",
+      "tags": ["jdk-17.0.5-ga", "jdk-17.0.6-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "63be286686d035e4fee83fcb5f43f2fe08da7d05"
+      },
+      "versions": ["17.0.5", "17.0.6"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.6-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.6-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.6-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.7-ga",
+      "last": "jdk-17.0.7-ga",
+      "tags": ["jdk-17.0.7-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "fab52688c04f855c5a9abf3d8de1d36fb220a6c1"
+      },
+      "versions": ["17.0.7"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.7-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.7-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.7-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.8-ga",
+      "last": "jdk-17.0.10-ga",
+      "tags": ["jdk-17.0.8-ga", "jdk-17.0.8.1-ga", "jdk-17.0.9-ga", "jdk-17.0.10-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "9be02033877e98b494f8e4e065f4b09f6095bf59"
+      },
+      "versions": ["17.0.8", "17.0.8.1", "17.0.9", "17.0.10"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.10-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.10-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.10-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.11-ga",
+      "last": "jdk-17.0.11-ga",
+      "tags": ["jdk-17.0.11-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "78faaf1a0c54b1537182350140a236ae297457f8"
+      },
+      "versions": ["17.0.11"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.11-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.11-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.11-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.12-ga",
+      "last": "jdk-17.0.12-ga",
+      "tags": ["jdk-17.0.12-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "8f6e1e12a7edfed5d0bf9ae8663dabb146210234"
+      },
+      "versions": ["17.0.12"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.12-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.12-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.12-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.13-ga",
+      "last": "jdk-17.0.14-ga",
+      "tags": ["jdk-17.0.13-ga", "jdk-17.0.14-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "9bd39207b79b6a45061b81a7c31ce4906e3a7872"
+      },
+      "versions": ["17.0.13", "17.0.14"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.14-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.14-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.14-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.15-ga",
+      "last": "jdk-17.0.16-ga",
+      "tags": ["jdk-17.0.15-ga", "jdk-17.0.16-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "e26b7f8c394dcdb15dd6dc8028fce53ef9b36954"
+      },
+      "versions": ["17.0.15", "17.0.16"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.16-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.16-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.16-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.17-ga",
+      "last": "jdk-17.0.17-ga",
+      "tags": ["jdk-17.0.17-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "d14dcc45cb6f780d2d561c364cd39197720adaf8"
+      },
+      "versions": ["17.0.17"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.17-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.17-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.17-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.18-ga",
+      "last": "jdk-17.0.18-ga",
+      "tags": ["jdk-17.0.18-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "8ad5acca3f419ace5598e7f6158699503b0b9d62"
+      },
+      "versions": ["17.0.18"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.18-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.18-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.18-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.19-ga",
+      "last": "jdk-17.0.19-ga",
+      "tags": ["jdk-17.0.19-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "cd6407ceffceb6584ee1cdac33261e87b4ea6365"
+      },
+      "versions": ["17.0.19"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.19-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.19-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.19-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.20-ga",
+      "last": "jdk-17.0.20.1-ga",
+      "tags": ["jdk-17.0.20-ga", "jdk-17.0.20.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "94ff8801fab184d207cc50890a28171281ae1c0f",
+        "src/java.base/share/conf/security/java.security": "06f0e98807f30d05c1995d00b4c7a39aeef168e5"
+      },
+      "versions": ["17.0.20", "17.0.20.1"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.20.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.20.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.20.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.21-ga",
+      "last": "jdk-17.0.21.0.3-ga",
+      "tags": ["jdk-17.0.21-ga", "jdk-17.0.21.0.2-ga", "jdk-17.0.21.0.3-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "bb4406ea5d83288fa24aa9346183b2bce7c5ce28",
+        "src/java.base/share/conf/security/java.security": "6507dac47357f453ba7d01f5a3e9e18d6b4cf208"
+      },
+      "versions": ["17.0.21", "17.0.21.0.2", "17.0.21.0.3"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.21.0.3-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.21.0.3-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.21.0.3-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-17.0.21.1-ga",
+      "last": "jdk-17.0.21.1-ga",
+      "tags": ["jdk-17.0.21.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "7afa619ad5df38acb4ab8a01aca2ad452f87f22f",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "bb4406ea5d83288fa24aa9346183b2bce7c5ce28",
+        "src/java.base/share/conf/security/java.security": "8da469f4ee8a4e9e91dbf9772e05c13e794b2266"
+      },
+      "versions": ["17.0.21.1"],
+      "sources": ["https://github.com/openjdk/jdk17u/blob/jdk-17.0.21.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.21.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk17u/blob/jdk-17.0.21.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21-ga",
+      "last": "jdk-21.0.4-ga",
+      "tags": ["jdk-21-ga", "jdk-21.0.1-ga", "jdk-21.0.2-ga", "jdk-21.0.3-ga", "jdk-21.0.4-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "5149edba0e5581512588a5e41fad73b6e52d9992"
+      },
+      "versions": ["21", "21.0.1", "21.0.2", "21.0.3", "21.0.4"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.4-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.4-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.4-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.5-ga",
+      "last": "jdk-21.0.6-ga",
+      "tags": ["jdk-21.0.5-ga", "jdk-21.0.6-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "7a5ca18daac5c3838cb8a5668c8b45e0192d841d"
+      },
+      "versions": ["21.0.5", "21.0.6"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.6-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.6-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.6-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.7-ga",
+      "last": "jdk-21.0.8-ga",
+      "tags": ["jdk-21.0.7-ga", "jdk-21.0.8-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "f8b01a4ea1eca63b092460d7d12ebaa3c43c15ac"
+      },
+      "versions": ["21.0.7", "21.0.8"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.8-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.8-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.8-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.9-ga",
+      "last": "jdk-21.0.9-ga",
+      "tags": ["jdk-21.0.9-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "b7f0c913bf5947a478761c4119ad0625a7d88221"
+      },
+      "versions": ["21.0.9"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.9-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.9-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.9-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.10-ga",
+      "last": "jdk-21.0.10-ga",
+      "tags": ["jdk-21.0.10-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "c701c178c428820d761457c387d0c4d39252ccd1"
+      },
+      "versions": ["21.0.10"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.10-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.10-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.10-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.11-ga",
+      "last": "jdk-21.0.11-ga",
+      "tags": ["jdk-21.0.11-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "be473e3f895b384395e519a5925a43c315d615b8"
+      },
+      "versions": ["21.0.11"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.11-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.11-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.11-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.12-ga",
+      "last": "jdk-21.0.12.1-ga",
+      "tags": ["jdk-21.0.12-ga", "jdk-21.0.12.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "693f592180d6afc5955e72604f257163afd9e392"
+      },
+      "versions": ["21.0.12", "21.0.12.1"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.12.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.12.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.12.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.13-ga",
+      "last": "jdk-21.0.13.0.3-ga",
+      "tags": ["jdk-21.0.13-ga", "jdk-21.0.13.0.2-ga", "jdk-21.0.13.0.3-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "57e5f8c90932b6458733be5b7e52c8d0fb25026f",
+        "src/java.base/share/conf/security/java.security": "cdd951a770aa922b725634757c4cea8e656dffdd"
+      },
+      "versions": ["21.0.13", "21.0.13.0.2", "21.0.13.0.3"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.0.3-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.0.3-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.0.3-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-21.0.13.1-ga",
+      "last": "jdk-21.0.13.1-ga",
+      "tags": ["jdk-21.0.13.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "2a6c966a254358e21a60f0b1257c83972adcb101",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "57e5f8c90932b6458733be5b7e52c8d0fb25026f",
+        "src/java.base/share/conf/security/java.security": "345df45aac00ce817beaca5544e09fe962e2a52b"
+      },
+      "versions": ["21.0.13.1"],
+      "sources": ["https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk21u/blob/jdk-21.0.13.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-25-ga",
+      "last": "jdk-25.0.1-ga",
+      "tags": ["jdk-25-ga", "jdk-25.0.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "46280a05355164b5eab4dc68db93532ad1522c58",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "61e8aaaf6d11c0b10f830d2b986c3f11967c5ddd"
+      },
+      "versions": ["25", "25.0.1"],
+      "sources": ["https://github.com/openjdk/jdk25u/blob/jdk-25.0.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-25.0.2-ga",
+      "last": "jdk-25.0.2-ga",
+      "tags": ["jdk-25.0.2-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "46280a05355164b5eab4dc68db93532ad1522c58",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "5e9d975e9a584c925023fe570b775f974c867e78"
+      },
+      "versions": ["25.0.2"],
+      "sources": ["https://github.com/openjdk/jdk25u/blob/jdk-25.0.2-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.2-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.2-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-25.0.3-ga",
+      "last": "jdk-25.0.3-ga",
+      "tags": ["jdk-25.0.3-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "46280a05355164b5eab4dc68db93532ad1522c58",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "6086bcd106842c6017ee515163073022bda3927c"
+      },
+      "versions": ["25.0.3"],
+      "sources": ["https://github.com/openjdk/jdk25u/blob/jdk-25.0.3-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.3-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.3-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-25.0.4-ga",
+      "last": "jdk-25.0.4.1-ga",
+      "tags": ["jdk-25.0.4-ga", "jdk-25.0.4.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "46280a05355164b5eab4dc68db93532ad1522c58",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "d6e1391d09bd964acaa086f60150c3a5c6689521",
+        "src/java.base/share/conf/security/java.security": "497c01d0d529df3815204ab513a60fb074b44084"
+      },
+      "versions": ["25.0.4", "25.0.4.1"],
+      "sources": ["https://github.com/openjdk/jdk25u/blob/jdk-25.0.4.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.4.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.4.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-25.0.5-ga",
+      "last": "jdk-25.0.5.0.3-ga",
+      "tags": ["jdk-25.0.5-ga", "jdk-25.0.5.0.2-ga", "jdk-25.0.5.0.3-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d1f0b5227c8d8a1f04b442bca35d0cdb165dcec6",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "57e5f8c90932b6458733be5b7e52c8d0fb25026f",
+        "src/java.base/share/conf/security/java.security": "25333ec8b214ba213f8b1812afa78493b59339d7"
+      },
+      "versions": ["25.0.5", "25.0.5.0.2", "25.0.5.0.3"],
+      "sources": ["https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.0.3-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.0.3-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.0.3-ga/src/java.base/share/conf/security/java.security"],
       "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
       "tls13-only": ["X25519MLKEM768"]
     },
-    "25.0.5.1": {
-      "sources": [
-        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java",
-        "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.1-ga/src/java.base/share/conf/security/java.security"
-      ],
-      "protocols": ["TLS 1.2", "TLS 1.3"],
+    {
+      "first": "jdk-25.0.5.1-ga",
+      "last": "jdk-25.0.5.1-ga",
+      "tags": ["jdk-25.0.5.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "d1f0b5227c8d8a1f04b442bca35d0cdb165dcec6",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "57e5f8c90932b6458733be5b7e52c8d0fb25026f",
+        "src/java.base/share/conf/security/java.security": "e0cb8dc1efcdf108797ac9987e5ea5b4b3a35576"
+      },
+      "versions": ["25.0.5.1"],
+      "sources": ["https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk25u/blob/jdk-25.0.5.1-ga/src/java.base/share/conf/security/java.security"],
       "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768"]
+    },
+    {
+      "first": "jdk-26-ga",
+      "last": "jdk-26.0.1-ga",
+      "tags": ["jdk-26-ga", "jdk-26.0.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "0c708b194cb8971d4f1117d838ed1f0ad4655169",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "67cb37988a11df1ea2c420ef10bc9a723b14a784",
+        "src/java.base/share/conf/security/java.security": "9a81ba862681a57022dcaa6a2762405c95275728"
+      },
+      "versions": ["26", "26.0.1"],
+      "sources": ["https://github.com/openjdk/jdk26u/blob/jdk-26.0.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk26u/blob/jdk-26.0.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk26u/blob/jdk-26.0.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-26.0.2-ga",
+      "last": "jdk-26.0.2.1-ga",
+      "tags": ["jdk-26.0.2-ga", "jdk-26.0.2.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "0c708b194cb8971d4f1117d838ed1f0ad4655169",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "67cb37988a11df1ea2c420ef10bc9a723b14a784",
+        "src/java.base/share/conf/security/java.security": "a35c5a6c46782555a64315a5c5f0b7ba76f85d22"
+      },
+      "versions": ["26.0.2", "26.0.2.1"],
+      "sources": ["https://github.com/openjdk/jdk26u/blob/jdk-26.0.2.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk26u/blob/jdk-26.0.2.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk26u/blob/jdk-26.0.2.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096", "ffdhe6144", "ffdhe8192"],
+      "protocols": ["TLS 1.2", "TLS 1.3"]
+    },
+    {
+      "first": "jdk-27+35",
+      "last": "jdk-27-ga",
+      "tags": ["jdk-27+35", "jdk-27-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "924ad14451e464d92c8218b59e461db6c1471543",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "28e81e5286610a41820227c5d8b350a35f9b5766",
+        "src/java.base/share/conf/security/java.security": "7927bab4d4319cf43c2a29aa5036cda4c5a81ff6"
+      },
+      "versions": ["27+35", "27"],
+      "sources": ["https://github.com/openjdk/jdk27u/blob/jdk-27-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk27u/blob/jdk-27-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk27u/blob/jdk-27-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768"]
+    },
+    {
+      "first": "jdk-27.0.1-ga",
+      "last": "jdk-27.0.1.0.3-ga",
+      "tags": ["jdk-27.0.1-ga", "jdk-27.0.1.0.2-ga", "jdk-27.0.1.0.3-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "924ad14451e464d92c8218b59e461db6c1471543",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "28e81e5286610a41820227c5d8b350a35f9b5766",
+        "src/java.base/share/conf/security/java.security": "a28c71711dc5b59e4cd1e5daa3fa2e9011abd149"
+      },
+      "versions": ["27.0.1", "27.0.1.0.2", "27.0.1.0.3"],
+      "sources": ["https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.0.3-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.0.3-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.0.3-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
+      "tls13-only": ["X25519MLKEM768"]
+    },
+    {
+      "first": "jdk-27.0.1.1-ga",
+      "last": "jdk-27.0.1.1-ga",
+      "tags": ["jdk-27.0.1.1-ga"],
+      "blobs": {
+        "src/java.base/share/classes/sun/security/ssl/NamedGroup.java": "924ad14451e464d92c8218b59e461db6c1471543",
+        "src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java": "28e81e5286610a41820227c5d8b350a35f9b5766",
+        "src/java.base/share/conf/security/java.security": "1cf7121bcb46de2e3e24d73a6c194bab5fa98e3d"
+      },
+      "versions": ["27.0.1.1"],
+      "sources": ["https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.1-ga/src/java.base/share/classes/sun/security/ssl/NamedGroup.java", "https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.1-ga/src/java.base/share/classes/sun/security/ssl/SupportedGroupsExtension.java", "https://github.com/openjdk/jdk27u/blob/jdk-27.0.1.1-ga/src/java.base/share/conf/security/java.security"],
+      "groups": ["X25519MLKEM768", "X25519", "P-256", "P-384", "P-521", "X448", "ffdhe2048", "ffdhe3072", "ffdhe4096"],
+      "protocols": ["TLS 1.2", "TLS 1.3"],
       "tls13-only": ["X25519MLKEM768"]
     }
-  },
+  ],
   "rustls": {
     "0.23.49": {
       "ring": {
@@ -112,8 +2204,15 @@
           "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/crypto/ring/mod.rs",
           "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/builder.rs"
         ],
-        "protocols": ["TLS 1.2", "TLS 1.3"],
-        "groups": ["P-384", "X25519", "P-256"]
+        "protocols": [
+          "TLS 1.2",
+          "TLS 1.3"
+        ],
+        "groups": [
+          "P-384",
+          "X25519",
+          "P-256"
+        ]
       },
       "aws-lc-rs": {
         "sources": [
@@ -121,17 +2220,40 @@
           "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/Cargo.toml",
           "https://github.com/rustls/rustls/blob/v/0.23.49/rustls/src/builder.rs"
         ],
-        "protocols": ["TLS 1.2", "TLS 1.3"],
-        "groups": ["X25519MLKEM768", "P-384", "X25519", "P-256"],
-        "tls13-only": ["X25519MLKEM768"]
+        "protocols": [
+          "TLS 1.2",
+          "TLS 1.3"
+        ],
+        "groups": [
+          "X25519MLKEM768",
+          "P-384",
+          "X25519",
+          "P-256"
+        ],
+        "tls13-only": [
+          "X25519MLKEM768"
+        ]
       }
     }
   },
   "golang.org/x/crypto": {
     "v0.62.0": {
-      "sources": ["https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go"],
-      "protocols": ["SSH 2"],
-      "groups": ["mlkem768x25519-sha256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "diffie-hellman-group14-sha256", "diffie-hellman-group14-sha1"]
+      "sources": [
+        "https://github.com/golang/crypto/blob/v0.62.0/ssh/common.go"
+      ],
+      "protocols": [
+        "SSH 2"
+      ],
+      "groups": [
+        "mlkem768x25519-sha256",
+        "ecdh-sha2-nistp384",
+        "ecdh-sha2-nistp521",
+        "curve25519-sha256",
+        "curve25519-sha256@libssh.org",
+        "ecdh-sha2-nistp256",
+        "diffie-hellman-group14-sha256",
+        "diffie-hellman-group14-sha1"
+      ]
     }
   }
 }

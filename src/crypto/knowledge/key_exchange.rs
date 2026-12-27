@@ -2,17 +2,17 @@
 
 use super::{list, text};
 use crate::crypto::{algorithms::tls, shown, Algorithm, Cryptography};
-use crate::{mark, turned};
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
-const SIZE: usize = include_bytes!("../../../knowledge/key-exchange-defaults.json").len();
-// Source URLs look like crate paths to the Rust reader when it scans itself.
-static DATA: [u8; SIZE] = turned(include_bytes!(
-    "../../../knowledge/key-exchange-defaults.json"
-));
-static TABLE: LazyLock<Value> =
-    LazyLock::new(|| serde_json::from_slice(&mark(&DATA)).expect("the tests read the table"));
+static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/key-exchange-defaults.turned"));
+static TABLE: LazyLock<Value> = LazyLock::new(|| {
+    let bytes: Vec<_> = std::hint::black_box(DATA)
+        .iter()
+        .map(|byte| !byte)
+        .collect();
+    serde_json::from_slice(&bytes).expect("the tests read the table")
+});
 
 const MOST: usize = 100;
 const UNKNOWN: &str = "default isn't known";
@@ -22,8 +22,17 @@ pub(in crate::crypto) const BUILD: &str = "offers with build settings";
 pub(in crate::crypto) const MACHINE: &str = "that of the machine it runs on";
 
 pub(in crate::crypto) fn row(library: &str, version: &str) -> Option<&'static Value> {
-    let row = &TABLE[library][version];
-    row.is_object().then_some(row)
+    let entries = &TABLE[library];
+    if let Some(ranges) = entries.as_array() {
+        ranges.iter().find(|row| {
+            list(&row["versions"])
+                .map(text)
+                .any(|checked| checked == version)
+        })
+    } else {
+        let row = &entries[version];
+        row.is_object().then_some(row)
+    }
 }
 
 pub(in crate::crypto) struct Library<'a> {
@@ -140,13 +149,138 @@ mod tests {
 
     #[test]
     fn only_listed_releases_have_defaults() {
-        for version in ["1.24.0", "1.27.5"] {
+        for version in ["1.20", "1.24.0", "1.24.1", "1.27.4", "1.27.5", "1.28rc1"] {
             assert!(row("crypto/tls", version).is_some(), "{version}");
         }
-        for version in ["", "1.24.1", "1.25.0", "1.27.6"] {
+        for version in ["", "1.22.99", "1.27.6", "1.28rc2"] {
             assert!(row("crypto/tls", version).is_none(), "{version}");
         }
         assert!(row("golang.org/x/crypto", "v0.62.0").is_some());
         assert!(row("golang.org/x/crypto", "v0.62.1").is_none());
+    }
+
+    #[test]
+    fn default_ranges_are_ordered_disjoint_and_list_the_checked_tags() {
+        fn order(release: &str) -> (Vec<u32>, bool, u32) {
+            let release = release
+                .trim_start_matches("openssl-")
+                .trim_start_matches("jdk-")
+                .trim_start_matches("go");
+            let release = release.strip_suffix("-ga").unwrap_or(release);
+            let (numbers, candidate) = release
+                .split_once("rc")
+                .map_or((release, None), |(a, b)| (a, Some(b)));
+            let (numbers, build) = numbers
+                .split_once('+')
+                .map_or((numbers, None), |(a, b)| (a, Some(b)));
+            let extra = candidate
+                .or(build)
+                .map(str::parse)
+                .transpose()
+                .unwrap()
+                .unwrap_or(0);
+            (
+                numbers
+                    .split('.')
+                    .map(|part| part.parse().unwrap())
+                    .collect(),
+                candidate.is_none() && build.is_none(),
+                extra,
+            )
+        }
+        for library in ["crypto/tls", "SunJSSE", "OpenSSL"] {
+            let mut previous = None;
+            let mut seen = std::collections::BTreeSet::new();
+            for range in list(&TABLE[library]) {
+                let tags: Vec<_> = list(&range["tags"]).map(text).collect();
+                let first = order(tags[0]);
+                let last = order(tags[tags.len() - 1]);
+                assert_eq!(text(&range["first"]), tags[0]);
+                assert_eq!(text(&range["last"]), tags[tags.len() - 1]);
+                assert!(previous.is_none_or(|end| end < first), "{library}: {range}");
+                assert!(tags.windows(2).all(|pair| order(pair[0]) < order(pair[1])));
+                previous = Some(last);
+                let blobs = range["blobs"].as_object().unwrap();
+                assert!(!blobs.is_empty());
+                assert!(blobs
+                    .values()
+                    .map(text)
+                    .all(|id| id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit())));
+                for version in list(&range["versions"]).map(text) {
+                    assert!(seen.insert(version), "{library}: {version}");
+                    assert_eq!(row(library, version), Some(range));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_agree_with_the_release_watch() {
+        fn groups(value: &Value) -> std::collections::BTreeSet<&str> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|group| group.as_str().unwrap())
+                .collect()
+        }
+        let fixtures = [
+            (
+                "crypto/tls",
+                include_str!("../../../watch/measured/go-1.26.json"),
+            ),
+            (
+                "crypto/tls",
+                include_str!("../../../watch/measured/go-1.27.json"),
+            ),
+            (
+                "crypto/tls",
+                include_str!("../../../watch/measured/go-1.28.json"),
+            ),
+            (
+                "SunJSSE",
+                include_str!("../../../watch/measured/java-11.json"),
+            ),
+            (
+                "SunJSSE",
+                include_str!("../../../watch/measured/java-17.json"),
+            ),
+            (
+                "SunJSSE",
+                include_str!("../../../watch/measured/java-21.json"),
+            ),
+            (
+                "SunJSSE",
+                include_str!("../../../watch/measured/java-25.json"),
+            ),
+            (
+                "SunJSSE",
+                include_str!("../../../watch/measured/java-27.json"),
+            ),
+            (
+                "OpenSSL",
+                include_str!("../../../watch/measured/openssl-3.6.json"),
+            ),
+            (
+                "OpenSSL",
+                include_str!("../../../watch/measured/openssl-4.0.json"),
+            ),
+            (
+                "OpenSSL",
+                include_str!("../../../watch/measured/openssl-4.1.json"),
+            ),
+        ];
+        for (library, measured) in fixtures {
+            let measured: Value = serde_json::from_str(measured).unwrap();
+            let version = measured["version"].as_str().unwrap();
+            let version = version.split('+').next().unwrap();
+            let row =
+                row(library, version).unwrap_or_else(|| panic!("missing {library} {version}"));
+            assert_eq!(
+                groups(&row["groups"]),
+                groups(&measured["offers"]["nothing"]["groups"]),
+                "{library} {version}"
+            );
+        }
     }
 }

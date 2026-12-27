@@ -181,21 +181,16 @@ impl<'a> Build<'a> {
                     groups.retain(|group| !(group.starts_with("SecP") && group.contains("MLKEM")))
                 }
                 "tlskyber=0" => groups.retain(|group| *group != "X25519Kyber768Draft00"),
-                "tlskex=no256ecc" => groups.retain(|group| !matches!(*group, "X25519" | "P-256")),
-                "tlskex=pq" => groups.retain(|group| group.contains("MLKEM")),
-                "fips140=on" | "fips140=only" if minor == 24 => {
-                    if row["fips-groups"].is_array() {
-                        groups.retain(|group| {
-                            list(&row["fips-groups"])
-                                .map(text)
-                                .any(|allowed| allowed == *group)
-                        });
-                    } else {
-                        groups.retain(|group| matches!(*group, "P-256" | "P-384"));
-                    }
+                "tlskex=no256ecc" if row["kex-policy"] == true => {
+                    groups.retain(|group| !matches!(*group, "X25519" | "P-256"))
                 }
-                "fips140=on" | "fips140=only" if minor >= 25 => {
-                    groups.retain(|group| *group != "X25519")
+                "tlskex=pq" if row["kex-policy"] == true => {
+                    groups.retain(|group| group.contains("MLKEM"))
+                }
+                "fips140=on" | "fips140=only" if minor >= 24 => {
+                    let allowed = row["fips-groups"].as_array()?;
+                    groups
+                        .retain(|group| allowed.iter().map(text).any(|allowed| allowed == *group));
                 }
                 "tlsdemote256ecc=0" => demote = false,
                 "tlskex=all" | "fips140=on" | "fips140=only" | "fips140=off" | "fips140=debug"
@@ -866,6 +861,79 @@ fn packages(into: &mut Cryptography, file: &File, program: &Program, build: &Bui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_can_leave_out_key_exchanges() {
+        let groups = |minor, debug: &str| {
+            let version = match minor {
+                22 => "1.22.12",
+                23 => "1.23.12",
+                24 => "1.24.0",
+                27 => "1.27.5",
+                _ => unreachable!(),
+            };
+            let build = Build {
+                release: Release::read(&format!("go{version}")),
+                version,
+                module: None,
+                debug,
+                modules: "",
+            };
+            build.groups(&build.tls_settings()).unwrap().len()
+        };
+        for (minor, debug, expected) in [
+            (22, "", 4),
+            (24, "tlsmlkem=0", 4),
+            (27, "", 7),
+            (27, "tlskex=all", 7),
+            (27, "gotestjsonbuildtext=1,tlskex=no256ecc", 5),
+            (27, "tlskex=pq", 3),
+            (27, "fips140=on", 6),
+            (27, "fips140=only,tlskex=no256ecc", 5),
+            (27, "fips140=debug", 7),
+            (23, "fips140=on", 5),
+            (23, "tlskyber=0", 4),
+            (27, "tlssecpmlkem=0", 5),
+        ] {
+            assert_eq!(groups(minor, debug), expected, "go1.{minor} {debug}");
+        }
+    }
+
+    #[test]
+    fn go_build_settings_match_the_measured_offers() {
+        for input in [
+            include_str!("../../watch/measured/go-1.26.json"),
+            include_str!("../../watch/measured/go-1.27.json"),
+            include_str!("../../watch/measured/go-1.28.json"),
+        ] {
+            let measured: serde_json::Value = serde_json::from_str(input).unwrap();
+            let version = measured["version"].as_str().unwrap();
+            for (setting, offer) in measured["offers"].as_object().unwrap() {
+                if !setting.contains('=') {
+                    continue;
+                }
+                let build = Build {
+                    release: Release::read(&format!("go{version}")),
+                    version,
+                    module: None,
+                    debug: setting,
+                    modules: "",
+                };
+                let expected: BTreeSet<_> = offer["groups"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|group| group.as_str().unwrap())
+                    .collect();
+                let actual: BTreeSet<_> = build
+                    .groups(&build.tls_settings())
+                    .unwrap()
+                    .into_iter()
+                    .collect();
+                assert_eq!(actual, expected, "{version} {setting}");
+            }
+        }
+    }
 
     #[test]
     fn every_function_names_a_known_algorithm() {

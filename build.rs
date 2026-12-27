@@ -33,6 +33,13 @@ fn main() -> io::Result<()> {
         add(name.as_bytes());
         add(&fs::read(file)?);
     }
+    // Source URLs in this table look like compiled-in crate paths to the reader.
+    let table = fs::read("knowledge/key-exchange-defaults.json")?;
+    let out = std::env::var_os("OUT_DIR").expect("Cargo supplies OUT_DIR");
+    fs::write(
+        Path::new(&out).join("key-exchange-defaults.turned"),
+        table.into_iter().map(|byte| !byte).collect::<Vec<_>>(),
+    )?;
     println!("cargo:rustc-env=READER={hash:016x}");
     Ok(())
 }

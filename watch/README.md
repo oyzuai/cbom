@@ -38,7 +38,10 @@ For Go TLS and OpenSSL, the release probes check the report against the version-
 A new release can measure a difference without adding a default to the reader.
 The scheduled look also lists new x/crypto, rustls and OpenSSH tags that lack a
 verified row. It reads tags only for these libraries. A reviewer checks the
-maker's tagged source before adding a row.
+maker's tagged source before adding a row. For ranges, use
+`python3 watch/default_blobs.py REPOSITORY TAG_PATTERN FILE...` to group
+consecutive tags by the Git blob IDs of the files that decide the list. Review
+the relevant source changes whenever the IDs change.
 
 ## What it doesn't see
 

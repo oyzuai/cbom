@@ -48,7 +48,7 @@ fn go_versions_without_a_verified_row_get_no_default() {
         .unwrap();
     let start = info + 33;
     assert_eq!(&program[start..start + 8], b"go1.27.5");
-    for version in [b"go1.27.4", b"go1.27.6", b"go1.99.5"] {
+    for version in [b"go1.27.6", b"go1.99.5"] {
         let mut bytes = program.clone();
         bytes[start..start + version.len()].copy_from_slice(version);
         let answer = scan(&bytes, "go-tls");
@@ -58,6 +58,24 @@ fn go_versions_without_a_verified_row_get_no_default() {
         assert!(offered["groups"].is_null(), "{offered}");
         assert!(finding["groups"].is_null(), "{finding}");
     }
+}
+
+#[test]
+fn a_verified_earlier_go_patch_has_its_own_defaults() {
+    let mut bytes = go_program();
+    let marker = b"\xff Go buildinf:";
+    let info = bytes
+        .windows(marker.len())
+        .position(|word| word == marker)
+        .unwrap();
+    let version = &mut bytes[info + 33..info + 41];
+    assert_eq!(version, b"go1.27.5");
+    version.copy_from_slice(b"go1.27.4");
+    let answer = scan(&bytes, "go-tls");
+    let finding = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(finding["version"], "1.27.4");
+    assert_eq!(finding["status"], "offers by default");
+    assert_eq!(finding["groups"].as_array().unwrap().len(), 7);
 }
 
 fn go_program() -> Vec<u8> {

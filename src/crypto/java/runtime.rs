@@ -228,13 +228,13 @@ mod tests {
         let offers = |text: &str| key_exchange::row("SunJSSE", text);
         for (version, count, is_hybrid) in [
             ("1.8.0_512", 0, false),
-            ("11.0.33", 0, false),
+            ("11.0.33", 10, false),
             ("25.0.4", 10, false),
-            ("25.0.4.1", 0, false),
+            ("25.0.4.1", 10, false),
             ("25.0.5", 11, true),
             ("25.0.5.1", 11, true),
-            ("26.0.2.1", 0, false),
-            ("27", 0, false),
+            ("26.0.2.1", 10, false),
+            ("27", 9, true),
         ] {
             let offers = offers(version).and_then(|row| row["groups"].as_array());
             let offers = offers.map_or(&[][..], Vec::as_slice);
