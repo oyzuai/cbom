@@ -713,6 +713,22 @@ class Pipeline(unittest.TestCase):
             api.patch("code-scanning/alerts/1", {})
         self.assertEqual(str(caught.exception), "GitHub did not accept the review result (HTTP 403).")
 
+    def test_a_refused_dismissal_repeats_only_a_plain_reason_of_github(self):
+        api = review.GitHub("https://api.github.com", "oyzuai/cbom", "test token")
+        start = "GitHub did not accept the review result (HTTP 400)."
+        for method, answer, said in (
+                ("patch", b'{"message": "Alert is closed."}', f"{start} It says: Alert is closed."),
+                ("post", b'{"message": "Alert is closed."}', start),
+                ("patch", b'{"message": "::add-mask::x\\n<b>"}', start),
+                ("patch", json.dumps({"message": "a" * 201}).encode(), start),
+                ("patch", b'{"message": 7}', start), ("patch", b"[]", start), ("patch", b"\xff", start)):
+            with self.subTest(method=method, answer=answer):
+                refused = HTTPError("https://api.github.com/private", 400, "private text", {}, BytesIO(answer))
+                with patch.object(api, "opener", Mock(open=Mock(side_effect=refused))), \
+                        self.assertRaises(review.Problem) as caught:
+                    getattr(api, method)("code-scanning/alerts/1", {})
+                self.assertEqual(str(caught.exception), said)
+
     def test_settlement_refuses_wrong_dispatch_or_invalid_input(self):
         for changes in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_EVENT_NAME": "pull_request"},
                         {"REQUESTED_PULL": "0"}, {"REQUESTED_PULL": "7/8"}, {"REQUESTED_HEAD": "1" * 39},
