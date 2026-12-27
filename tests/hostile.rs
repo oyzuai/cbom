@@ -82,7 +82,10 @@ fn extension_payload_is_read_after_a_damaged_signature_header() {
 
 #[test]
 fn repeated_extension_header_fields_pay_for_work() {
-    let header = [0x28, 0].repeat(30_000);
+    let planted = built("extension-v3.crx");
+    let length = u32::from_le_bytes(planted[8..12].try_into().unwrap()) as usize;
+    let mut header = planted[12..12 + length].to_vec();
+    header.extend([0x28, 0].repeat(30_000));
     let bytes = crx3(&header, &[("manifest.json", b"{}")]);
     let limits = Limits {
         work: 10_000,
