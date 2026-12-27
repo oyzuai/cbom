@@ -247,7 +247,8 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
             setting(name, list, true);
         }
         // Of a server behind this one. Only what is written is told, and not that Apache checks no certificate by itself.
-        "sslproxyverify" if first.eq_ignore_ascii_case("none") => {
+        // `optional_no_ca` takes one that nobody known has signed.
+        "sslproxyverify" if ["none", "optionalnoca"].contains(&&*low(first)) => {
             reader.checked(Checks::Off, name, line, Evidence::Config);
         }
         "sslproxycheckpeername" if switch(first) == Some(false) => {

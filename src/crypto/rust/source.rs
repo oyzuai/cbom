@@ -1255,7 +1255,9 @@ const CLIENTS: &[&str] = &[
 
 /// Of the crate openssl, for one that connects and for one that others connect to.
 const CLIENT: &[&str] = &["SslConnector", "connect", "tls_client"];
-const SERVER: &[&str] = &["SslAcceptor", "accept", "tls_server"];
+const SERVER: &[&str] = &["SslAcceptor", "tls_server"];
+/// It can accept anything.
+const ACCEPT: &[&str] = &["accept"];
 
 /// Whether the method that begins here takes any certificate, which it does if all it
 /// does is to say so. Nothing if it is only declared.
@@ -1305,7 +1307,7 @@ fn is_peer(source: &Source, at: usize) -> Option<bool> {
     let (mut peer, mut none) = (false, false);
     for at in at..at + 16 {
         match source.kind(at)? {
-            Kind::Sign(b')') if peer != none => return Some(peer),
+            Kind::Sign(b')' | b',') if peer != none => return Some(peer),
             Kind::Word("PEER") => peer = true,
             Kind::Word("NONE") => none = true,
             Kind::Word("SslVerifyMode" | "FAIL_IF_NO_PEER_CERT" | "CLIENT_ONCE")
@@ -1444,13 +1446,20 @@ fn connections(
                 "with_custom_certificate_verifier" | "set_certificate_verifier"
             );
         // Of the crate openssl. What a server doesn't want to see is no check left out.
-        if is_call && word == "set_verify" {
-            let server = *server.get_or_insert_with(|| has(SERVER) && !has(CLIENT));
+        let takes_function = matches!(word, "set_verify_callback" | "set_custom_verify_callback");
+        if is_call && (word == "set_verify" || takes_function) {
+            let (server, accepts) = *server.get_or_insert_with(|| {
+                let client = has(CLIENT);
+                (has(SERVER) && !client, has(ACCEPT) && !client)
+            });
             if server {
                 continue;
             }
             match is_peer(source, at + 2).filter(|_| is_method) {
+                // The function has the last word on every certificate.
+                Some(true) if takes_function => into.missed(file.path, MAYBE),
                 Some(true) => {}
+                Some(false) if accepts => into.missed(file.path, MAYBE),
                 Some(false) => checks.push((Checks::Off, token.line, word)),
                 None => into.missed(file.path, MAYBE),
             }

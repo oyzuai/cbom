@@ -1115,6 +1115,8 @@ fn apache_in_front_of_another_server() {
     };
     for (lines, expected) in [
         ("SSLProxyVerify none", "off tls"),
+        // It takes a certificate that nobody known has signed.
+        ("SSLProxyVerify optional_no_ca", "off tls"),
         ("SSLProxyVerify require", "tls"),
         ("SSLProxyCheckPeerName off", "hostname-off tls"),
         ("SSLProxyCheckPeerName on", "tls"),
@@ -1377,6 +1379,38 @@ fn other_libraries_in_c() {
             "void f(void) { mbedtls_ssl_config_defaults(&c, MBEDTLS_SSL_IS_CLIENT, 0, 0); mbedtls_ssl_conf_authmode(&c, MBEDTLS_SSL_VERIFY_OPTIONAL); }".into(),
             "maybe",
         ),
+        // Whom a client talks to is called a server too.
+        (
+            format!(
+                "void f(const char *upstream_server) {{ SSL_CTX *c = SSL_CTX_new({client}()); {none} }}"
+            ),
+            "off tls",
+        ),
+        (
+            format!("struct cfg {{ const char *api_server; }}; {}", openssl("m", none)),
+            "off tls",
+        ),
+        (
+            "void f(void) { setup(conf, tls_server); mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_NONE); }".into(),
+            "off",
+        ),
+        // A function in place of the check.
+        (
+            openssl(client, "SSL_CTX_set_cert_verify_callback(c, ok, NULL);"),
+            "maybe tls",
+        ),
+        (
+            openssl(client, "SSL_CTX_set_cert_verify_callback(c, NULL, NULL);"),
+            "tls",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_conf_verify(&conf, ok, NULL); }".into(),
+            "maybe",
+        ),
+        (
+            "void f(void) { mbedtls_ssl_conf_verify(&conf, NULL, NULL); }".into(),
+            "none",
+        ),
     ] {
         check("a.c", &[(&program, expected)]);
     }
@@ -1395,7 +1429,31 @@ fn other_libraries_in_c() {
                 "void f() { s->setPeerVerifyMode(QSslSocket::VerifyNone); }",
                 "off",
             ),
+            (
+                "namespace ssl = boost::asio::ssl; void connect_server(ssl::context &ctx) { ctx.set_verify_mode(ssl::verify_none); }",
+                "off",
+            ),
+            (
+                "void f() { ssl::context ctx(ssl::context::tls_server); ctx.set_verify_mode(ssl::verify_none); }",
+                "none",
+            ),
+            (
+                "void f() { s.set_verify_mode(ssl::verify_none); s.handshake(ssl::stream_base::server); }",
+                "none",
+            ),
+            (
+                "void f(QSslSocket *s, QString backend_server) { s->setPeerVerifyMode(QSslSocket::VerifyNone); }",
+                "off",
+            ),
             ("void f() { reply->ignoreSslErrors(); }", "off"),
+            (
+                "void f() { connect(r, &QNetworkReply::sslErrors, r, &QNetworkReply::ignoreSslErrors); }",
+                "off",
+            ),
+            (
+                "void f() { connect(r, &QNetworkReply::sslErrors, r, qOverload<>(&QNetworkReply::ignoreSslErrors)); }",
+                "off",
+            ),
             ("void f() { reply->ignoreSslErrors(expected); }", "maybe"),
             ("void f() { cpr::Get(u, cpr::VerifySsl{false}); }", "off"),
             ("void f() { cpr::Get(u, cpr::VerifySsl(true)); }", "none"),
@@ -1446,6 +1504,14 @@ fn rustls_and_openssl_in_rust() {
         ),
         (
             "fn f() { let mut b = SslConnector::builder(m); b.set_verify(mode); }".into(),
+            "maybe",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify_callback(SslVerifyMode::NONE, |_, _| true); }".into(),
+            "off",
+        ),
+        (
+            "fn f() { let mut b = SslConnector::builder(m); b.set_verify_callback(SslVerifyMode::PEER, |_, _| true); }".into(),
             "maybe",
         ),
         (

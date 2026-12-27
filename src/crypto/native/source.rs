@@ -1045,8 +1045,11 @@ impl<'a> Reader<'a, '_> {
         }
         let is_call = next == Some(&Sign(b'('));
         if let Some((argument, checks)) = unchecked(word) {
-            // `VerifySsl{false}`
-            if is_call || word == "VerifySsl" && next == Some(&Sign(b'{')) {
+            // `VerifySsl{false}`, `&QNetworkReply::ignoreSslErrors`
+            if is_call
+                || word == "VerifySsl" && next == Some(&Sign(b'{'))
+                || word == "ignoreSslErrors" && self.is_inside(at)
+            {
                 let line = self.all[at].line;
                 let place = place(self.file, Evidence::Source, line, word, caller);
                 self.checks(at, argument, checks, place)?;
@@ -1228,6 +1231,14 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
+    /// Whether a word is behind `::`.
+    fn is_inside(&self, at: usize) -> bool {
+        at >= 2
+            && self.all[at - 2..at]
+                .iter()
+                .all(|token| token.kind == Sign(b':'))
+    }
+
     /// What other libraries are told of the check. One that isn't asked for by a server is
     /// that of the other side's certificate, which few servers want to see.
     fn checks(&mut self, at: usize, argument: usize, off: Checks, place: Occurrence) -> Option<()> {
@@ -1256,27 +1267,38 @@ impl<'a> Reader<'a, '_> {
         }
         // Qt takes no errors at all, or a list of those that don't count.
         if place.symbol == "ignoreSslErrors" {
-            is_off = values.is_empty();
+            let is_call = self.all.get(at + 1).map(|token| &token.kind) == Some(&Sign(b'('));
+            is_off = !is_call || values.is_empty();
             is_unclear = !is_off;
         }
-        // It has the last word on every certificate.
+        // A function that has the last word on every certificate.
+        let is_none = |value: &Value| {
+            matches!(
+                value,
+                Value::Number(0) | Value::Or | Value::Name("NULL" | "nullptr")
+            )
+        };
         if place.symbol.ends_with("_set_verify") {
             let callback = self.argument(at + 1, 2)?;
-            let is_none = |value: &Value| {
-                matches!(
-                    value,
-                    Value::Number(0) | Value::Or | Value::Name("NULL" | "nullptr")
-                )
-            };
             is_unclear |= !is_off && !callback.iter().all(is_none);
         }
-        let (client, server) = *self.ends.get_or_insert_with(|| {
-            let words = |is: fn(&str) -> bool| {
-                let mut all = self.all.iter();
-                all.any(|token| matches!(token.kind, Word(word) if is(word)))
-            };
-            (words(is_client), words(is_server))
-        });
+        if takes_function(&place.symbol) {
+            is_off = false;
+            is_unclear = !values.iter().all(is_none);
+        }
+        let (client, server) = match self.ends {
+            Some(ends) => ends,
+            None => {
+                let has = |is: fn(&str, bool) -> bool| {
+                    let mut all = self.all.iter().enumerate();
+                    all.any(|(at, token)| match token.kind {
+                        Word(word) => is(word, self.is_inside(at)),
+                        _ => false,
+                    })
+                };
+                *self.ends.insert((has(is_client), has(is_server)))
+            }
+        };
         if server && !client {
             return Some(());
         }
@@ -1359,7 +1381,7 @@ impl<'a> Reader<'a, '_> {
     fn argument(&self, open: usize, wanted: usize) -> Option<Vec<Value<'a>>> {
         let (mut depth, mut index) = (0_usize, 0);
         let mut out = Vec::new();
-        for token in self.all.get(open..).unwrap_or_default() {
+        for (at, token) in self.all.iter().enumerate().skip(open) {
             self.file.budget.spend(8)?;
             match token.kind {
                 Sign(b'(' | b'[' | b'{') => depth += 1,
@@ -1371,7 +1393,9 @@ impl<'a> Reader<'a, '_> {
                 }
                 Sign(b',') if depth == 1 => index += 1,
                 Sign(b';') => break,
-                _ if index == wanted => self.value(&token.kind, 0, &mut out)?,
+                _ if index == wanted && !is_around(&self.all[at..]) => {
+                    self.value(&token.kind, 0, &mut out)?;
+                }
                 _ => {}
             }
             if index > wanted {
@@ -1396,8 +1420,10 @@ impl<'a> Reader<'a, '_> {
                 Some(given) => {
                     for given in given {
                         out.push(Value::Or);
-                        for token in *given {
-                            self.value(&token.kind, depth + 1, out)?;
+                        for (at, token) in given.iter().enumerate() {
+                            if !is_around(&given[at..]) {
+                                self.value(&token.kind, depth + 1, out)?;
+                            }
                         }
                         if given.is_empty() {
                             out.push(Value::Name(word));
@@ -1411,6 +1437,12 @@ impl<'a> Reader<'a, '_> {
         }
         Some(())
     }
+}
+
+/// Whether this only says where the name behind it is from: `ssl` in `ssl::verify_none`.
+fn is_around(tokens: &[Token]) -> bool {
+    let is_sign = |at: usize| tokens.get(at).is_some_and(|token| token.kind == Sign(b':'));
+    is_sign(1) && is_sign(2) && matches!(tokens[0].kind, Word(_))
 }
 
 enum Value<'a> {
@@ -1429,6 +1461,7 @@ fn unchecked(word: &str) -> Option<(usize, Checks)> {
         | "wolfSSL_CTX_set_verify"
         | "wolfSSL_set_verify"
         | "mbedtls_ssl_conf_authmode" => (1, Checks::Off),
+        word if takes_function(word) => (1, Checks::Off),
         // Boost and Asio, Qt, cpr, cpp-httplib.
         "set_verify_mode"
         | "setPeerVerifyMode"
@@ -1440,7 +1473,18 @@ fn unchecked(word: &str) -> Option<(usize, Checks)> {
     })
 }
 
-fn is_client(word: &str) -> bool {
+/// Whether it is given a function that takes the place of the whole check, or can overrule it.
+fn takes_function(word: &str) -> bool {
+    matches!(
+        word,
+        "SSL_CTX_set_cert_verify_callback"
+            | "wolfSSL_CTX_set_cert_verify_callback"
+            | "mbedtls_ssl_conf_verify"
+            | "mbedtls_ssl_set_verify"
+    )
+}
+
+fn is_client(word: &str, _: bool) -> bool {
     const ENDS: &[&str] = &["_client_method", "_client", "SSL_connect", "_IS_CLIENT"];
     const WORDS: &[&str] = &[
         "BIO_new_ssl_connect",
@@ -1452,10 +1496,18 @@ fn is_client(word: &str) -> bool {
     ENDS.iter().any(|end| word.ends_with(end)) || WORDS.contains(&word)
 }
 
-fn is_server(word: &str) -> bool {
-    const ENDS: &[&str] = &["_server_method", "_server", "SSL_accept", "_IS_SERVER"];
+/// Only by the words of the libraries: `upstream_server` can be whom a client talks to.
+/// Those of Boost are `context::tls_server` and `stream_base::server`.
+fn is_server(word: &str, is_inside: bool) -> bool {
+    const ENDS: &[&str] = &["SSL_accept", "_SSL_IS_SERVER"];
     const WORDS: &[&str] = &["SSL_set_accept_state", "SSLServer", "startServerEncryption"];
-    ENDS.iter().any(|end| word.ends_with(end)) || WORDS.contains(&word)
+    ENDS.iter().any(|end| word.ends_with(end))
+        || WORDS.contains(&word)
+        || word.ends_with("_server_method") && (word.contains("TLS") || word.contains("SSL"))
+        || is_inside
+            && (word == "server"
+                || word.ends_with("_server")
+                    && (word.starts_with("tls") || word.starts_with("ssl")))
 }
 
 /// What an option of libcurl is about.
