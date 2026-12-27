@@ -650,8 +650,10 @@ fn code(
         runs_module,
         ..
     } = reader;
-    for package in used {
-        super::libraries::npm_use(into, file, &package);
+    if super::libraries::own_source(file.path) {
+        for package in used.into_iter().chain(program.imported()) {
+            super::libraries::import(into, file, super::libraries::Kind::Npm, &package);
+        }
     }
     let is_end = |at: &usize| match bytes[*at] {
         b'\n' => true,

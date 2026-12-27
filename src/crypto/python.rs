@@ -528,6 +528,22 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         into.python.is_full = true;
         return Err(FULL.into());
     }
+    if super::libraries::own_source(file.path) {
+        let imports: std::collections::BTreeSet<_> = module
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                module::Node::Import(0, symbol) => {
+                    let name = into.python.names.text(*symbol).split('.').next()?;
+                    Some(super::name(name))
+                }
+                _ => None,
+            })
+            .collect();
+        for name in imports {
+            super::libraries::import(into, file, super::libraries::Kind::Python, &name);
+        }
+    }
     into.python.modules.push(module);
     Ok(())
 }

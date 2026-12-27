@@ -1188,8 +1188,28 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let tokens = tokens(text, file.budget).ok_or(BROKEN)?;
     let mut source = Source::new(tokens.all, file.budget);
     let mut found = uses(&mut source).ok_or(crate::SPENT)?;
+    if crate::crypto::libraries::own_source(file.path) {
+        file.budget.spend(source.tokens.len()).ok_or(crate::SPENT)?;
+        for pair in source.tokens.windows(2) {
+            if let [Token {
+                kind: Kind::Word(root),
+                ..
+            }, Token {
+                kind: Kind::Path, ..
+            }] = pair
+            {
+                crate::crypto::libraries::import(
+                    into,
+                    file,
+                    crate::crypto::libraries::Kind::Cargo,
+                    root,
+                );
+            }
+        }
+    }
     for import in source.imports.values().flatten() {
         let first = import.target.split("::").next().unwrap_or_default();
+        crate::crypto::libraries::import(into, file, crate::crypto::libraries::Kind::Cargo, first);
         if is_telling(first) && !is_known(first) && !source.modules.contains(first) {
             let unknown = &mut into.rust.unknown;
             unknown

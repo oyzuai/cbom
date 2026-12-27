@@ -51,7 +51,7 @@ struct Claim {
 }
 
 impl Claim {
-    fn component(&self, observed: bool) -> Value {
+    fn component(&self, no_use_seen: bool) -> Value {
         let (group, name) = match self.kind {
             Kind::Maven => self.package.split_once('/').unwrap_or(("", &self.package)),
             _ => ("", self.package.as_str()),
@@ -66,7 +66,7 @@ impl Claim {
         if !self.version.is_empty() && (exact || !self.origin.declared()) {
             properties.push(json!({"name": "oyzu-cbom:version-from", "value": self.path}));
         }
-        if self.origin.declared() && !observed {
+        if self.origin.declared() && no_use_seen {
             properties.push(json!({"name": "oyzu-cbom:usage", "value": "declared-no-use-seen"}));
         }
         let mut component = json!({"type": "library", "name": name, "properties": properties});
@@ -367,7 +367,10 @@ fn known(kind: Kind, package: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Inventory {
     by_scope: BTreeMap<String, BTreeSet<Claim>>,
-    npm_uses: BTreeMap<String, BTreeSet<String>>,
+    imports: BTreeMap<Kind, BTreeSet<String>>,
+    read_sources: BTreeSet<Kind>,
+    partial_sources: BTreeSet<Kind>,
+    java_types: BTreeMap<(String, Option<u32>, String), BTreeSet<String>>,
 }
 
 enum Attribution<'a> {
@@ -376,24 +379,77 @@ enum Attribution<'a> {
     Uncertain,
 }
 
-pub(super) fn npm_use(into: &mut Cryptography, file: &File, package: &str) {
-    if !known(Kind::Npm, package) {
+pub(super) fn own_source(path: &str) -> bool {
+    !path.contains("!/")
+        && !path.split('/').skip(1).any(|part| {
+            matches!(
+                part,
+                "node_modules" | "vendor" | "site-packages" | "dist-packages" | ".venv" | "target"
+            )
+        })
+}
+
+fn language(path: &str) -> Option<Kind> {
+    if !own_source(path) {
+        return None;
+    }
+    Some(match path.rsplit_once('.')?.1 {
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "mts" | "cts" => Kind::Npm,
+        "py" | "pyw" => Kind::Python,
+        "java" | "kt" | "kts" => Kind::Maven,
+        "rs" => Kind::Cargo,
+        _ => return None,
+    })
+}
+
+pub(super) fn import(into: &mut Cryptography, file: &File, kind: Kind, name: &str) {
+    if !own_source(file.path) || name.is_empty() || name.len() > MAX_NAME {
         return;
     }
-    if file
-        .budget
-        .spend(file.path.len() + package.len() + 1)
-        .is_none()
-        || !into.keep(file.path.len() + package.len() + 128)
-    {
+    let name = match kind {
+        Kind::Npm => npm_package(name),
+        Kind::Python => name.split('.').next().unwrap_or_default(),
+        _ => name,
+    };
+    if file.budget.spend(name.len() + 1).is_none() {
         into.missed(file.path, SPENT);
         return;
     }
+    if into
+        .libraries
+        .imports
+        .get(&kind)
+        .is_some_and(|imports| imports.contains(name))
+    {
+        return;
+    }
+    if into.keep(name.len() + 64) {
+        into.libraries
+            .imports
+            .entry(kind)
+            .or_default()
+            .insert(shown(name));
+    } else {
+        into.missed(file.path, SPENT);
+    }
+}
+
+pub(super) fn java_type(into: &mut Cryptography, budget: &Budget, place: &Occurrence, class: &str) {
+    let class = class.replace('/', ".");
+    if !class.contains('.') {
+        return;
+    }
+    let size = place.location.len() + place.symbol.len() + class.len() + 128;
+    if budget.spend(size).is_none() || !into.keep(size) {
+        into.missed(&place.location, SPENT);
+        return;
+    }
+    let key = (shown(&place.location), place.line, shown(&place.symbol));
     into.libraries
-        .npm_uses
-        .entry(shown(file.path))
+        .java_types
+        .entry(key)
         .or_default()
-        .insert(shown(package));
+        .insert(shown(&class));
 }
 
 pub(super) fn add(
@@ -467,42 +523,46 @@ fn add_named(
 }
 
 impl Inventory {
+    pub(super) fn read_source(&mut self, path: &str) {
+        self.read_sources.extend(language(path));
+    }
+
+    pub(super) fn partial_source(&mut self, path: &str) {
+        self.partial_sources.extend(language(path));
+    }
+
+    fn imported(&self, claim: &Claim, work: &Budget) -> Option<bool> {
+        let imports = self.imports.get(&claim.kind);
+        if claim.kind == Kind::Maven {
+            for name in imports.into_iter().flatten() {
+                work.spend(name.len() + 1)?;
+                if maven_class(&claim.package, name)
+                    || maven_namespace(&claim.package) == Some(name.as_str())
+                {
+                    return Some(true);
+                }
+            }
+            return Some(false);
+        }
+        let name = match claim.kind {
+            Kind::Cargo => claim.crate_module(),
+            Kind::Python => super::python::distribution(&claim.package)
+                .unwrap_or("")
+                .into(),
+            _ => claim.package.as_str().into(),
+        };
+        Some(imports.is_some_and(|imports| imports.contains(name.as_ref())))
+    }
+
     pub(super) fn report(
         &self,
         findings: &BTreeMap<Algorithm, Finding>,
     ) -> (Vec<Value>, Option<String>) {
         let mut used = BTreeMap::<&Claim, BTreeSet<String>>::new();
         let mut inferred = BTreeMap::<Claim, BTreeSet<String>>::new();
-        let mut called = BTreeSet::new();
         let work = Budget::of(32 << 20);
         let mut unread = None;
-        'uses: for (path, packages) in &self.npm_uses {
-            for package in packages {
-                let mut scope = parent(path);
-                while !scope.is_empty() {
-                    if work.spend(scope.len() + package.len() + 1).is_none() {
-                        unread = Some(path.clone());
-                        break 'uses;
-                    }
-                    if let Some(claims) = self.by_scope.get(scope) {
-                        for claim in claims {
-                            if work.spend(claim.package.len() + 1).is_none() {
-                                unread = Some(path.clone());
-                                break 'uses;
-                            }
-                            if claim.origin.declared()
-                                && claim.kind == Kind::Npm
-                                && claim.package == *package
-                            {
-                                called.insert(claim);
-                            }
-                        }
-                    }
-                    scope = parent(scope);
-                }
-            }
-        }
-        if unread.is_none() {
+        {
             'findings: for (algorithm, finding) in findings {
                 let kind = if algorithm.primitive.is_some() {
                     "algorithm"
@@ -533,11 +593,35 @@ impl Inventory {
                 }
             }
         }
-        for claim in self.by_scope.values().flatten().filter(|claim| {
-            claim.origin.declared()
-                && !claim.version.starts_with("npm:")
-                && !called.contains(*claim)
-        }) {
+        let mut unused = BTreeSet::new();
+        let used_packages: BTreeSet<_> = used
+            .keys()
+            .filter(|claim| !claim.origin.declared())
+            .map(|&claim| (claim.kind, claim.package.as_str()))
+            .collect();
+        for claim in self
+            .by_scope
+            .values()
+            .flatten()
+            .filter(|claim| claim.origin.declared() && !claim.version.starts_with("npm:"))
+        {
+            if used.contains_key(claim)
+                || used_packages.contains(&(claim.kind, claim.package.as_str()))
+            {
+                continue;
+            }
+            let Some(imported) = self.imported(claim, &work) else {
+                unread.get_or_insert_with(|| claim.path.clone());
+                break;
+            };
+            if imported {
+                continue;
+            }
+            if self.read_sources.contains(&claim.kind)
+                && !self.partial_sources.contains(&claim.kind)
+            {
+                unused.insert(claim);
+            }
             used.entry(claim).or_default();
         }
         let report = used
@@ -546,7 +630,7 @@ impl Inventory {
             .chain(inferred.iter())
             .map(|(claim, assets)| {
                 json!({
-                    "component": claim.component(!assets.is_empty()),
+                    "component": claim.component(unused.contains(claim)),
                     "provides": assets,
                 })
             })
@@ -556,6 +640,17 @@ impl Inventory {
 
     fn at(&self, place: &Occurrence, work: &Budget) -> Option<Attribution<'_>> {
         let npm = npm_symbol(place);
+        let java = if matches!(
+            place.location.rsplit_once('.').map(|(_, ext)| ext),
+            Some("java" | "kt" | "kts" | "class")
+        ) {
+            self.java_types
+                .get(&(shown(&place.location), place.line, shown(&place.symbol)))
+                .filter(|types| types.len() == 1)
+                .and_then(|types| types.first())
+        } else {
+            None
+        };
         let mut scope = place.location.as_str();
         loop {
             work.spend(scope.len() + 1)?;
@@ -578,7 +673,10 @@ impl Inventory {
                 if claim.kind == Kind::Maven && !claim.origin.declared() && !scope.ends_with('!') {
                     continue;
                 }
-                if claim.called(place) {
+                if claim.called(place)
+                    || claim.kind == Kind::Maven
+                        && java.is_some_and(|class| maven_class(&claim.package, class))
+                {
                     calls.push(claim);
                 }
                 if claim.owns(scope, place) {
@@ -654,8 +752,19 @@ fn npm_symbol(place: &Occurrence) -> Option<&str> {
         return None;
     }
     let symbol = place.symbol.trim_matches('"');
-    let (package, _) = symbol.split_once('.').unwrap_or((symbol, ""));
-    known(Kind::Npm, package).then_some(package)
+    symbol
+        .rmatch_indices('.')
+        .map(|(end, _)| &symbol[..end])
+        .chain([symbol])
+        .map(npm_package)
+        .find(|package| known(Kind::Npm, package))
+}
+
+fn npm_package(name: &str) -> &str {
+    let scope = usize::from(name.starts_with('@'));
+    name.match_indices('/')
+        .nth(scope)
+        .map_or(name, |(end, _)| &name[..end])
 }
 
 fn observed(place: &Occurrence) -> Option<Claim> {

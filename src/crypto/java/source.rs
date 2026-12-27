@@ -95,6 +95,17 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if !into.keep(file.path.len() + 2 * unit.size()) {
         return Err(MORE_PLACES);
     }
+    if crate::crypto::libraries::own_source(file.path) {
+        for import in &unit.imports {
+            let path = crate::crypto::name(into.java.program.name(import.path)).replace('/', ".");
+            crate::crypto::libraries::import(
+                into,
+                file,
+                crate::crypto::libraries::Kind::Maven,
+                &path,
+            );
+        }
+    }
     into.java.sources.0.push(Source {
         path: file.path.to_owned(),
         unit,
@@ -2329,9 +2340,11 @@ impl<'a> Follower<'a> {
             };
             let (class, name) = (program.name(class), program.name(name));
             let symbol = libraries::symbol(class, name);
+            let owner = crate::crypto::name(class);
             let spot = spot(*method, Some(*line), None);
             for algorithm in libraries::by_constant(class, name) {
                 let place = self.seen(&into.java.program, &symbol, spot);
+                crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
                 into.found(algorithm, None, place);
             }
         }
@@ -2928,6 +2941,8 @@ impl<'a> Follower<'a> {
                     if libraries.insert((class, owner)) {
                         let last = outer.rsplit('/').next().unwrap_or(outer);
                         let place = self.seen(program, last, spot);
+                        let owner = crate::crypto::name(outer);
+                        crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
                         into.found(algorithm, function, place);
                     }
                     return;
@@ -2936,6 +2951,8 @@ impl<'a> Follower<'a> {
                 let does = libraries::by_call(path, called).unwrap_or_default();
                 if !does.is_empty() {
                     let place = self.seen(program, &libraries::symbol(path, called), spot);
+                    let owner = crate::crypto::name(path);
+                    crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
                     for algorithm in does {
                         into.found(algorithm, None, place.clone());
                     }

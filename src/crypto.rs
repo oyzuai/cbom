@@ -570,6 +570,7 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
+        self.libraries.partial_source(path);
         add(&mut self.unread, path, reason.as_ref());
     }
 
@@ -800,6 +801,7 @@ impl Detector for Cryptography {
             }
             Kind::Inert => return Ok(()),
         }
+        self.libraries.read_source(file.path);
         self.read += 1;
         Ok(())
     }

@@ -9,8 +9,37 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 fn report(files: &[(&str, &[u8])], source: bool) -> Value {
+    if source {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "library-source-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+        for (name, bytes) in files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::artifact(&root, "example", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(root).unwrap();
+        return bill(&[Artifact {
+            name: "example",
+            sha256: None,
+            is_source: true,
+            answer: &answer,
+        }]);
+    }
     let bytes = made::zip(files);
     scan(&bytes, "example.zip", source)
 }
@@ -123,7 +152,7 @@ fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
         assert_eq!(library["name"], name, "{file}");
         let property = library["properties"].as_array().unwrap().iter().find(|one| one["name"] == "oyzu-cbom:declared-as").unwrap();
         assert_eq!(property["value"], version, "{file}");
-        assert!(library["properties"].as_array().unwrap().iter().any(|one| one["name"] == "oyzu-cbom:usage" && one["value"] == "declared-no-use-seen"), "{file}");
+        assert!(usage(library).is_none(), "{file}");
         assert!(dependency(&output, &library["bom-ref"])["provides"].is_null(), "{file}");
         assert!(!output["components"].as_array().unwrap().iter().any(|one| one["type"] == "cryptographic-asset"), "{file}");
     }
