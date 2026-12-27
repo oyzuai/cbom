@@ -1,8 +1,7 @@
 //! The definite-length CBOR used by Firefox's detached COSE_Sign files.
 
-use super::{
-    certificate, hash, named, one, signed, Budget, Cryptography, File, MAX_BLOCK, SEQUENCE,
-};
+use super::super::certificate;
+use super::{hash, named, one, signed, Budget, Cryptography, File, MAX_BLOCK, SEQUENCE};
 
 struct Cbor<'a, 'b> {
     bytes: &'a [u8],
