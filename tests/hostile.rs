@@ -6336,6 +6336,10 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
         ("a.php", "<?php // a\rmd5('a');".into()),
         ("a.php", "<?php # a\rmd5('a');\r".into()),
         ("a.lua", "-- a\rngx.md5('a')".into()),
+        (
+            "a.ps1",
+            "# a\r[System.Security.Cryptography.MD5]::Create()\n".into(),
+        ),
         ("a.js", "// a\rrequire('crypto').createHash('md5');".into()),
         (
             "a.ts",
