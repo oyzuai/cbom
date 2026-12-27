@@ -2339,6 +2339,31 @@ fn an_import_by_its_name_goes_first_in_kotlin() {
     }
 }
 
+/// What is looked up in a file for another one is looked up again for the file itself,
+/// if there was no more budget for all of it.
+#[test]
+fn each_kotlin_file_has_all_that_it_imports() {
+    let imports: String = (0..10_000)
+        .map(|at| format!("import z{at}.W{at}\n"))
+        .collect();
+    let long = "q".repeat(100);
+    let own: String = (0..3_000)
+        .map(|at| format!("import p{at}.{long}.Z{at}\n"))
+        .collect();
+    let own = format!(
+        "package a\n{own}import javax.crypto.Cipher.getInstance\n\
+         typealias T = Zzz\nfun g() = getInstance(\"DES\")\n"
+    );
+    for count in (600..=1_000).step_by(50) {
+        let classes: String = (0..count)
+            .map(|at| format!("open class C{at} : U{at}()\n"))
+            .collect();
+        let other = format!("package a\n{imports}{classes}class K : T()\n");
+        let answer = two_sources("budgets", &other, &own);
+        assert_eq!(used(&answer), ["DES-ECB"], "{count}");
+    }
+}
+
 #[test]
 fn another_file_can_name_the_type_of_a_function_in_kotlin() {
     let long: String = (1..40)

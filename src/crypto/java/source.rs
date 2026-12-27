@@ -804,7 +804,10 @@ impl<'a> Follower<'a> {
             };
             found = self.find(program, *at, *kind);
         }
-        self.types.borrow_mut().insert(key, found);
+        // Another file can ask for this too, and then on its own budget.
+        if !self.budget.is_spent() {
+            self.types.borrow_mut().insert(key, found);
+        }
         found
     }
 
@@ -1382,10 +1385,12 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let mut all = Imports::default();
         for (at, import) in unit.imports.iter().enumerate() {
-            let path = program.name(import.path).to_owned();
+            let path = program.name(import.path);
             if self.budget.spend(32 + 2 * path.len()).is_none() {
-                break;
+                // Not all of it, so whoever asks next looks again.
+                return Rc::new(all);
             }
+            let path = path.to_owned();
             let (class, own) = match path.rsplit_once('.') {
                 _ if import.is_all => (&*path, None),
                 Some((class, last)) => (class, Some(program.number(last))),
