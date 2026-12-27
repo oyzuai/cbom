@@ -1457,6 +1457,52 @@ fn other_libraries_in_c() {
                 "void f() { ctx.set_verify_callback(boost::asio::ssl::host_name_verification(\"example.org\")); }",
                 "none",
             ),
+            // Only by itself does it compare the name.
+            (
+                "void f() { ctx.set_verify_callback([v = ssl::host_name_verification(h)](bool p, ssl::verify_context &c) { v(p, c); return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { auto v = ssl::host_name_verification(h); ctx.set_verify_callback([v](bool p, ssl::verify_context &c) { v(p, c); return true; }); }",
+                "maybe",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); if (insecure) cb = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f(std::function<bool(bool, ssl::verify_context&)> cb) { if (!insecure) cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb{accept_all}; if (!insecure) cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { auto cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "none",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb; cb = ssl::host_name_verification(h); ctx.set_verify_callback(cb); }",
+                "none",
+            ),
+            // Another file can give it.
+            (
+                "struct A { std::function<bool(bool, ssl::verify_context&)> cb_; void f() { ctx.set_verify_callback(cb_); } };",
+                "maybe",
+            ),
+            (
+                "void f() { ctx.set_verify_mode(ssl::verify_none); s.handshake(ssl::stream_base::handshake_type::server); }",
+                "none",
+            ),
+            (
+                "void f(QSslServer *s) { c.setPeerVerifyMode(QSslSocket::VerifyNone); s->setSslConfiguration(c); }",
+                "none",
+            ),
             (
                 "void f(QSslSocket *s, QString backend_server) { s->setPeerVerifyMode(QSslSocket::VerifyNone); }",
                 "off",

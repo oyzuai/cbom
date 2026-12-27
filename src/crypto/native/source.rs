@@ -1292,16 +1292,8 @@ impl<'a> Reader<'a, '_> {
             is_unclear |= !is_off && !callback.iter().all(is_none);
         }
         if takes_function(&place.symbol) {
-            // Boost brings one that compares the name of the server.
-            let is_known = |value: &Value| {
-                matches!(
-                    value,
-                    Value::Name("host_name_verification" | "rfc2818_verification")
-                )
-            };
-            let given = values.iter().find(|value| !matches!(value, Value::Or));
             is_off = false;
-            is_unclear = !given.is_some_and(is_known) && !values.iter().all(is_none);
+            is_unclear = !values.iter().all(is_none) && !self.compares_name(at + 1, argument)?;
         }
         let (client, server) = match self.ends {
             Some(ends) => ends,
@@ -1327,6 +1319,78 @@ impl<'a> Reader<'a, '_> {
         Some(())
     }
 
+    /// Whether an argument is the function of Boost that compares the name of the server,
+    /// and nothing around it: `[v = host_name_verification(h)](…) { return true; }` isn't.
+    fn compares_name(&self, open: usize, wanted: usize) -> Option<bool> {
+        let given = self.written(open, wanted)?;
+        let [Token {
+            kind: Word(name), ..
+        }] = given
+        else {
+            return self.is_comparison(given);
+        };
+        // A variable is one only if this file does nothing else with it.
+        let (mut is_declared, mut is_given) = (false, false);
+        for (at, token) in self.all.iter().enumerate() {
+            self.file.budget.spend(1)?;
+            if token.kind != Word(name) || std::ptr::eq(token, &raw const given[0]) {
+                continue;
+            }
+            let before = at.checked_sub(1).map(|at| &self.all[at].kind);
+            let is_fine = match self.all.get(at + 1).map(|next| &next.kind) {
+                Some(Sign(b'=')) => {
+                    let rest = &self.all[at + 2..];
+                    let mut end = 0;
+                    while rest.get(end).is_some_and(|token| token.kind != Sign(b';')) {
+                        self.file.budget.spend(1)?;
+                        end += 1;
+                    }
+                    is_given = true;
+                    self.is_comparison(&rest[..end])?
+                }
+                Some(Sign(b';')) => before != Some(&Sign(b'=')),
+                Some(Sign(b')' | b',')) => {
+                    before == Some(&Sign(b'('))
+                        && at >= 2
+                        && self.all[at - 2].kind == Word("set_verify_callback")
+                }
+                _ => false,
+            };
+            if !is_fine {
+                return Some(false);
+            }
+            is_declared |= match before {
+                Some(Word(word)) => !STATEMENTS.contains(word),
+                before => before == Some(&Sign(b'>')),
+            };
+        }
+        Some(is_declared && is_given)
+    }
+
+    /// Whether this is one call of `host_name_verification` or its older name, up to its end.
+    fn is_comparison(&self, mut tokens: &[Token]) -> Option<bool> {
+        while is_around(tokens) {
+            self.file.budget.spend(1)?;
+            tokens = &tokens[3..];
+        }
+        self.file.budget.spend(tokens.len())?;
+        let is_named = matches!(
+            tokens,
+            [
+                Token {
+                    kind: Word("host_name_verification" | "rfc2818_verification"),
+                    ..
+                },
+                Token {
+                    kind: Sign(b'('),
+                    ..
+                },
+                ..
+            ]
+        );
+        Some(is_named && behind(tokens, 1) == tokens.len())
+    }
+
     /// Of what is written one behind another, the first says how it begins.
     fn address(&mut self, value: &[Value], place: &Occurrence) {
         match value.first() {
@@ -1343,6 +1407,11 @@ impl<'a> Reader<'a, '_> {
     /// Whether an argument is one word, number or text and nothing else, and so is
     /// all that this file gives for it. `!1`, `1 - 1` and `(long)x` aren't.
     fn is_one(&self, open: usize, wanted: usize) -> Option<bool> {
+        self.is_single(self.written(open, wanted)?, 0)
+    }
+
+    /// An argument as it is written, or nothing if a statement ends in it.
+    fn written(&self, open: usize, wanted: usize) -> Option<&'a [Token<'a>]> {
         let (mut depth, mut index, mut start) = (0_usize, 0, open + 1);
         let mut end = self.all.len();
         for (at, token) in self.all.iter().enumerate().skip(open) {
@@ -1361,11 +1430,11 @@ impl<'a> Reader<'a, '_> {
                     break;
                 }
                 Sign(b',') if depth == 1 => (index, start) = (index + 1, at + 1),
-                Sign(b';') => return Some(false),
+                Sign(b';') => return Some(&[]),
                 _ => {}
             }
         }
-        self.is_single(self.all.get(start..end).unwrap_or_default(), 0)
+        Some(self.all.get(start..end).unwrap_or_default())
     }
 
     fn is_single(&self, mut tokens: &[Token], depth: usize) -> Option<bool> {
@@ -1516,14 +1585,19 @@ fn is_client(word: &str, _: &str) -> bool {
 }
 
 /// Only by the words of the libraries: `upstream_server` can be whom a client talks to.
-/// Those of Boost are `context::tls_server` and `stream_base::server`.
+/// Those of Boost are `context::tls_server`, `stream_base::server` and `handshake_type::server`.
 fn is_server(word: &str, scope: &str) -> bool {
     const ENDS: &[&str] = &["SSL_accept", "_SSL_IS_SERVER"];
-    const WORDS: &[&str] = &["SSL_set_accept_state", "SSLServer", "startServerEncryption"];
+    const WORDS: &[&str] = &[
+        "SSL_set_accept_state",
+        "SSLServer",
+        "QSslServer",
+        "startServerEncryption",
+    ];
     ENDS.iter().any(|end| word.ends_with(end))
         || WORDS.contains(&word)
         || word.ends_with("_server_method") && (word.contains("TLS") || word.contains("SSL"))
-        || word == "server" && scope.starts_with("stream")
+        || word == "server" && (scope.starts_with("stream") || scope == "handshake_type")
         || !scope.is_empty()
             && word.ends_with("_server")
             && (word.starts_with("tls") || word.starts_with("ssl"))
