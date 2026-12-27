@@ -108,6 +108,23 @@ fn credential_settings_keep_algorithm_names_without_reporting_values() {
 }
 
 #[test]
+fn public_keys_in_plain_settings_are_told() {
+    // Its length and name, and then the same for 32 bytes of a key.
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
+    for (file, text) in [
+        ("a.toml", format!("port = 1\nadmin = \"{key} me\"\n")),
+        ("b.toml", format!("keys = [\n  '{key}',\n]\n")),
+        ("a.conf", format!("port = 1\nadmin = {key} me\n")),
+        ("b.conf", format!("user me {key}\n")),
+        ("a.ini", format!("admin={key} me\n")),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert!(finds(&answer, "Ed25519 public key"), "{file}: {answer}");
+        assert!(!answer.to_string().contains("\"me\""), "{file}: {answer}");
+    }
+}
+
+#[test]
 fn plain_files_say_which_checks_they_skip_and_what_they_join() {
     for (file, text) in [
         ("a.conf", "port = 1\nskip_tls_verify = true\n"),

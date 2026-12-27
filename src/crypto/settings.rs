@@ -321,8 +321,8 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
 /// A file in a language that is known.
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
     let generic = matches!(format, Format::Plain | Format::Toml);
-    if marks.ssh && !generic {
-        let show_comment = !matches!(format, Format::Ini | Format::Env);
+    if marks.ssh {
+        let show_comment = !generic && !matches!(format, Format::Ini | Format::Env);
         for line in file.bytes.split(|byte| *byte == b'\n') {
             public_key(into, file, line, show_comment);
         }

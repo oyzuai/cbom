@@ -987,15 +987,19 @@ fn open_ssh(into: &mut Cryptography, file: &File, content: &[u8]) -> Option<()> 
     Some(())
 }
 
-/// A line of `authorized_keys` or a `.pub` file: its algorithm and comment.
+/// A line of `authorized_keys`, a `.pub` file or a setting: its algorithm and
+/// comment.
 pub(super) fn ssh_key(line: &[u8]) -> Option<(Algorithm, String)> {
     // No key is as short as most lines.
     if line.len() < 40 {
         return None;
     }
     let line = std::str::from_utf8(line).ok()?;
-    let mut words = line.split_ascii_whitespace();
+    let words = line.split(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\''));
+    let mut words = words.filter(|word| !word.is_empty());
     words.find(|word| {
+        // `key=ssh-ed25519 AAAA...`
+        let word = word.rsplit('=').next().unwrap_or(word);
         ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
             .iter()
             .any(|start| word.starts_with(start))
