@@ -131,6 +131,13 @@ const TEXT: &str = "Ljava/lang/String;";
 /// What a call asks for that opens an address: how it gets there.
 const CONNECTION: &str = "Address";
 const TEXTS: &str = "[Ljava/lang/String;";
+const GROOVY_BOOTSTRAP: (&str, &str, &str) = (
+    "org/codehaus/groovy/vmplugin/v8/IndyInterface",
+    "bootstrap",
+    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;I)Ljava/lang/invoke/CallSite;",
+);
+const REFLECTOR: &str = "clojure/lang/Reflector";
+const FACTORY_KIND: &str = "(Ljava/lang/String;)V";
 
 /// Everything that has to wait until all classes are known.
 #[derive(Default)]
@@ -524,7 +531,7 @@ fn gives_factory(kind: &str) -> bool {
     let given = kind
         .rsplit_once(")L")
         .and_then(|(_, kind)| kind.strip_suffix(';'));
-    given.is_some_and(|given| asks(given, "getInstance", "(Ljava/lang/String;)V", 1).is_some())
+    given.is_some_and(|given| asks(given, "getInstance", FACTORY_KIND, 1).is_some())
 }
 
 /// Whether a call is given the name of an algorithm.
@@ -1347,8 +1354,10 @@ impl<'a, 'b> Reading<'a, 'b> {
 
     /// Whether a method is the body of a function without a name.
     fn is_inner(&self, owner: &str, name: &str) -> bool {
-        // `lambda$login$0` from Java, `login$lambda$0` from Kotlin.
-        owner == self.class.name && (name.starts_with("lambda$") || name.contains("$lambda$"))
+        owner == self.class.name
+            && (name.starts_with("lambda$")
+                || name.contains("$lambda$")
+                || name.contains("$anonfun$"))
     }
 
     /// The body of a function without a name gets what it uses of the method
@@ -1363,7 +1372,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         let given = self.class.binding(call.index).unwrap_or_default();
         self.file.budget.spend(given.len())?;
         for constant in given {
-            let Constant::Handle(member) = self.class.get(*constant) else {
+            let Constant::Handle(_, member) = self.class.get(*constant) else {
                 continue;
             };
             let Some(inner) = self.class.member(member) else {
@@ -1580,9 +1589,6 @@ impl<'a, 'b> Reading<'a, 'b> {
 
     /// The pieces that newer compilers write as one text with marks in it.
     fn recipe(&self, call: &Call<'a>) -> Option<Vec<Result<String, Value<'a>>>> {
-        if call.name != "makeConcatWithConstants" {
-            return None;
-        }
         let mut given = self.class.binding(call.index)?.iter().map(|constant| {
             match self.class.get(*constant) {
                 Constant::String(text) => self.class.text(text),
@@ -1694,16 +1700,21 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// themselves what it names. `None` if it is another call.
     fn put_together(&self, flow: &Flow<'a>, call: &Call<'a>) -> Option<Vec<&'a str>> {
         if call.owner.is_empty() {
+            if call.name != "makeConcatWithConstants" {
+                return None;
+            }
+            let (owner, method, _) = self.class.bootstrap(call.index)?;
+            if owner != "java/lang/invoke/StringConcatFactory" || method != call.name {
+                return None;
+            }
             // The text has a mark for each part that comes later.
-            return (call.name == "makeConcatWithConstants").then(|| {
-                if let Some(parts) = self.own_parts(call) {
-                    return parts;
-                }
-                let recipes = self.recipes.get_or_init(|| self.recipes());
-                // Whoever has nothing left to spend says so by itself.
-                let is_paid = self.file.budget.spend(recipes.len()).is_some();
-                recipes.iter().copied().filter(|_| is_paid).collect()
-            });
+            if let Some(parts) = self.own_parts(call) {
+                return Some(parts);
+            }
+            let recipes = self.recipes.get_or_init(|| self.recipes());
+            // Whoever has nothing left to spend says so by itself.
+            let is_paid = self.file.budget.spend(recipes.len()).is_some();
+            return Some(recipes.iter().copied().filter(|_| is_paid).collect());
         }
         let budget = self.file.budget;
         let texts = |value: &Value<'a>| {
@@ -1924,6 +1935,129 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
+    /// Whether this is a Groovy method call, whose real name is a bootstrap argument.
+    fn groovy_factory(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        call: &Call<'a>,
+        spot: Spot,
+    ) -> Option<bool> {
+        if call.name != "invoke" || self.class.bootstrap(call.index) != Some(GROOVY_BOOTSTRAP) {
+            return Some(false);
+        }
+        let target = self.class.binding(call.index).and_then(|given| {
+            let [target, flags] = given else {
+                return None;
+            };
+            let Constant::String(target) = self.class.get(*target) else {
+                return None;
+            };
+            Some((self.class.text(target)?, *flags))
+        });
+        let Some((target, flags)) = target else {
+            into.missed(
+                self.file.path,
+                "has a Groovy call whose method could not be read",
+            );
+            return Some(true);
+        };
+        if target != "getInstance" {
+            return Some(true);
+        }
+        let owner = match call.arguments.first() {
+            Some(Value::One(Source::Class(owner))) => Some(*owner),
+            _ => None,
+        };
+        // A spread call passes an array in place of the ordinary arguments.
+        let value = match self.class.get(flags) {
+            Constant::Int(flags) if flags & 16 == 0 => call.arguments.get(1),
+            _ => None,
+        };
+        self.dispatched_factory(into, method, owner, value, spot)?;
+        Some(true)
+    }
+
+    fn clojure_factory(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        call: &Call<'a>,
+        spot: Spot,
+    ) -> Option<()> {
+        let [owner, selector, arguments] = call.arguments.as_slice() else {
+            return None;
+        };
+        let owner = match owner {
+            Value::One(Source::Class(owner) | Source::Text(owner)) => Some(*owner),
+            Value::One(Source::Made(at)) => method.flow.calls.get(at).and_then(|load| {
+                match (load.owner, load.name, load.arguments.as_slice()) {
+                    ("clojure/lang/RT", "classForName", [Value::One(Source::Text(owner))]) => {
+                        Some(*owner)
+                    }
+                    _ => None,
+                }
+            }),
+            _ => None,
+        };
+        if *selector != Value::One(Source::Text("getInstance")) {
+            self.file.budget.spend(selector.sources().count())?;
+            let other = |source| matches!(source, Source::Text(name) if name != "getInstance");
+            if selector.sources().all(other) {
+                return Some(());
+            }
+            return self.dispatched_factory(into, method, owner, None, spot);
+        }
+        // Reflector receives a carrier array. Its first item is the name, and
+        // a later item can be a provider. Only follow a position we can tell apart.
+        let value = match arguments {
+            Value::One(Source::Made(at))
+                if !method.flow.scattered.contains(at)
+                    && !method.loose.contains(at)
+                    && !method.given.contains_key(at) =>
+            {
+                method.flow.placed.get(&(*at, 0))
+            }
+            _ => None,
+        };
+        self.dispatched_factory(into, method, owner, value, spot)
+    }
+
+    fn dispatched_factory(
+        &self,
+        into: &mut Cryptography,
+        method: &Followed<'a, '_>,
+        owner: Option<&str>,
+        value: Option<&Value<'a>>,
+        spot: Spot,
+    ) -> Option<()> {
+        let Some(owner) = owner else {
+            chosen(into, self.file.path);
+            return Some(());
+        };
+        self.file.budget.spend(1 + owner.len())?;
+        let owner = name(owner).replace('.', "/");
+        let Some(asked) = asks(&owner, "getInstance", FACTORY_KIND, 1) else {
+            return Some(());
+        };
+        let Some(value) = value else {
+            chosen(into, self.file.path);
+            return Some(());
+        };
+        let from = self.from(into, method, value, spot);
+        let texts: Vec<_> = from.texts.into_iter().collect();
+        let places = from.places.into_iter().map(|(place, _)| place).collect();
+        let at = self.seen(asked.symbol, spot.line);
+        ask(
+            into,
+            &asked,
+            (&texts, places, from.open),
+            BTreeSet::new(),
+            &at,
+        );
+        Some(())
+    }
+
     /// `None` when it is too much work.
     fn method(
         &self,
@@ -1952,8 +2086,12 @@ impl<'a, 'b> Reading<'a, 'b> {
                 break;
             }
             budget.spend(self.cost())?;
+            let spot = Spot::of(line(*at));
             if call.owner.is_empty() {
-                self.binds(into, &method, call, Spot::of(line(*at)))?;
+                if self.groovy_factory(into, &method, call, spot)? {
+                    continue;
+                }
+                self.binds(into, &method, call, spot)?;
                 // It makes an object for an interface, with one method.
                 let made = call.kind.rsplit_once(")L").map(|(_, made)| made);
                 if let Some(made) = made.and_then(|made| made.strip_suffix(';')) {
@@ -1961,6 +2099,10 @@ impl<'a, 'b> Reading<'a, 'b> {
                     let (class, name) = (program.number(made), program.number(call.name));
                     program.made_later(class, name);
                 }
+                continue;
+            }
+            if is_clojure_static_call(call) {
+                self.clojure_factory(into, &method, call, spot)?;
                 continue;
             }
             let owner = self.original(call.owner);
@@ -2427,7 +2569,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         );
         let views = self.views(flow)?;
         for (at, call) in &flow.calls {
-            if call.owner.is_empty() || program.is_full() {
+            if call.owner.is_empty() || is_clojure_static_call(call) || program.is_full() {
                 continue;
             }
             let is_start = commands::starts(call.owner, call.name).is_some();
@@ -3029,6 +3171,18 @@ fn is_platform(class: &str) -> bool {
         .any(|platform| class.starts_with(platform))
 }
 
+fn is_clojure_static_call(call: &Call) -> bool {
+    matches!(
+        (call.owner, call.name, call.kind),
+        (
+            REFLECTOR,
+            "invokeStaticMethod",
+            "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
+                | "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
+        )
+    )
+}
+
 /// The line of the source that a place in the code is from.
 fn line(code: &Code, at: u32) -> Option<u32> {
     let after = code.lines.partition_point(|(start, _)| *start <= at);
@@ -3374,7 +3528,7 @@ fn keys(
 /// Once all classes are known, see which names get to the calls that take one.
 pub(super) fn finish(into: &mut Cryptography) {
     source::follow(into);
-    let is_factory = |class: &str| asks(class, "getInstance", "(Ljava/lang/String;)V", 1).is_some();
+    let is_factory = |class: &str| asks(class, "getInstance", FACTORY_KIND, 1).is_some();
     let mappings = std::mem::take(&mut into.java.mappings);
     let known = read_waiting(into, &mappings);
     for (library, path) in std::mem::take(&mut into.java.used) {
