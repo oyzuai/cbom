@@ -43,6 +43,15 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+If you have [oyzu](https://github.com/oyzuai/oyzu), it builds the project too, and puts the
+program under `dist/`. This is up to you: plain cargo does everything. oyzu runs on x86-64
+only, so use cargo on ARM machines such as a Mac with Apple silicon.
+
+```sh
+oyzu config set --global plugins.preview true   # once: oyzu 0.4.0 has Rust as a preview
+oyzu build
+```
+
 While you work, run only the tests for your part, such as `cargo test --test python`. If you
 change `action/`, `scoreboard/` or `watch/`, run the tests in that folder too.
 [docs/checks.md](docs/checks.md) has everything that runs on a pull request.
