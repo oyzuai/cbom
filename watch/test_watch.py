@@ -340,7 +340,7 @@ class Workflows(unittest.TestCase):
 
     def test_every_action_is_a_commit(self):
         for name, text in self.files.items():
-            for used in re.findall(r"uses: (\S+)", text):
+            for used in re.findall(r"\buses: (\S+)", text):
                 if used.startswith("./"):  # Our own, at the commit that the workflow is from.
                     continue
                 self.assertRegex(used, r"^(actions/[a-z-]+|github/codeql-action/[a-z-]+|ossf/scorecard-action)@[0-9a-f]{40}$", name)
@@ -355,8 +355,54 @@ class Workflows(unittest.TestCase):
 
     def test_strangers_get_nothing(self):
         for name, text in self.files.items():
-            for word in ("pull_request_target", "workflow_run", "secrets.", "actions/cache"):
+            for word in ("secrets.", "actions/cache"):
                 self.assertNotIn(word, text, name)
+            if name != "guard.yml":
+                self.assertNotIn("pull_request_target", text, name)
+            else:
+                self.assertRegex(text, r"(?m)^  pull_request_target: # zizmor: ignore\[dangerous-triggers\] -- .+")
+            if name not in ("guard.yml", "ai-review.yml"):
+                self.assertNotIn("workflow_run", text, name)
+
+    def test_ai_review_uses_main_and_splits_permissions(self):
+        text = self.files["ai-review.yml"]
+        self.assertIn("    workflows: [Contribution]\n    types: [completed]", text)
+        self.assertIn("\npermissions: {}\n", text)
+        jobs = dict(re.findall(r"(?ms)^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)", text.split("\njobs:\n")[1]))
+        self.assertEqual(set(jobs), {"read", "ask", "say", "private"})
+        for name, job in jobs.items():
+            self.assertIn("github.event.repository.private != true", job)
+            self.assertIn("github.ref == 'refs/heads/main'", job)
+            self.assertEqual(job.count("uses: actions/checkout@"), 1)
+            self.assertIn("          ref: ${{ github.sha }}\n          persist-credentials: false\n", job)
+            self.assertNotRegex(job, r"(?m)^\s+(?:repository|submodules|lfs):")
+            writes = set(re.findall(r"(?m)^      ([-a-z]+): write$", job))
+            self.assertEqual(writes, {"ask": {"id-token"}, "say": {"statuses"},
+                                      "private": {"security-events"}, "read": set()}[name])
+
+    def test_guard_checks_out_only_main(self):
+        text = self.files["guard.yml"]
+        self.assertRegex(text, r"(?m)^  workflow_run:")
+        self.assertIn("    workflows: [Contribution]\n    types: [completed]", text)
+        self.assertIn("    types: [opened, synchronize, reopened, edited]", text)
+        jobs = dict(re.findall(r"(?ms)^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)", text.split("\njobs:\n")[1]))
+        self.assertEqual(set(jobs), {"route", "guard"})
+        for job in jobs.values():
+            self.assertEqual(len(re.findall(r"(?m)^\s*-?\s*uses:", job)), 1)
+            self.assertRegex(job, r"(?m)^\s*- uses: actions/checkout@[0-9a-f]{40}\b")
+            self.assertIn("\n        with:\n          ref: refs/heads/main\n          persist-credentials: false\n", job)
+        self.assertNotRegex(text, r"(?m)^\s+repository:")
+        self.assertNotRegex(text, r"(?m)^\s+(?:submodules|lfs):")
+        for command in re.findall(r"(?m)^\s*run: (.+)$", text):
+            self.assertRegex(command, r"^python3 -I \.github/checks/guard\.py (?:route|check|finish)$")
+
+    def test_contribution_notifies_guard_on_review_without_running_its_check(self):
+        text = self.files["contribution.yml"]
+        self.assertIn("  pull_request_review:\n    types: [submitted, dismissed]", text)
+        self.assertIn("    if: github.event_name == 'pull_request' && github.event.repository.private != true", text)
+
+    def test_guard_queues_by_pull_request_and_head(self):
+        self.assertIn("\n      group: guard-pr-${{ needs.route.outputs.number }}-${{ needs.route.outputs.head }}\n", self.files["guard.yml"])
 
 
 @unittest.skipIf(os.getuid() == 0, "the box is only made by an ordinary user")

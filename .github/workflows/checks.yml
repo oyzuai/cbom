@@ -9,8 +9,7 @@ on:
   # The release watch starts it for its own pull requests.
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: checks-${{ github.ref }}
@@ -23,6 +22,8 @@ jobs:
     name: Rust (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -52,12 +53,16 @@ jobs:
     name: Watch, scoreboard and action
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: python3 scoreboard/test_scoreboard.py
       - run: python3 .github/checks/test_contribution.py
+      - run: python3 .github/checks/test_guard.py
+      - run: python3 .github/checks/test_ai_review.py Providers Pipeline PrivateTransport
       # With gVisor, so that the tests of the box run too.
       - run: sudo sh watch/machine.sh
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
