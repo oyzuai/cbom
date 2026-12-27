@@ -71,6 +71,11 @@ pub(super) fn makes(target: Target<'_>) -> bool {
     }
 }
 
+/// Whether nearly every function of a module uses cryptography.
+pub(super) fn only_makes(module: &str) -> bool {
+    at!(module, b"crypto", b"public_key")
+}
+
 pub(super) fn fun_hint(hint: &str) -> bool {
     at!(hint, b"safe", b"unsafe")
 }

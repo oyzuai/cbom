@@ -523,8 +523,13 @@ fn invoke_mfa<'a>(
 /// one that it makes, as those of `timer`, `rpc` and `proc_lib` are.
 fn named(args: &[Value<'_>], terms: &Terms<'_>, file: &File<'_>) -> bool {
     args.windows(3).any(|args| {
-        let (Some(module), Some(function)) = (args[0].atom(), args[1].atom()) else {
+        let Some(module) = args[0].atom() else {
             return false;
+        };
+        let Some(function) = args[1].atom() else {
+            // Others, such as `ssl`, are handed on to say how to connect.
+            let is_list = !matches!(args[2], Value::Integer(_) | Value::Atom(_));
+            return matches!(args[1], Value::Unknown) && is_list && calls::only_makes(module);
         };
         let arities = match args[2] {
             Value::Integer(_) => return false,

@@ -50,15 +50,39 @@ pub(in crate::crypto) fn release_manifest(extension: &str, bytes: &[u8]) -> bool
 fn has_settings(bytes: &[u8]) -> bool {
     static ENV: [u8; 3] = turned(b"env");
     let env = mark(&ENV);
+    let quoted = |byte: Option<&u8>| byte == Some(&b'\'');
     bytes.windows(env.len()).enumerate().any(|(at, word)| {
-        word == env
-            && bytes[..at].trim_ascii_end().ends_with(b"{")
-            && !bytes[at + env.len()..]
+        if word != env {
+            return false;
+        }
+        let (mut before, mut after) = (&bytes[..at], &bytes[at + env.len()..]);
+        if quoted(before.last()) && quoted(after.first()) {
+            (before, after) = (&before[..before.len() - 1], &after[1..]);
+        }
+        opens(before)
+            && !after
                 .trim_ascii_start()
                 .strip_prefix(b",")
                 .and_then(|rest| rest.trim_ascii_start().strip_prefix(b"["))
                 .is_some_and(|rest| rest.trim_ascii_start().starts_with(b"]"))
     })
+}
+
+/// Whether a tuple starts at the end of this, or could, before a comment.
+fn opens(bytes: &[u8]) -> bool {
+    const LINE: usize = 256;
+    let trimmed = bytes.trim_ascii_end();
+    if trimmed.ends_with(b"{") {
+        return true;
+    }
+    if !bytes[trimmed.len()..].contains(&b'\n') {
+        return false;
+    }
+    let end = trimmed.iter().rev().take(LINE);
+    match end.copied().find(|byte| matches!(byte, b'%' | b'\n')) {
+        Some(byte) => byte == b'%',
+        None => trimmed.len() > LINE,
+    }
 }
 
 pub(in crate::crypto) fn release_boot(bytes: &[u8]) -> bool {
