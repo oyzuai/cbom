@@ -8,7 +8,7 @@ only called supported once planted artifacts show it.
 
 | | What is missing | Who notices | State |
 | --- | --- | --- | --- |
-| 1 | Certificates that [Chrome's plan for P-256 authorities](https://blog.google/security/keeping-https-connections-safe-in-chrome/) is about, from March 15, 2027. They are listed with their curve, and nothing picks them out | Whoever runs a public site | Next |
+| 1 | Certificates in [Chrome's plan for P-256 authorities](chrome-p256.md) | Whoever runs a public site | Reported in CycloneDX and SARIF |
 | 2 | Libraries for cryptography in Java, Kotlin and C# source that aren't on our lists | Larger servers. What isn't on a list isn't named | Java and Kotlin in review, #147 |
 | 3 | How strong each algorithm is, against a quantum computer too, and its object identifier | Everyone who reads a CBOM to plan for post-quantum cryptography. The document has none of them | In review, #149 |
 | 4 | An answer that people can read. In a terminal there is JSON, and a line on how much was found and read | Everyone, on the first try | In review, #150 |

@@ -4,7 +4,7 @@
 pub(crate) mod security_levels;
 
 /// One algorithm or protocol. Two uses with the same name are the same thing.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 pub(super) struct Algorithm {
     pub name: &'static str,
     /// `None` for a protocol or a generator outside cryptography.
@@ -12,6 +12,34 @@ pub(super) struct Algorithm {
     pub family: Option<&'static str>,
     pub parameter: Option<&'static str>,
     pub mode: Option<&'static str>,
+}
+
+impl<'de> serde::Deserialize<'de> for Algorithm {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            name: Label,
+            primitive: Option<Label>,
+            family: Option<Label>,
+            parameter: Option<Label>,
+            mode: Option<Label>,
+        }
+        let Saved {
+            name,
+            primitive,
+            family,
+            parameter,
+            mode,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            name: name.0,
+            primitive: primitive.map(|one| one.0),
+            family: family.map(|one| one.0),
+            parameter: parameter.map(|one| one.0),
+            mode: mode.map(|one| one.0),
+        })
+    }
 }
 
 impl Algorithm {

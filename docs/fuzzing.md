@@ -28,6 +28,18 @@ fuzz/run.py quick          # all of them for a moment, the way each pull request
 A find is a file in `fuzz/artifacts/TARGET`. `fuzz/run.py show TARGET FILE` reads it again
 and shows where it broke.
 
+Which files the fuzzer tries depends on the machine. If the checks of a pull request found
+something and `quick` doesn't find it here, let GitHub do it once more. Maintainers can do
+that for our own branches:
+
+```
+python3 .github/checks/fuzz_find.py --pull 123 --commit SHA found
+```
+
+`SHA` is the commit that the log of "Fuzzing" says its HEAD is now at. The find comes back
+encrypted in a public log, for a key that is made for this one time. The job always takes
+about as long, and runs on the pull request's branch, which has to have this job too.
+
 **Found something in a released version or on `main`? Please don't open an issue.** Report
 it [in private](https://github.com/oyzuai/cbom/security/advisories/new).
 

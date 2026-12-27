@@ -11,7 +11,7 @@ use super::{
 use crate::{mark, shortened, turned, Budget};
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -153,7 +153,7 @@ enum Source {
 }
 
 /// What a name belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 enum Of {
     /// A function, or the file by itself.
     Function(u32),
@@ -192,7 +192,7 @@ pub(super) struct Program<'a> {
     /// Whether the methods of this class give back what belongs to it.
     is_library: fn(Language, &str) -> bool,
     scope_of: Vec<u32>,
-    names: HashMap<Name<'a>, Vec<Source>>,
+    names: BTreeMap<Name<'a>, Vec<Source>>,
     /// Those that only the file itself can change.
     closed: HashSet<&'a [u8]>,
     by_name: HashMap<&'a [u8], Vec<u32>>,
@@ -223,7 +223,7 @@ impl<'a> Program<'a> {
             shape: Shape::default(),
             is_library,
             scope_of: Vec::new(),
-            names: HashMap::new(),
+            names: BTreeMap::new(),
             closed: HashSet::new(),
             by_name: HashMap::new(),
             calls: HashMap::new(),
