@@ -2,7 +2,6 @@
   "planted": {
     "real-jvm-des": [{"name": "DES-ECB", "kind": "cipher"}],
     "real-jvm-p192": [{"name": "EC-P-192", "kind": "signature"}],
-    "possible-jvm-sha512": [{"name": "SHA-512", "kind": "digest", "evidence": "library-name"}],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -721,16 +720,6 @@
         "name": "SHA-512",
         "kind": "digest"
       }
-    ],
-    "groovy-dispatch": [
-      {"name": "EC-P-256", "kind": "signature"},
-      {"name": "MD5", "kind": "digest"},
-      {"name": "SHA-256", "kind": "digest"},
-      {"name": "SHA-384", "kind": "digest"},
-      {"name": "SHA-512", "kind": "digest"}
-    ],
-    "clojure-constructor": [
-      {"name": "EC-P-384", "kind": "signature"}
     ],
     "pieces": [
       {
@@ -3768,92 +3757,6 @@
       "artifact": "clean.jar",
       "stack": "Java",
       "shape": "Jar without cryptography",
-      "planted": [],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "scala3-planted.jar",
-      "stack": "Scala",
-      "shape": "Handwritten Scala 3 JVM string concatenation jar (compiler output unverified)",
-      "handwritten": true,
-      "planted": ["sha256"],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "scala3-clean.jar",
-      "stack": "Scala",
-      "shape": "Handwritten clean Scala 3 string concatenation jar (compiler output unverified)",
-      "handwritten": true,
-      "planted": [],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "groovy4-planted.jar",
-      "stack": "Groovy",
-      "shape": "Handwritten Groovy 4 dynamic JCA factory jar (compiler output unverified)",
-      "handwritten": true,
-      "planted": ["md5"],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "groovy4-clean.jar",
-      "stack": "Groovy",
-      "shape": "Handwritten clean Groovy 4 dynamic call jar (compiler output unverified)",
-      "handwritten": true,
-      "planted": [],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "groovy4-open.jar",
-      "stack": "Groovy",
-      "shape": "Handwritten Groovy 4 jar with caller-supplied values (compiler output unverified)",
-      "handwritten": true,
-      "planted": [],
-      "coverage": "partial",
-      "unread": [
-        "an algorithm is chosen when it runs",
-        "connects to an address that is only known when it runs",
-        "runs a command that is only known when it runs"
-      ]
-    },
-    {
-      "artifact": "groovy4-dispatch-planted.jar",
-      "stack": "Groovy",
-      "shape": "Handwritten Groovy 4 constructor, method and extension calls (compiler output unverified)",
-      "handwritten": true,
-      "planted": ["groovy-dispatch", "tls"],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "groovy4-dispatch-clean.jar",
-      "stack": "Groovy",
-      "shape": "Handwritten clean Groovy 4 constructor and method calls (compiler output unverified)",
-      "handwritten": true,
-      "planted": [],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "groovy4-unknown.jar",
-      "stack": "Groovy",
-      "shape": "Handwritten Groovy 4 named call on an unknown receiver (compiler output unverified)",
-      "handwritten": true,
-      "planted": ["possible-jvm-sha512"],
-      "coverage": "partial",
-      "unread": ["an algorithm is chosen when it runs"]
-    },
-    {
-      "artifact": "clojure12-constructor-planted.jar",
-      "stack": "Clojure",
-      "shape": "Handwritten Clojure 1.12 reflective constructor (compiler output unverified)",
-      "handwritten": true,
-      "planted": ["clojure-constructor"],
-      "coverage": "covered"
-    },
-    {
-      "artifact": "clojure12-constructor-clean.jar",
-      "stack": "Clojure",
-      "shape": "Handwritten clean Clojure 1.12 reflective constructor (compiler output unverified)",
-      "handwritten": true,
       "planted": [],
       "coverage": "covered"
     },

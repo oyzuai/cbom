@@ -57,26 +57,57 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+fn jvm_fixture(
+    name: &str,
+    expected_state: &str,
+    expected_findings: &[&str],
+    evidence: &str,
+) -> Value {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made/jvm");
+    let bytes = fs::read(folder.join(name)).unwrap();
+    let answer = scan(name, &bytes, Limits::default());
+    assert_eq!(state(&answer), expected_state, "{name}: {answer}");
+    let findings: BTreeSet<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            let found = finding["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|place| place["evidence"] == evidence);
+            assert!(found, "{name}: {answer}");
+            finding["name"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        findings,
+        expected_findings.iter().copied().collect(),
+        "{name}: {answer}"
+    );
+    answer
+}
+
 #[test]
 fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
-    let name = "groovy4-planted.jar";
+    let name = "groovy40-digest.jar";
     let answer = scan(name, &built(name), Limits::default());
     let findings = answer["findings"]["cryptography"].as_array().unwrap();
     assert_eq!(findings.len(), 1, "{answer}");
     assert_eq!(findings[0]["name"], "MD5");
-    assert_eq!(
-        findings[0]["occurrences"][0]["symbol"],
-        "MessageDigest.getInstance"
-    );
+    assert!(findings[0]["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|place| place["symbol"] == "MessageDigest.getInstance"));
 
-    let name = "groovy4-clean.jar";
-    let answer = scan(name, &built(name), Limits::default());
-    assert_eq!(answer["findings"]["cryptography"], json!([]));
+    jvm_fixture("groovy4-clean.jar", "covered", &[], "own-call");
 }
 
 #[test]
 fn repeated_jvm_dispatch_respects_the_scan_budget() {
-    let bytes = built("groovy4-planted.jar");
+    let bytes = built("groovy40-digest.jar");
     let names: Vec<_> = (0..128).map(|index| format!("{index}.jar")).collect();
     let entries: Vec<_> = names
         .iter()
@@ -95,13 +126,64 @@ fn repeated_jvm_dispatch_respects_the_scan_budget() {
 
 #[test]
 fn a_named_groovy_method_with_no_known_receiver_is_reported() {
-    let name = "groovy4-unknown.jar";
-    let answer = scan(name, &built(name), Limits::default());
-    assert_eq!(state(&answer), "partial", "{answer}");
+    let answer = jvm_fixture("groovy4-unknown.jar", "partial", &["SHA-512"], "library-name");
+    let places = answer["findings"]["cryptography"][0]["occurrences"]
+        .as_array()
+        .unwrap();
+    assert!(
+        places.iter().all(|place| place["evidence"] == "library-name"),
+        "{answer}"
+    );
     assert!(
         unread(&answer).contains("an algorithm is chosen"),
         "{answer}"
     );
+    assert_eq!(answer["detectors"][0]["parts"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn groovy_runtime_arguments_leave_three_distinct_gaps() {
+    let answer = jvm_fixture("groovy4-open.jar", "partial", &[], "own-call");
+    let parts = unread(&answer);
+    for reason in [
+        "an algorithm is chosen when it runs",
+        "connects to an address that is only known when it runs",
+        "runs a command that is only known when it runs",
+    ] {
+        assert!(parts.contains(reason), "{answer}");
+    }
+    assert_eq!(answer["detectors"][0]["parts"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn groovy_constructors_static_methods_and_extensions_follow_values() {
+    let answer = jvm_fixture(
+        "groovy4-dispatch-planted.jar",
+        "covered",
+        &["EC-P-256", "MD5", "SHA-256", "SHA-384", "SHA-512", "TLS"],
+        "own-call",
+    );
+    assert!(answer["detectors"][0]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("uses the TLS of the Java that runs it")));
+    jvm_fixture("groovy4-dispatch-clean.jar", "covered", &[], "own-call");
+}
+
+#[test]
+fn jvm_concat_recovers_an_algorithm_name() {
+    jvm_fixture("scala3-planted.jar", "covered", &["SHA-256"], "own-call");
+    jvm_fixture("scala3-clean.jar", "covered", &[], "own-call");
+}
+
+#[test]
+fn clojure_reflection_follows_a_class_name_through_class_for_name() {
+    jvm_fixture(
+        "clojure12-constructor-planted.jar",
+        "covered",
+        &["EC-P-384"],
+        "own-call",
+    );
+    jvm_fixture("clojure12-constructor-clean.jar", "covered", &[], "own-call");
 }
 
 #[test]
@@ -150,13 +232,6 @@ fn compiled_dynamic_calls_and_ordinary_groovy_are_told_apart() {
     let parts = unread(&answer);
     assert!(parts.contains("n_getInstance.jar"), "{parts}");
     assert!(!parts.contains("times, such as"), "{parts}");
-
-    let name = "groovy4-dispatch-planted.jar";
-    let answer = scan(name, &built(name), Limits::default());
-    assert_eq!(state(&answer), "covered", "{answer}");
-    assert!(answer["detectors"][0]["reason"]
-        .as_str()
-        .is_some_and(|reason| reason.contains("uses the TLS of the Java that runs it")));
 }
 
 /// Numbers that look random and are the same in each run.

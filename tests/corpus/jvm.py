@@ -109,7 +109,7 @@ def scala3(clean):
     return owner, c.build()
 
 
-def groovy(clean, open_call=False):
+def groovy(open_call=False):
     owner = "samples/GroovyCall"
     c = Class(owner, 52)
     bootstrap = c.handle("org/codehaus/groovy/vmplugin/v8/IndyInterface", "bootstrap",
@@ -118,7 +118,7 @@ def groovy(clean, open_call=False):
     desc = f"({CLASS}{STRING}){OBJECT}"
     method = c.string("getInstance")
     flags = c.constant(3, pack(">I", 0))
-    target = c.load(c.type("samples/OtherFactory" if clean else DIGEST))
+    target = c.load(c.type(DIGEST if open_call else "samples/OtherFactory"))
     indy = c.indy("invoke", desc, bootstrap, method, flags)
     if open_call:
         c.method("make", f"({STRING}){OBJECT}", target + b"\x2a" + indy + b"\xb0", locals=1)
@@ -196,22 +196,21 @@ def clojure_constructor(clean):
 
 def main():
     corpus = Path(__file__).parent
-    for name, build in [("scala3", scala3), ("groovy4", groovy),
-                        ("groovy4-dispatch", groovy_calls),
+    hostile = corpus.parent / "made" / "jvm"
+    for name, build in [("scala3", scala3), ("groovy4-dispatch", groovy_calls),
                         ("clojure12-constructor", clojure_constructor)]:
         for suffix in ["planted", "clean"]:
             owner, data = build(suffix == "clean")
-            with ZipFile(corpus / "built" / f"{name}-{suffix}.jar", "w") as out:
+            with ZipFile(hostile / f"{name}-{suffix}.jar", "w") as out:
                 out.writestr(ZipInfo(owner + ".class"), data)
+    for name, (owner, data) in [("groovy4-clean", groovy()),
+                                ("groovy4-open", groovy(open_call=True)),
+                                ("groovy4-unknown", groovy_unknown())]:
+        with ZipFile(hostile / f"{name}.jar", "w") as out:
+            out.writestr(ZipInfo(owner + ".class"), data)
     with ZipFile(corpus / "built" / "clojure12-source.jar", "w") as out:
         out.writestr(ZipInfo("samples/clojure_call.clj"),
                      (corpus / "src/jvm/samples/clojure_call.clj").read_bytes())
-    owner, data = groovy(False, open_call=True)
-    with ZipFile(corpus / "built" / "groovy4-open.jar", "w") as out:
-        out.writestr(ZipInfo(owner + ".class"), data)
-    owner, data = groovy_unknown()
-    with ZipFile(corpus / "built" / "groovy4-unknown.jar", "w") as out:
-        out.writestr(ZipInfo(owner + ".class"), data)
 
 
 if __name__ == "__main__":

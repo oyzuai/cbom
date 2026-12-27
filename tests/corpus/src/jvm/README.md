@@ -13,11 +13,11 @@ uses Python 3 to put the classes into ZIP archives in a fixed order.
 | `clojure112-` | Clojure 1.12.0 | `clojure` on `PATH` | Ahead-of-time `compile` |
 | `scala213-` | Scala 2.13.15 | `SCALA213_SCALAC` | Default JVM target |
 
-`python3 tests/corpus/jvm.py` writes the remaining handwritten class fixtures
-and the source-only jar containing `samples/clojure_call.clj`. The handwritten
-fixtures exercise Scala 3 and deliberately mixed bytecode patterns. Commands
-for building the separate comparison sources with Scala 3, Groovy 4 and Clojure
-1.12 are below.
+`python3 tests/corpus/jvm.py` writes the source-only jar containing
+`samples/clojure_call.clj` and the handwritten class fixtures in
+`tests/made/jvm`. The hostile tests use those classes to exercise string
+concatenation and deliberately mixed bytecode patterns. Commands for building
+the separate comparison sources with Scala 3, Groovy 4 and Clojure 1.12 are below.
 
 ```sh
 mkdir -p .scratch-jvm/groovy .scratch-jvm/clojure
