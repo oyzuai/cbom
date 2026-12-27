@@ -311,10 +311,8 @@ fn shim(suffix: &str) -> Option<Algorithm> {
                 ("3DES", mode)
             } else if let Some(mode) = evp.strip_prefix("Des") {
                 ("DES", mode)
-            } else if let Some(mode) = evp.strip_prefix("RC2") {
-                ("RC2", mode)
             } else {
-                return None;
+                ("RC2", evp.strip_prefix("RC2")?)
             };
             if !matches!(
                 mode,
@@ -466,11 +464,21 @@ fn provider(package: usize, class: &str) -> Option<Algorithm> {
         "HmacSHA1" => hmac("SHA1"),
         _ => {
             if let Some(digest) = class.strip_prefix("HmacCore$Hmac") {
-                return hmac(digest);
+                return match digest {
+                    "SHA224" | "SHA256" | "SHA384" | "SHA512" | "SHA512_224" | "SHA512_256"
+                    | "SHA3_224" | "SHA3_256" | "SHA3_384" | "SHA3_512" => hmac(digest),
+                    _ => None,
+                };
             }
             let class = class
                 .strip_prefix("AESCipher$")?
                 .strip_suffix("_NoPadding")?;
+            let (size, mode) = class.split_once('_')?;
+            if !matches!(size, "AES128" | "AES192" | "AES256")
+                || !matches!(mode, "CBC" | "CFB" | "ECB" | "OFB")
+            {
+                return None;
+            }
             spelled(class).first().map(|one| one.0)
         }
     }

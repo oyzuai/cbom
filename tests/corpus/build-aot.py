@@ -59,12 +59,13 @@ def main(work):
         shutil.copyfile(SOURCE / "NativeAot.csproj", project / "NativeAot.csproj")
         shutil.copyfile(SOURCE / (kind + ".cs"), project / "Program.cs")
         dotnet = project / "publish"
-        run("dotnet", "publish", "-c", "Release", "-r", rid, "-o", dotnet, cwd=project)
+        run("dotnet", "publish", "-maxcpucount:6", "-c", "Release", "-r", rid, "-o", dotnet,
+            cwd=project)
         pack(dotnet / ("NativeAot" + suffix), work / f"dotnet-aot-{rid}-{kind.lower()}{suffix}")
         graal = f"graal-aot-{rid}-{kind.lower()}"
         sbom = "embed" if kind == "Planted" else "false"
-        run(native, "--no-fallback", "-J-Xmx3g", "-H:NumberOfThreads=6", f"--enable-sbom={sbom}",
-            "-cp", classes, "-o", graal, kind, cwd=work)
+        run(native, "--no-fallback", "-J-Xmx3g", "--parallelism=6", f"--enable-sbom={sbom}",
+            "-cp", "classes", "-o", graal, kind, cwd=work)
         pack(work / (graal + suffix), work / (graal + suffix))
 
 
