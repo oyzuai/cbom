@@ -81,7 +81,8 @@ Credential values themselves are never quoted in findings or unread reasons.
 Each reader only takes its language apart. What a setting means is in one place,
 `settings/meaning.rs`, because `ssl_ciphers`, `sslCiphers` and
 `nginx.ingress.kubernetes.io/ssl-ciphers` are the same thing. Names of algorithms,
-suites and groups are in `settings/names.rs`.
+suites and groups are in `settings/names.rs`. The group code points and the
+interpretation of group lists are in `settings/tls_groups.rs`.
 
 A list of cipher suites is taken apart: each finding of TLS has the suites, and the
 algorithms in them are findings of their own at the same place. Such a finding has the
