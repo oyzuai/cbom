@@ -32,9 +32,9 @@
   </g>
   <g fill="none" stroke="#475569" stroke-width="1.5">
     <path d="M206 118H240m-7-4 7 4-7 4 M410 118H444m-7-4 7 4-7 4 M618 118H678m-7-4 7 4-7 4"/>
-    <path d="M762 149V210H622m7-4-7 4 7 4 M448 210H414m7-4-7 4 7 4"/>
+    <path d="M678 132H622m7-4-7 4 7 4 M533 149V177m-4-7 4 7 4-7 M448 210H414m7-4-7 4 7 4"/>
   </g>
-  <text x="668" y="200" font-size="12" fill="#334155">Bounded reply</text>
+  <text x="548" y="170" font-size="12" fill="#334155">Bounded reply</text>
   <rect x="18" y="277" width="844" height="65" rx="8" fill="#fff" stroke="#94a3b8"/>
   <text x="36" y="316" font-size="16" font-weight="bold" fill="#0f172a">Offline scan command</text>
   <text x="249" y="316" font-size="14" fill="#0f172a">Files only</text>

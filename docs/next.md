@@ -27,3 +27,5 @@ only called supported once planted artifacts show it.
 | 17 | Checksums that packages keep of their files (#32), attributes in a tar (#49), lzip (#33), a large 7z inside another archive (#103) | Few | Open |
 | 18 | Files that say how to build, such as those of CI | Not read as such yet | Open |
 | 19 | Zig, Haskell, OCaml, Nim, Crystal, D, Ada, R, Julia, Solidity, COBOL, models and notebooks | Named as not read, or read in part as native code | Open |
+
+The [optional live server check](servers.md) is a proposal awaiting security review.
