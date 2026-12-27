@@ -196,6 +196,15 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
                 &path,
                 "uses TLS, and which of the bundled Java runtimes it uses isn't known",
             );
+            if let Some((_, version)) = runtimes
+                .values()
+                .find(|(raw, _)| key_exchange::known("SunJSSE", raw).is_none())
+            {
+                into.note(
+                    &path,
+                    format!("uses TLS, and what {version} offers isn't known"),
+                );
+            }
             for (from, (raw, _)) in &runtimes {
                 record(into, raw, from, from, choice);
             }
