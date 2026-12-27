@@ -202,6 +202,142 @@ fn plain_files_keep_assignments_and_only_report_unread_cryptography() {
 }
 
 #[test]
+fn newer_signature_names_need_full_names_or_signature_context() {
+    for hash in ["SHA2", "SHAKE"] {
+        for strength in [128, 192, 256] {
+            for shape in ['s', 'f'] {
+                let canonical = format!("SLH-DSA-{hash}-{strength}{shape}");
+                let alias = canonical.replace('-', "_").to_ascii_lowercase();
+                setting_result(
+                    "signing.yaml",
+                    &format!("choice: {alias}\n"),
+                    &[&canonical],
+                    &[],
+                );
+                setting_result(
+                    "signing.json",
+                    &json!({"signature": canonical}).to_string(),
+                    &[&canonical],
+                    &[],
+                );
+                setting_result(
+                    "signing.properties",
+                    &format!("signature.algorithm={canonical}\n"),
+                    &[&canonical],
+                    &[],
+                );
+            }
+        }
+    }
+    for (name, finding) in [
+        ("sphincs-sha2-128f-simple", "SPHINCS+-SHA2-128f-simple"),
+        ("SPHINCS+_SHAKE_256s_robust", "SPHINCS+-SHAKE-256s-robust"),
+        (
+            "sphincsplus-haraka-192f-robust",
+            "SPHINCS+-Haraka-192f-robust",
+        ),
+        ("XMSS-SHA2_10_256", "XMSS-SHA2_10_256"),
+        ("xmssmt-shake_60/12_512", "XMSSMT-SHAKE_60/12_512"),
+        ("LMS_SHA256_M32_H10", "LMS-SHA256_M32_H10"),
+        ("Falcon-512", "Falcon-512"),
+        ("falcon-padded-1024", "Falcon-padded-1024"),
+        ("fn_dsa", "FN-DSA"),
+    ] {
+        setting_result(
+            "signing.json",
+            &json!({"choice": name}).to_string(),
+            &[finding],
+            &[],
+        );
+    }
+    for name in ["LMS", "HSS", "Falcon"] {
+        setting_result(
+            "ordinary.properties",
+            &format!("service={name}\nalgorithm={name}\n"),
+            &[],
+            &[],
+        );
+        setting_result(
+            "signing.yaml",
+            &format!("signature: {name}\n"),
+            &[name],
+            &[],
+        );
+        setting_result(
+            "signing.json",
+            &json!({"key_algorithm": name}).to_string(),
+            &[name],
+            &[],
+        );
+    }
+    let clean = "learning_management_system: LMS\nhome_subscriber_server: HSS\npython_web_framework: Falcon\n# signature: Falcon-512\n";
+    setting_result("ordinary.yaml", clean, &[], &[]);
+    for value in [
+        "SLH-DSA-SHA2-128x",
+        "SPHINCS+-SHAKE-128s-unknown",
+        "XMSS-unknown",
+        "LMS_SHA256_M32_H8",
+        "HSS-unknown",
+        "Falcon-768",
+        "FN-DSA-unknown",
+    ] {
+        for (file, text) in [
+            ("unknown.yaml", format!("signature: {value}\n")),
+            ("unknown.json", json!({"signature": value}).to_string()),
+            (
+                "unknown.properties",
+                format!("signature.algorithm={value}\n"),
+            ),
+        ] {
+            let answer = scan(file, text.as_bytes(), Limits::default());
+            assert!(
+                unread(&answer).contains("not known"),
+                "{file} {value}: {answer}"
+            );
+            assert!(!unread(&answer).contains(value), "{file}: {answer}");
+            assert!(
+                answer["findings"]["cryptography"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "{file}: {answer}"
+            );
+        }
+    }
+    let long = format!("signature: SLH-DSA-{}\n", "SHA2_".repeat(12_000));
+    let answer = scan("long.yaml", long.as_bytes(), Limits::default());
+    assert!(unread(&answer).contains("more settings than are read"));
+}
+
+#[test]
+fn android_text_pins_report_the_tls_public_key_digest() {
+    let name = "res/xml/network_security_config.xml";
+    let pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let before = "<network-security-config><domain-config><domain>example.test</domain><pin-set>";
+    let after = "</pin-set></domain-config></network-security-config>";
+    let text = format!("{before}<pin digest='SHA&#45;256'>{pin}</pin>{after}");
+    let answer = setting_result(name, &text, &["SHA-256", "TLS"], &[]);
+    assert!(!answer.to_string().contains(pin));
+    for attribute in ["digest='SHA-512'", "digest='&unknown;'", ""] {
+        let text = format!("{before}<pin {attribute}>{pin}</pin>{after}");
+        let answer = scan(name, text.as_bytes(), Limits::default());
+        assert_ne!(state(&answer), "covered", "{answer}");
+        assert!(!answer.to_string().contains(pin));
+    }
+    let clean = format!("<network-security-config><base-config cleartextTrafficPermitted='true'><trust-anchors><certificates src='user'/></trust-anchors></base-config><!-- <pin digest='SHA-256'>{pin}</pin> --></network-security-config>");
+    setting_result(name, &clean, &[], &[]);
+    let broken = format!("{before}<pin digest='SHA-256'>{pin}</pin>");
+    assert!(
+        unread(&scan(name, broken.as_bytes(), Limits::default())).contains("not written correctly")
+    );
+    let nested = format!(
+        "<network-security-config>{}</network-security-config>",
+        "<domain-config>".repeat(25_000)
+    );
+    assert!(unread(&scan(name, nested.as_bytes(), Limits::default()))
+        .contains("more settings than are read"));
+}
+
+#[test]
 fn toml_lists_need_a_setting_that_selects_algorithms() {
     let n1 = concat!(
         "[package]\nname = \"md5\"\ndescription = \"SHA-256 for you\"\nkeywords = [\"aes\", \"sha1\", \"rsa\"]\n",

@@ -1122,6 +1122,22 @@
         "evidence": "config"
       }
     ],
+    "signature-yaml": [
+      {"name": "SLH-DSA-SHA2-128s", "kind": "signature", "evidence": "config"},
+      {"name": "SPHINCS+-SHAKE-256s-robust", "kind": "signature", "evidence": "config"}
+    ],
+    "signature-json": [
+      {"name": "XMSS-SHA2_10_256", "kind": "signature", "evidence": "config"},
+      {"name": "LMS-SHA256_M32_H10", "kind": "signature", "evidence": "config"}
+    ],
+    "signature-properties": [
+      {"name": "Falcon-512", "kind": "signature", "evidence": "config"},
+      {"name": "FN-DSA", "kind": "signature", "evidence": "config"}
+    ],
+    "android-pins": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"},
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
+    ],
     "generic-toml": [
       {
         "name": "SHA-256",
@@ -4943,6 +4959,41 @@
       "stack": "TOML settings",
       "shape": "Tables and arrays",
       "planted": ["generic-toml"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "signature-settings.yaml",
+      "stack": "Signature settings",
+      "shape": "YAML algorithm names",
+      "planted": ["signature-yaml"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "signature-settings.json",
+      "stack": "Signature settings",
+      "shape": "JSON algorithm names",
+      "planted": ["signature-json"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "signature-settings.properties",
+      "stack": "Signature settings",
+      "shape": "Java properties",
+      "planted": ["signature-properties"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-signature-settings.yaml",
+      "stack": "Signature settings",
+      "shape": "Ordinary terms shared by algorithms",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "network_security_config.xml",
+      "stack": "Android network settings",
+      "shape": "Text XML public-key pin",
+      "planted": ["android-pins"],
       "coverage": "covered"
     },
     {
