@@ -13,6 +13,13 @@
     "stretch-csharp-source": [
       {"name": "PBKDF2-SHA-1", "kind": "password", "evidence": "source"}
     ],
+    "stretch-go-source": [
+      {"name": "PBKDF2-SHA-256", "kind": "password", "evidence": "source"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "source"},
+      {"name": "scrypt", "kind": "password", "evidence": "source"},
+      {"name": "Argon2", "kind": "password", "evidence": "source"},
+      {"name": "bcrypt", "kind": "password", "evidence": "source"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3473,6 +3480,22 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-go-source.zip",
+      "stack": "Go",
+      "shape": "Source with PBKDF2, scrypt, Argon2 and bcrypt arguments",
+      "planted": ["stretch-go-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-go-clean-source.zip",
+      "stack": "Go",
+      "shape": "Source with an unrelated number",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
     {
       "artifact": "stretch-csharp-source.zip",
       "stack": "C#",

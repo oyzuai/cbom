@@ -87,3 +87,27 @@ class Derive {
 """
 archive("stretch-csharp-source", {"Derive.cs": CSHARP})
 archive("stretch-csharp-clean-source", {"Derive.cs": "class Derive { int Count() { return 10000; } }\n"})
+
+GO = """\
+package main
+
+import (
+    "crypto/sha256"
+    "golang.org/x/crypto/argon2"
+    "golang.org/x/crypto/bcrypt"
+    kdf "golang.org/x/crypto/pbkdf2"
+    "golang.org/x/crypto/scrypt"
+)
+
+const n = 1 << 16
+
+func keys(word, material []byte, configured int) {
+    _ = kdf.Key(word, material, 10_000, 32, sha256.New)
+    _ = kdf.Key(word, material, configured, 32, sha256.New)
+    _, _ = scrypt.Key(word, material, n, 8, 2, 32)
+    _ = argon2.IDKey(word, material, 3, 0x10000, 4, 32)
+    _, _ = bcrypt.GenerateFromPassword(word, 10)
+}
+"""
+archive("stretch-go-source", {"main.go": GO})
+archive("stretch-go-clean-source", {"main.go": "package main\nfunc main() { _ = 10_000 }\n"})

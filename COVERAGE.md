@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Go | Source with PBKDF2, scrypt, Argon2 and bcrypt arguments | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – |
+| Go | Source with an unrelated number | Yes | – | – | – | – | – | – | – | – |
 | C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – |
 | C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – |
 | Java | Source with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
@@ -288,7 +290,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs | **Started** | **Started** |
+| Go | Programs, source ZIPs | **Started** | **Started** |
 | Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |

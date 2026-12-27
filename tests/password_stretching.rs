@@ -200,3 +200,26 @@ fn csharp_distinguishes_explicit_runtime_and_default_iterations() {
     assert_eq!(clean["detectors"][0]["state"], "covered");
     assert_eq!(clean["findings"]["cryptography"], json!([]));
 }
+
+#[test]
+fn go_reads_work_from_resolved_package_calls() {
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/stretch-go-source.zip"),
+        "stretch-go-source.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    let work =
+        |name, index: usize| occurrences(&answer, name)[index]["password_stretching"].clone();
+    assert_eq!(work("PBKDF2-SHA-256", 0), json!({"iterations": 10000}));
+    assert_eq!(
+        work("PBKDF2-SHA-256", 1),
+        json!({"iterations": "chosen when it runs"})
+    );
+    assert_eq!(work("scrypt", 0), json!({"n": 65536, "r": 8, "p": 2}));
+    assert_eq!(
+        work("Argon2", 0),
+        json!({"passes": 3, "memory-kib": 65536, "lanes": 4})
+    );
+    assert_eq!(work("bcrypt", 0), json!({"cost": 10}));
+}

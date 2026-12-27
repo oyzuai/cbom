@@ -95,7 +95,10 @@ it is, and has a reader for each:
   traces, also when it was stripped. Its tables say which function each piece of
   code came from, also after inlining, so calls are followed back to who makes them,
   with the file and line. HMAC, HKDF and PBKDF2 are given the digest that is named on
-  the same line.
+  the same line. In Go source the resolved package determines the argument
+  positions for PBKDF2, bcrypt, scrypt and Argon2. The reader follows their
+  literal work factors, simple shifts and the numbers it can follow by name.
+  A compiled Go call has no corresponding source expression available.
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
