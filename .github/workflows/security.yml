@@ -47,8 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # actionlint 1.7.12 predates GitHub Actions' concurrency queue setting.
-          actionlint -ignore '^\.github/workflows/ai-review\.yml:[0-9]+:[0-9]+: unexpected key "queue" for "concurrency" section\.'
+          actionlint
           zizmor .
 
   code:
