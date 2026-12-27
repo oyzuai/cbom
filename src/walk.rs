@@ -651,7 +651,14 @@ impl Walk<'_, '_> {
         let mut whole = Cursor::new(head.clone()).chain(input);
         if dmg::may_begin(&head) {
             let most = self.room();
-            let bytes = self.read_whole(&mut whole, most)?;
+            let bytes = if self.counts.is_some() {
+                self.read_whole(&mut whole, most)?
+            } else {
+                let mut bytes = Vec::new();
+                (&mut whole).take(most).read_to_end(&mut bytes)?;
+                self.hold(bytes.len() as u64)?;
+                bytes
+            };
             let read = if dmg::is_dmg(&&bytes[..]) {
                 self.count_file();
                 let read = self.image(path, &&bytes[..], depth).map(|_| ());
@@ -694,11 +701,12 @@ impl Walk<'_, '_> {
             let memory = self.limits.held.saturating_sub(self.held.get());
             let meter = Meter::new(&self.budget);
             let needs = compress::needs(kind, head);
-            if needs <= memory {
+            let reserved = self.counts.is_some() && needs <= memory;
+            if reserved {
                 self.hold(needs)?;
             }
             let Some(mut inner) = compress::open(kind, head, whole, memory, &meter) else {
-                if needs <= memory {
+                if reserved {
                     self.held.release(needs);
                 }
                 self.unread(path, compress::TOO_MUCH);
@@ -706,12 +714,13 @@ impl Walk<'_, '_> {
             };
             inner = inner.with_aside();
             self.budget.unpack(COMPRESSED).ok_or_else(over)?;
+            if !reserved {
+                self.hold(needs)?;
+            }
             let read = self.stream(path, &mut inner, depth + 1);
             let aside = inner.aside();
             let rest = inner.rest();
-            if needs <= memory {
-                self.held.release(needs);
-            }
+            self.held.release(needs);
             unpack::aside(&aside, path, &mut Files::new(self, path, depth));
             read?;
             if let Some(mut rest) = rest? {
@@ -1148,16 +1157,24 @@ impl Walk<'_, '_> {
 
     /// Reserve before growing a buffer, and release room that wasn't used.
     fn read_whole(&mut self, input: &mut dyn Read, most: u64) -> io::Result<Vec<u8>> {
+        let pooled = self.counts.is_some();
         let mut bytes = Vec::new();
         loop {
             let room = most.saturating_sub(bytes.len() as u64);
             let next = room.min((bytes.len() as u64).max(64 << 10));
-            self.hold(next)?;
+            if pooled {
+                self.hold(next)?;
+            }
             bytes.reserve_exact(next as usize);
             let count = (&mut *input).take(next).read_to_end(&mut bytes)? as u64;
-            self.held.release(next - count);
+            if pooled {
+                self.held.release(next - count);
+            }
             if count != next || next == 0 {
                 bytes.shrink_to_fit();
+                if !pooled {
+                    self.hold(bytes.len() as u64)?;
+                }
                 return Ok(bytes);
             }
         }
