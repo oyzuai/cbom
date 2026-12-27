@@ -13,7 +13,7 @@ December 27, 2026, with the versions [listed below](#the-tools).
 - **You want to know what is in a finished product.** `oyzu-cbom` found the most in our ten
   products. `qnsqy-cbom` comes next.
 - **You want the most out of source code.** OQS Scanner finds more than we do when all of its
-  helpers are installed, and also names more that isn't there. `oyzu-cbom` finds the most
+  helpers are installed, and also reports more that isn't on the test's list. `oyzu-cbom` finds the most
   of the tools that work alone.
 - **You want to know which libraries could do cryptography, used or not.** `qnsqy-cbom`.
 - **You want one document with all of your dependencies too.** `cdxgen`, which makes a full SBOM.
@@ -28,37 +28,39 @@ count algorithms that the makers' own source asks for. This is our first look, w
 fixed after it.
 
 <!-- PRODUCTS -->
-| Tool | age | rustic | minisign | dropbear | cryptolib | KeePass | kdbxweb | pyzipper | Aegis | filebrowser | All |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| *Really there* | 12 | 4 | 3 | 12 | 7 | 11 | 6 | 4 | 10 | 7 | 76 |
-| [oyzu-cbom](https://github.com/oyzuai/cbom) | 12 | 4 | 1 | 1 | 7 | 11 | 4 | 4 | 8 | 7 | **59** |
-| [qnsqy-cbom](https://github.com/quantumsequrity/qnsqy-cbom) | 12 | 1 | 1 | 2 | 5 | 7 | 4 | 4 | 8 | 7 | **51** |
-| [OQS Scanner](https://github.com/jimbo111/open-quantum-secure) | 6 | 1 | 0 | 2 | 6 | 6 | 5 | 3 | 0 | 5 | **34** |
-| [pqscan](https://github.com/opsilux/pqscan) | 8 | 2 | 1 | 9 | 3 | 2 | 0 | 0 | 3 | 4 | **32** |
-| [OQS Scanner, without helpers](https://github.com/jimbo111/open-quantum-secure) | 6 | 1 | 0 | 2 | 6 | 6 | 0 | 0 | 0 | 4 | **25** |
-| [Mondoo xgrep](https://www.npmjs.com/package/@mondoohq/xgrep) | 8 | 0 | 0 | 0 | 0 | 0 | 4 | 2 | 0 | 7 | **21** |
-| [CryptoScan](https://github.com/csnp/cryptoscan) | 0 | 0 | 0 | 0 | 0 | 0 | 5 | 3 | 0 | 3 | **11** |
-| [pqaudit](https://github.com/techwithshadab/pqaudit) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 3 | 0 | 1 | **8** |
-| [CBOMkit](https://github.com/cbomkit/cbomkit) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 3 | 0 | 3 | **7** |
-| [cdxgen](https://github.com/cdxgen/cdxgen) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 3 | **7** |
-| [KVANT](https://github.com/ferlosec/kvant-scanner) | 1 | 1 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 1 | **7** |
-| [Gerion CBOM](https://github.com/gerion-appsec/gerion-cbom) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 3 | **6** |
-| [CBOM-Lens](https://github.com/OmniTrustILM/cbom-lens) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 3 | **5** |
-| [ciphersift](https://github.com/SEG-UNIBE/ciphersift) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | **4** |
-| [keylens cbom](https://github.com/keylens/cbom) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | **4** |
-| [Torvon](https://github.com/TorvonHQ/torvon) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | **4** |
-| [CBOMkit-theia](https://github.com/cbomkit/cbomkit-theia) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | **3** |
-| [qScan](https://github.com/quantakrypto/pqc-tools) | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | **3** |
-| [pqproof](https://github.com/g1mn/pqproof) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | **2** |
-| [PQCensus](https://github.com/XiantingWu/PQCensus) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | **1** |
-| [cbom-generator](https://github.com/CipherIQ/cbom-generator) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | **0** |
-| [SQAN](https://github.com/Quattro-Labs/sqan) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | **0** |
+| Tool | age | rustic | minisign | dropbear | cryptolib | KeePass | kdbxweb | pyzipper | Aegis | filebrowser | All | Other names |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| *Really there* | 12 | 4 | 3 | 12 | 7 | 11 | 6 | 4 | 10 | 7 | 76 |  |
+| [oyzu-cbom](https://github.com/oyzuai/cbom) | 12 | 4 | 1 | 1 | 7 | 11 | 4 | 4 | 8 | 7 | **59** | 44 |
+| [qnsqy-cbom](https://github.com/quantumsequrity/qnsqy-cbom) | 12 | 1 | 1 | 2 | 5 | 7 | 4 | 4 | 8 | 7 | **51** | 33 |
+| [OQS Scanner](https://github.com/jimbo111/open-quantum-secure) | 6 | 1 | 0 | 2 | 6 | 6 | 5 | 3 | 0 | 5 | **34** | 31 |
+| [pqscan](https://github.com/opsilux/pqscan) | 8 | 2 | 1 | 9 | 3 | 2 | 0 | 0 | 3 | 4 | **32** | 40 |
+| [OQS Scanner, without helpers](https://github.com/jimbo111/open-quantum-secure) | 6 | 1 | 0 | 2 | 6 | 6 | 0 | 0 | 0 | 4 | **25** | 29 |
+| [Mondoo xgrep](https://www.npmjs.com/package/@mondoohq/xgrep) | 8 | 0 | 0 | 0 | 0 | 0 | 4 | 2 | 0 | 7 | **21** | 9 |
+| [CryptoScan](https://github.com/csnp/cryptoscan) | 0 | 0 | 0 | 0 | 0 | 0 | 5 | 3 | 0 | 3 | **11** | 4 |
+| [pqaudit](https://github.com/techwithshadab/pqaudit) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 3 | 0 | 1 | **8** | 6 |
+| [CBOMkit](https://github.com/cbomkit/cbomkit) | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 3 | 0 | 3 | **7** | 3 |
+| [cdxgen](https://github.com/cdxgen/cdxgen) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 3 | **7** | 3 |
+| [KVANT](https://github.com/ferlosec/kvant-scanner) | 1 | 1 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 1 | **7** | 7 |
+| [Gerion CBOM](https://github.com/gerion-appsec/gerion-cbom) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 3 | **6** | 3 |
+| [CBOM-Lens](https://github.com/OmniTrustILM/cbom-lens) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 3 | **5** | 4 |
+| [ciphersift](https://github.com/SEG-UNIBE/ciphersift) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | **4** | 0 |
+| [keylens cbom](https://github.com/keylens/cbom) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | **4** | 0 |
+| [Torvon](https://github.com/TorvonHQ/torvon) | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | **4** | 0 |
+| [CBOMkit-theia](https://github.com/cbomkit/cbomkit-theia) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | **3** | 3 |
+| [qScan](https://github.com/quantakrypto/pqc-tools) | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0 | **3** | 0 |
+| [pqproof](https://github.com/g1mn/pqproof) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | **2** | 0 |
+| [PQCensus](https://github.com/XiantingWu/PQCensus) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | **1** | 0 |
+| [cbom-generator](https://github.com/CipherIQ/cbom-generator) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | **0** | 2 |
+| [SQAN](https://github.com/Quattro-Labs/sqan) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | **0** | 4 |
 <!-- /PRODUCTS -->
 
 Many of these tools are made for source code and don't claim to read finished programs. They
-are here because you may wonder, not because they failed at their job. A library inside of a
-program often brings more algorithms than the program itself uses. Those are neither counted
-nor held against anyone, so this table doesn't show which tool says too much.
+are here because you may wonder, not because they failed at their job.
+
+The last column counts the algorithms that a tool names and that aren't in our answers. We have
+the most of those, 44. Many come from libraries inside of these programs, such as the TLS of
+Go, but our answers don't list what those bring, so we can't say how many are right.
 
 What `oyzu-cbom` missed:
 
@@ -102,7 +104,7 @@ It is maintained by Ottenheimer GmbH, who also make a scanner, `pqprobe`. They r
 finds all 393. We couldn't get it to try it ourselves, so it isn't in the table.
 
 <!-- PROGRAMS -->
-| Tool | Found, of 393 | Share | Reports with a match | Algorithms that are nowhere |
+| Tool | Found, of 393 | Share | Reports with a match | Reports of an algorithm that isn't on the test's list |
 | --- | ---: | ---: | ---: | ---: |
 | [OQS Scanner](https://github.com/jimbo111/open-quantum-secure) | 312 | 79% | 35% | 69 |
 | [oyzu-cbom](https://github.com/oyzuai/cbom) | 250 | 64% | 74% | 0 |
@@ -128,10 +130,13 @@ finds all 393. We couldn't get it to try it ourselves, so it isn't in the table.
 <!-- /PROGRAMS -->
 
 "Reports with a match" is the share of what a tool lists that fits a planted use. The rest
-isn't always wrong. The last column is always wrong: it counts algorithms that appear nowhere in the program.
+isn't always wrong. The last column counts reports of an algorithm that isn't on Proofstein's list
+for that program. Proofstein holds those against a tool, but says itself that its list doesn't
+name everything.
 
 OQS Scanner works mostly through its helpers. Alone it reads settings and key files, and names
-very little that isn't there. With its helpers it finds the most of all, and the wrong names come along.
+very little that isn't on the list. With its helpers it finds the most of all, and most of those
+other reports come with them.
 
 By kind of use, as a share of what is really there:
 

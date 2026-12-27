@@ -313,7 +313,7 @@ def page(text):
         "c": "C", "cpp": "C++", "csharp": "C#", "go": "Go", "java": "Java", "javascript": "JS", "kotlin": "Kotlin",
         "php": "PHP", "python": "Python", "ruby": "Ruby", "rust": "Rust", "zig": "Zig",
     }
-    overall = [["Tool", f"Found, of {first['of']}", "Share", "Reports with a match", "Algorithms that are nowhere"]]
+    overall = [["Tool", f"Found, of {first['of']}", "Share", "Reports with a match", "Reports of an algorithm that isn't on the test's list"]]
     by_layer = [["Tool", *layers.values()], ["*Really there*", *(first["layer"][one][1] for one in layers)]]
     by_language = [["Tool", *languages.values()], ["*Really there*", *(first["language"][one][1] for one in languages)]]
     for name in ranked:
@@ -322,15 +322,17 @@ def page(text):
         by_layer.append([title(name), *(share(one["layer"][layer]) for layer in layers)])
         by_language.append([title(name), *(share(one["language"][language]) for language in languages)])
 
-    built = [["Tool", *products, "All"]]
+    built = [["Tool", *products, "All", "Other names"]]
     there = [len(product["answers"]) for product in products.values()]
-    built.append(["*Really there*", *there, sum(there)])
+    built.append(["*Really there*", *there, sum(there), ""])
     lines = []
     for name in found["products"]:
         some = [len(right(name, product)) for product in products]
         lines.append((-sum(some), name, some))
     for total, name, some in sorted(lines):
-        built.append([title(name), *some, f"**{-total}**"])
+        # What a tool names besides the answers: from a library inside, or wrong.
+        others = sum(len(set(found["products"][name][product]) - set(what["answers"])) for product, what in products.items())
+        built.append([title(name), *some, f"**{-total}**", others])
     misses = []
     for product, what in products.items():
         ours = [one for one in what["answers"] if one not in right("oyzu-cbom", product)]
