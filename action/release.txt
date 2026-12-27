@@ -3,8 +3,8 @@ d31efd32149399d1c02f7f13a44c04fbbc5b01c95c8dfa33996b1ab4f2a23bc2  oyzu-cbom-0.1.
 a19c21a98d2f97d71bbffd9ec2d8501df78f12f06be121226ec286042662dc08  oyzu-cbom-0.1.0-aarch64-linux.tar.gz
 0c2ce32ee0fc78e042508ea09e9f258cf1494eadd0f361f1941560caf426bae0  oyzu-cbom-0.1.0-x86_64-macos.tar.gz
 77326e1f6928048aa66bf940bab7080fd2a9b36af88a66a8389581b134e6f558  oyzu-cbom-0.1.0-aarch64-macos.tar.gz
-4c0d24e69cdc4ffb59a67ce033702b5be84e9187c00a5e1c063aa2b4b986b4d2  oyzu-cbom-0.1.0-x86_64-windows.zip
-e9c1578de4354fe5ec2f1edb1a71d017fd9c85a6986d39319b69ff39467c66f7  oyzu-cbom-0.1.0-aarch64-windows.zip
+0462d2150c48a0e5dc1606744de2c4c1d7d2c363701be1d8c61bc1ff7c4163fe  oyzu-cbom-0.1.0-x86_64-windows.zip
+467e91a3e513aa07ae7779599bc54e3a396b60d7b97c45eb93c198fe2b222d1d  oyzu-cbom-0.1.0-aarch64-windows.zip
 b367eef3ad38ca78020d2c22e62728b3b6964c2885a7ec58a90803cf66bce502  oyzu-cbom-0.1.0-x86_64-linux.sbom.cdx.json
 cc358b44c6808b332e88ec34b1b60dc60608c6f2cdac7206432babd500f0d078  oyzu-cbom-0.1.0-x86_64-linux.cbom.cdx.json
 d691191fda6fc1653d6e35af01749d79120f4bbd9b78205a6e03efda9b8a38cb  oyzu-cbom-0.1.0-aarch64-linux.sbom.cdx.json
@@ -13,7 +13,7 @@ ea3e8791085bef26d0e346a7233ead431cefeb3d3d6c7e38fc2300353c426853  oyzu-cbom-0.1.
 8aefc9661de4d6ca8451c07ef0095d10350d74170daa5695a64bf0b6b539992b  oyzu-cbom-0.1.0-x86_64-macos.cbom.cdx.json
 39e66b27be56be15ca28af356a1ef707f90df00a9819e9b2c325166f5266eb05  oyzu-cbom-0.1.0-aarch64-macos.sbom.cdx.json
 59bc4d1e1475d3f09cfc0039c068c200edea5d3bdf71b8ea149c5900bd469966  oyzu-cbom-0.1.0-aarch64-macos.cbom.cdx.json
-395d7442b6378b5b0da846a410151e1949aa0ee46a2ab50e077e8a07154e4336  oyzu-cbom-0.1.0-x86_64-windows.sbom.cdx.json
-5ee878c0ee1d1014db5409dfd804fe285e5c27cf84fa0959d99db709b4080efa  oyzu-cbom-0.1.0-x86_64-windows.cbom.cdx.json
-5319162d67df7f59169ad784a090c146e707620a2f5b975b6404fb9eb66db701  oyzu-cbom-0.1.0-aarch64-windows.sbom.cdx.json
-5f5c78187c3afd71b45b18632d127efcf0de89c854714ef728985278b8916117  oyzu-cbom-0.1.0-aarch64-windows.cbom.cdx.json
+846264fd26979e7b739294202318d19a67439292c5f85bbad61e9010641e350d  oyzu-cbom-0.1.0-x86_64-windows.sbom.cdx.json
+363ed2d543b2f2fa75dc5876400dc77f139cd73b3ca5625cb7e75b046a55dc0b  oyzu-cbom-0.1.0-x86_64-windows.cbom.cdx.json
+504c5f4c3e837768cfd96a9a30ee83db67f62f118214c953d4bdff1a9af085fb  oyzu-cbom-0.1.0-aarch64-windows.sbom.cdx.json
+f602e4104e579e894944ba6863357d52284db5ef6b16a1432b12a05e276ab52c  oyzu-cbom-0.1.0-aarch64-windows.cbom.cdx.json
