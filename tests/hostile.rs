@@ -4353,7 +4353,7 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
         rest.contains(r"many.zip!/a\u{1b}[2K\u{a}\u{202e}.sh:2"),
         "{said}"
     );
-    assert!(said.contains("2 more findings"), "{said}");
+    assert!(said.contains("Also there: SHA-384, SHA-512"), "{said}");
     assert!(said.contains("chars omitted"), "{said}");
     assert!(said.lines().all(|line| line.len() <= 80), "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");

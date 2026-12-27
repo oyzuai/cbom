@@ -3,8 +3,10 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
+    text,
     walk::{self, Limits},
 };
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -221,6 +223,14 @@ fn certificates_end_on_a_day_and_private_keys_show_their_kind() {
         private.iter().all(|line| line.ends_with(" private key")),
         "a private key entry must end with the kind"
     );
+    assert!(
+        certificates.lines().any(|line| line.contains(".crt")),
+        "a certificate needs a place"
+    );
+    assert!(
+        keys.lines().any(|line| line.contains("locked.key")),
+        "the encrypted private key needs a place"
+    );
 }
 
 #[test]
@@ -238,4 +248,157 @@ fn text_distinguishes_dependency_calls_from_presence() {
     assert!(node.contains("used by a dependency"), "{node}");
     assert!(assembly.contains("only there"), "{assembly}");
     assert!(assembly.find("Hashes\n").unwrap() < assembly.find("Ciphers\n").unwrap());
+}
+
+fn report(parts: &[String], note: &str, findings: &[Value]) -> String {
+    let answer = json!({
+        "detectors": [{"name": "cryptography", "state": "partial", "parts": parts, "reason": note}],
+        "findings": {"cryptography": findings}
+    });
+    text::report(
+        &[Artifact {
+            name: "sample",
+            sha256: None,
+            answer: &answer,
+            is_source: false,
+        }],
+        false,
+    )
+}
+
+fn finding(kind: &str, name: &str, evidence: &str) -> Value {
+    json!({"kind": kind, "name": name, "seen": 1,
+        "occurrences": [{"evidence": evidence, "location": "sample"}]})
+}
+
+#[test]
+fn coverage_reasons_and_notes_wrap_within_the_report_budget() {
+    let reason = "can load NativeAot when it runs, and what it uses of that is only told by names in the file";
+    let mut reasons = vec![format!("sample: {reason}")];
+    reasons.extend((1..2_000).map(|n| format!("sample: reason {n}")));
+    let note = format!(
+        "A note with {}a finishing detail.",
+        "another detail, ".repeat(15)
+    );
+    let said = report(&reasons, &note, &[]);
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(reason), "{said}");
+    assert!(flat.contains(&note), "{said}");
+    assert!(
+        said.lines()
+            .any(|line| line.starts_with("            ") && line.trim_start().starts_with("only"))
+            || said
+                .lines()
+                .any(|line| line.starts_with("            ") && line.contains("names in the file")),
+        "{said}"
+    );
+    assert!(said.contains("1992 more reasons"), "{said}");
+    assert!(said.lines().all(|line| line.len() <= 80));
+
+    let long_note = format!("{}{}", "a word ".repeat(110), "outside the note budget");
+    let said = report(&[], &long_note, &[]);
+    assert!(said.contains("chars omitted"));
+    assert!(!said.contains("outside the note budget"));
+    assert!(said.lines().all(|line| line.len() <= 80));
+}
+
+#[test]
+fn overflow_lists_names_and_bounds_hostile_output() {
+    let keys: Vec<_> = (0..2_000)
+        .map(|i| finding("key", &format!("key-{i:04}\x1b\n\u{202e}"), "certificate"))
+        .collect();
+    let said = report(&[], "", &keys);
+    let (_, extra) = said.split_once("Also there: ").unwrap();
+    assert!(extra.contains(r"key-0005\u{1b}\u{a}\u{202e}"));
+    assert!(extra.contains("key-0104"));
+    assert!(extra.contains("1895 more names"));
+    assert!(!extra.contains("key-0105"));
+    assert!(said.lines().all(|line| line.len() <= 80));
+    assert!(said.len() < 8_000);
+    assert!(!said.contains(['\x1b', '\u{202e}']));
+    assert_eq!(said, report(&[], "", &keys));
+}
+
+#[test]
+fn algorithms_are_ordered_by_use_then_priority_then_name() {
+    let algorithms = [
+        ("BLAKE2b", "hash", "library-name"),
+        ("SHA-256", "hash", "own-call"),
+        ("MD4", "hash", "library-name"),
+        ("SHA-1", "hash", "config"),
+        ("MD2", "hash", "library-name"),
+        ("MD5", "hash", "dependency-call"),
+        ("AES-CBC", "block-cipher", "own-call"),
+        ("DES-CBC", "block-cipher", "own-call"),
+        ("AES-ECB", "block-cipher", "own-call"),
+        ("RC4", "block-cipher", "own-call"),
+        ("RC2", "block-cipher", "own-call"),
+        ("3DES", "block-cipher", "own-call"),
+        ("EC", "other", "own-call"),
+        ("RSA-1024", "other", "own-call"),
+        ("RSA-2048", "other", "own-call"),
+        ("ECDSA", "signature", "own-call"),
+        ("DSA-1024", "signature", "own-call"),
+        ("DSA-2048", "signature", "own-call"),
+    ];
+    let values: Vec<_> = algorithms
+        .iter()
+        .map(|(name, primitive, evidence)| {
+            let mut value = finding("algorithm", name, evidence);
+            value["primitive"] = json!(primitive);
+            value
+        })
+        .collect();
+    let said = report(&[], "", &values);
+    let rows: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.trim().split_once(" | ").map(|(name, _)| name))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "MD5", "SHA-1", "SHA-256", "MD2", "MD4", "3DES", "AES-ECB", "DES-CBC", "RC2", "RC4",
+            "DSA-1024", "DSA-2048", "ECDSA", "RSA-1024", "EC", "RSA-2048"
+        ]
+    );
+    assert!(said.contains("Also there: BLAKE2b"));
+    assert!(said.contains("Also there: AES-CBC"));
+}
+
+#[test]
+fn protocols_show_versions_and_list_other_names() {
+    let mut protocols: Vec<_> = ["SSH", "TLS", "a", "b", "c", "d", "e"]
+        .into_iter()
+        .map(|name| finding("protocol", name, "own-call"))
+        .collect();
+    protocols[0]["versions"] = json!(["2"]);
+    protocols[1]["versions"] = json!(["1.0", "1.2"]);
+    let said = report(&[], "", &protocols);
+    assert!(said.contains("TLS (1.0, 1.2) |"), "{said}");
+    assert!(said.contains("SSH (2) |"), "{said}");
+    assert!(said.contains("Also there: d, e"), "{said}");
+}
+
+#[test]
+fn a_joined_report_shows_source_places_not_found_in_the_jar() {
+    let demo = Demo::new("joined");
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let said = stdout(
+        demo.scan(&["--format", "text", "--source"])
+            .arg(corpus.join("src/joined/java"))
+            .arg(corpus.join("built/joined.jar"))
+            .output()
+            .unwrap(),
+    );
+    let (source, _) = said.split_once("\njoined.jar:").unwrap();
+    let (_, missing) = source.split_once("Not found in what ships\n").unwrap();
+    assert!(
+        missing.contains("MD5") && missing.contains("Auth.java:"),
+        "{source}"
+    );
+    assert!(
+        missing.contains("3DES-CBC") && missing.contains("AuthTest.java:"),
+        "{source}"
+    );
+    assert!(!missing.contains("SHA-384"), "{source}");
 }
