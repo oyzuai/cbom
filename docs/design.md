@@ -511,6 +511,12 @@ the program supplies its own provider or installs one globally, the reader
 records that choice without following its group list. Stripped code and
 ambiguous providers give no default.
 
+The OpenSSH reader uses the portable release banner in `ssh`, `sshd` or
+`sshd-session`. It uses the client or server list from that release and
+leaves it out when the corresponding settings name `KexAlgorithms`.
+OpenSSH 9.0 puts the NTRU Prime and X25519 hybrid first. The ML-KEM and
+X25519 hybrid joins the list in 9.9 and comes first in 10.0.
+
 The TLS or SSH finding names the version and the file that supplied it. For a
 verified release, the record also has the upstream group list and protocol
 versions. Go's hybrid TLS groups in the table are available with TLS 1.3.

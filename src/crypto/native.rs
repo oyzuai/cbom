@@ -11,6 +11,7 @@ mod calls;
 mod lines;
 mod loaded;
 mod names;
+mod openssh;
 pub(super) mod openssl;
 pub(super) mod source;
 mod swift;
@@ -92,6 +93,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return Err(PACKED.into());
     }
     let object = object::File::parse(file.bytes).map_err(|_| Cow::from(BROKEN))?;
+    openssh::read(into, file, &object);
     let code = Contents::of(&object);
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());

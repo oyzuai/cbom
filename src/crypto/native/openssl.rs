@@ -161,6 +161,7 @@ impl Inventory {
                 version_source: source,
                 provider: None,
                 protocols: None,
+                role: None,
             }
             .record(into, tls(), path, status);
         };

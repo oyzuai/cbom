@@ -610,6 +610,7 @@ impl<'b> Seen<'_, 'b> {
                 version_source: "Go build information",
                 provider: None,
                 protocols: None,
+                role: None,
             }
             .record(into, protocol, self.file.path, status);
         }

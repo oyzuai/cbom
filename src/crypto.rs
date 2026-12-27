@@ -265,14 +265,32 @@ impl Finding {
             out["groups_from"] = json!(from);
         }
         if !self.key_exchange_defaults.is_empty() {
+            let mut client_kex = false;
+            let mut server_kex = false;
+            if algorithm == algorithms::ssh() {
+                for place in self.places.all.keys() {
+                    if place.evidence != Evidence::Config
+                        || !place.symbol.eq_ignore_ascii_case("KexAlgorithms")
+                    {
+                        continue;
+                    }
+                    let path = &place.location;
+                    let server = path.ends_with("/sshd_config")
+                        || path == "sshd_config"
+                        || path.contains("sshd_config.d/");
+                    server_kex |= server;
+                    client_kex |= !server;
+                }
+            }
             let defaults = self
                 .key_exchange_defaults
                 .values()
                 .cloned()
                 .map(|mut entry| {
-                    if !self.set_groups.is_empty()
-                        && entry["status"] == knowledge::key_exchange::DEFAULT
-                    {
+                    let configured = !self.set_groups.is_empty()
+                        || (entry["role"] == "client" && client_kex)
+                        || (entry["role"] == "server" && server_kex);
+                    if configured && entry["status"] == knowledge::key_exchange::DEFAULT {
                         let fields = entry.as_object_mut().expect("a default entry");
                         for field in [
                             "groups",

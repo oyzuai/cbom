@@ -907,6 +907,7 @@ impl<'a> Reader<'a> {
             version_source: "Rust crate source path",
             provider: provider.filter(|_| status.is_none()),
             protocols: Some(&versions),
+            role: None,
         }
         .record(into, tls(), self.file.path, status);
     }

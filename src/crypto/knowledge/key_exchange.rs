@@ -29,6 +29,7 @@ pub(in crate::crypto) struct Library<'a> {
     pub version_source: &'static str,
     pub provider: Option<&'static str>,
     pub protocols: Option<&'a [&'static str]>,
+    pub role: Option<&'static str>,
 }
 
 impl Library<'_> {
@@ -57,8 +58,16 @@ impl Library<'_> {
         if let Some(provider) = self.provider {
             out["provider"] = json!(provider);
         }
+        if let Some(role) = self.role {
+            out["role"] = json!(role);
+        }
         if let Some(row) = row.filter(|_| status == DEFAULT) {
-            out["groups"] = row["groups"].clone();
+            let groups = if self.role == Some("server") && row["server-groups"].is_array() {
+                &row["server-groups"]
+            } else {
+                &row["groups"]
+            };
+            out["groups"] = groups.clone();
             out["protocols"] = self
                 .protocols
                 .map_or_else(|| row["protocols"].clone(), |versions| json!(versions));
@@ -83,7 +92,7 @@ impl Library<'_> {
             );
         } else {
             finding.key_exchange_defaults.insert(key, out);
-            if let Some(row) = row.filter(|_| status == DEFAULT) {
+            if let Some(row) = row.filter(|_| status == DEFAULT && protocol == tls()) {
                 finding.groups.extend(list(&row["groups"]).map(text));
             }
         }

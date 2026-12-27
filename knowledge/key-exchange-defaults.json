@@ -49,6 +49,34 @@
       "tls13-only": ["X25519MLKEM768", "ffdhe2048", "ffdhe3072"]
     }
   },
+  "OpenSSH": {
+    "9.0p1": {
+      "sources": [
+        "https://github.com/openssh/openssh-portable/blob/V_9_0_P1/myproposal.h",
+        "https://www.openssh.org/txt/release-9.0"
+      ],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    "9.9p1": {
+      "sources": [
+        "https://github.com/openssh/openssh-portable/blob/V_9_9_P1/myproposal.h",
+        "https://www.openssh.org/txt/release-9.9"
+      ],
+      "protocols": ["SSH 2"],
+      "groups": ["sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"]
+    },
+    "10.0p2": {
+      "sources": [
+        "https://github.com/openssh/openssh-portable/blob/V_10_0_P2/myproposal.h",
+        "https://github.com/openssh/openssh-portable/blob/V_10_0_P2/version.h",
+        "https://www.openssh.org/txt/release-10.0"
+      ],
+      "protocols": ["SSH 2"],
+      "groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group14-sha256"],
+      "server-groups": ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "curve25519-sha256@libssh.org", "ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521"]
+    }
+  },
   "SunJSSE": {
     "25.0.4": {
       "sources": [
