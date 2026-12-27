@@ -5620,7 +5620,7 @@
       "also": {
         "EC-P-256": "The curve of ECDSA",
         "SHA-512": "Ed25519 uses it",
-        "BLAKE2": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it"
       }
     },
     {
