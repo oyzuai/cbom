@@ -3805,11 +3805,15 @@
     {
       "artifact": "groovy4-open.jar",
       "stack": "Groovy",
-      "shape": "Handwritten Groovy 4 jar with a caller-supplied algorithm (compiler output unverified)",
+      "shape": "Handwritten Groovy 4 jar with caller-supplied values (compiler output unverified)",
       "handwritten": true,
       "planted": [],
       "coverage": "partial",
-      "unread": ["an algorithm is chosen when it runs"]
+      "unread": [
+        "an algorithm is chosen when it runs",
+        "connects to an address that is only known when it runs",
+        "runs a command that is only known when it runs"
+      ]
     },
     {
       "artifact": "groovy4-dispatch-planted.jar",
@@ -3928,13 +3932,7 @@
       "planted": [
         "tls"
       ],
-      "coverage": "partial",
-      "unread": [
-        "uses Groovy call-site arrays whose calls are not read"
-      ],
-      "misses": {
-        "TLS": "This compiler uses Groovy call-site arrays"
-      }
+      "coverage": "covered"
     },
     {
       "artifact": "groovy25-clean.jar",
@@ -4010,13 +4008,7 @@
       "planted": [
         "tls"
       ],
-      "coverage": "partial",
-      "unread": [
-        "uses Groovy call-site arrays whose calls are not read"
-      ],
-      "misses": {
-        "TLS": "This compiler uses Groovy call-site arrays"
-      }
+      "coverage": "covered"
     },
     {
       "artifact": "groovy30-clean.jar",
@@ -4213,7 +4205,7 @@
     {
       "artifact": "clojure112-cnewd.jar",
       "stack": "Clojure",
-      "shape": "Clojure 1.12.0 reflective constructor with runtime curve",
+      "shape": "Clojure 1.12.0 constructor with a runtime curve",
       "planted": [],
       "coverage": "partial",
       "unread": [

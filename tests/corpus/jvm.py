@@ -122,6 +122,11 @@ def groovy(clean, open_call=False):
     indy = c.indy("invoke", desc, bootstrap, method, flags)
     if open_call:
         c.method("make", f"({STRING}){OBJECT}", target + b"\x2a" + indy + b"\xb0", locals=1)
+        url = "Ljava/net/URL;"
+        read = c.indy("getProperty", f"({url}){OBJECT}", bootstrap, c.string("text"), flags)
+        c.method("read", f"({url}){OBJECT}", b"\x2a" + read + b"\xb0", locals=1)
+        run = c.indy("invoke", f"({STRING}){OBJECT}", bootstrap, c.string("execute"), flags)
+        c.method("run", f"({STRING}){OBJECT}", b"\x2a" + run + b"\xb0", locals=1)
         return owner, c.build()
     name = c.load(c.string("MD5"))
     c.method("make", f"(){OBJECT}", target + b"\x4b" + name + b"\x4c\x2a\x2b"
