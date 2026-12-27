@@ -12,9 +12,9 @@ before login. Only ask servers that you own or have permission to test.
 ![The server command checks an explicit target, pins its address, and reads bounded replies. The scan command stays offline.](servers.svg)
 
 `server` runs only when you name that command. `scan` reads files offline. An address
-found in a scan never starts a server check. Implementation starts after the
-coordinator records security acceptance of this proposal. The first implementation
-pull request covers TLS. The second adds SSH.
+found in a scan never starts a server check. Implementation starts after
+this proposal has passed a security review. The first implementation pull request
+covers TLS. The second adds SSH.
 
 ## Whom it may ask
 
