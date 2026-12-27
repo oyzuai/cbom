@@ -16,7 +16,7 @@ from zipfile import BadZipFile
 from guard import Problem, checked_id, checked_sha, escaped, find_pull, get_changes, patch_lines
 from review_format import PULL_NUMBER, REVIEW_BYTES, alert_text, alert_version, file_name, other_alert_text, plain
 from review_providers import MAX_FINDINGS, MAX_FINDING_TEXT
-from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured, reservations
+from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured
 from review_providers import time_limit
 from review_transport import CMS_OVERHEAD, GitHub, alert_certificate, alert_log, recipient, seal, unseal
 
@@ -26,7 +26,6 @@ MAX_INPUT = 300_000
 # per filename character, and the omitted entries fit inside MAX_INPUT.
 REPORT_BYTES = (MAX_INPUT + MAX_FINDINGS * (6 * MAX_FINDING_TEXT + 90)
                 + 4 * ((REVIEW_BYTES + CMS_OVERHEAD + 2) // 3) + 1024)
-MONTHLY_BUDGET = 25_000_000  # Microdollars, separately for each provider.
 PREPARE_SECONDS = 120
 DELIVERY_SECONDS = 25
 REPORT_WAIT_SECONDS = 1500
@@ -252,13 +251,6 @@ def classify(payload, findings):
     }, private_rows
 
 
-def slot_reservation(slot, provider):
-    amounts = slot.get("reservations")
-    cost = amounts.get(provider.name) if isinstance(amounts, dict) else None
-    maximum = provider.reservation()
-    return cost if type(cost) is int and 0 < cost <= maximum else maximum
-
-
 def review_scope(target):
     value = json_text([target["pull"], target["base_ref"], target["base"]])
     return hashlib.sha256(value.encode("ascii")).hexdigest()
@@ -268,16 +260,6 @@ def day_at_limit(entries, pull, now):
     cutoff = now - timedelta(days=1)
     day = [number for number, _, _, _, issued in entries if moment(issued) >= cutoff]
     return len(day) >= 30 or day.count(pull) >= 3
-
-
-def month_totals(history, now):
-    if history["month"] == now.strftime("%Y-%m"):
-        return history["totals"].copy()
-    return {provider.name: 0 for provider in PROVIDERS}
-
-
-def within_monthly_limit(totals, requested):
-    return [name for name in requested if totals[name] + requested[name] <= MONTHLY_BUDGET]
 
 
 def latest_artifact(api, name, cutoff, runs):
@@ -314,16 +296,14 @@ def reservation_history(api, now):
     receipt = latest_artifact(api, RECEIPT, cutoff, runs)
     slot = latest_artifact(api, SLOT, cutoff, runs)
     if receipt is None and slot is None:
-        return {"month": "", "totals": {}, "entries": []}
+        return {"entries": []}
     if (receipt is None or slot is None or receipt["expired"] or slot["expired"]
             or receipt["workflow_run"]["id"] != slot["workflow_run"]["id"]):
         raise Problem("Reservation history unavailable.")
     record = api.artifact_json(slot, "slot.json")
     history = record["history"]
-    entries, totals = history["entries"], history["totals"]
-    if (not isinstance(entries, list) or not 1 <= len(entries) <= (HISTORY_DAYS + 1) * 30
-            or not isinstance(totals, dict) or set(totals) != {provider.name for provider in PROVIDERS}
-            or any(type(amount) is not int or not 0 <= amount <= MONTHLY_BUDGET for amount in totals.values())):
+    entries = history["entries"]
+    if not isinstance(entries, list) or not 1 <= len(entries) <= (HISTORY_DAYS + 1) * 30:
         raise Problem("Reservation history unavailable.")
     previous = None
     for number, head, scope, run_id, issued in entries:
@@ -336,8 +316,7 @@ def reservation_history(api, now):
             raise Problem("Reservation history unavailable.")
         checked_sha(head)
         previous = stamp
-    if (entries[-1][:4] != [record["pull"], record["head"], review_scope(record), slot["workflow_run"]["id"]]
-            or history["month"] != previous.strftime("%Y-%m")):
+    if entries[-1][:4] != [record["pull"], record["head"], review_scope(record), slot["workflow_run"]["id"]]:
         raise Problem("Reservation history unavailable.")
     return history
 
@@ -444,23 +423,13 @@ def prepare(api, folder):
         output(reason="pull request changed")
         return
     payload = make_input(pull, changes, main)
-    estimate = reservations(json_text(payload), review_instructions())
-    requested = {name: estimate[name] for name in selected}
     now = datetime.now(timezone.utc)
-    totals = month_totals(history, now)
-    allowed = within_monthly_limit(totals, requested)
-    if not allowed:
-        output(reason="monthly limit reached")
-        return
-    for name in allowed:
-        totals[name] += requested[name]
     cutoff = now - timedelta(days=HISTORY_DAYS)
     entries = [entry for entry in entries if moment(entry[-1]) >= cutoff]
     entries.append([target["pull"], target["head"], scope, int(os.environ["GITHUB_RUN_ID"]), now.isoformat()])
-    history = {"month": now.strftime("%Y-%m"), "totals": totals, "entries": entries}
     save(folder / "input.json", {"target": target, "payload": payload})
-    save(folder / "slot.json", target | {"providers": allowed, "issued": now.isoformat(),
-                                        "reservations": {name: requested[name] for name in allowed}, "history": history})
+    save(folder / "slot.json", target | {"providers": selected, "issued": now.isoformat(),
+                                        "history": {"entries": entries}})
     output(send="true")
 
 
@@ -493,11 +462,7 @@ def prepare_model(api, folder):
     if len(text) > MAX_INPUT:
         raise Problem("The review input was too large.")
     options = [provider for provider in PROVIDERS if provider.name in slot["providers"]]
-    instructions = review_instructions()
-    estimate = reservations(text, instructions)
-    if any(estimate[provider.name] > slot_reservation(slot, provider) for provider in options):
-        raise Problem("The review input exceeds its reservation.")
-    return target, source, key, text, options, instructions
+    return target, source, key, text, options, review_instructions()
 
 
 def ask_model(api, folder):

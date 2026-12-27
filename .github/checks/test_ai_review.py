@@ -8,13 +8,12 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
-import threading
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 from zipfile import ZIP_STORED, ZipFile
 
@@ -52,51 +51,40 @@ def openai(value=FINDINGS):
                                             "content": [{"type": "output_text", "text": json.dumps(value)}]}]}
 
 
-class Handler(BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.seen.append((self.path, body, self.headers.get("Authorization")))
-        status, value = self.server.answers[self.path].pop(0)
-        if status is None:
-            self.close_connection = True
-            return
-        data = json.dumps(value).encode()
-        self.send_response(status)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_):
-        pass
-
-
 class Providers(unittest.TestCase):
     def setUp(self):
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        worker.start()
-        self.addCleanup(worker.join)
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-        root = f"http://127.0.0.1:{self.server.server_port}"
+        root = "https://provider.invalid"
         self.options = [replace(providers.CLAUDE, exchange=root + "/claude-token", endpoint=root + "/messages"),
                         replace(providers.OPENAI, exchange=root + "/openai-token", endpoint=root + "/responses")]
-        self.server.seen = []
-        self.server.answers = {"/claude-token": [(200, {"access_token": "test-claude"})],
-                               "/openai-token": [(200, {"access_token": "test-openai"})]}
+        self.seen = []
+        self.answers = {"/claude-token": [(200, {"access_token": "test-claude"})],
+                        "/openai-token": [(200, {"access_token": "test-openai"})]}
+        self.enterContext(patch.object(providers, "build_opener", return_value=Mock(open=self.reply)))
         self.env = {key: "test-id" for provider in self.options for key in provider.variables.values()}
         self.log = []
 
+    def reply(self, request, *, timeout):
+        path = urlsplit(request.full_url).path
+        self.seen.append((path, json.loads(request.data), request.get_header("Authorization")))
+        status, value = self.answers[path].pop(0)
+        if status is None:
+            raise URLError("connection closed")
+        response = BytesIO(json.dumps(value).encode())
+        if status >= 400:
+            raise HTTPError(request.full_url, status, "", {}, response)
+        response.code = status
+        return response
+
     def request(self, first, second=()):
-        self.server.answers["/messages"] = list(first)
-        self.server.answers["/responses"] = list(second)
+        self.answers["/messages"] = list(first)
+        self.answers["/responses"] = list(second)
         return providers.ask(self.options, "Trusted instructions", json.dumps({"title": PULL["title"]}),
                              self.env, self.log.append, oidc=lambda audience: "fake-oidc", retry_delay=0)
 
     def test_fixed_request_and_answer(self):
         result = self.request([(200, claude())])
         self.assertEqual(result.findings, FINDINGS["findings"])
-        [(token, exchange, auth), (call, body, bearer)] = self.server.seen
+        [(token, exchange, auth), (call, body, bearer)] = self.seen
         self.assertEqual((token, auth, call, bearer), ("/claude-token", None, "/messages", "Bearer test-claude"))
         self.assertEqual(exchange["assertion"], "fake-oidc")
         self.assertEqual(body["system"], "Trusted instructions")
@@ -110,21 +98,70 @@ class Providers(unittest.TestCase):
         self.assertNotIn("internal", self.log[0])
 
     def test_output_usage_is_rounded_to_thousands(self):
-        for count, rounded in ((0, 0), (1, 1000), (1000, 1000), (1001, 2000)):
+        for count, rounded, cents in ((0, 0, 1), (1, 1000, 1), (1000, 1000, 3), (1001, 2000, 3)):
             with self.subTest(count=count):
                 self.log.clear()
-                self.server.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
+                self.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
                 response = claude() | {"usage": {"input_tokens": 22, "output_tokens": count}}
                 self.request([(200, response)])
-                self.assertEqual(self.log, [f"Claude tokens: 22 input, {rounded} output"])
+                self.assertEqual(self.log, [f"Claude tokens: 22 input, {rounded} output, cost {cents}c"])
+
+    def test_cost_is_logged_for_each_try(self):
+        usage = {"input_tokens": 2000, "output_tokens": 0,
+                 "cache_creation_input_tokens": 300, "cache_read_input_tokens": 300}
+        self.request([(200, claude(stop="max_tokens") | {"usage": usage}), (200, claude())])
+        self.assertEqual(self.log, ["Claude tokens: 2600 input, 0 output, cost 2c",
+                                    "Claude tokens: 22 input, 1000 output, cost 1c"])
+
+    def test_usage_is_unknown_when_unreadable(self):
+        for usage in (None, {}, {"input_tokens": True, "output_tokens": 1},
+                      {"input_tokens": 1, "output_tokens": "private text"}):
+            with self.subTest(usage=usage):
+                self.log.clear()
+                self.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
+                self.request([(200, claude() | {"usage": usage})])
+                self.assertEqual(self.log, ["Claude tokens: use unknown"])
+
+    def test_claude_monthly_refusals_leave_the_status_pending(self):
+        responses = [
+            (400, {"type": "invalid_request_error", "message": "You have reached your specified API usage limits."}),
+            (400, {"type": "invalid_request_error",
+                   "message": "You have reached your specified workspace API usage limits."}),
+            (429, {"type": "rate_limit_error", "details": {"error_code": "enforced_spend_limit_reached"}}),
+        ]
+        target = review.identity(PULL)
+        env = self.env | {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
+                          "GITHUB_REPOSITORY": "test/repo", "RESERVED": "true"}
+        for status, error in responses:
+            with self.subTest(error=error), TemporaryDirectory() as scratch:
+                self.seen.clear()
+                self.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
+                self.answers["/messages"] = [(status, {"error": error})]
+                folder = Path(scratch)
+                api = Mock()
+                api.pages.return_value = []
+                with (patch.dict(os.environ, env | {"GITHUB_STEP_SUMMARY": str(folder / "summary")}, clear=True),
+                      patch.object(review, "prepare_model",
+                                   return_value=(target, {}, {}, "input", self.options[:1], "instructions")),
+                      patch.object(providers, "access_token", return_value="test-claude"),
+                      patch.object(review, "matched_target", return_value=target),
+                      redirect_stdout(StringIO()) as log):
+                    review.ask_model(api, folder)
+                    api.run_artifact.return_value = review.load(folder / "report.json")
+                    review.publish(api, folder)
+                self.assertEqual([path for path, _, _ in self.seen], ["/messages"])
+                _, published = api.post.call_args.args
+                self.assertEqual((published["state"], published["description"]),
+                                 ("pending", "Not reviewed: Claude's monthly limit is reached"))
+                self.assertEqual(log.getvalue(), "Claude tokens: use unknown\n")
 
     def test_fallback_on_authentication(self):
-        self.server.answers["/claude-token"] = [(401, {"error": {"message": "private text"}})]
+        self.answers["/claude-token"] = [(401, {"error": {"message": "private text"}})]
         result = self.request([], [(200, openai())])
         self.assertEqual(result.provider, "OpenAI")
-        token = self.server.seen[-2][1]
+        token = self.seen[-2][1]
         self.assertEqual(token["subject_token"], "fake-oidc")
-        body = self.server.seen[-1][1]
+        body = self.seen[-1][1]
         self.assertFalse(body["store"])
         self.assertEqual(body["service_tier"], "default")
         self.assertEqual(body["text"]["format"]["type"], "json_schema")
@@ -135,27 +172,27 @@ class Providers(unittest.TestCase):
                                 (402, "Your credit balance is too low."),
                                 (400, "You have reached your specified workspace API usage limits")]:
             with self.subTest(status=status, message=message):
-                self.server.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
-                self.server.answers["/openai-token"] = [(200, {"access_token": "test-openai"})]
+                self.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
+                self.answers["/openai-token"] = [(200, {"access_token": "test-openai"})]
                 result = self.request([(status, {"error": {"message": message}})], [(200, openai())])
                 self.assertEqual(result.provider, "OpenAI")
 
     def test_claude_enforced_tier_limit_is_not_retried(self):
         body = {"error": {"details": {"error_code": "enforced_spend_limit_reached"}}}
         self.assertEqual(self.request([(429, body)], [(200, openai())]).provider, "OpenAI")
-        self.assertEqual([path for path, _, _ in self.server.seen].count("/messages"), 1)
+        self.assertEqual([path for path, _, _ in self.seen].count("/messages"), 1)
 
     def test_retry_and_fallback(self):
         for first in [(429, {}), (503, {}), (None, {}), (200, claude({"approve": True})),
                       (200, claude(stop="schema_enforcement_failed")),
                       (200, claude(stop="max_tokens"))]:
             with self.subTest(first=first):
-                self.server.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
-                self.server.answers["/openai-token"] = [(200, {"access_token": "test-openai"})]
-                start = len(self.server.seen)
+                self.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
+                self.answers["/openai-token"] = [(200, {"access_token": "test-openai"})]
+                start = len(self.seen)
                 result = self.request([first, first], [(200, openai())])
                 self.assertEqual(result.provider, "OpenAI")
-                self.assertEqual([path for path, _, _ in self.server.seen[start:]].count("/messages"), 2)
+                self.assertEqual([path for path, _, _ in self.seen[start:]].count("/messages"), 2)
 
     def test_timeout_advances_and_review_fits_job_limit(self):
         with patch.object(providers, "json_request", wraps=providers.json_request) as request:
@@ -179,8 +216,8 @@ class Providers(unittest.TestCase):
         for code, expected in [("credit_balance_exhausted", "no API credits"),
                                ("project_spend_limit_exceeded", "monthly limit")]:
             with self.subTest(code=code):
-                self.server.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
-                self.server.answers["/openai-token"] = [(200, {"access_token": "test-openai"})]
+                self.answers["/claude-token"] = [(200, {"access_token": "test-claude"})]
+                self.answers["/openai-token"] = [(200, {"access_token": "test-openai"})]
                 result = self.request([(200, claude(stop="refusal"))],
                                       [(429, {"error": {"code": code, "message": "do not show this"}})])
                 self.assertIsNone(result.findings)
@@ -192,7 +229,7 @@ class Providers(unittest.TestCase):
         result = self.request([(200, claude())])
         self.assertEqual(result.provider, "Claude")
         self.assertEqual(result.findings[0]["severity"], "high")
-        self.assertNotIn("/responses", [path for path, _, _ in self.server.seen])
+        self.assertNotIn("/responses", [path for path, _, _ in self.seen])
 
     def test_review_accepts_up_to_twenty_findings(self):
         findings = FINDINGS["findings"] * 20
@@ -221,8 +258,8 @@ class Pipeline(unittest.TestCase):
         run = {"path": review.WORKFLOW, "head_branch": "main", "event": "workflow_run",
                "head_repository": {"id": 1}, "status": "completed"}
         latest = {"head": BASE, "pull": 8, "base": BASE, "base_ref": "main", "providers": ["Claude"]}
-        latest["history"] = {"month": "2026-11", "totals": {"Claude": review.MONTHLY_BUDGET, "OpenAI": 0},
-                             "entries": [[8, BASE, review.review_scope(latest), 40, "2026-11-30T13:00:00+00:00"]]}
+        latest["history"] = {"month": "2026-12", "totals": {"Claude": 25_000_000, "OpenAI": 0},
+                             "entries": [[8, BASE, review.review_scope(latest), 40, "2026-12-01T11:00:00+00:00"]]}
         api.get.side_effect = lambda path, **_: (PULL if path == "pulls/7" else
                                                  {"tree": [], "truncated": False} if path.startswith("git/trees/") else run)
         api.artifact_json.return_value = latest
@@ -349,7 +386,8 @@ class Pipeline(unittest.TestCase):
                 if expected == {"send": "true"}:
                     written = review.load(Path(folder) / "slot.json")
                     self.assertEqual(len(written["history"]["entries"]), 2)
-                    self.assertEqual(written["history"]["totals"]["Claude"], 2_000_000 + written["reservations"]["Claude"])
+                    self.assertEqual(set(written["history"]), {"entries"})
+                    self.assertNotIn("reservations", written)
 
         with (patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": "event.json"}),
               patch.object(review, "load", return_value={"workflow_run": {"event": "pull_request_review"}})):
@@ -458,64 +496,12 @@ class Pipeline(unittest.TestCase):
         target = review.identity(PULL) | {"head": "3" * 40}
         scope = review.review_scope(target)
         entries = [[7, str(i) * 40, scope, i, issued] for i in (2, 3, 4)]
-        requested = {"Claude": review.MONTHLY_BUDGET // 2, "OpenAI": review.MONTHLY_BUDGET // 2}
         self.assertTrue(review.day_at_limit(entries, 7, now))
         self.assertFalse(review.day_at_limit(entries[:2], 7, now))
         self.assertTrue(review.day_at_limit([[i, HEAD, scope, i, issued] for i in range(30)], 7, now))
         self.assertFalse(review.day_at_limit(entries, 7, now + timedelta(days=1)))
         self.assertEqual(review.reservation_run(entries, target), 3)
         self.assertIsNone(review.reservation_run(entries, target | {"base": HEAD}))
-        self.assertEqual(review.within_monthly_limit({"Claude": review.MONTHLY_BUDGET, "OpenAI": 0}, requested), ["OpenAI"])
-
-    def test_thirty_small_reviews_fit_in_the_month(self):
-        estimate = {provider.name: review.MONTHLY_BUDGET // 31 for provider in providers.PROVIDERS}
-        history = {"month": "", "totals": {}}
-        for day in range(1, 31):
-            now = datetime(2026, 12, day, tzinfo=timezone.utc)
-            totals = review.month_totals(history, now)
-            accepted = review.within_monthly_limit(totals, estimate)
-            self.assertEqual(accepted, ["Claude", "OpenAI"], f"day {day}")
-            history = {"month": now.strftime("%Y-%m"), "totals": {name: totals[name] + estimate[name] for name in accepted}}
-
-    def test_maximum_requests_stop_each_provider_at_its_own_limit(self):
-        instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
-        estimate = providers.reservations("x" * review.MAX_INPUT, instructions)
-        history = {"month": "", "totals": {}}
-        for day in range(1, 31):
-            now = datetime(2026, 12, day, tzinfo=timezone.utc)
-            totals = review.month_totals(history, now)
-            accepted = review.within_monthly_limit(totals, estimate)
-            expected = [name for name, amount in estimate.items()
-                        if day <= review.MONTHLY_BUDGET // amount]
-            self.assertEqual(accepted, expected)
-            if not accepted:
-                break
-            for name in accepted:
-                totals[name] += estimate[name]
-            history = {"month": now.strftime("%Y-%m"), "totals": totals}
-        else:
-            self.fail("The largest requests did not reach the monthly limit")
-        self.assertNotEqual(totals["Claude"] // estimate["Claude"], totals["OpenAI"] // estimate["OpenAI"])
-
-    def test_slot_records_the_budget_for_the_sent_input(self):
-        instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
-        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {
-            "GITHUB_RETENTION_DAYS": "90", "GITHUB_REPOSITORY_ID": "1", "GITHUB_RUN_ID": "99"}
-        api = Mock()
-        api.pages.return_value = []
-        api.get.side_effect = [{"tree": [], "truncated": False}, PULL]
-        changes = guard.Changes(FILES, [], {}, {"old.rs": "100644", "new.rs": "100644"}, [])
-        with (TemporaryDirectory() as scratch, patch.dict(os.environ, env, clear=True),
-              patch.object(review, "resolve", return_value=PULL), patch.object(review, "output"),
-              patch.object(review, "get_changes", return_value=changes)):
-            folder = Path(scratch)
-            review.prepare(api, folder)
-            text = review.json_text(review.load(folder / "input.json")["payload"])
-            slot = review.load(folder / "slot.json")
-        self.assertEqual(slot["providers"], ["Claude"])
-        estimate = providers.reservations(text, instructions)
-        self.assertEqual(slot["reservations"], {"Claude": estimate["Claude"]})
-        self.assertTrue(all(amount <= review.MONTHLY_BUDGET // 31 for amount in estimate.values()))
 
     def test_the_log_counts_what_was_not_reviewed_and_names_nothing(self):
         target = review.identity(PULL)
