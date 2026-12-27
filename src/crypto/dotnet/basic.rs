@@ -1229,6 +1229,13 @@ impl<'a> Lower<'a> {
     }
 
     fn body(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        self.body_at(parts, 0)
+    }
+
+    fn body_at(&mut self, parts: &[Part<'_>], depth: usize) -> Result<()> {
+        if depth == MAX_DEPTH {
+            return Err(SPENT);
+        }
         let first = parts[0];
         let line = first.line;
         let keyword = first.text.to_ascii_lowercase();
@@ -1270,7 +1277,7 @@ impl<'a> Lower<'a> {
                     if tail[0].is("if") || tail.iter().any(|part| part.is("else")) {
                         self.gap.get_or_insert(OTHER);
                     } else {
-                        self.body(tail)?;
+                        self.body_at(tail, depth + 1)?;
                     }
                     if keyword == "if" {
                         self.close("if", line)?;
@@ -1312,7 +1319,7 @@ impl<'a> Lower<'a> {
                 }
                 self.open(Block::Flow(closes), line)?;
                 if keyword == "else" && parts.len() > 1 {
-                    self.body(&parts[1..])?;
+                    self.body_at(&parts[1..], depth + 1)?;
                 }
                 return Ok(());
             }
