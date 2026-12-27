@@ -241,8 +241,7 @@ const CLASSES: &[Class] = &[
         &[
             rule!("BLAKE2b"; b"Blake2b_256", b"Blake2b_512"),
             rule!("SHA-256"; b"Sha256"),
-            rule!("SHA-512"; b"Sha512"),
-            rule!("SHA-512/256"; b"Sha512_256"),
+            rule!("SHA-512"; b"Sha512", b"Sha512_256"),
         ]
     ),
     class!(
