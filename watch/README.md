@@ -74,13 +74,21 @@ The job that opens it runs on another machine, only with programs from `main`.
 the rights that it needs for pushing, so the rule
 [`only-owners-change-main`](../.github/rulesets/only-owners-change-main.json) takes that
 away for every workflow. [`only-owners-change-tags`](../.github/rulesets/only-owners-change-tags.json)
-does the same for tags. An owner imports both under Settings, Rules.
+does the same for tags. An owner imports both under Settings, Rules. The organization's own rules
+don't replace them: they ask for a pull request, but not for anyone's approval, so a workflow could
+merge its own.
 
 **Strangers can't reach it.** It never starts for a pull request. When it looks for results that
 wait, it passes over every fork, and it takes result files from a branch and never programs.
 
-It needs one setting: under Settings, Actions, General, *Allow GitHub Actions to create and
-approve pull requests*. To try it by hand, choose *Run workflow* on its page under Actions, with *again*
+It counts on three settings under Settings, Actions, General:
+
+- *Require approval for all external contributors*, so that a stranger's pull request runs nothing
+  before someone has looked at it.
+- *Read repository contents and packages permissions* as what a workflow may do when it doesn't say.
+- *Allow GitHub Actions to create and approve pull requests*, which the last job needs.
+
+To try it by hand, choose *Run workflow* on its page under Actions, with *again*
 to measure everything once more.
 
 GitHub tells whoever last changed the schedule when a run fails. It also stops the schedule
