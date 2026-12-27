@@ -3948,7 +3948,8 @@
       "shape": "Groovy 2.5.23 URL text property",
       "planted": ["tls"],
       "coverage": "partial",
-      "unread": ["uses Groovy call-site arrays whose calls are not read"]
+      "unread": ["uses Groovy call-site arrays whose calls are not read"],
+      "misses": {"TLS": "This compiler uses Groovy call-site arrays"}
     },
     {
       "artifact": "groovy30-get.jar",
