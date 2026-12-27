@@ -25,6 +25,16 @@ ALERT_FRAME_BYTES = ALERT_BYTES + CMS_OVERHEAD
 OAEP = ("-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256")
 
 
+def refusal(error):
+    """GitHub's own short reason. The log is public, so anything that isn't plain words stays out."""
+    try:
+        with error:
+            message = json.loads(error.read(10_000))["message"]
+        return f" It says: {message}" if re.fullmatch(r"[A-Za-z0-9 .,'-]{1,200}", message) else ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
 class GitHub(API):
     def post(self, path, data):
         return self.write("POST", path, data)
@@ -43,7 +53,8 @@ class GitHub(API):
             with self.opener.open(request, timeout=20) as response:
                 return json.load(response)
         except HTTPError as error:
-            raise Problem(f"GitHub did not accept the review result (HTTP {error.code}).") from None
+            said = refusal(error) if method == "PATCH" else ""
+            raise Problem(f"GitHub did not accept the review result (HTTP {error.code}).{said}") from None
         except (OSError, ValueError):
             raise Problem("GitHub did not accept the review result.") from None
 
