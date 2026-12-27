@@ -31,21 +31,28 @@ macro_rules! at {
     ($text:expr, $($word:literal),+ $(,)?) => { among($text, keys!($($word),+)) };
 }
 
+mod otp;
+
 #[derive(Clone, Copy)]
 enum Call {
     Hash(usize),
     Mac,
-    Cipher,
+    Cipher(Option<&'static str>),
+    Hmac(usize),
+    Rsa(&'static str, usize),
+    LegacySign(&'static str, &'static str, bool),
     Sign(&'static str),
     Key(usize),
     Pbkdf2(usize),
     PublicKey,
     Tls,
+    Httpc,
     Scheme,
     Web(usize),
     Plain(&'static str, &'static str),
     Token,
     Runtime,
+    Unknown,
 }
 
 pub(super) fn relevant(target: Target<'_>) -> bool {
@@ -56,6 +63,92 @@ pub(super) fn fun_hint(hint: &str) -> bool {
     at!(hint, b"safe", b"unsafe")
 }
 
+pub(super) fn unary_list_callback(target: Target<'_>) -> bool {
+    at!(target.module, b"lists")
+        && target.arity == 2
+        && at!(
+            target.function,
+            b"map",
+            b"filter",
+            b"foreach",
+            b"filtermap",
+            b"any",
+            b"all"
+        )
+}
+
+pub(super) fn possible(function: &str, arity: usize) -> bool {
+    if otp::operation(function, arity).is_some() || public_key_operation(function, arity) {
+        return true;
+    }
+    // A representative of each family is enough because the aliases share
+    // the same entries. The catchall for a known module is not a method.
+    for key in keys!(
+        b"ssl",
+        b"httpc",
+        b"Elixir.Mint.HTTP",
+        b"Elixir.Finch",
+        b"Elixir.Req",
+        b"Elixir.HTTPoison",
+        b"hackney",
+        b"Elixir.Plug.Crypto.KeyGenerator",
+        b"Elixir.Plug.Crypto",
+        b"Elixir.Joken.Signer",
+        b"Elixir.Joken",
+        b"Elixir.JOSE.JWS",
+        b"Elixir.Bcrypt"
+    ) {
+        let mut decoded = [0; 40];
+        let name = &mut decoded[..key.len()];
+        for (out, byte) in name.iter_mut().zip(std::hint::black_box(*key)) {
+            *out = !*byte;
+        }
+        let module = std::str::from_utf8(name).expect("ASCII module names");
+        if meaning(Target {
+            module,
+            function,
+            arity,
+        })
+        .is_some_and(|call| !matches!(call, Call::Unknown))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn public_key_operation(function: &str, arity: usize) -> bool {
+    match arity {
+        1 => at!(function, b"generate_key", b"short_name_hash"),
+        2 => at!(
+            function,
+            b"encrypt_private",
+            b"encrypt_public",
+            b"decrypt_private",
+            b"decrypt_public",
+            b"compute_key",
+            b"pkix_sign",
+            b"pkix_verify",
+            b"pkix_verify_hostname"
+        ),
+        3 => at!(
+            function,
+            b"sign",
+            b"encrypt_private",
+            b"encrypt_public",
+            b"decrypt_private",
+            b"decrypt_public",
+            b"compute_key",
+            b"pkix_path_validation",
+            b"pkix_verify_hostname",
+            b"pkix_crls_validate"
+        ),
+        4 => at!(function, b"sign", b"verify", b"dh_gex_group"),
+        5 => at!(function, b"verify"),
+        _ => false,
+    }
+}
+
 fn meaning(target: Target<'_>) -> Option<Call> {
     let Target {
         module,
@@ -63,33 +156,21 @@ fn meaning(target: Target<'_>) -> Option<Call> {
         arity,
     } = target;
     if at!(module, b"crypto") {
-        let call = match arity {
-            1 if at!(function, b"hash_init") => Call::Hash(0),
-            2 if at!(function, b"hash") => Call::Hash(0),
-            3 | 4 if at!(function, b"mac", b"mac_init") => Call::Mac,
-            3 | 4 if at!(function, b"crypto_init") => Call::Cipher,
-            4 | 5 if at!(function, b"crypto_one_time") => Call::Cipher,
-            4 if at!(function, b"crypto_one_time_aead_init") => Call::Cipher,
-            6 | 7 if at!(function, b"crypto_one_time_aead") => Call::Cipher,
-            4 if at!(function, b"crypto_one_time_aead") => Call::Runtime,
-            4 | 5 if at!(function, b"sign") => Call::Sign("sign"),
-            5 | 6 if at!(function, b"verify") => Call::Sign("verify"),
-            2 | 3 if at!(function, b"generate_key") => Call::Key(1),
-            4 if at!(function, b"compute_key") => Call::Key(3),
-            5 if at!(function, b"pbkdf2_hmac") => Call::Pbkdf2(0),
-            4..=6 if at!(function, b"macN") => Call::Mac,
-            _ => return None,
-        };
-        return Some(call);
+        return otp::operation(function, arity)
+            .or_else(|| (!otp::no_algorithm(function, arity)).then_some(Call::Unknown));
     }
     if at!(module, b"public_key") {
         return Some(Call::PublicKey);
     }
     if at!(module, b"ssl")
         && ((arity == 2 && at!(function, b"listen"))
-            || (2..=4).contains(&arity) && at!(function, b"connect"))
+            || (2..=4).contains(&arity) && at!(function, b"connect")
+            || (1..=3).contains(&arity) && at!(function, b"handshake", b"ssl_accept"))
     {
         return Some(Call::Tls);
+    }
+    if at!(module, b"httpc") && matches!(arity, 1 | 2 | 4 | 5) && at!(function, b"request") {
+        return Some(Call::Httpc);
     }
     if at!(
         module,
@@ -214,6 +295,30 @@ fn meaning(target: Target<'_>) -> Option<Call> {
     {
         return Some(Call::Runtime);
     }
+    if at!(
+        module,
+        b"Elixir.JOSE",
+        b"Elixir.JOSE.JWT",
+        b"Elixir.JOSE.JWK",
+        b"Elixir.JOSE.JWS",
+        b"Elixir.JOSE.JWE",
+        b"jose",
+        b"jose_jwt",
+        b"jose_jwk",
+        b"jose_jws",
+        b"jose_jwe"
+    ) {
+        return (!at!(
+            function,
+            b"module_info",
+            b"__info__",
+            b"compact",
+            b"expand",
+            b"peek_payload",
+            b"peek_protected"
+        ))
+        .then_some(Call::Unknown);
+    }
     if arity > 0
         && at!(
             function,
@@ -323,31 +428,7 @@ impl Site<'_, '_, '_> {
         self.into.missed(self.file.path, reason);
     }
 
-    fn place(&self, target: Target<'_>) -> Occurrence {
-        Occurrence {
-            evidence: Evidence::OwnCall,
-            location: self.file.path.to_owned(),
-            line: self.line.number,
-            symbol: format!(
-                "{}:{}/{}",
-                name(target.module),
-                name(target.function),
-                target.arity
-            ),
-            caller: Some(name(self.caller)),
-            source: self.line.source.map(name),
-        }
-    }
-
-    pub fn call<'a>(
-        &mut self,
-        target: Target<'_>,
-        args: impl Fn(usize) -> Value<'a>,
-        terms: &Terms<'a>,
-    ) -> Result<(), &'static str> {
-        let Some(call) = meaning(target) else {
-            return Ok(());
-        };
+    fn place(&self, target: Target<'_>) -> Result<Occurrence, &'static str> {
         // A long path or atom may be reused by every instruction.
         self.file
             .budget
@@ -359,7 +440,43 @@ impl Site<'_, '_, '_> {
                     + 64,
             )
             .ok_or(SPENT)?;
-        let place = self.place(target);
+        Ok(Occurrence {
+            evidence: Evidence::OwnCall,
+            location: self.file.path.to_owned(),
+            line: self.line.number,
+            symbol: format!(
+                "{}:{}/{}",
+                name(target.module),
+                name(target.function),
+                target.arity
+            ),
+            caller: Some(name(self.caller)),
+            source: self.line.source.map(name),
+        })
+    }
+
+    pub fn capture(&mut self, target: Target<'_>) -> Result<bool, &'static str> {
+        if let Some(Call::Plain(algorithm, action)) = meaning(target) {
+            if let Some(algorithm) = algorithms::named(algorithm) {
+                let mut place = self.place(target)?;
+                place.evidence = Evidence::LibraryName;
+                self.into.found(algorithm, Some(action), place);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn call<'a>(
+        &mut self,
+        target: Target<'_>,
+        args: impl Fn(usize) -> Value<'a>,
+        terms: &Terms<'a>,
+    ) -> Result<(), &'static str> {
+        let Some(call) = meaning(target) else {
+            return Ok(());
+        };
+        let place = self.place(target)?;
         match call {
             Call::Hash(at) => {
                 self.algorithm(args(at).atom().and_then(algorithms::hash), "digest", &place)
@@ -383,20 +500,45 @@ impl Site<'_, '_, '_> {
                 };
                 self.algorithm(algorithm, "tag", &place);
             }
-            Call::Cipher => {
+            Call::Hmac(at) => {
+                let algorithm = args(at).atom().and_then(algorithms::hmac);
+                if algorithm.is_none() {
+                    self.missed(CHOSEN);
+                }
+                self.algorithm(
+                    algorithm.or_else(|| algorithms::named("HMAC")),
+                    "tag",
+                    &place,
+                );
+            }
+            Call::Cipher(action) => {
                 if let Some(algorithm) = args(0).atom().and_then(cipher) {
-                    let flags = args(target.arity - 1);
-                    let flag = flags.atom().or_else(|| {
-                        option(flags, keys!(b"encrypt"), terms, self.file).and_then(Value::atom)
+                    let operation = action.or_else(|| {
+                        let flags = args(target.arity - 1);
+                        let flag = flags.atom().or_else(|| {
+                            option(flags, keys!(b"encrypt"), terms, self.file).and_then(Value::atom)
+                        });
+                        match flag {
+                            Some(flag) if at!(flag, b"false") => Some("decrypt"),
+                            Some(flag) if at!(flag, b"true") => Some("encrypt"),
+                            _ => None,
+                        }
                     });
-                    let operation = match flag {
-                        Some(flag) if at!(flag, b"false") => Some("decrypt"),
-                        Some(flag) if at!(flag, b"true") => Some("encrypt"),
-                        _ => None,
-                    };
                     self.into.found(algorithm, operation, place);
                 } else {
                     self.missed(CHOSEN);
+                }
+            }
+            Call::Rsa(action, at) => self.rsa(args(at), terms, action, &place),
+            Call::LegacySign(scheme, action, use_argument) => {
+                self.algorithm(algorithms::named(scheme), action, &place);
+                let digest = if use_argument {
+                    args(0).atom()
+                } else {
+                    Some("sha")
+                };
+                if !digest.is_some_and(|digest| at!(digest, b"none")) {
+                    self.algorithm(digest.and_then(algorithms::hash), "digest", &place);
                 }
             }
             Call::Sign(operation) => {
@@ -440,13 +582,45 @@ impl Site<'_, '_, '_> {
             }
             Call::PublicKey => self.public_key(target, args, terms, &place),
             Call::Tls => {
-                let options = match target.arity {
-                    2 => args(1),
-                    3 if terms.pair(args(1)).is_some() || matches!(args(1), Value::Nil) => args(1),
-                    3 | 4 => args(2),
-                    _ => Value::Unknown,
+                let options = if at!(target.function, b"handshake", b"ssl_accept") {
+                    match args(1) {
+                        _ if target.arity == 1 => Value::Nil,
+                        Value::Integer(_) if target.arity == 2 => Value::Nil,
+                        Value::Atom(timeout) if target.arity == 2 && at!(timeout, b"infinity") => {
+                            Value::Nil
+                        }
+                        value => value,
+                    }
+                } else {
+                    match target.arity {
+                        2 => args(1),
+                        3 if terms.pair(args(1)).is_some() || matches!(args(1), Value::Nil) => {
+                            args(1)
+                        }
+                        _ => args(2),
+                    }
                 };
                 self.tls(options, terms, place);
+            }
+            Call::Httpc => {
+                let request = args(usize::from(target.arity >= 4));
+                let address = terms
+                    .elements(request)
+                    .and_then(|items| items.first())
+                    .copied()
+                    .unwrap_or(request);
+                if let Some(url) = address.text() {
+                    if super::super::address::is_tls(url.as_bytes()) {
+                        let options = if target.arity >= 4 {
+                            http_ssl_options(args(2), terms, self.file)
+                        } else {
+                            Value::Nil
+                        };
+                        self.tls(options, terms, place);
+                    }
+                } else {
+                    self.missed(crate::crypto::ADDRESS);
+                }
             }
             Call::Scheme => match args(0).atom() {
                 Some(scheme) if at!(scheme, b"https") => {
@@ -481,6 +655,13 @@ impl Site<'_, '_, '_> {
             Call::Runtime => self
                 .into
                 .missed(self.file.path, format!("{CHOSEN} at {}", place.symbol)),
+            Call::Unknown => self.into.missed(
+                self.file.path,
+                format!(
+                    "has an unclassified BEAM cryptography call to {}",
+                    place.symbol
+                ),
+            ),
         }
         if self.file.budget.is_spent() {
             return Err(SPENT);
@@ -524,23 +705,12 @@ impl Site<'_, '_, '_> {
             b"decrypt_public"
         ) {
             let options = if arity == 2 { Value::Nil } else { args(2) };
-            let padding = option(options, keys!(b"rsa_padding"), terms, self.file);
-            let algorithm = match padding.and_then(Value::atom) {
-                Some(padding) if at!(padding, b"rsa_pkcs1_oaep_padding") => {
-                    algorithms::named("RSAES-OAEP")
-                }
-                Some(padding) if at!(padding, b"rsa_pkcs1_padding") => {
-                    algorithms::named("RSAES-PKCS1")
-                }
-                None if matches!(options, Value::Nil) => algorithms::named("RSAES-PKCS1"),
-                _ => None,
-            };
             let action = if at!(function, b"encrypt_private", b"encrypt_public") {
                 "encrypt"
             } else {
                 "decrypt"
             };
-            self.algorithm(algorithm, action, place);
+            self.rsa(options, terms, action, place);
         } else if at!(function, b"generate_key") {
             let algorithm = match terms.elements(args(0)) {
                 Some([Value::Atom(kind), bits, _]) if at!(kind, b"rsa") => key(kind, *bits, terms),
@@ -572,6 +742,29 @@ impl Site<'_, '_, '_> {
         ) {
             self.missed(CHOSEN);
         }
+    }
+
+    fn rsa(
+        &mut self,
+        options: Value<'_>,
+        terms: &Terms<'_>,
+        action: &'static str,
+        place: &Occurrence,
+    ) {
+        let padding = options.atom().or_else(|| {
+            option(options, keys!(b"rsa_padding"), terms, self.file).and_then(Value::atom)
+        });
+        let scheme = match padding {
+            Some(mode) if at!(mode, b"rsa_pkcs1_oaep_padding") => "RSAES-OAEP",
+            Some(mode) if at!(mode, b"rsa_pkcs1_padding") => "RSAES-PKCS1",
+            Some(mode) if at!(mode, b"rsa_no_padding") => "RSA",
+            None if matches!(options, Value::Nil) => "RSAES-PKCS1",
+            _ => {
+                self.missed(CHOSEN);
+                "RSA"
+            }
+        };
+        self.algorithm(algorithms::named(scheme), action, place);
     }
 
     fn tls(&mut self, options: Value<'_>, terms: &Terms<'_>, place: Occurrence) {
@@ -695,8 +888,27 @@ fn option<'a>(
     None
 }
 
+fn http_ssl_options<'a>(options: Value<'a>, terms: &Terms<'a>, file: &File<'_>) -> Value<'a> {
+    let mut tail = options;
+    while let Some((head, rest)) = terms.pair(tail) {
+        if file.budget.spend(1).is_none() {
+            return Value::Unknown;
+        }
+        match terms.elements(head) {
+            Some([Value::Atom(key), value]) if at!(key, b"ssl") => return *value,
+            Some([Value::Atom(_), _]) => tail = rest,
+            _ => return Value::Unknown,
+        }
+    }
+    tail
+}
+
 fn cipher(kind: &str) -> Option<algorithms::Algorithm> {
-    let (name, bits) = if at!(kind, b"chacha20_poly1305") {
+    let (name, bits) = if at!(kind, b"aes_cbc128") {
+        ("AES-CBC", Some("128"))
+    } else if at!(kind, b"aes_cbc256") {
+        ("AES-CBC", Some("256"))
+    } else if at!(kind, b"chacha20_poly1305") {
         ("ChaCha20-Poly1305", None)
     } else if at!(kind, b"chacha20") {
         ("ChaCha20", None)

@@ -22,10 +22,11 @@
     "name": "beam",
     "runs": 2000,
     "reads": ["crypto/beam"],
-    "names": ["a.beam", "a.ez", "a.tar", "a"],
+    "names": ["a.beam", "a.ez", "a.tar", "a.app", "a.rel", "a.boot", "a"],
     "seeds": ["tests/corpus/built/*.beam", "tests/corpus/built/cbom_planted.ez",
       "tests/corpus/built/cbom_planted-hex.tar"],
-    "words": ["FOR1", "BEAM", "AtU8", "Atom", "Code", "ImpT", "LitT", "FunT", "Line", "Type"]
+    "words": ["FOR1", "BEAM", "AtU8", "Atom", "Code", "ImpT", "LitT", "FunT", "Line", "Type",
+      "{application,", "{release,", "\u0083h\u0003d\u0000\u0006script"]
   },
   {
     "name": "packages",

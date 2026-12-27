@@ -130,6 +130,10 @@ fn beam_code_version_and_opcode_are_not_guessed() {
         assert_ne!(state(&answer), "covered");
         assert!(unread(&answer).contains(reason), "{answer}");
     }
+    let mut bad = bytes;
+    bad[header + 21] |= 5;
+    let answer = scan("module.beam", &bad, Limits::default());
+    assert!(unread(&answer).contains("incomplete or malformed BEAM code"));
 }
 
 #[test]
@@ -167,6 +171,41 @@ fn beam_literal_options_are_attached_to_the_tls_call() {
     assert_eq!(tls["suites"], json!(["TLS_AES_128_GCM_SHA256"]));
     assert_eq!(tls["certificate_check"], "off");
     assert_eq!(tls["occurrences"][0]["symbol"], "ssl:connect/2");
+}
+
+#[test]
+fn beam_compiled_capture_names_the_algorithm() {
+    let answer = scan("cur.beam", &built("cur.beam"), Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let md5 = findings
+        .iter()
+        .find(|found| found["name"] == "MD5")
+        .unwrap();
+    assert!(md5["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|place| place["symbol"] == "crypto:md5/1" && place["evidence"] == "own-call"));
+    assert!(!unread(&answer).contains("target is chosen when it runs"));
+}
+
+#[test]
+fn erlang_release_files_are_recognized_by_their_contents() {
+    for (path, data) in [
+        ("example.app", &b"% example\n{application, demo, []}.\n"[..]),
+        (
+            "example.rel",
+            &b"{release, {\"demo\", \"1\"}, {erts, \"13\"}, []}.\n"[..],
+        ),
+        ("notes.app", &b"Just some notes.\n"[..]),
+        ("notes.boot", &b"Just some notes.\n"[..]),
+    ] {
+        let answer = scan(path, data, Limits::default());
+        assert!(!unread(&answer).contains("Erlang release"), "{answer}");
+    }
+    let boot = b"\x83h\x03d\x00\x06script";
+    let answer = scan("example.boot", boot, Limits::default());
+    assert!(unread(&answer).contains("Erlang release"), "{answer}");
 }
 
 #[test]

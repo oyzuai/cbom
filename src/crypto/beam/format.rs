@@ -22,6 +22,48 @@ pub(in crate::crypto) fn is_beam(bytes: &[u8]) -> bool {
     bytes.starts_with(&mark(&FORM)) && bytes.get(8..12) == Some(&mark(&BEAM))
 }
 
+pub(in crate::crypto) fn release_manifest(extension: &str, bytes: &[u8]) -> bool {
+    static APPLICATION: [u8; 11] = turned(b"application");
+    static RELEASE: [u8; 7] = turned(b"release");
+    let prefix = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let start = prefix
+        .split(|&byte| byte == b'\n')
+        .map(<[u8]>::trim_ascii_start)
+        .find(|line| !line.is_empty() && !line.starts_with(b"%"));
+    let Some(start) = start.and_then(|line| line.strip_prefix(b"{")) else {
+        return false;
+    };
+    let start = start.trim_ascii_start();
+    let rest = match extension {
+        "app" => start.strip_prefix(mark(&APPLICATION).as_slice()),
+        "rel" => start.strip_prefix(mark(&RELEASE).as_slice()),
+        _ => None,
+    };
+    rest.is_some_and(|rest| rest.trim_ascii_start().starts_with(b","))
+}
+
+pub(in crate::crypto) fn release_boot(bytes: &[u8]) -> bool {
+    static SCRIPT: [u8; 6] = turned(b"script");
+    let mut bytes = Bytes(bytes);
+    if bytes.byte() != Some(131) {
+        return false;
+    }
+    let arity = match bytes.byte() {
+        Some(104) => bytes.byte().map(usize::from),
+        Some(105) => bytes.word(),
+        _ => None,
+    };
+    if arity != Some(3) {
+        return false;
+    }
+    let length = match bytes.byte() {
+        Some(100 | 118) => bytes.short(),
+        Some(115 | 119) => bytes.byte().map(usize::from),
+        _ => None,
+    };
+    length == Some(SCRIPT.len()) && bytes.take(SCRIPT.len()) == Some(&mark(&SCRIPT))
+}
+
 pub(super) struct Bytes<'a>(pub &'a [u8]);
 
 impl<'a> Bytes<'a> {
@@ -153,13 +195,13 @@ impl Instruction {
                 }
                 for _ in 0..extra_count {
                     let raw = code.compact().ok_or(BAD)?;
-                    let value = module.operand(code, raw, literals).ok_or(BAD)?;
+                    let value = module.operand(code, raw, literals, budget).ok_or(BAD)?;
                     if let Some(operands) = &mut extra {
                         operands.push(value);
                     }
                 }
             } else {
-                *arg = module.operand(code, raw, literals).ok_or(BAD)?;
+                *arg = module.operand(code, raw, literals, budget).ok_or(BAD)?;
             }
         }
         Ok(Self {
@@ -308,26 +350,27 @@ impl<'a> Module<'a> {
         })
     }
 
-    fn operand(&self, code: &mut Bytes<'_>, raw: Arg, literals: usize) -> Option<Arg> {
+    fn operand(
+        &self,
+        code: &mut Bytes<'_>,
+        raw: Arg,
+        literals: usize,
+        budget: &Budget,
+    ) -> Option<Arg> {
         match raw.tag {
-            0 | 1 | 6 | 255 => Some(raw),
+            0 | 1 | 255 => Some(raw),
+            6 => (raw.value <= u16::MAX.into()).then_some(raw),
             2 => (raw.value < self.atoms.len()).then_some(raw),
             3 | 4 => (raw.value < 1024).then_some(raw),
             5 => (raw.value == 0 || raw.value < self.labels).then_some(raw),
             7 => match raw.value {
-                0 => {
-                    code.take(8)?;
-                    Some(Arg::OTHER)
-                }
-                2 => {
-                    code.compact()?.as_unsigned()?;
-                    Some(Arg::OTHER)
-                }
+                2 => (code.compact()?.as_unsigned()? < 1024).then_some(Arg::OTHER),
                 3 => {
                     let count = code.compact()?.as_unsigned()?;
-                    if count > 3 {
+                    if count > code.0.len() / 2 {
                         return None;
                     }
+                    budget.spend(count)?;
                     for _ in 0..count {
                         if code.compact()?.as_unsigned()? > 2 {
                             return None;

@@ -5949,7 +5949,7 @@
     {
       "artifact": "Elixir.CbomIndirect.beam",
       "stack": "Elixir and Erlang",
-      "shape": "BEAM module with apply and an external capture",
+      "shape": "Elixir module compiled from apply and capture syntax",
       "planted": ["beam-indirect"],
       "coverage": "covered"
     },

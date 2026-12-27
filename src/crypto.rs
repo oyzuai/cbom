@@ -1061,7 +1061,14 @@ fn kind(file: &File) -> Kind {
     if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
         return Kind::Other("Elixir or Erlang source code is not read yet");
     }
-    if matches!(extension, "app" | "appup" | "rel" | "boot")
+    if matches!(extension, "app" | "rel")
+        && beam::release_manifest(extension, bytes)
+        && settings::is_text(bytes)
+    {
+        return Kind::Inert;
+    }
+    if extension == "appup"
+        || extension == "boot" && beam::release_boot(bytes)
         || matches!(name, "sys.config" | "vm.args")
     {
         return Kind::Other("Erlang release metadata or settings are not read yet");

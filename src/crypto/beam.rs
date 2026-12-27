@@ -14,7 +14,7 @@ use super::{name, Cryptography};
 use crate::{File, Look, SPENT};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) use format::is_beam;
+pub(super) use format::{is_beam, release_boot, release_manifest};
 
 const OPERAND: &str = "has a malformed BEAM instruction operand";
 const CALL: &str = "has a malformed BEAM call target";
@@ -46,9 +46,21 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
             line,
         };
         let value = |arg| registers.get(arg, &module, &literals);
+        for &operand in instruction
+            .args
+            .iter()
+            .chain(instruction.extra.iter().flatten())
+        {
+            if operand.tag == 8 {
+                if let Value::Remote(target) = value(operand) {
+                    site.capture(target)?;
+                }
+            }
+        }
         match instruction.opcode {
             1 => {
-                if a.tag != 5 || a.value == 0 || !labels.insert(a.value) {
+                if a.tag != 0 || a.value == 0 || a.value >= module.labels || !labels.insert(a.value)
+                {
                     return Err(CODE.into());
                 }
                 registers.clear();
@@ -94,9 +106,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 }
                 destinations.insert(b.value);
                 let arguments = registers.arguments(arity(a)?, file)?;
-                if arguments.iter().any(|&value| terms.external(value)) {
-                    site.missed(ESCAPED);
-                }
+                escape(&mut site, arguments, &terms)?;
                 registers.after_call(instruction.opcode != 4, file)?;
             }
             7 | 8 | 78 => {
@@ -107,8 +117,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 registers.after_call(instruction.opcode != 7, file)?;
                 if instruction.opcode == 7 {
                     registers.set_x(0, result);
-                } else if terms.external(result) {
-                    site.missed(ESCAPED);
+                } else {
+                    escape(&mut site, [result], &terms)?;
                 }
             }
             9..=11 | 124 | 125 | 152 => {
@@ -148,9 +158,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
             17 => registers.set(a, Value::Nil)?,
             18 | 136 => registers.only_bank(3, file)?,
             19 => {
-                if terms.external(registers.x(0)) {
-                    site.missed(ESCAPED);
-                }
+                escape(&mut site, [registers.x(0)], &terms)?;
                 registers.clear();
             }
             39..=58 | 77 | 114 | 115 | 129 | 131 | 156 | 157 | 159 => {}
@@ -199,33 +207,19 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 registers.after_call(false, file)?;
                 registers.set_x(0, result);
             }
-            76 | 103 | 171 => {
-                let dst = match instruction.opcode {
-                    76 => {
-                        if a.tag != 5 || a.value == 0 {
-                            return Err(CALL.into());
-                        }
-                        destinations.insert(a.value);
-                        Arg { tag: 3, value: 0 }
-                    }
-                    103 => {
-                        module.funs.get(a.as_unsigned().ok_or(CALL)?).ok_or(CALL)?;
-                        Arg { tag: 3, value: 0 }
-                    }
-                    _ => {
-                        module.funs.get(a.as_unsigned().ok_or(CALL)?).ok_or(CALL)?;
-                        b
-                    }
+            76 => return Err("has an obsolete BEAM make_fun instruction".into()),
+            103 | 171 => {
+                module.funs.get(a.as_unsigned().ok_or(CALL)?).ok_or(CALL)?;
+                let dst = if instruction.opcode == 171 {
+                    escape(
+                        &mut site,
+                        instruction.extra.ok_or(OPERAND)?.into_iter().map(value),
+                        &terms,
+                    )?;
+                    b
+                } else {
+                    Arg { tag: 3, value: 0 }
                 };
-                if instruction.opcode == 171
-                    && instruction
-                        .extra
-                        .ok_or(OPERAND)?
-                        .into_iter()
-                        .any(|arg| terms.external(value(arg)))
-                {
-                    site.missed(ESCAPED);
-                }
                 registers.set(dst, Value::Local)?;
             }
             112 | 113 => {
@@ -238,12 +232,13 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                     &args,
                     &terms,
                     0,
+                    false,
                 )?;
                 registers.after_call(instruction.opcode == 113, file)?;
                 if instruction.opcode == 112 {
                     registers.set_x(0, result);
-                } else if terms.external(result) {
-                    site.missed(ESCAPED);
+                } else {
+                    escape(&mut site, [result], &terms)?;
                 }
             }
             153 | 183 | 184 => {
@@ -293,9 +288,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 // Known instructions in the rest of the table cannot invoke
                 // code. Discard values when their writes are not modeled here.
                 file.budget.spend(registers.0.len()).ok_or(SPENT)?;
-                if registers.0.values().any(|&value| terms.external(value)) {
-                    site.missed(ESCAPED);
-                }
+                escape(&mut site, registers.0.values().copied(), &terms)?;
                 registers.clear();
             }
         }
@@ -376,6 +369,23 @@ fn arity(arg: Arg) -> Result<usize, &'static str> {
     arg.as_unsigned().filter(|&arity| arity <= 255).ok_or(CALL)
 }
 
+fn escape<'a>(
+    site: &mut Site<'_, '_, '_>,
+    values: impl IntoIterator<Item = Value<'a>>,
+    terms: &Terms<'a>,
+) -> Result<(), &'static str> {
+    for value in values {
+        if let Value::Remote(target) = value {
+            if dispatch(target).is_some() || calls::relevant(target) && !site.capture(target)? {
+                site.missed(ESCAPED);
+            }
+        } else if terms.external(value) {
+            site.missed(ESCAPED);
+        }
+    }
+    Ok(())
+}
+
 fn invoke<'a>(
     site: &mut Site<'_, '_, '_>,
     target: Target<'a>,
@@ -395,11 +405,13 @@ fn invoke<'a>(
                 get(1).atom(),
                 get(2).integer().filter(|&arity| arity <= 255),
             ) {
-                return Ok(Value::Remote(Target {
+                let target = Target {
                     module,
                     function,
                     arity,
-                }));
+                };
+                site.capture(target)?;
+                return Ok(Value::Remote(target));
             }
             site.missed(DYNAMIC);
         }
@@ -409,9 +421,13 @@ fn invoke<'a>(
                 return Ok(Value::Unknown);
             };
             return if target.arity == 3 {
-                invoke_mfa(site, get(0), get(1), &values, terms, depth + 1)
+                invoke_mfa(site, get(0), get(1), &values, terms, depth + 1, true)
             } else {
-                invoke_fun(site, get(0), &values, terms, depth + 1)
+                let fun = get(0);
+                if !callable(fun, values.len()) {
+                    site.missed(DYNAMIC);
+                }
+                invoke_fun(site, fun, &values, terms, depth + 1)
             };
         }
         Some(Dispatch::Spawn(offset, mfa)) => {
@@ -424,18 +440,27 @@ fn invoke<'a>(
                         &values,
                         terms,
                         depth + 1,
+                        true,
                     )?;
                 } else {
                     site.missed(DYNAMIC);
                 }
             } else {
-                invoke_fun(site, get(offset), &[], terms, depth + 1)?;
+                let fun = get(offset);
+                if !callable(fun, 0) {
+                    site.missed(DYNAMIC);
+                }
+                invoke_fun(site, fun, &[], terms, depth + 1)?;
             }
         }
         None => {
-            if args.iter().any(|&value| terms.external(value)) {
-                site.missed(ESCAPED);
-            }
+            let skipped = if calls::unary_list_callback(target) {
+                invoke_fun(site, get(0), &[Value::Unknown], terms, depth + 1)?;
+                1
+            } else {
+                0
+            };
+            escape(site, args.iter().copied().skip(skipped), terms)?;
             site.call(target, get, terms)?;
         }
     }
@@ -449,6 +474,7 @@ fn invoke_mfa<'a>(
     args: &[Value<'a>],
     terms: &Terms<'a>,
     depth: usize,
+    explicit: bool,
 ) -> Result<Value<'a>, &'static str> {
     match (module.atom(), function.atom()) {
         (Some(module), Some(function)) => invoke(
@@ -462,11 +488,22 @@ fn invoke_mfa<'a>(
             terms,
             depth,
         ),
+        (None, Some(function)) if !explicit => {
+            site.file.budget.spend(32).ok_or(SPENT)?;
+            if calls::possible(function, args.len()) {
+                site.missed(DYNAMIC);
+            }
+            Ok(Value::Unknown)
+        }
         _ => {
             site.missed(DYNAMIC);
             Ok(Value::Unknown)
         }
     }
+}
+
+fn callable(fun: Value<'_>, arity: usize) -> bool {
+    matches!(fun, Value::Local) || matches!(fun, Value::Remote(target) if target.arity == arity)
 }
 
 fn invoke_fun<'a>(
@@ -481,14 +518,148 @@ fn invoke_fun<'a>(
             invoke(site, target, args, terms, depth)
         }
         Value::Local => {
-            if args.iter().any(|&value| terms.external(value)) {
-                site.missed(ESCAPED);
+            escape(site, args.iter().copied(), terms)?;
+            Ok(Value::Unknown)
+        }
+        _ => Ok(Value::Unknown),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{crypto::algorithms, Budget};
+
+    fn scan(action: impl FnOnce(&mut Site<'_, '_, '_>)) -> Cryptography {
+        let mut into = Cryptography::default();
+        let budget = Budget::of(1 << 20);
+        let file = File {
+            path: "calls.beam",
+            bytes: &[],
+            budget: &budget,
+        };
+        action(&mut Site {
+            into: &mut into,
+            file: &file,
+            caller: "test:call/1",
+            line: Line::default(),
+        });
+        into
+    }
+
+    #[test]
+    fn only_relevant_dynamic_module_calls_leave_a_gap() {
+        let terms = Terms::default();
+        let input = [Value::Atom("sha"), Value::Unknown];
+        for (function, args, incomplete) in [
+            (Value::Atom("hash"), input.as_slice(), true),
+            (Value::Atom("hash"), &input[..1], false),
+            (Value::Atom("handle_call"), &input[..1], false),
+            (Value::Unknown, &input[..1], true),
+        ] {
+            let into = scan(|site| {
+                invoke_mfa(site, Value::Unknown, function, args, &terms, 0, false).unwrap();
+                invoke_fun(site, Value::Unknown, args, &terms, 0).unwrap();
+            });
+            assert_eq!(into.unread.contains_key(DYNAMIC), incomplete);
+            assert!(into.findings.is_empty());
+        }
+        let into = scan(|site| {
+            invoke_mfa(
+                site,
+                Value::Atom("crypto"),
+                Value::Atom("hash"),
+                &input,
+                &terms,
+                0,
+                false,
+            )
+            .unwrap();
+            invoke(
+                site,
+                Target {
+                    module: "erlang",
+                    function: "apply",
+                    arity: 3,
+                },
+                &[Value::Unknown, Value::Atom("handle_call"), Value::Nil],
+                &terms,
+                0,
+            )
+            .unwrap();
+        });
+        assert!(into.unread.contains_key(DYNAMIC));
+        assert!(into
+            .findings
+            .contains_key(&algorithms::named("SHA-1").unwrap()));
+    }
+
+    #[test]
+    fn httpc_request_and_ssl_socket_calls_keep_tls_options() {
+        let mut terms = Terms::default();
+        let verify = terms.tuple(Box::new([
+            Value::Atom("verify"),
+            Value::Atom("verify_none"),
+        ]));
+        let options = terms.cons(verify, Value::Nil);
+        let ssl = terms.tuple(Box::new([Value::Atom("ssl"), options]));
+        let http_options = terms.cons(ssl, Value::Nil);
+        let request = terms.tuple(Box::new([
+            Value::String(b"https://example.org"),
+            Value::Nil,
+        ]));
+        let into = scan(|site| {
+            invoke(
+                site,
+                Target {
+                    module: "httpc",
+                    function: "request",
+                    arity: 4,
+                },
+                &[Value::Atom("get"), request, http_options, Value::Nil],
+                &terms,
+                0,
+            )
+            .unwrap();
+            for function in ["listen", "handshake"] {
+                invoke(
+                    site,
+                    Target {
+                        module: "ssl",
+                        function,
+                        arity: 2,
+                    },
+                    &[Value::Unknown, options],
+                    &terms,
+                    0,
+                )
+                .unwrap();
             }
-            Ok(Value::Unknown)
-        }
-        _ => {
-            site.missed(DYNAMIC);
-            Ok(Value::Unknown)
-        }
+        });
+        assert!(into.unread.is_empty());
+        let tls = &into.findings[&algorithms::tls()];
+        assert_eq!(tls.places.all.len(), 3);
+        assert!(tls
+            .places
+            .all
+            .values()
+            .all(|checks| checks.word() == Some("off")));
+    }
+
+    #[test]
+    fn unknown_crypto_and_jose_exports_are_reported() {
+        let terms = Terms::default();
+        let into = scan(|site| {
+            for module in ["crypto", "jose_jws", "Elixir.JOSE.JWK"] {
+                let target = Target {
+                    module,
+                    function: "unknown_export",
+                    arity: 1,
+                };
+                invoke(site, target, &[Value::Unknown], &terms, 0).unwrap();
+            }
+        });
+        assert_eq!(into.unread.len(), 3);
+        assert!(into.findings.is_empty());
     }
 }
