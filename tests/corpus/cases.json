@@ -1807,6 +1807,18 @@
         "name": "TLS",
         "kind": "protocol",
         "in": "own.py"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password",
+        "evidence": "library-name",
+        "in": "derive.py"
+      },
+      {
+        "name": "ConcatKDF",
+        "kind": "password",
+        "evidence": "library-name",
+        "in": "derive.py"
       }
     ],
     "python-tests": [

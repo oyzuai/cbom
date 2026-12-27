@@ -111,6 +111,8 @@ it is, and has a reader for each:
 - *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
   names are followed through the whole program (see below). A table of libraries
   (`crypto/python/libraries.rs`) says what each call uses.
+  A function or class that does HKDF, PBKDF2 or the like itself is known by its name,
+  where it or a helper of it takes a hash (`crypto/python/derives.rs`).
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs

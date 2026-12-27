@@ -436,6 +436,27 @@ fn python_files_that_take_everything_from_each_other_end_somewhere() {
 }
 
 #[test]
+fn python_functions_that_all_call_each_other_are_cheap() {
+    // Each is named after a key derivation, and calls helpers that call all others.
+    let calls: String = (0..700).map(|n| format!(" a{n}()\n")).collect();
+    let mut program = String::from("import hashlib\n");
+    for number in 0..700 {
+        program += &format!("def a{number}():\n hashlib.md5()\n{calls}");
+        program += &format!("def hkdf{number}():\n{calls}");
+    }
+    is_cheap("calls.py", program.as_bytes());
+    // One within the other, by turns.
+    let names = ["hkdf", "pbkdf2", "x"];
+    let mut nested = String::from("import hashlib\n");
+    for (depth, name) in names.iter().cycle().take(90).enumerate() {
+        nested += &format!("{}class {name}{depth}:\n", " ".repeat(depth));
+    }
+    let end = " ".repeat(90);
+    nested += &format!("{end}hashlib.md5()\n").repeat(100_000);
+    is_cheap("nested.py", nested.as_bytes());
+}
+
+#[test]
 fn python_files_in_deep_folders_are_cheap() {
     let deep = |number: usize| format!("{}m{number}.py", "a/".repeat(2_000));
     let files: Vec<_> = (0..4_000)
