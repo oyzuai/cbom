@@ -21,7 +21,7 @@ use std::{
     rc::Rc,
     sync::LazyLock,
 };
-use wrappers::{digest_argument, Flow, Library, CHOSEN};
+use wrappers::{digest_argument, Flow, CHOSEN, NOT_FOLLOWED};
 
 /// Each token takes many times what the text of a short one does. The largest
 /// files that people generate have a tenth of these.
@@ -136,7 +136,26 @@ pub(in crate::crypto) struct Later {
 #[derive(Default)]
 struct PackageFiles {
     count: usize,
-    wrappers: Vec<String>,
+    wrappers: Vec<(String, DigestCoverage)>,
+}
+
+#[derive(Default)]
+struct DigestCoverage {
+    chosen: bool,
+    forwarded: bool,
+    limited: bool,
+}
+
+impl DigestCoverage {
+    fn reason(&self, siblings: bool) -> Option<&'static str> {
+        if self.limited {
+            Some(NOT_FOLLOWED)
+        } else if self.forwarded && siblings {
+            Some("a digest is chosen when it runs; calls from other Go files aren't followed")
+        } else {
+            self.chosen.then_some(CHOSEN)
+        }
+    }
 }
 
 struct Pending {
@@ -171,12 +190,9 @@ pub(in crate::crypto) fn module(into: &mut Cryptography, file: &File) {
 pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let later = std::mem::take(&mut into.go);
     for package in later.sources.values().flat_map(BTreeMap::values) {
-        if package.count > 1 {
-            for path in &package.wrappers {
-                into.missed(
-                    path,
-                    "a digest is chosen when it runs; calls from other Go files aren't followed",
-                );
+        for (path, coverage) in &package.wrappers {
+            if let Some(reason) = coverage.reason(package.count > 1) {
+                into.missed(path, reason);
             }
         }
     }
@@ -239,6 +255,7 @@ enum What<'a> {
 struct Token<'a> {
     what: What<'a>,
     line: u32,
+    end_line: u32,
 }
 
 /// The tokens of a file, without its comments.
@@ -317,7 +334,11 @@ fn scan<'a>(text: &'a str, each: &mut dyn FnMut(Token<'a>) -> bool) -> Option<()
                 What::Sign(byte)
             }
         };
-        if !each(Token { what, line: from }) {
+        if !each(Token {
+            what,
+            line: from,
+            end_line: line,
+        }) {
             break;
         }
     }
@@ -441,11 +462,8 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
         into.keep(size + found.symbol.len() + caller)
     };
-    let (found, chosen, forwarded) = source.uses(file, &mut room)?;
-    if chosen {
-        into.missed(file.path, CHOSEN);
-    }
-    remember_source(into, file, &source, forwarded)?;
+    let (found, coverage) = source.uses(file, &mut room)?;
+    remember_source(into, file, &source, coverage)?;
     if found.iter().any(|found| found.is_open) {
         into.missed(file.path, MAYBE);
     }
@@ -476,9 +494,12 @@ fn remember_source(
     into: &mut Cryptography,
     file: &File,
     source: &Source<'_>,
-    forwarded: bool,
+    coverage: DigestCoverage,
 ) -> Result<(), &'static str> {
     let Some(What::Name(package)) = source.what(1) else {
+        if let Some(reason) = coverage.reason(false) {
+            into.missed(file.path, reason);
+        }
         return Ok(());
     };
     let package = short(package);
@@ -488,8 +509,9 @@ fn remember_source(
         .sources
         .get(folder)
         .is_some_and(|group| group.contains_key(&package));
+    let report = coverage.forwarded || coverage.reason(false).is_some();
     if !known && !into.keep(folder.len() + package.len() + size_of::<PackageFiles>())
-        || forwarded && !into.keep(file.path.len())
+        || report && !into.keep(file.path.len() + size_of::<DigestCoverage>())
     {
         return Err(MORE_PLACES);
     }
@@ -501,13 +523,15 @@ fn remember_source(
         .entry(package)
         .or_default();
     files.count += 1;
-    if forwarded {
-        files.wrappers.push(file.path.to_owned());
+    if report {
+        files.wrappers.push((file.path.to_owned(), coverage));
     }
     Ok(())
 }
 
+#[derive(Clone)]
 struct Found {
+    at: usize,
     algorithm: Algorithm,
     function: Option<&'static str>,
     checks: Checks,
@@ -811,21 +835,11 @@ impl<'a> Source<'a> {
         &self,
         file: &File,
         room: &mut dyn FnMut(&Found) -> bool,
-    ) -> Result<(Vec<Found>, bool, bool), &'static str> {
+    ) -> Result<(Vec<Found>, DigestCoverage), &'static str> {
         let mut out = Vec::new();
-        let uses_factories = self.paths.iter().any(|path| {
-            matches!(
-                *path,
-                "crypto"
-                    | "crypto/hmac"
-                    | "crypto/hkdf"
-                    | "crypto/pbkdf2"
-                    | "golang.org/x/crypto/hkdf"
-                    | "golang.org/x/crypto/pbkdf2"
-            )
-        });
-        let mut flow = uses_factories.then(|| Flow::read(self, file)).transpose()?;
-        let (mut chosen, mut forwarded) = (false, false);
+        let has_hash_type = self.paths.contains(&"crypto");
+        let mut methods = Vec::new();
+        let mut method_limit = false;
         // Ciphers by the variable they are in, and all of the same function.
         let mut ciphers: HashMap<&str, &'static str> = HashMap::new();
         let mut of_function: Vec<&'static str> = Vec::new();
@@ -872,6 +886,7 @@ impl<'a> Source<'a> {
                     let is_off = self.is_unchecked(at, inside, start, file).ok_or(SPENT)?;
                     if let Some(is_certain) = is_off {
                         let found = Found {
+                            at,
                             algorithm: tls(),
                             function: None,
                             checks: Checks::Off,
@@ -901,26 +916,15 @@ impl<'a> Source<'a> {
                 }
                 _ => {}
             }
-            if let Some(flow) = &mut flow {
-                if let Some(digests) = flow.hash_new(at, start).ok_or(SPENT)? {
-                    chosen |= digests.open || digests.known.is_empty();
-                    forwarded |= digests.forwarded;
-                    for digest in digests.known {
-                        let found = Found {
-                            algorithm: hash(digest).expect("the table names known digests"),
-                            function: None,
-                            checks: Checks::Unseen,
-                            is_open: false,
-                            symbol: "crypto.Hash.New".into(),
-                            line: self.tokens[at].line,
-                            caller: caller.clone(),
-                        };
-                        if !room(&found) {
-                            return Err(MORE_PLACES);
-                        }
-                        out.push(found);
-                    }
-                    continue;
+            if has_hash_type
+                && self.is(at + 1, b'.')
+                && self.what(at + 2) == Some(What::Name("New"))
+                && self.is(at + 3, b'(')
+            {
+                if methods.len() == 128 << 10 {
+                    method_limit = true;
+                } else {
+                    methods.push((at, caller.clone()));
                 }
             }
             let Some(reference) = self.reference(at) else {
@@ -938,48 +942,6 @@ impl<'a> Source<'a> {
                 }
                 Known::Package(..) => continue,
                 Known::Row(row) => {
-                    if let (Some(flow), Some(index), Some((name, function))) =
-                        (&mut flow, digest_argument(row.symbol), row.function)
-                    {
-                        match flow.library(at, start).ok_or(SPENT)? {
-                            Library::Imported => {}
-                            Library::Shadowed => continue,
-                            Library::Unclear => {
-                                chosen = true;
-                                continue;
-                            }
-                        }
-                        let digests = flow.digests(behind, start, index).ok_or(SPENT)?;
-                        let open = digests.open || digests.known.is_empty();
-                        chosen |= open;
-                        forwarded |= digests.forwarded;
-                        let base = named(name).expect("the table names known algorithms");
-                        let parameters = digests
-                            .known
-                            .into_iter()
-                            .map(Some)
-                            .chain(open.then_some(None));
-                        for parameter in parameters {
-                            let algorithm = parameter
-                                .filter(|_| name == "HMAC")
-                                .and_then(hmac)
-                                .unwrap_or_else(|| base.with(parameter));
-                            let found = Found {
-                                algorithm,
-                                function,
-                                checks: Checks::Unseen,
-                                is_open: false,
-                                symbol: row.symbol.into(),
-                                line: self.tokens[at].line,
-                                caller: caller.clone(),
-                            };
-                            if !room(&found) {
-                                return Err(MORE_PLACES);
-                            }
-                            out.push(found);
-                        }
-                        continue;
-                    }
                     if let Some(name) = row.cipher {
                         of_function.push(name);
                         if let Some(variable) = self.assigned(at) {
@@ -1001,6 +963,7 @@ impl<'a> Source<'a> {
                 }
             };
             let found = Found {
+                at,
                 algorithm,
                 function,
                 checks: Checks::Unseen,
@@ -1015,7 +978,132 @@ impl<'a> Source<'a> {
             out.push(found);
         }
         settle(&mut out, &mut waiting, &of_function);
-        Ok((out, chosen, forwarded))
+        let mut coverage = self.follow_digests(file, &mut out, methods, room);
+        coverage.limited |= method_limit;
+        Ok((out, coverage))
+    }
+
+    fn follow_digests(
+        &self,
+        file: &File,
+        found: &mut Vec<Found>,
+        methods: Vec<(usize, Option<Rc<str>>)>,
+        room: &mut dyn FnMut(&Found) -> bool,
+    ) -> DigestCoverage {
+        let mut coverage = DigestCoverage::default();
+        if methods.is_empty()
+            && !found
+                .iter()
+                .any(|used| digest_argument(&used.symbol).is_some())
+        {
+            return coverage;
+        }
+        let Some(mut flow) = Flow::read(self, file) else {
+            coverage.limited = true;
+            return coverage;
+        };
+        let mut extra = Vec::new();
+        for used in found.iter_mut() {
+            let Some(index) = digest_argument(&used.symbol) else {
+                continue;
+            };
+            match flow.imported(used.at) {
+                Some(false) => {
+                    used.at = usize::MAX;
+                    continue;
+                }
+                Some(true) => {}
+                None => {
+                    coverage.limited = true;
+                    break;
+                }
+            }
+            let Some(reference) = self.reference(used.at) else {
+                continue;
+            };
+            let Some(digests) = flow.digests(reference.behind, index) else {
+                coverage.limited = true;
+                break;
+            };
+            let open = digests.open || digests.known.is_empty();
+            coverage.chosen |= open;
+            coverage.forwarded |= digests.forwarded;
+            let base = named(used.algorithm.name)
+                .and_then(|algorithm| match algorithm.family {
+                    Some("HMAC") => named("HMAC"),
+                    _ => Some(algorithm),
+                })
+                .expect("the table names known algorithms");
+            let algorithms = digests.known.into_iter().map(|digest| {
+                if base.name == "HMAC" {
+                    hmac(digest).unwrap_or_else(|| base.with(Some(digest)))
+                } else {
+                    base.with(Some(digest))
+                }
+            });
+            let mut added = Vec::new();
+            for algorithm in algorithms {
+                if !open || algorithm != used.algorithm {
+                    let candidate = Found {
+                        algorithm,
+                        ..used.clone()
+                    };
+                    if (open || !added.is_empty()) && !room(&candidate) {
+                        coverage.limited = true;
+                        break;
+                    }
+                    added.push(candidate);
+                }
+            }
+            if coverage.limited {
+                break;
+            }
+            let mut added = added.into_iter();
+            if !open {
+                if let Some(first) = added.next() {
+                    *used = first;
+                }
+            }
+            extra.extend(added);
+        }
+        if !coverage.limited {
+            for (at, caller) in methods {
+                match flow.hash_new(at) {
+                    Some(Some(digests)) => {
+                        coverage.chosen |= digests.open || digests.known.is_empty();
+                        coverage.forwarded |= digests.forwarded;
+                        for digest in digests.known {
+                            let candidate = Found {
+                                at,
+                                algorithm: hash(digest).expect("the table names known digests"),
+                                function: None,
+                                checks: Checks::Unseen,
+                                is_open: false,
+                                symbol: "crypto.Hash.New".into(),
+                                line: self.tokens[at].line,
+                                caller: caller.clone(),
+                            };
+                            if !room(&candidate) {
+                                coverage.limited = true;
+                                break;
+                            }
+                            extra.push(candidate);
+                        }
+                        if coverage.limited {
+                            break;
+                        }
+                    }
+                    Some(None) => {}
+                    None => {
+                        coverage.limited = true;
+                        break;
+                    }
+                }
+            }
+        }
+        found.retain(|used| used.at != usize::MAX);
+        found.extend(extra);
+        coverage
     }
 
     /// See which names stand for `tls.Config`: `type C = tls.Config`, `type C tls.Config`.
@@ -1175,9 +1263,26 @@ impl<'a> Source<'a> {
                     Some(on) => self.within(*on, file, |row| row.curve)?,
                     None => None,
                 },
+                _ if matches!(name, "HMAC" | "HKDF" | "PBKDF2") => {
+                    let mut digest = None;
+                    for part in arguments {
+                        digest = self.within(part, file, |row| {
+                            let (name, _) = row.function?;
+                            hash(name).map(|_| name)
+                        })?;
+                        if digest.is_some() {
+                            break;
+                        }
+                    }
+                    digest
+                }
                 _ => None,
             };
-            return Some(Some((algorithm.with(parameter), function)));
+            let own = parameter.filter(|_| name == "HMAC").and_then(hmac);
+            return Some(Some((
+                own.unwrap_or_else(|| algorithm.with(parameter)),
+                function,
+            )));
         }
         if let Some((mode, function)) = row.mode {
             let cipher = match self.arguments(behind, file)?.first() {

@@ -4326,6 +4326,23 @@ fn go_reuses_a_digest_forwarded_to_many_calls() {
 }
 
 #[test]
+fn go_limits_digest_work_without_discarding_plain_findings() {
+    use std::fmt::Write as _;
+    let mut source =
+        String::from("package p\nimport (\"crypto/hmac\"; \"crypto/sha256\")\nfunc tag() {\n");
+    for index in 0..140_000 {
+        writeln!(source, "const n{index} = {index}").unwrap();
+    }
+    source.push_str("_ = hmac.New(sha256.New, nil)\n}\n");
+    let answer = go_source(&source);
+    assert_eq!(names(&answer), ["HMAC-SHA-256", "SHA-256"], "{answer}");
+    assert!(
+        unread(&answer).contains("digest arguments were not all followed"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn go_reports_one_reason_for_an_open_digest_in_a_package() {
     let mut detector = Cryptography::of_source([]);
     let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
