@@ -246,15 +246,11 @@ fn published_weak_variants_have_quantum_level_zero() {
         Some(0),
         None,
     );
-    for (parameter, classical) in [
-        (None, None),
-        (Some("112"), Some(80)),
-        (Some("168"), Some(112)),
-    ] {
+    for parameter in [None, Some("112"), Some("168"), Some("2-key"), Some("3-key")] {
         let name = parameter.map_or_else(|| "3DES".to_owned(), |p| format!("3DES-{p}"));
         check(
             finding(&name, "block-cipher", Some("3DES"), parameter),
-            classical,
+            None,
             Some(0),
             None,
         );
