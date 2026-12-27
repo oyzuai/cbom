@@ -28,7 +28,9 @@ fn among(text: &str, keys: &[&[u8]]) -> bool {
 }
 
 macro_rules! at {
-    ($text:expr, $($word:literal),+ $(,)?) => { among($text, keys!($($word),+)) };
+    ($text:expr, $($word:literal),+ $(,)?) => {
+        $crate::crypto::beam::calls::among($text, keys!($($word),+))
+    };
 }
 
 mod otp;
