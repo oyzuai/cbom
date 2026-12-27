@@ -57,7 +57,7 @@ impl Held {
     pub(super) fn take(&mut self, bytes: u64) -> Option<()> {
         if let Some(pool) = &self.pool {
             pool.bytes
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
                     held.checked_add(bytes).filter(|held| *held <= pool.limit)
                 })
                 .ok()?;

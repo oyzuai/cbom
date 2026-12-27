@@ -124,7 +124,7 @@ impl Remaining {
             }
             shared
                 .left
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                     Some(left.saturating_sub(amount))
                 })
                 .ok()?
