@@ -1,0 +1,836 @@
+//! The code in ASP.NET pages. Markup is kept out of the .NET name resolver.
+
+use super::{
+    basic,
+    declare::{self, Unit},
+    tokens::{self, Token, What, Words, CLASS, USING, VOID},
+};
+use crate::{Budget, SPENT};
+
+const WEB: &str = "has an ASP.NET block or attribute that is not read";
+const RAZOR: &str = "has a Razor block, directive or attribute that is not read";
+const LANGUAGE: &str = "has ASP.NET code whose language is missing, unknown or conflicting";
+const MAX_PIECES: usize = 1 << 14;
+const MAX_TOKENS: usize = 1 << 19;
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Language {
+    Csharp,
+    Basic,
+}
+
+impl Language {
+    fn of(text: &str) -> Option<Self> {
+        if text.eq_ignore_ascii_case("c#") || text.eq_ignore_ascii_case("csharp") {
+            Some(Self::Csharp)
+        } else if text.eq_ignore_ascii_case("vb") || text.eq_ignore_ascii_case("visualbasic") {
+            Some(Self::Basic)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Import,
+    Members,
+    Statements,
+    Expression,
+    Whole,
+}
+
+struct Piece<'a> {
+    text: &'a str,
+    line: u32,
+    form: Form,
+}
+
+#[derive(Default)]
+struct Web<'a> {
+    pieces: Vec<Piece<'a>>,
+    language: Option<Language>,
+    gap: Option<&'static str>,
+}
+
+impl<'a> Web<'a> {
+    fn push(&mut self, text: &'a str, line: u32, form: Form, budget: &Budget) -> Result<()> {
+        budget.spend(text.len() + 32).ok_or(SPENT)?;
+        if self.pieces.len() >= MAX_PIECES {
+            return Err(SPENT);
+        }
+        if !text.trim().is_empty() {
+            self.pieces.push(Piece { text, line, form });
+        }
+        Ok(())
+    }
+
+    fn language(&mut self, text: &str) {
+        let value = Language::of(text);
+        if value.is_none() || self.language.is_some_and(|old| Some(old) != value) {
+            self.gap = Some(LANGUAGE);
+        } else {
+            self.language = value;
+        }
+    }
+}
+
+struct Text<'a> {
+    rest: &'a str,
+    line: u32,
+}
+
+impl<'a> Text<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            rest: text.trim_start_matches('\u{feff}'),
+            line: 1,
+        }
+    }
+
+    fn take(&mut self, bytes: usize) -> &'a str {
+        let (text, rest) = self.rest.split_at(bytes);
+        self.rest = rest;
+        self.line += text.bytes().filter(|&c| c == b'\n').count() as u32;
+        text
+    }
+
+    fn until(&mut self, end: &str) -> Option<&'a str> {
+        let bytes = self.rest.find(end)?;
+        let text = self.take(bytes);
+        self.take(end.len());
+        Some(text)
+    }
+}
+
+fn is_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn name_len(text: &str) -> usize {
+    text.find(|c| !is_name(c)).unwrap_or(text.len())
+}
+
+/// The tag and its quoted values. ASP.NET directives use the same spelling
+/// for attributes, without the angle brackets.
+fn attributes(mut text: &str) -> impl Iterator<Item = Result<(&str, &str)>> {
+    std::iter::from_fn(move || {
+        text = text.trim_start();
+        if text.is_empty() || text == "/" {
+            return None;
+        }
+        let broken = || Some(Err(WEB));
+        let bytes = text
+            .find(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or(text.len());
+        let (name, rest) = text.split_at(bytes);
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            text = rest;
+            return Some(Ok((name, "")));
+        };
+        let rest = rest.trim_start();
+        let value = match rest.chars().next() {
+            Some(quote @ ('\'' | '"')) => rest[1..].split_once(quote),
+            Some(_) => {
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                Some(rest.split_at(end))
+            }
+            None => None,
+        };
+        match value {
+            Some((value, rest)) => {
+                text = rest;
+                Some(Ok((name, value)))
+            }
+            None => {
+                text = "";
+                broken()
+            }
+        }
+    })
+}
+
+fn has_prefix(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|part| part.eq_ignore_ascii_case(prefix))
+}
+
+fn script_open(text: &str) -> bool {
+    has_prefix(text, "<script") && text[7..].starts_with(|c: char| c.is_whitespace() || c == '>')
+}
+
+fn tag_end(text: &str, budget: &Budget) -> Result<Option<usize>> {
+    let mut quote = None;
+    for (at, c) in text.char_indices() {
+        budget.spend(1).ok_or(SPENT)?;
+        match (quote, c) {
+            (None, '>') => return Ok(Some(at)),
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(wanted), actual) if wanted == actual => quote = None,
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+fn web(text: &str, handler: bool, budget: &Budget) -> Result<Web<'_>> {
+    let mut stream = Text::new(text);
+    let mut code = Web::default();
+    while !stream.rest.is_empty() {
+        budget.spend(1).ok_or(SPENT)?;
+        let line = stream.line;
+        if stream.rest.starts_with("<%--") {
+            stream.take(4);
+            stream.until("--%>").ok_or(WEB)?;
+        } else if stream.rest.starts_with("<%@") {
+            stream.take(3);
+            let directive = stream.until("%>").ok_or(WEB)?.trim();
+            budget.spend(directive.len()).ok_or(SPENT)?;
+            let (name, attrs) = directive.split_at(name_len(directive));
+            for attribute in attributes(attrs) {
+                let (key, value) = attribute?;
+                if key.eq_ignore_ascii_case("language") {
+                    code.language(value);
+                }
+                if name.eq_ignore_ascii_case("import") && key.eq_ignore_ascii_case("namespace") {
+                    code.push(value, line, Form::Import, budget)?;
+                }
+                if value.contains("<%") {
+                    code.gap.get_or_insert(WEB);
+                }
+            }
+            if handler
+                && (name.eq_ignore_ascii_case("webhandler")
+                    || name.eq_ignore_ascii_case("webservice"))
+            {
+                let tail = stream.rest.trim_start();
+                stream.take(stream.rest.len() - tail.len());
+                if !tail.starts_with("<%@") {
+                    code.push(tail, stream.line, Form::Whole, budget)?;
+                    break;
+                }
+            }
+        } else if stream.rest.starts_with("<%") {
+            stream.take(2);
+            let form = match stream.rest.as_bytes().first() {
+                Some(b'=' | b':' | b'#') => {
+                    stream.take(1);
+                    if stream.rest.starts_with(':') {
+                        stream.take(1);
+                    }
+                    Form::Expression
+                }
+                Some(b'$') => {
+                    stream.until("%>").ok_or(WEB)?;
+                    code.gap.get_or_insert(WEB);
+                    continue;
+                }
+                _ => Form::Statements,
+            };
+            let part = stream.until("%>").ok_or(WEB)?;
+            code.push(part, line, form, budget)?;
+        } else if script_open(stream.rest) {
+            let end = tag_end(stream.rest, budget)?.ok_or(WEB)?;
+            budget.spend(end + 1).ok_or(SPENT)?;
+            let (tag, _) = stream.rest.split_at(end);
+            let mut server = false;
+            let mut external = false;
+            let mut language = None;
+            for attribute in attributes(&tag[7..]) {
+                let (key, value) = attribute?;
+                if key.eq_ignore_ascii_case("runat") {
+                    server = value.eq_ignore_ascii_case("server");
+                }
+                if key.eq_ignore_ascii_case("language") {
+                    language = Some(value);
+                }
+                if key.eq_ignore_ascii_case("src") {
+                    external = true;
+                }
+            }
+            if !server || tag.contains("<%") {
+                // Keep looking for ASP.NET expressions in a client script tag.
+                stream.take(7);
+                if server {
+                    code.gap.get_or_insert(WEB);
+                }
+                continue;
+            }
+            if let Some(language) = language {
+                code.language(language);
+            }
+            stream.take(end + 1);
+            let line = stream.line;
+            if external {
+                code.gap.get_or_insert(WEB);
+                if tag.ends_with('/') {
+                    continue;
+                }
+            }
+            let end = stream
+                .rest
+                .match_indices('<')
+                .find_map(|(at, _)| {
+                    let rest = &stream.rest[at..];
+                    if !has_prefix(rest, "</script") {
+                        return None;
+                    }
+                    rest[8..].trim_start().starts_with('>').then_some(at)
+                })
+                .ok_or(WEB)?;
+            let part = stream.take(end);
+            stream.until(">").ok_or(WEB)?;
+            code.push(part, line, Form::Members, budget)?;
+        } else {
+            // A malformed handler without a directive is still source we didn't read.
+            if handler && !stream.rest.starts_with(char::is_whitespace) {
+                code.gap.get_or_insert(LANGUAGE);
+            }
+            let next = stream.rest.chars().next().ok_or(WEB)?.len_utf8();
+            stream.take(next);
+        }
+    }
+    Ok(code)
+}
+
+fn token(what: What) -> Token {
+    Token { what, line: 1 }
+}
+
+fn sign(value: u8) -> Token {
+    token(What::Sign(value))
+}
+
+fn word(value: u32) -> Token {
+    token(What::Name(value))
+}
+
+#[derive(Default)]
+struct Code {
+    imports: Vec<Token>,
+    members: Vec<Token>,
+    render: Vec<Token>,
+    gap: Option<&'static str>,
+}
+
+impl Code {
+    fn check_size(&self) -> Result<()> {
+        (self.imports.len() + self.members.len() + self.render.len() <= MAX_TOKENS)
+            .then_some(())
+            .ok_or(SPENT)
+    }
+
+    fn push(&mut self, form: Form, tokens: Vec<Token>, gap: Option<&'static str>) -> Result<()> {
+        self.gap = self.gap.or(gap);
+        match form {
+            Form::Import => self.imports.extend(tokens),
+            Form::Members => self.members.extend(tokens),
+            Form::Statements | Form::Expression => {
+                self.render.extend(tokens);
+                if form == Form::Expression {
+                    self.render.push(sign(b';'));
+                }
+            }
+            Form::Whole => self.imports.extend(tokens),
+        }
+        self.check_size()
+    }
+
+    fn finish(
+        mut self,
+        page: u32,
+        words: &mut Words,
+        budget: &Budget,
+        basic: bool,
+    ) -> Result<Unit> {
+        if !self.members.is_empty() || !self.render.is_empty() {
+            let render = words.number("<Render>");
+            self.imports.extend([word(CLASS), word(page), sign(b'{')]);
+            self.imports.append(&mut self.members);
+            self.imports
+                .extend([word(VOID), word(render), sign(b'('), sign(b')'), sign(b'{')]);
+            self.imports.append(&mut self.render);
+            self.imports.extend([sign(b'}'), sign(b'}')]);
+        }
+        declare::from_tokens(self.imports, self.gap, words, budget, basic)
+    }
+}
+
+fn csharp(
+    text: &str,
+    line: u32,
+    words: &mut Words,
+    budget: &Budget,
+) -> Result<(Vec<Token>, Option<&'static str>)> {
+    budget.spend(text.len() + 1).ok_or(SPENT)?;
+    let (mut out, gap) = tokens::tokens(text, words, budget)?;
+    for token in &mut out {
+        token.line += line - 1;
+    }
+    Ok((out, gap))
+}
+
+pub(super) fn read(
+    text: &str,
+    path: &str,
+    razor: bool,
+    handler: bool,
+    words: &mut Words,
+    names: &mut basic::Names,
+    budget: &Budget,
+) -> Result<(Unit, bool)> {
+    let page = words.number(&super::short(&format!("<Page:{path}>")));
+    if razor {
+        let code = razor_code(text, words, budget)?;
+        return Ok((
+            code.finish(page, words, budget, false).map_err(as_razor)?,
+            false,
+        ));
+    }
+    let Web {
+        pieces,
+        language,
+        gap,
+    } = web(text, handler, budget)?;
+    let basic = language == Some(Language::Basic);
+    let mut code = Code {
+        gap,
+        ..Code::default()
+    };
+    if gap == Some(LANGUAGE) {
+        return Err(LANGUAGE);
+    }
+    if pieces.iter().any(|piece| piece.form != Form::Import) && language.is_none() {
+        return Err(LANGUAGE);
+    }
+    if basic {
+        let mut lower = basic::Lower::new(words, names, budget);
+        for piece in pieces.iter().filter(|piece| piece.form == Form::Import) {
+            if let Some(import) = basic::import(piece.text, lower.words, lower.names, budget)? {
+                lower.imports.push(import);
+            }
+        }
+        for form in [Form::Whole, Form::Members] {
+            for piece in pieces.iter().filter(|piece| piece.form == form) {
+                lower.fragment(piece.text, piece.line, false)?;
+            }
+            lower.whole()?;
+            code.push(form, std::mem::take(&mut lower.out), lower.gap)?;
+        }
+        for piece in &pieces {
+            if matches!(piece.form, Form::Statements | Form::Expression) {
+                // This body is already inside the synthetic Render method.
+                lower.render(piece.text, piece.line, piece.form == Form::Expression)?;
+            }
+        }
+        lower.end_render()?;
+        code.push(Form::Statements, lower.out, lower.gap)?;
+        let imports = lower.imports;
+        let mut unit = code.finish(page, words, budget, true).map_err(as_web)?;
+        unit.usings.extend(imports);
+        return Ok((unit, true));
+    }
+    for piece in pieces {
+        let (mut tokens, gap) = csharp(piece.text, piece.line, words, budget).map_err(as_web)?;
+        if piece.form == Form::Import {
+            let mut import = vec![word(USING)];
+            import.append(&mut tokens);
+            import.push(sign(b';'));
+            tokens = import;
+        }
+        code.push(piece.form, tokens, gap)?;
+    }
+    Ok((
+        code.finish(page, words, budget, false).map_err(as_web)?,
+        false,
+    ))
+}
+
+fn as_web(reason: &'static str) -> &'static str {
+    if reason == SPENT {
+        SPENT
+    } else {
+        WEB
+    }
+}
+
+fn as_razor(reason: &'static str) -> &'static str {
+    if reason == SPENT {
+        SPENT
+    } else {
+        RAZOR
+    }
+}
+
+fn fence(
+    text: &mut Text<'_>,
+    end: u8,
+    words: &mut Words,
+    budget: &Budget,
+) -> Result<(Vec<Token>, Option<&'static str>)> {
+    let (at, tokens, gap) =
+        tokens::fenced(text.rest, text.line, end, words, budget).map_err(as_razor)?;
+    text.take(at);
+    Ok((tokens, gap))
+}
+
+fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
+    let mut stream = Text::new(text);
+    let mut code = Code::default();
+    let mut adjacent = false;
+    let mut tags = Vec::new();
+    let mut flows = Vec::new();
+    let mut tag_until = usize::MAX;
+    while !stream.rest.is_empty() {
+        budget.spend(1).ok_or(SPENT)?;
+        let line = stream.line;
+        let in_tag = stream.rest.len() > tag_until;
+        if !in_tag && flows.last() == Some(&tags.len()) && stream.rest.starts_with('}') {
+            stream.take(1);
+            flows.pop();
+            code.render.push(sign(b'}'));
+            let rest = stream.rest.trim_start();
+            budget.spend(stream.rest.len() - rest.len()).ok_or(SPENT)?;
+            if rest
+                .strip_prefix("else")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '{'))
+            {
+                stream.take(stream.rest.len() - rest.len() + 4);
+                razor_flow(&mut stream, "else", line, words, budget, &mut code)?;
+                flows.push(tags.len());
+            }
+        } else if stream.rest.starts_with("@*") {
+            stream.take(2);
+            stream.until("*@").ok_or(RAZOR)?;
+        } else if stream.rest.starts_with("@@") {
+            stream.take(2);
+        } else if stream.rest.starts_with("@(") || stream.rest.starts_with("@{") {
+            let block = stream.rest.starts_with("@{");
+            stream.take(2);
+            let (tokens, gap) = fence(&mut stream, if block { b'}' } else { b')' }, words, budget)?;
+            if block && markup(&tokens) {
+                code.gap.get_or_insert(RAZOR);
+            } else {
+                code.push(
+                    if block {
+                        Form::Statements
+                    } else {
+                        Form::Expression
+                    },
+                    tokens,
+                    gap,
+                )?;
+            }
+        } else if stream.rest.starts_with('@') {
+            stream.take(1);
+            let name = &stream.rest[..name_len(stream.rest)];
+            if adjacent && !name.is_empty() && stream.rest[name.len()..].starts_with('.') {
+                // Razor leaves email addresses in markup.
+                stream.take(name.len());
+                adjacent = false;
+                continue;
+            }
+            let remainder = &stream.rest[name.len()..];
+            match name {
+                "using"
+                    if remainder
+                        .trim_start()
+                        .starts_with(|c: char| c.is_alphabetic() || c == '_') =>
+                {
+                    let line_end = remainder.find('\n').unwrap_or(remainder.len());
+                    let directive = remainder[..line_end].trim();
+                    let (mut tokens, gap) =
+                        csharp(directive.trim_end_matches(';'), line, words, budget)
+                            .map_err(as_razor)?;
+                    let mut import = vec![word(USING)];
+                    import.append(&mut tokens);
+                    import.push(sign(b';'));
+                    code.push(Form::Import, import, gap)?;
+                    stream.take(name.len() + line_end);
+                }
+                "code" | "functions" => {
+                    stream.take(name.len());
+                    let rest = stream.rest.trim_start();
+                    stream.take(stream.rest.len() - rest.len());
+                    if !stream.rest.starts_with('{') {
+                        return Err(RAZOR);
+                    }
+                    stream.take(1);
+                    let (tokens, gap) = fence(&mut stream, b'}', words, budget)?;
+                    code.push(Form::Members, tokens, gap)?;
+                }
+                "page" | "model" | "inherits" | "namespace" | "inject" | "layout" | "typeparam"
+                | "implements" | "addTagHelper" | "removeTagHelper" | "tagHelperPrefix"
+                | "preservewhitespace" => {
+                    let line_end = remainder.find('\n').unwrap_or(remainder.len());
+                    let directive = &remainder[..line_end];
+                    budget.spend(directive.len()).ok_or(SPENT)?;
+                    if directive.contains('@') || directive.contains('(') {
+                        code.gap.get_or_insert(RAZOR);
+                    }
+                    stream.take(name.len() + line_end);
+                }
+                "if" | "for" | "foreach" | "while" | "lock" | "using" | "section" => {
+                    if flows.len() >= 64 {
+                        return Err(SPENT);
+                    }
+                    stream.take(name.len());
+                    razor_flow(&mut stream, name, line, words, budget, &mut code)?;
+                    flows.push(tags.len());
+                }
+                "else" | "do" | "switch" | "try" | "helper" | "attribute" | "language" => {
+                    code.gap.get_or_insert(RAZOR);
+                    let line_end = remainder.find('\n').unwrap_or(remainder.len());
+                    budget.spend(line_end).ok_or(SPENT)?;
+                    stream.take(name.len() + line_end);
+                }
+                "" if stream.rest.starts_with(':') || stream.rest.starts_with('<') => {
+                    code.gap.get_or_insert(RAZOR);
+                }
+                "" => {}
+                _ => {
+                    let after = remainder
+                        .trim_start_matches(is_directive_modifier)
+                        .trim_start();
+                    if after.starts_with('=') {
+                        // Blazor directive attributes, including event handlers.
+                        let rest = after[1..].trim_start();
+                        stream.take(stream.rest.len() - rest.len());
+                        let quote = rest
+                            .chars()
+                            .next()
+                            .filter(|c| matches!(c, '\'' | '"'))
+                            .ok_or(RAZOR)?;
+                        stream.take(1);
+                        let line = stream.line;
+                        let end = if quote == '"' { "\"" } else { "'" };
+                        if !stream.rest.starts_with('@') {
+                            let expr = stream.until(end).ok_or(RAZOR)?;
+                            let (tokens, gap) =
+                                csharp(expr, line, words, budget).map_err(as_razor)?;
+                            code.push(Form::Expression, tokens, gap)?;
+                        }
+                    } else {
+                        let (tokens, gap) = implicit(&mut stream, words, budget)?;
+                        code.push(Form::Expression, tokens, gap)?;
+                    }
+                }
+            }
+        } else {
+            let c = stream.rest.chars().next().ok_or(RAZOR)?;
+            // An attribute without an explicit transition on a component can
+            // be a string or C# depending on the component's parameter type.
+            if !in_tag && stream.rest.starts_with("<!--") {
+                let end = stream.rest.find("-->").ok_or(RAZOR)? + 3;
+                budget.spend(end).ok_or(SPENT)?;
+                tag_until = stream.rest.len() - end;
+            } else if !in_tag && c == '<' {
+                let rest = &stream.rest[1..];
+                let closing = rest.starts_with('/');
+                let start = if closing { 2 } else { 1 };
+                let name = &stream.rest[start..];
+                let name = &name[..name
+                    .find(|c: char| !is_name(c) && !matches!(c, '-' | ':' | '.'))
+                    .unwrap_or(name.len())];
+                if name.starts_with(char::is_alphabetic) {
+                    let end = tag_end(stream.rest, budget)?.ok_or(RAZOR)?;
+                    tag_until = stream.rest.len() - end - 1;
+                    let tail = &stream.rest[start + name.len()..end];
+                    if closing {
+                        if tags
+                            .last()
+                            .is_some_and(|top: &&str| top.eq_ignore_ascii_case(name))
+                        {
+                            tags.pop();
+                        }
+                    } else if !tail.ends_with('/') && !void_tag(name) {
+                        if tags.len() >= 256 {
+                            return Err(SPENT);
+                        }
+                        tags.push(name);
+                    }
+                    if !closing && name.starts_with(char::is_uppercase) {
+                        for attribute in attributes(tail) {
+                            match attribute {
+                                Ok((_, value))
+                                    if !value.starts_with('@') && value.contains('(') =>
+                                {
+                                    code.gap.get_or_insert(RAZOR);
+                                }
+                                Err(_) => {
+                                    code.gap.get_or_insert(RAZOR);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            } else if !in_tag && flows.last() == Some(&tags.len()) && !c.is_whitespace() {
+                let (mut tokens, gap) = fence(&mut stream, b';', words, budget)?;
+                if markup(&tokens) {
+                    return Err(RAZOR);
+                }
+                tokens.push(sign(b';'));
+                code.push(Form::Statements, tokens, gap)?;
+                adjacent = false;
+                continue;
+            }
+            stream.take(c.len_utf8());
+            adjacent = c.is_alphanumeric() || c == '_';
+            continue;
+        }
+        adjacent = false;
+        code.check_size()?;
+    }
+    if !flows.is_empty() {
+        code.gap.get_or_insert(RAZOR);
+    }
+    Ok(code)
+}
+
+fn void_tag(name: &str) -> bool {
+    [
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+        "track", "wbr",
+    ]
+    .iter()
+    .any(|tag| name.eq_ignore_ascii_case(tag))
+}
+
+fn razor_flow(
+    stream: &mut Text<'_>,
+    keyword: &str,
+    line: u32,
+    words: &mut Words,
+    budget: &Budget,
+    code: &mut Code,
+) -> Result<()> {
+    let rest = stream.rest.trim_start();
+    stream.take(stream.rest.len() - rest.len());
+    let mut gap = None;
+    let mut out = Vec::new();
+    if keyword == "section" {
+        let length = name_len(stream.rest);
+        if length == 0 {
+            return Err(RAZOR);
+        }
+        stream.take(length);
+    } else {
+        out.push(Token {
+            what: What::Name(words.number(keyword)),
+            line,
+        });
+        if keyword == "else"
+            && stream
+                .rest
+                .strip_prefix("if")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        {
+            stream.take(2);
+            out.push(word(tokens::IF));
+        }
+        let rest = stream.rest.trim_start();
+        stream.take(stream.rest.len() - rest.len());
+        if out
+            .last()
+            .is_some_and(|token| token.what != What::Name(tokens::ELSE))
+        {
+            if !stream.rest.starts_with('(') {
+                return Err(RAZOR);
+            }
+            stream.take(1);
+            out.push(sign(b'('));
+            let (mut condition, left_out) = fence(stream, b')', words, budget)?;
+            out.append(&mut condition);
+            out.push(sign(b')'));
+            gap = left_out;
+        }
+    }
+    let rest = stream.rest.trim_start();
+    stream.take(stream.rest.len() - rest.len());
+    if !stream.rest.starts_with('{') {
+        return Err(RAZOR);
+    }
+    stream.take(1);
+    out.push(sign(b'{'));
+    code.push(Form::Statements, out, gap)
+}
+
+fn is_directive_modifier(c: char) -> bool {
+    c == ':' || c == '-' || is_name(c)
+}
+
+fn markup(tokens: &[Token]) -> bool {
+    // At a statement boundary, '<' followed by a name or '/' is a tag.
+    tokens.windows(2).enumerate().any(|(at, pair)| {
+        pair[0].what == What::Sign(b'<')
+            && matches!(pair[1].what, What::Name(_) | What::Sign(b'/'))
+            && (at == 0 || matches!(tokens[at - 1].what, What::Sign(b'{' | b'}' | b';')))
+    })
+}
+
+fn implicit(
+    stream: &mut Text<'_>,
+    words: &mut Words,
+    budget: &Budget,
+) -> Result<(Vec<Token>, Option<&'static str>)> {
+    let mut out = Vec::new();
+    let mut gap = None;
+    if stream.rest.starts_with("await ") {
+        let (tokens, _) = csharp(stream.take(6), stream.line, words, budget).map_err(as_razor)?;
+        out.extend(tokens);
+        let rest = stream.rest.trim_start_matches([' ', '\t']);
+        stream.take(stream.rest.len() - rest.len());
+    }
+    loop {
+        let end = name_len(stream.rest);
+        if end == 0 {
+            return Err(RAZOR);
+        }
+        let line = stream.line;
+        let (tokens, _) = csharp(stream.take(end), line, words, budget).map_err(as_razor)?;
+        out.extend(tokens);
+        while let Some((open, close)) = match stream.rest.as_bytes().first() {
+            Some(b'(') => Some((b'(', b')')),
+            Some(b'[') => Some((b'[', b']')),
+            _ => None,
+        } {
+            stream.take(1);
+            out.push(Token {
+                what: What::Sign(open),
+                line: stream.line,
+            });
+            let (tokens, left_out) = fence(stream, close, words, budget)?;
+            gap = gap.or(left_out);
+            out.extend(tokens);
+            out.push(Token {
+                what: What::Sign(close),
+                line: stream.line,
+            });
+            if out.len() > MAX_TOKENS {
+                return Err(SPENT);
+            }
+        }
+        let dot = if stream.rest.starts_with("?.") {
+            "?."
+        } else {
+            "."
+        };
+        if !stream
+            .rest
+            .strip_prefix(dot)
+            .is_some_and(|rest| rest.starts_with(is_name))
+        {
+            break;
+        }
+        let (tokens, _) =
+            csharp(stream.take(dot.len()), stream.line, words, budget).map_err(as_razor)?;
+        out.extend(tokens);
+        if out.len() > MAX_TOKENS {
+            return Err(SPENT);
+        }
+    }
+    Ok((out, gap))
+}

@@ -7,10 +7,10 @@
 use super::{
     addresses::{self, Gives, How, Place as Taker, Program, Value as From},
     api::{self, Constant, Overload, API},
-    checks, cipher,
+    basic, checks, cipher,
     commands::{Kind, Text},
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
-    derives, implements, numbers,
+    derives, implements, numbers, pages,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
 };
@@ -47,7 +47,7 @@ const STARTS: &str = "ProcessStartInfo";
 
 /// The namespaces of libraries that use cryptography for who calls them, or are
 /// for nothing else. Source that only names them doesn't say what they do.
-const LIBRARIES: &[&str] = &[
+pub(super) const LIBRARIES: &[&str] = &[
     "Amazon.KeyManagementService",
     "Azure.Security.KeyVault",
     "BCrypt.Net",
@@ -79,19 +79,92 @@ pub(in crate::crypto) struct Files {
     projects: BTreeSet<String>,
     /// What holds for all files below a folder.
     globals: Vec<(String, Using)>,
+    basic_names: basic::Names,
+    basic_projects: BTreeMap<String, BasicProject>,
 }
 
 struct Source {
     path: String,
     unit: Unit,
+    basic: bool,
+    is_basic_file: bool,
+    razor: Option<Razor>,
 }
 
-pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+#[derive(Clone, Copy)]
+enum Razor {
+    View,
+    Component,
+}
+
+impl Razor {
+    fn index(self) -> usize {
+        usize::from(matches!(self, Self::Component))
+    }
+
+    fn imports(self) -> &'static str {
+        match self {
+            Self::View => "_ViewImports.cshtml",
+            Self::Component => "_Imports.razor",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::crypto) enum DotnetSource {
+    Csharp,
+    Basic,
+    Web,
+    Handler,
+    Razor,
+}
+
+impl DotnetSource {
+    pub(in crate::crypto) fn of(name: &str) -> Option<Self> {
+        match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+            "cs" => Some(Self::Csharp),
+            "vb" => Some(Self::Basic),
+            "aspx" | "ascx" => Some(Self::Web),
+            "ashx" => Some(Self::Handler),
+            "cshtml" | "razor" => Some(Self::Razor),
+            _ => None,
+        }
+    }
+}
+
+pub(in crate::crypto) fn read(
+    into: &mut Cryptography,
+    file: &File,
+    source: DotnetSource,
+) -> Result<(), &'static str> {
+    let is_new = !matches!(source, DotnetSource::Csharp);
+    if is_new && (file.bytes.len() > 4 << 20 || !into.has_room(0)) {
+        return Err("has more .NET source than is read");
+    }
     let text = lines(decoded(file.bytes).ok_or("is not text that can be read")?);
-    let before = into.dotnet.words.kept;
-    let unit = declared(&text, &mut into.dotnet.words, file.budget)?;
+    let files = &mut into.dotnet;
+    let before = files.words.kept + files.basic_names.kept;
+    let read = match source {
+        DotnetSource::Csharp => {
+            declared(&text, &mut files.words, file.budget).map(|unit| (unit, false))
+        }
+        DotnetSource::Basic => basic_unit(&text, files, file.budget).map(|unit| (unit, true)),
+        DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor => pages::read(
+            &text,
+            file.path,
+            matches!(source, DotnetSource::Razor),
+            matches!(source, DotnetSource::Handler),
+            &mut files.words,
+            &mut files.basic_names,
+            file.budget,
+        ),
+    };
+    let kept = files.words.kept + files.basic_names.kept - before;
+    if is_new && !into.keep(kept) {
+        return Err(MORE_PLACES);
+    }
+    let (unit, basic) = read?;
     let words = &into.dotnet.words;
-    let kept = words.kept - before;
     let is_library = unit.kinds.iter().any(|kind| {
         let mut path = kind.path.iter().map(|word| words.text(*word));
         path.next() == Some("Org") && path.next() == Some("BouncyCastle")
@@ -113,14 +186,39 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if let Some(reason) = unit.left_out {
         into.missed(file.path, reason);
     }
-    if !into.keep(file.path.len() + kept + unit.size()) {
+    if !into.keep(file.path.len() + if is_new { 0 } else { kept } + unit.size()) {
         return Err(MORE_PLACES);
     }
     into.dotnet.sources.push(Source {
         path: file.path.to_owned(),
         unit,
+        basic,
+        is_basic_file: matches!(source, DotnetSource::Basic),
+        razor: matches!(source, DotnetSource::Razor).then_some(
+            if file.name().to_ascii_lowercase().ends_with(".razor") {
+                Razor::Component
+            } else {
+                Razor::View
+            },
+        ),
     });
     Ok(())
+}
+
+fn basic_unit(text: &str, files: &mut Files, budget: &Budget) -> Result<Unit, &'static str> {
+    let mut lower = basic::Lower::new(&mut files.words, &mut files.basic_names, budget);
+    lower.fragment(text, 1, false)?;
+    lower.whole()?;
+    let mut unit = super::declare::from_tokens(lower.out, lower.gap, lower.words, budget, true)
+        .map_err(|why| {
+            if why == NOT_WHOLE {
+                "is not whole, so it could not be read as Visual Basic"
+            } else {
+                why
+            }
+        })?;
+    unit.usings.extend(lower.imports);
+    Ok(unit)
 }
 
 /// The text of a file, which older editors wrote in many ways. All of them have
@@ -166,6 +264,140 @@ fn lines(text: Cow<'_, str>) -> Cow<'_, str> {
 
 fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+#[derive(Default)]
+struct BasicProject {
+    root: Vec<Word>,
+    imports: Vec<Using>,
+}
+
+pub(in crate::crypto) fn basic_project(
+    into: &mut Cryptography,
+    file: &File,
+) -> Result<(), &'static str> {
+    if file.bytes.len() > 256 << 10 || !into.has_room(0) {
+        return Err(MORE_PLACES);
+    }
+    let text = decoded(file.bytes).ok_or(basic::PROJECT)?;
+    let before = into.dotnet.words.kept + into.dotnet.basic_names.kept;
+    let project = read_basic_project(&text, &mut into.dotnet, file);
+    let kept = into.dotnet.words.kept + into.dotnet.basic_names.kept - before;
+    if !into.keep(kept + file.path.len() + file.bytes.len()) {
+        return Err(MORE_PLACES);
+    }
+    let (project, incomplete) = project?;
+    if incomplete {
+        into.missed(file.path, basic::PROJECT);
+    }
+    let folder = folder(file.path).to_owned();
+    match into.dotnet.basic_projects.entry(folder) {
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert(project);
+        }
+        std::collections::btree_map::Entry::Occupied(mut entry) => {
+            // Two projects in one folder can build the same source differently.
+            entry.insert(BasicProject::default());
+            into.missed(file.path, basic::PROJECT);
+        }
+    }
+    Ok(())
+}
+
+fn read_basic_project(
+    text: &str,
+    files: &mut Files,
+    file: &File,
+) -> Result<(BasicProject, bool), &'static str> {
+    use settings::xml::{Event, Xml};
+
+    file.budget.spend(text.len() * 2).ok_or(SPENT)?;
+    let mut project = BasicProject::default();
+    let mut root = None;
+    let mut elements = Vec::new();
+    let mut incomplete = false;
+    for event in Xml::new(text) {
+        file.budget.spend(16).ok_or(SPENT)?;
+        match event.map_err(|_| basic::PROJECT)? {
+            Event::Open {
+                name, attributes, ..
+            } => {
+                if elements.len() > 64 {
+                    return Err(SPENT);
+                }
+                let conditional = attributes
+                    .iter()
+                    .any(|attr| attr.name.eq_ignore_ascii_case("Condition"))
+                    || elements.last().is_some_and(|(_, conditional)| *conditional);
+                elements.push((name, conditional));
+                let value = |name: &str| {
+                    attributes
+                        .iter()
+                        .find(|attr| attr.name.eq_ignore_ascii_case(name))
+                        .map(|attr| attr.value.as_str())
+                };
+                if name.eq_ignore_ascii_case("Import") {
+                    if let Some(include) = value("Include") {
+                        if conditional {
+                            incomplete = true;
+                        } else {
+                            match basic::import(
+                                include,
+                                &mut files.words,
+                                &mut files.basic_names,
+                                file.budget,
+                            ) {
+                                Ok(Some(import)) => project.imports.push(import),
+                                Ok(None) => {}
+                                Err(SPENT) => return Err(SPENT),
+                                Err(_) => incomplete = true,
+                            }
+                        }
+                    } else if value("Project")
+                        .is_some_and(|path| !path.ends_with("Microsoft.VisualBasic.targets"))
+                    {
+                        incomplete = true;
+                    }
+                } else if name.eq_ignore_ascii_case("RootNamespace") {
+                    if conditional {
+                        incomplete = true;
+                    } else {
+                        root = Some(String::new());
+                    }
+                }
+            }
+            Event::Close => {
+                elements.pop();
+            }
+            Event::Text(text, _) => {
+                if elements.last().is_some_and(|(name, conditional)| {
+                    !conditional && name.eq_ignore_ascii_case("RootNamespace")
+                }) {
+                    if let Some(root) = &mut root {
+                        root.push_str(text.trim());
+                    }
+                }
+                if elements
+                    .last()
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("OptionInfer"))
+                    && text.trim().eq_ignore_ascii_case("off")
+                {
+                    incomplete = true;
+                }
+            }
+        }
+    }
+    let root = root
+        .as_deref()
+        .unwrap_or_else(|| file.name().rsplit_once('.').map_or("", |(stem, _)| stem));
+    if !root.is_empty() {
+        match basic::path(root, &mut files.words, &mut files.basic_names, file.budget) {
+            Ok(root) => project.root = root,
+            Err(SPENT) => return Err(SPENT),
+            Err(_) => incomplete = true,
+        }
+    }
+    Ok((project, incomplete))
 }
 
 /// A project says which files belong together, and can have usings for all.
@@ -395,6 +627,20 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     if all.sources.is_empty() {
         return;
     }
+    for source in all.sources.iter_mut().filter(|source| source.is_basic_file) {
+        if let Some(project) = basic_project_of(&all.basic_projects, &source.path) {
+            let size = project.root.len() * size_of::<Word>() * source.unit.kinds.len();
+            if !into.keep(size) {
+                into.missed(&source.path, MORE_PLACES);
+                continue;
+            }
+            let (root, kinds) = (&project.root, &mut source.unit.kinds);
+            for kind in kinds {
+                kind.path.splice(..0, root.iter().copied());
+                kind.space += root.len();
+            }
+        }
+    }
     let has = |name| all.words.find(name).is_some();
     let is_started = has("Diagnostics") && (has(PROCESS) || has(STARTS));
     let mut places = vec![Place::default()];
@@ -441,7 +687,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         reached: RefCell::default(),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
-    follower.declare(&all.projects, &all.globals);
+    follower.declare(&all.projects, &all.globals, &all.basic_projects);
     let mut is_spent = vec![false; all.sources.len()];
     follower.libraries(into);
     for step in [Follower::ciphers, Follower::uses] {
@@ -458,6 +704,22 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
     }
     follower.connections(into);
+}
+
+fn basic_project_of<'a>(
+    projects: &'a BTreeMap<String, BasicProject>,
+    path: &str,
+) -> Option<&'a BasicProject> {
+    let mut at = folder(path);
+    loop {
+        if let Some(project) = projects.get(at) {
+            return Some(project);
+        }
+        if at.is_empty() {
+            return None;
+        }
+        at = folder(at);
+    }
 }
 
 fn place(
@@ -498,7 +760,9 @@ impl<'a> Follower<'a> {
             for using in &source.unit.usings {
                 let path = match using {
                     Using::Space(path) => path,
-                    Using::Static(written) | Using::Alias(_, written) => &written.path,
+                    Using::Basic(written) | Using::Static(written) | Using::Alias(_, written) => {
+                        &written.path
+                    }
                 };
                 let first = path.first().and_then(|first| all.get(first));
                 for (library, name) in first.into_iter().flatten() {
@@ -517,7 +781,12 @@ impl<'a> Follower<'a> {
     }
 
     /// Give everything that is declared its place.
-    fn declare(&mut self, projects: &BTreeSet<String>, globals: &'a [(String, Using)]) {
+    fn declare(
+        &mut self,
+        projects: &BTreeSet<String>,
+        globals: &'a [(String, Using)],
+        basic_projects: &'a BTreeMap<String, BasicProject>,
+    ) {
         let project = |path: &str| {
             let mut at = folder(path);
             while !projects.contains(at) {
@@ -538,17 +807,38 @@ impl<'a> Follower<'a> {
                 all.extend(&source.unit.globals);
             }
         }
+        let mut razor_imports = [BTreeMap::new(), BTreeMap::new()];
+        for source in self.files {
+            if let Some(razor) = source.razor {
+                let name = source.path.rsplit('/').next().unwrap_or_default();
+                if name.eq_ignore_ascii_case(razor.imports()) {
+                    razor_imports[razor.index()].insert(folder(&source.path), &source.unit.usings);
+                }
+            }
+        }
         for (file, source) in self.files.iter().enumerate() {
             let unit = &source.unit;
             self.budget.begin(unit.size());
             let mut usings: Vec<&Using> = unit.usings.iter().collect();
+            if source.basic {
+                if let Some(project) = basic_project_of(basic_projects, &source.path) {
+                    if self.budget.spend(project.imports.len() * 8).is_some() {
+                        usings.extend(&project.imports);
+                    }
+                }
+            }
             let mut at = folder(&source.path);
             loop {
                 let all = shared.get(at).map_or(&[][..], Vec::as_slice);
-                if self.budget.spend(8 + all.len()).is_none() {
+                let razor = source
+                    .razor
+                    .and_then(|razor| razor_imports[razor.index()].get(at))
+                    .map_or(&[][..], |imports| imports.as_slice());
+                if self.budget.spend(8 + all.len() + razor.len()).is_none() {
                     break;
                 }
                 usings.extend(all);
+                usings.extend(razor);
                 if at.is_empty() {
                     break;
                 }
@@ -650,7 +940,7 @@ impl<'a> Follower<'a> {
                     self.walk(file, ROOT, written, depth + 1)
                 }
                 Using::Alias(..) => None,
-                Using::Space(path) => {
+                Using::Space(path) | Using::Basic(Written { path, .. }) => {
                     let space = self.space(node, path)?;
                     space
                         .and_then(|space| self.below(space, name, count))
@@ -980,7 +1270,12 @@ impl<'a> Follower<'a> {
             if at > 0 {
                 out.push(if at > kind.space { '+' } else { '.' });
             }
-            out.push_str(self.words.text(*word));
+            let name = self.words.text(*word);
+            out.push_str(if self.files[file].basic {
+                name.trim_start_matches('@')
+            } else {
+                name
+            });
         }
         short(&out)
     }
@@ -1178,7 +1473,12 @@ impl<'a> Follower<'a> {
             if self.budget.spend(16 + symbol.len()).is_none() {
                 return;
             }
-            let name = within(self.words.text(body.name));
+            let name = self.words.text(body.name);
+            let name = within(if self.files[file].basic {
+                name.trim_start_matches('@')
+            } else {
+                name
+            });
             let caller = short(&format!("{symbol}.{name}"));
             let mut reader = Reader {
                 into,
@@ -2746,7 +3046,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             return self.at_node(found);
         }
         for using in &self.all.usings[self.file] {
-            let Using::Static(written) = using else {
+            let (Using::Static(written) | Using::Basic(written)) = using else {
                 continue;
             };
             let of = self.all.resolve(self.file, ROOT, written);
@@ -2914,7 +3214,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             node = self.all.places[node as usize].up;
         }
         for using in &self.all.usings[self.file] {
-            let Using::Static(written) = using else {
+            let (Using::Static(written) | Using::Basic(written)) = using else {
                 continue;
             };
             let of = self.all.resolve(self.file, ROOT, written);
@@ -3031,6 +3331,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         let text = self.all.words.text(name);
+        self.basic_late(of, text);
         let Some(known) = self.all.known(of) else {
             let (mut from, mut slot) = (From::open(), None);
             let goes_on = self.is(CHANGES) && self.kind(of) == STARTS;
@@ -3128,6 +3429,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let of = &on.of;
         let all = self.all;
         let text = all.words.text(name);
+        self.basic_late(of, text);
         if let Some(node) = all.own(of) {
             if let Some((node, methods)) = all.methods(node, name) {
                 let given = self.arguments(methods);
@@ -3204,6 +3506,24 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         Value {
             from: From::open().told(noted),
             ..Value::of(of)
+        }
+    }
+
+    fn basic_late(&mut self, of: &Type, name: &str) {
+        if self.all.files[self.file].basic
+            && of.is == Is::Outside(OBJECT)
+            && of.arrays == 0
+            && !matches!(
+                name,
+                "ToString" | "GetType" | "GetHashCode" | "Equals" | "ReferenceEquals"
+            )
+        {
+            if let Some(reader) = &mut self.reader {
+                reader.into.missed(
+                    &reader.place.location,
+                    "has a late-bound Visual Basic member",
+                );
+            }
         }
     }
 

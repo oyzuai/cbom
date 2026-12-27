@@ -1819,13 +1819,14 @@ fn a_layer_has_the_digest_that_its_image_names_it_by() {
 #[test]
 fn the_checklist_says_what_these_tests_show() {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("COVERAGE.md");
+    let generated = coverage();
     if std::env::var_os("UPDATE_COVERAGE").is_some() {
-        fs::write(&file, coverage()).unwrap();
+        fs::write(&file, &generated).unwrap();
     }
     let written = fs::read_to_string(&file).unwrap_or_default();
     assert!(
-        written == coverage(),
-        "COVERAGE.md is out of date: run it with UPDATE_COVERAGE=1"
+        written == generated,
+        "COVERAGE.md is out of date: run it with UPDATE_COVERAGE=1\n{generated}"
     );
 }
 

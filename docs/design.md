@@ -111,6 +111,8 @@ it is, and has a reader for each:
   (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put
   together where all addresses are known (`crypto/dotnet/commands.rs`), and goes to the
   reader for shell scripts.
+  C#, Visual Basic and ASP.NET page code use the same member reader through
+  [the .NET source resolver](source.md#how-visual-basic-and-aspnet-pages-are-read).
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed

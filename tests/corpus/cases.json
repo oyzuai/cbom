@@ -389,7 +389,8 @@
       {"name": "SHA-1", "kind": "digest", "in": "Hash.ashx"},
       {"name": "SHA-384", "kind": "digest", "in": "Hash.cshtml"},
       {"name": "SHA-512", "kind": "digest", "in": "Hash.cshtml"},
-      {"name": "SHA-256", "kind": "digest", "in": "Hash.razor"}
+      {"name": "SHA-256", "kind": "digest", "in": "Hash.razor"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.razor"}
     ],
     "basic": [
       {

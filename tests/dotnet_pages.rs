@@ -45,23 +45,35 @@ fn pages_keep_the_line_of_each_call() {
 
 #[test]
 fn dotnet_source_names_the_parts_it_cannot_read() {
-    for (name, code, gap) in [
+    for (name, code, gap, state) in [
         (
             "unknown.aspx",
             r#"<%@ Page Language="Unknown" %><%= Example() %>"#,
             "language",
+            "not-covered",
         ),
-        ("default.ascx", "<% Example(); %>", "language"),
-        ("broken.razor", "@(Example(", "Razor"),
+        (
+            "default.ascx",
+            "<% Example(); %>",
+            "language",
+            "not-covered",
+        ),
+        ("broken.razor", "@(Example(", "Razor", "not-covered"),
         (
             "runtime.vb",
             "Option Strict Off\nModule M\nSub F(x As Object)\nx.Run()\nEnd Sub\nEnd Module",
             "late-bound",
+            "partial",
         ),
-        ("later.fs", "module Later\nlet value = 1", "F#"),
+        (
+            "later.fs",
+            "module Later\nlet value = 1",
+            "F#",
+            "not-covered",
+        ),
     ] {
         let answer = read(name, code);
-        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+        assert_eq!(answer["detectors"][0]["state"], state, "{answer}");
         assert!(
             answer["detectors"][0]["parts"].to_string().contains(gap),
             "{answer}"
@@ -96,7 +108,7 @@ fn visual_basic_joins_its_compiled_assembly() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|one| one["caller"] == "Login.Check" && one["ships"] == "yes"),
+            .any(|one| one["caller"] == "Basic.Login.Check" && one["ships"] == "yes"),
         "{source}"
     );
 }

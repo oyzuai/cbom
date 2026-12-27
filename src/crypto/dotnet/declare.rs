@@ -36,6 +36,8 @@ pub(super) enum Using {
     Space(Vec<Word>),
     /// The members of a type can be named without it.
     Static(Written),
+    /// Visual Basic imports the contents of a type or of a namespace.
+    Basic(Written),
     Alias(Word, Written),
 }
 
@@ -330,6 +332,16 @@ pub(super) fn declared(
     budget: &Budget,
 ) -> std::result::Result<Unit, &'static str> {
     let (tokens, left_out) = tokens::tokens(text, words, budget)?;
+    from_tokens(tokens, left_out, words, budget, false)
+}
+
+pub(super) fn from_tokens(
+    tokens: Vec<Token>,
+    left_out: Option<&'static str>,
+    words: &mut Words,
+    budget: &Budget,
+    basic: bool,
+) -> Result<Unit> {
     let is_telling = tokens.iter().any(|token| match token.what {
         What::Name(word) => words.is_telling(word),
         What::Text(word) => {
@@ -364,7 +376,7 @@ pub(super) fn declared(
     parser.marked(left, None);
     let Parser { code, mut unit, .. } = parser;
     unit.code = code;
-    if !is_telling {
+    if !is_telling && !basic {
         unit.shorten()?;
     }
     Ok(unit)

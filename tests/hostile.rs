@@ -8216,7 +8216,7 @@ fn dotnet_source_reports_unread_expressions() {
             &mut [&mut detector],
             Limits::default(),
         );
-        assert_eq!(state(&answer), "partial", "{answer}");
+        assert_eq!(state(&answer), "not-covered", "{answer}");
     }
 }
 

@@ -185,8 +185,47 @@ the cipher is made, or a key size that is a constant, is told alike in both.
   a class that is made from `Process`, `Process.Start` that is handed on without being
   called, and `more.ForEach(words.Add)`.
 
-F#, Visual Basic and the pages of ASP.NET (`.aspx`, `.cshtml`, `.razor`) are reported as
-not read. Their assemblies are read.
+## How Visual Basic and ASP.NET pages are read
+
+![Visual Basic and ASP.NET code enter the same call resolver as C# source and meet compiled findings in the join](dotnet-pages.svg)
+
+The Visual Basic reader (`src/crypto/dotnet/basic.rs`) lowers statements and
+declarations to the tokens used by the .NET source resolver. It ignores case,
+reads bracketed identifiers, explicit and implicit line continuations, `'` and
+`REM` comments, doubled quotation marks, `&` concatenation and base-prefixed
+integer literals. It reads namespace and type imports and aliases, including
+unconditional `Import Include` items in the nearest `.vbproj`. XML namespace
+imports have no effect on .NET type binding. The project's root namespace is
+used for caller names in the join.
+
+It reads typed and inferred locals, fields and parameters, constructors,
+qualified and unqualified calls with parentheses, known parameterless member
+calls without them, and relative members of a `With` receiver. A name by itself
+does not establish its owner. Late-bound `Object` members, `AddressOf`,
+unsupported casts, lambdas, query and XML expressions, and conditional
+compilation branches are reported as unread. It does not evaluate MSBuild
+conditions or imported project files. Other declarations and expressions that
+cannot be lowered are reported as unread.
+
+The page reader (`src/crypto/dotnet/pages.rs`) extracts statements and
+expressions from `<% %>`, `<%= %>`, `<%: %>` and `<%# %>`, including in
+attributes, and members from `<script runat="server">`. It reads inline
+`.ashx` handler declarations and `Import` directives. In Web Forms, a
+recognized `Language` directive or server script attribute establishes C#
+or Visual Basic. Missing, unsupported or conflicting languages, expression
+builders and external server script bodies are reported as unread.
+
+In `.cshtml` and `.razor`, C# expressions use `@name` or `@(expression)`,
+render code uses `@{ }`, and members use `@code` or `@functions`. The reader
+also reads `@using` directives and directive attribute expressions such as
+`@onclick`. Razor comments and literal markup are skipped. Unclear transitions
+between markup and code, unsupported directives, and component attributes
+whose binding requires a compiler are reported as unread. Findings keep the
+page path and original line. A generated page whose source name cannot be
+matched to the assembly uses the join's ordinary `unknown` result.
+
+These readers use the same .NET types, member resolver and `knowledge/dotnet.json`
+as C# and the assembly reader. F# source is reported as unread.
 
 ## How Kotlin source is read
 
