@@ -96,12 +96,16 @@ def problems(event):
     return found + unsigned + ([FIX] if unsigned else [])
 
 
+def plain(problem):
+    """On one line, and without signs that the runner or a terminal could take for orders."""
+    return re.sub(r"[^\w .,:;'\"`…@<>()#/-]", "?", " ".join(problem.split()))
+
+
 def main():
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
         found = problems(json.load(file))
     for problem in found:
-        # A name in a commit must not be able to give the runner commands.
-        print(re.sub(r"[^\w\s.,:;'\"`…@<>()#/-]", "?", problem))
+        print(plain(problem))
     if found:
         sys.exit("\nSee CONTRIBUTING.md. Editing the description or pushing again starts this check anew.")
     print("Nothing is missing.")

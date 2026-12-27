@@ -103,6 +103,14 @@ class Whole(unittest.TestCase):
         self.assertIn(bad[:12], found[0])
         self.assertIn("--signoff", found[1])
 
+    def test_a_name_starts_no_line_of_its_own(self):
+        self.git("-c", "user.name=Ada\r::error::Hello", "commit", "-q", "--allow-empty", "-m", "one")
+        found = contribution.problems(self.event(self.git("rev-parse", "HEAD")))
+        self.assertIn("\n::error::", found[0])
+        self.assertEqual([contribution.plain(problem).count("\n") for problem in found], [0, 0])
+        self.assertNotIn("\x1b", contribution.plain("a\x1b[31m\u2028::error::b"))
+        self.assertEqual(len(contribution.plain("a\u2028::error::b").splitlines()), 1)
+
     def test_a_merge_needs_no_line(self):
         self.git("checkout", "-q", "-b", "work")
         self.commit("one", "-s")
