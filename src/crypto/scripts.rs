@@ -35,7 +35,9 @@ use std::{
 };
 use table::{Ask, Given, Row};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Language {
     Php,
     Ruby,
@@ -146,7 +148,7 @@ pub(super) fn compiled(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// What is asked for by a text.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 enum What {
     Digest,
     Mac,
@@ -169,6 +171,48 @@ enum What {
     And(&'static str),
     /// This with so many bits.
     Bits(&'static str),
+}
+
+impl<'de> serde::Deserialize<'de> for What {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        enum Saved {
+            Digest,
+            Mac,
+            Cipher,
+            Token,
+            Key,
+            Curve,
+            Password,
+            Padding,
+            Bare,
+            In(Label),
+            Session,
+            Mode(Label, Option<Label>),
+            With(Label, Option<WorkValue>),
+            And(Label),
+            Bits(Label),
+        }
+        let saved: Saved = serde::Deserialize::deserialize(deserializer)?;
+        Ok(match saved {
+            Saved::Digest => Self::Digest,
+            Saved::Mac => Self::Mac,
+            Saved::Cipher => Self::Cipher,
+            Saved::Token => Self::Token,
+            Saved::Key => Self::Key,
+            Saved::Curve => Self::Curve,
+            Saved::Password => Self::Password,
+            Saved::Padding => Self::Padding,
+            Saved::Bare => Self::Bare,
+            Saved::In(mode) => Self::In(mode.0),
+            Saved::Session => Self::Session,
+            Saved::Mode(mode, bits) => Self::Mode(mode.0, bits.map(|one| one.0)),
+            Saved::With(digest, work) => Self::With(digest.0, work),
+            Saved::And(digest) => Self::And(digest.0),
+            Saved::Bits(bits) => Self::Bits(bits.0),
+        })
+    }
 }
 
 impl What {
@@ -231,22 +275,105 @@ fn one(name: &str) -> Algorithm {
 
 /// What waits until all files are known: the constants of each, and who asks for
 /// one of another file.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// By language and whole name, and whether it can be something else.
+    #[serde(with = "crate::wire::pairs")]
     constants: BTreeMap<(Language, String), (BTreeSet<String>, bool)>,
     waiting: Vec<Waiting>,
     /// What known libraries have and the tables don't, by language and library,
     /// and the first file that uses any of it.
+    #[serde(with = "strange_paths")]
     strange: BTreeMap<(Language, String), (BTreeSet<String>, String)>,
 }
 
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) {
+        let Self {
+            constants,
+            waiting,
+            strange,
+        } = other;
+        for (name, (texts, open)) in constants {
+            let known = self.constants.entry(name).or_default();
+            known.0.extend(texts);
+            known.1 |= open;
+        }
+        self.waiting.extend(waiting);
+        for (name, (symbols, path)) in strange {
+            self.strange
+                .entry(name)
+                .or_insert_with(|| (BTreeSet::new(), path))
+                .0
+                .extend(symbols);
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
 struct Waiting {
     language: Language,
     what: What,
     name: String,
     function: Option<&'static str>,
     place: Occurrence,
+}
+
+impl<'de> serde::Deserialize<'de> for Waiting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            language: Language,
+            what: What,
+            name: String,
+            function: Option<crate::wire::Label>,
+            place: Occurrence,
+        }
+        let Saved {
+            language,
+            what,
+            name,
+            function,
+            place,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            language,
+            what,
+            name,
+            function: function.map(|one| one.0),
+            place,
+        })
+    }
+}
+
+mod strange_paths {
+    use super::Language;
+    use crate::wire::{Path, Relative};
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type Strange = BTreeMap<(Language, String), (BTreeSet<String>, String)>;
+    type Entry = ((Language, String), (BTreeSet<String>, Path));
+
+    pub(super) fn serialize<S: Serializer>(
+        strange: &Strange,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            strange
+                .iter()
+                .map(|(kind, (symbols, path))| (kind, (symbols, Relative(path)))),
+        )
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Strange, D::Error> {
+        Ok(Vec::<Entry>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(kind, (symbols, path))| (kind, (symbols, path.0)))
+            .collect())
+    }
 }
 
 pub(super) fn finish(into: &mut Cryptography) {
@@ -1768,7 +1895,9 @@ impl Reader<'_, '_> {
         let number = range.and_then(|(from, to)| {
             let values = self.program.value_of(from, to);
             match values.known.first() {
-                Some(Value::Number(number)) if !values.open && values.known.len() == 1 => {
+                Some(Value::Number(number))
+                    if !values.open && !values.usual && values.known.len() == 1 =>
+                {
                     Some(*number)
                 }
                 _ => None,

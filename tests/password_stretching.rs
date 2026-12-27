@@ -171,6 +171,39 @@ fn java_reads_iterations_at_the_secret_factory_use() {
 }
 
 #[test]
+fn compiled_java_and_dotnet_keep_the_same_iterations() {
+    for (bytes, file, name, wanted) in [
+        (
+            &include_bytes!("corpus/built/stretch-java-classes.zip")[..],
+            "stretch-java-classes.zip",
+            "PBKDF2",
+            [json!(10000), json!(65536), json!("chosen when it runs")],
+        ),
+        (
+            &include_bytes!("corpus/built/stretch-dotnet-assembly.zip")[..],
+            "stretch-dotnet-assembly.zip",
+            "PBKDF2-SHA-1",
+            [
+                json!(10000),
+                json!("chosen when it runs"),
+                json!({"default": 1000, "source": "https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.rfc2898derivebytes.-ctor?view=net-10.0"}),
+            ],
+        ),
+    ] {
+        let answer = scan(bytes, file);
+        let work: Vec<_> = occurrences(&answer, name)
+            .iter()
+            .filter_map(|place| place.get("password_stretching"))
+            .map(|work| work["iterations"].clone())
+            .collect();
+        for one in wanted {
+            assert!(work.contains(&one), "{file}: {one}: {answer}");
+        }
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    }
+}
+
+#[test]
 fn csharp_distinguishes_explicit_runtime_and_default_iterations() {
     let answer = walk::bytes(
         include_bytes!("corpus/built/stretch-csharp-source.zip"),
@@ -366,4 +399,25 @@ fn compiled_dotnet_uses_the_iteration_slot() {
     assert!(occurrences(&answer, "PBKDF2-SHA-256")
         .iter()
         .any(|place| { place["password_stretching"]["iterations"] == 600000 }));
+}
+
+#[test]
+fn a_number_for_when_nothing_else_is_set_is_not_told_as_fixed() {
+    let ruby = "require 'bcrypt'\nclass A\n  def self.cost; @cost ||= 10; end\n  \
+                def self.a(t); BCrypt::Password.create(t, cost: cost); end\n  \
+                def self.b(t); BCrypt::Password.create(t, cost: 12); end\nend\n";
+    let answer = scan(ruby.as_bytes(), "a.rb");
+    let work: Vec<_> = occurrences(&answer, "bcrypt")
+        .iter()
+        .map(|place| place["password_stretching"]["cost"].clone())
+        .collect();
+    assert_eq!(work, [json!("chosen when it runs"), json!(12)]);
+    let php = b"<?php\nfunction a($p, $s, $o = null) {\n  $o ??= 5000;\n  \
+                return hash_pbkdf2('sha256', $p, $s, $o);\n}\n";
+    let answer = scan(php, "a.php");
+    let place = &occurrences(&answer, "PBKDF2-SHA-256")[0];
+    assert_eq!(
+        place["password_stretching"]["iterations"],
+        "chosen when it runs"
+    );
 }

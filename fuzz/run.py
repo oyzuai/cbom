@@ -106,7 +106,7 @@ def quick():
             return f"{target}: read {runs} files", True
         kinds = {path.name.split("-")[0] for path in found.iterdir()}
         what = " and ".join(sorted({KINDS.get(kind, "stops it") for kind in kinds})) or "stops it"
-        return f"{target}: FOUND a file that {what}. The same command leaves it in fuzz/artifacts/{target} for you", False
+        return f"{target}: FOUND a file that {what}. It is in fuzz/artifacts/{target}. For one that only GitHub finds see docs/fuzzing.md", False
 
     with ThreadPoolExecutor(os.cpu_count()) as each:
         results = list(each.map(run, TARGETS))
@@ -165,7 +165,10 @@ class Find:
     @property
     def how(self):
         """The kind that it was when it was read once more. A slow file can break it too."""
-        said = re.search(rb"ERROR: libFuzzer: (timeout|out-of-memory)", self.read.stdout)
+        # What breaks can say anything, even a line that looks like the fuzzer's.
+        if b"panicked at" in self.read.stdout:
+            return "crash"
+        said = re.search(rb"^==\d+== ERROR: libFuzzer: (timeout|out-of-memory)", self.read.stdout, re.M)
         return {b"timeout": "timeout", b"out-of-memory": "oom"}[said[1]] if said else "crash"
 
     @cached_property

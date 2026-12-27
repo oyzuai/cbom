@@ -30,8 +30,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
-    rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use table::{
     Ask, CONSTANTS, CRYPTO, CURVES, FAMILIES, LIBRARIES, NOBLE, PACKAGES, SAME, TLS, TOKEN_KEYS,
@@ -58,28 +57,106 @@ fn is_known(module: &str) -> bool {
 }
 
 /// What waits until all files are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// Packages with code that is given the name of an algorithm.
+    #[serde(with = "crate::wire::paths")]
     open: BTreeSet<String>,
     /// The names of algorithms in the code of each package.
+    #[serde(with = "crate::wire::path_keys")]
     choices: BTreeMap<String, BTreeSet<(Algorithm, Occurrence)>>,
     /// What was found in scripts whose source map hasn't come yet, by its path.
+    #[serde(with = "crate::wire::path_keys")]
     waiting: BTreeMap<String, Vec<Waiting>>,
     /// Maps whose script hasn't come yet, and how much they take.
+    #[serde(with = "crate::wire::path_keys")]
     maps: HashMap<String, Vec<u8>>,
     size: usize,
+    peak: usize,
+    limited: bool,
     /// The paths of the maps that all scripts so far can have.
+    #[serde(skip)]
     expected: HashSet<u64>,
+    #[serde(with = "crate::wire::paths")]
+    expected_paths: BTreeSet<String>,
+    #[serde(skip)]
+    save_paths: bool,
+    expected_size: usize,
+}
+
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            open,
+            choices,
+            waiting,
+            maps,
+            size,
+            peak,
+            limited,
+            expected,
+            expected_paths: _,
+            save_paths: _,
+            expected_size: _,
+        } = other;
+        if limited
+            || self.limited
+            || self.size + peak > MAX_MAPS
+            || !self.expected.is_disjoint(&expected)
+            || self
+                .maps
+                .keys()
+                .any(|path| expected.contains(&hash_of(path)))
+            || maps
+                .keys()
+                .any(|path| self.maps.contains_key(path) || self.expected.contains(&hash_of(path)))
+            || choices.iter().any(|(path, places)| {
+                self.choices
+                    .get(path)
+                    .is_some_and(|old| old.len() + places.len() >= MAX_CHOICES)
+            })
+        {
+            return None;
+        }
+        for (path, places) in choices {
+            self.choices.entry(path).or_default().extend(places);
+        }
+        for (path, places) in waiting {
+            self.waiting.entry(path).or_default().extend(places);
+        }
+        self.open.extend(open);
+        self.maps.extend(maps);
+        self.peak = self.peak.max(self.size + peak);
+        self.size += size;
+        self.expected.extend(expected);
+        Some(())
+    }
+
+    pub(super) fn save_paths(&mut self) {
+        self.save_paths = true;
+    }
+
+    pub(super) fn restore_paths(&mut self) -> Option<()> {
+        if self.expected_size > MAX_MAPS || self.limited {
+            return None;
+        }
+        self.expected = self
+            .expected_paths
+            .iter()
+            .map(|path| hash_of(path))
+            .collect();
+        Some(())
+    }
 }
 
 /// One find, with the places that its source map is asked for.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Waiting {
     found: Found,
     place: Occurrence,
     at: map::Place,
     /// The names of the functions around it.
-    callers: Vec<(Rc<str>, map::Place)>,
+    callers: Vec<(Arc<str>, map::Place)>,
 }
 
 impl Waiting {
@@ -205,7 +282,10 @@ pub(super) fn map(into: &mut Cryptography, file: &File) {
     };
     if into.node.size + map.len() <= MAX_MAPS {
         into.node.size += map.len();
+        into.node.peak = into.node.peak.max(into.node.size);
         into.node.maps.insert(file.path.to_owned(), map);
+    } else {
+        into.node.limited = true;
     }
 }
 
@@ -236,7 +316,7 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
         }
         let names = one.callers.into_iter().map(|(name, place)| {
             let known = origin(&place).and_then(|origin| origin.name);
-            known.map_or(name, Rc::from)
+            known.map_or(name, Arc::from)
         });
         one.place.caller = named_well(names);
         one.found.report(into, one.place);
@@ -253,7 +333,7 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
 }
 
 /// The first name that says something. Short ones are made by tools.
-fn named_well(mut names: impl Iterator<Item = Rc<str>>) -> Option<String> {
+fn named_well(mut names: impl Iterator<Item = Arc<str>>) -> Option<String> {
     let name = names.find(|name| name.len() > 2);
     name.map(|name| name.to_string())
 }
@@ -669,7 +749,7 @@ fn code(
     };
     // Shortened before they are copied, and shared, since many finds can be in one
     // function.
-    let names: RefCell<HashMap<u32, Rc<str>>> = RefCell::default();
+    let names: RefCell<HashMap<u32, Arc<str>>> = RefCell::default();
     let name = |token: u32| {
         let mut names = names.borrow_mut();
         let name = names.entry(token).or_insert_with(|| {
@@ -722,7 +802,7 @@ fn code(
             + place.location.len()
             + place.symbol.len()
             + size_of_val(&*found.work)
-            + callers.len() * size_of::<(Rc<str>, map::Place)>();
+            + callers.len() * size_of::<(Arc<str>, map::Place)>();
         let start = at(found.token).filter(|_| into.has_room(size + one));
         let Some(start) = start else {
             place.caller = named_well(callers.into_iter().map(&name));
@@ -822,6 +902,12 @@ fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize
         Mapped::At(path) => path,
     };
     into.node.expected.insert(hash_of(&path));
+    if into.node.save_paths && !into.node.expected_paths.contains(&path) {
+        into.node.expected_size = into.node.expected_size.saturating_add(path.len() + 64);
+        if into.node.expected_size <= MAX_MAPS {
+            into.node.expected_paths.insert(path.clone());
+        }
+    }
     if let Some(map) = into.node.maps.remove(&path) {
         into.node.size -= map.len();
         return resolved(into, file, waiting, Some(&map));
@@ -850,6 +936,7 @@ impl Found {
     }
 }
 
+#[derive(serde::Serialize)]
 struct Found {
     algorithm: Algorithm,
     function: Option<&'static str>,
@@ -861,6 +948,46 @@ struct Found {
     is_present: bool,
     checks: Checks,
     work: WorkParameters,
+}
+
+impl<'de> serde::Deserialize<'de> for Found {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            algorithm: Algorithm,
+            function: Option<Label>,
+            padding: Option<Label>,
+            version: Option<Label>,
+            symbol: String,
+            token: u32,
+            is_present: bool,
+            checks: Checks,
+            work: crate::crypto::SavedWork,
+        }
+        let Saved {
+            algorithm,
+            function,
+            padding,
+            version,
+            symbol,
+            token,
+            is_present,
+            checks,
+            work,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            algorithm,
+            function: function.map(|one| one.0),
+            padding: padding.map(|one| one.0),
+            version: version.map(|one| one.0),
+            symbol,
+            token,
+            is_present,
+            checks,
+            work: work.0,
+        })
+    }
 }
 
 struct Reader<'a> {
@@ -1465,7 +1592,7 @@ impl Reader<'_> {
     }
 
     /// Something of a module that may be one for cryptography.
-    fn module(&mut self, module: &str, path: &[Rc<str>], asked: &mut Asked) {
+    fn module(&mut self, module: &str, path: &[Arc<str>], asked: &mut Asked) {
         let (module, part) = canonical(module);
         let mut path: Vec<&str> = part
             .as_deref()

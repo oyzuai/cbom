@@ -1,7 +1,51 @@
 # Reading the output
 
-oyzu-cbom writes CycloneDX 1.7 by default, and SARIF 2.1.0 with `--format sarif`. This page
-explains what it adds to them.
+When standard output is a terminal, `oyzu-cbom scan ARTIFACT` shows a short text report.
+Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a file,
+or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
+`--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
+
+## Reading the text report
+
+For each artifact, the first line says how much was read. Each reason that kept
+parts from being read appears once with its count. Reasons and notes wrap with a
+hanging indent. For a long entry the path is shortened first, with a limit of 600
+display characters per reason or note. A TLS certificate or host name check that
+is off comes next.
+
+Algorithms are grouped by kind. Calls in the artifact's own code or its dependencies,
+and choices in settings, come first. Within each group, MD2, MD4, MD5, SHA-1, DES,
+3DES, RC2, RC4, ECB modes, and RSA and DSA below 2048 bits appear before the other
+names. Ties are ordered by name. The evidence describes the first listed place,
+and the count includes every place the detector recorded.
+
+Protocols show the versions the artifact names. Certificates show their end dates
+and locations. Keys show their kinds and locations. A scan with `--source` also
+lists findings with source places that the comparison could not find in what ships.
+
+The report gives details for up to five findings per kind and lists up to 100 more
+names for algorithms, protocols, and keys. Long lines and lists show how much was
+omitted. Names are escaped for an 80-column display. Windows consoles use plain
+text. Set `NO_COLOR` to disable styling in other terminals.
+
+This example scans a shell script containing one hash command. The script is only read.
+
+```sh
+printf '#!/bin/sh\nsha256sum input.txt\n' > demo.sh
+NO_COLOR=1 oyzu-cbom scan --format text demo.sh
+```
+
+```text
+demo.sh: read completely
+Hashes
+  SHA-256 | used by its own code | 1 place
+    First: demo.sh:2
+
+For the full CycloneDX document, run the scan with --format cyclonedx.
+```
+
+A scan of a script that uses more than five hashes continues the section with a
+line such as `Also there: SHA-384, SHA-512`.
 
 ## How sure a finding is
 
@@ -39,6 +83,30 @@ there. It never says whether an algorithm is good or bad: that is for the reader
 Each find also says what it is inside of. An image's layers, and the jars and programs
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
+
+## Chrome's P-256 plan
+
+Chrome plans to stop trusting ECDSA P-256 CA keys on March 15, 2027, in chains that end
+in the Chrome Root Store. Locally trusted private CAs are outside the plan.
+
+CycloneDX puts `oyzu-cbom:chrome-p256-plan` on each relevant certificate component.
+It also gives the date in `oyzu-cbom:chrome-p256-plan-date` and links to Google's post,
+read December 27, 2026. A certificate can have more than one role.
+
+| Value | What the scan found |
+| --- | --- |
+| `authority` | A CA certificate with a P-256 public key. |
+| `issued-by-authority` | An issuer with a P-256 key matched by its name and key identifier in the scanned artifact. |
+| `may-be-issued-by-authority` | There is no matching P-256 issuer key. The ECDSA signature is short enough for P-256. It could also be from secp256k1, brainpoolP256 or a smaller curve. |
+| `server-key` | A possible TLS server certificate with a P-256 key. This corresponds to Google's separate server-key migration advice. |
+
+SARIF uses the `chrome-p256-plan` rule at level `note`. Each file gets one note with
+counts by role. Cross-signed copies of the same CA key count once in a file.
+Extended key usage restricted to code signing, email, or another purpose is left out.
+
+The scan cannot tell whether a chain ends in the Chrome Root Store, which certificate
+a server sends, or whether a file is used. [Chrome's March 2027 plan](chrome-p256.md)
+shows how to run the scan.
 
 ## Algorithm strength and identifiers
 
@@ -130,11 +198,11 @@ algorithm already has a parameter set identifier.
 
 ## What wasn't read
 
-Finding nothing in a file that wasn't read must never look like finding nothing. So what
-can't be read is said each time, on standard error and in the document. The exceptions we
-know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the
-artifact is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and
-each part that wasn't read is a property `oyzu-cbom:not-read`.
+Finding nothing in a file that wasn't read must never look like finding nothing. Unread
+parts appear first in the text report, and on standard error when writing a document.
+The exceptions we know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the artifact
+is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and each
+part that wasn't read is a property `oyzu-cbom:not-read`.
 
 What was looked for at all is one property `oyzu-cbom:covers` for each kind, such as `java`
 or `certificates`.

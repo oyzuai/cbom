@@ -26,6 +26,8 @@ the lists under the table say what is known to go wrong.
 | C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – |
 | C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – |
 | Java | Source with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
+| Java | Classes with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
+| .NET | Assembly with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – |
 | Java | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – |
 | Node.js | Source with PBKDF2 iterations and scrypt and Argon2 options | Yes | – | 1 of 1 | – | – | 3 of 3 | – | – | – |
 | Node.js | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – |
@@ -51,6 +53,8 @@ the lists under the table say what is known to go wrong.
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – |
+| Go | Source with digest wrappers | Yes | – | 4 of 4 | – | – | – | – | – | – |
+| Go | Source with ordinary wrappers | Yes | – | – | – | – | – | – | – | – |
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
@@ -75,6 +79,7 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – |
 | .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – |
+| Chrome P-256 plan | X.509 DER certificates | Yes | – | – | – | – | – | – | 12 of 12 | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – |
 | Container image | C programs in a base image and in a layer on it | In part, and it says so | 2 of 2 | 4 of 5, 1 in part | 2 of 2 | 1 of 1 | 0 of 1, 1 in part | 1 of 1 | – | – |
@@ -194,6 +199,14 @@ the lists under the table say what is known to go wrong.
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | Elixir module compiled from apply and capture syntax | Yes | – | 2 of 2 | – | – | – | – | – | – |
+| Elixir and Erlang | BEAM module without calls to cryptography | Yes | – | – | – | – | – | – | – | – |
+| Elixir and Erlang | OTP 25 module calling legacy crypto and httpc | Yes | 2 of 2 | 2 of 2 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | OTP 25 module with crypto imports and captures | In part, and it says so | 1 of 1 | 4 of 4 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | OTP 25 ordinary callbacks and dynamic module | Yes | – | – | – | – | – | – | – | – |
+| Elixir and Erlang | OTP application archive | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – |
+| Elixir and Erlang | Hex package with a BEAM module and source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 
 ## Not found
@@ -318,7 +331,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
-| Elixir, Erlang | BEAM files, releases, Hex packages | Not yet | Not yet |
+| Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | Not yet |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
 | Lua | Rocks, OpenResty apps | **Started** | **Started** |
@@ -351,6 +364,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
+| Chrome P-256 plan | X.509 certificates and issuer keys | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |
 | CloudFormation | Templates | **Started** | **Started** |

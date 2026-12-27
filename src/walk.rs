@@ -5,10 +5,14 @@
 //! the same artifact always gives the same answer, and reaching one is reported
 //! as something that wasn't read.
 
+mod kept;
+mod layers;
+
 use crate::{
     archive::{self, Entry},
     bundle,
     contents::{self, Content, Contents, Hashed},
+    crypto::Cryptography,
     image::{self, Images},
     links::{self, Links},
     packed, phar, shortened,
@@ -17,19 +21,24 @@ use crate::{
         disk::{Disk, OnDisk, Pieces},
         dmg, program, rpm, Meter,
     },
-    Budget, Detector, File, State, SPENT,
+    Budget, Detector, File, Reached, Remaining, State, SPENT,
 };
+use kept::Kept;
+use layers::{Held, Layer, Pending, Pool};
 use serde_json::{json, Value};
 use std::{
-    cell::Cell,
     io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
     rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
 
 /// How much of one artifact is read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     /// The largest single file. Archives other than tars count as one.
     pub file: u64,
@@ -95,6 +104,53 @@ pub fn artifact(
     })
 }
 
+/// Read container layers with their own detector state and resolve the artifact once.
+pub fn artifact_layers(
+    path: &Path,
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+) -> Value {
+    artifact_kept(path, name, detector, limits, None).0
+}
+
+/// An optional layer store shared by the artifact walks of one command.
+pub struct LayerCache(Arc<Kept>);
+
+impl LayerCache {
+    pub fn open(folder: &Path) -> Option<Self> {
+        match Kept::open(folder) {
+            Ok(cache) => Some(Self(Arc::new(cache))),
+            Err(why) => {
+                eprintln!("oyzu-cbom: ignoring --kept: {why}");
+                None
+            }
+        }
+    }
+}
+
+/// Read an artifact with optional cache reuse and return the number of layer hits.
+pub fn artifact_kept(
+    path: &Path,
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+    cache: Option<&LayerCache>,
+) -> (Value, usize) {
+    let read = |walk: &mut Walk| {
+        let root = path.canonicalize()?;
+        walk.top(path, name, &root)
+    };
+    run_mode(
+        name,
+        Readers::Layered(detector),
+        limits,
+        cache.map(|cache| cache.0.clone()),
+        read,
+    )
+    .unwrap_or_else(|| (artifact(path, name, &mut [detector], limits), 0))
+}
+
 /// The same for an artifact in memory.
 pub fn bytes(
     bytes: &[u8],
@@ -111,40 +167,118 @@ pub fn bytes(
     })
 }
 
+/// The layer walk for an artifact already in memory.
+pub fn bytes_layers(
+    bytes: &[u8],
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+) -> Value {
+    let read = |walk: &mut Walk| {
+        walk.guarded(name, DAMAGED, |walk| {
+            walk.allow(bytes.len() as u64);
+            walk.stream(name, &mut Cursor::new(bytes), 0)
+        });
+        Ok(())
+    };
+    run_mode(name, Readers::Layered(detector), limits, None, read).map_or_else(
+        || self::bytes(bytes, name, &mut [detector], limits),
+        |(answer, _)| answer,
+    )
+}
+
 fn run(
     name: &str,
     detectors: &mut [&mut dyn Detector],
     limits: Limits,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Value {
-    let left = Cell::new(limits.total.min(FIRST_BYTES));
+    run_mode(name, Readers::All(detectors), limits, None, read)
+        .expect("the serial walk has no retry")
+        .0
+}
+
+enum Readers<'a, 'b> {
+    All(&'a mut [&'b mut dyn Detector]),
+    Layered(&'a mut Cryptography),
+}
+
+impl Readers<'_, '_> {
+    fn each(&mut self, mut read: impl FnMut(&mut dyn Detector)) {
+        match self {
+            Self::All(detectors) => detectors
+                .iter_mut()
+                .for_each(|detector| read(&mut **detector)),
+            Self::Layered(detector) => read(&mut **detector),
+        }
+    }
+}
+
+fn run_mode(
+    name: &str,
+    detectors: Readers<'_, '_>,
+    limits: Limits,
+    cache: Option<Arc<Kept>>,
+    read: impl FnOnce(&mut Walk) -> io::Result<()>,
+) -> Option<(Value, usize)> {
+    let retry = Arc::new(Reached::default());
+    let parallel = matches!(detectors, Readers::Layered(_));
+    let initial = limits.work.min(FIRST_WORK);
+    let left = Remaining::new(
+        limits.total.min(FIRST_BYTES),
+        parallel.then(|| retry.clone()),
+    );
+    let pool = parallel.then(|| Arc::new(Pool::new(limits.held)));
+    let counts = parallel.then(|| Arc::new(Counts::default()));
+    let threads = if parallel {
+        std::thread::available_parallelism().map_or(1, |cores| cores.get().min(MAX_WORKERS))
+    } else {
+        1
+    };
     let mut walk = Walk {
         detectors,
         limits,
         left: &left,
-        held: 0,
+        retry: &retry,
+        held: Held::new(pool, 0),
         doubts: 0,
         files: 0,
-        budget: Rc::new(Budget::new(limits.work.min(FIRST_WORK))),
+        budget: Rc::new(if parallel {
+            Budget::parallel(initial, retry.clone())
+        } else {
+            Budget::new(initial)
+        }),
         size: 0,
         contents: Contents::default(),
         images: Images::default(),
         links: Links::default(),
+        counts,
+        threads,
+        cache,
+        reused: 0,
     };
-    for detector in walk.detectors.iter_mut() {
-        detector.begin();
-    }
+    walk.detectors.each(|detector| detector.begin());
     walk.guarded(name, "could not be read", read);
+    if retry.is_over() {
+        return None;
+    }
     walk.follow();
-    walk.answer(name)
+    let reused = walk.reused;
+    if reused == 0 {
+        return Some((walk.answer(name), 0));
+    }
+    catch_unwind(AssertUnwindSafe(|| walk.answer(name)))
+        .ok()
+        .map(|answer| (answer, reused))
 }
 
 struct Walk<'a, 'b> {
-    detectors: &'a mut [&'b mut dyn Detector],
+    detectors: Readers<'a, 'b>,
     limits: Limits,
     /// How many more bytes may be read.
-    left: &'a Cell<u64>,
-    held: u64,
+    left: &'a Remaining,
+    retry: &'a Arc<Reached>,
+    held: Held,
     /// The bits of what nothing can check, in all of it.
     doubts: u64,
     files: usize,
@@ -155,6 +289,20 @@ struct Walk<'a, 'b> {
     /// What it says about the layers of container images.
     images: Images,
     links: Links,
+    counts: Option<Arc<Counts>>,
+    threads: usize,
+    cache: Option<Arc<Kept>>,
+    reused: usize,
+}
+
+/// Layers read at once. Each has a detector of its own, whose memory the pool doesn't
+/// count, so a machine with many cores must not hold as many of them.
+const MAX_WORKERS: usize = 4;
+
+#[derive(Default)]
+struct Counts {
+    files: AtomicU64,
+    doubts: AtomicU64,
 }
 
 /// Counts what comes through against what may still be read. It fails at the
@@ -164,17 +312,20 @@ const MAX_DOUBTS: u64 = 32 * 8;
 
 struct Metered<'a, R> {
     input: R,
-    left: &'a Cell<u64>,
+    left: &'a Remaining,
+    retry: &'a Reached,
 }
 
 impl<R: Read> Read for Metered<'_, R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if self.left.get() == 0 && !into.is_empty() {
+        if self.retry.is_over() || self.left.get() == 0 && !into.is_empty() {
             return Err(io::Error::other(PAST_LIMIT));
         }
         let most = usize::try_from(self.left.get()).map_or(into.len(), |left| left.min(into.len()));
         let count = self.input.read(&mut into[..most])?;
-        self.left.set(self.left.get() - count as u64);
+        self.left
+            .take(count as u64)
+            .ok_or_else(|| io::Error::other(PAST_LIMIT))?;
         Ok(count)
     }
 }
@@ -244,7 +395,7 @@ impl unpack::Out for Files<'_, '_, '_> {
 
     /// Nothing more is read once there were too many files, so nothing more is done.
     fn pay(&mut self, work: usize) -> io::Result<()> {
-        if self.walk.files >= self.walk.limits.files {
+        if self.walk.files_left() == 0 {
             return Err(io::Error::other(PAST_LIMIT));
         }
         self.meter().pay(work)
@@ -274,23 +425,65 @@ impl unpack::Out for Files<'_, '_, '_> {
     }
 
     fn hold(&mut self, bytes: u64) -> io::Result<()> {
-        let held = self.walk.held.checked_add(bytes);
-        let held = held.filter(|held| *held <= self.walk.limits.held);
-        self.walk.held = held.ok_or_else(|| io::Error::other(compress::TOO_MUCH))?;
-        Ok(())
+        if bytes > self.memory() {
+            return Err(io::Error::other(compress::TOO_MUCH));
+        }
+        self.walk.hold(bytes)
     }
 
     fn memory(&self) -> u64 {
-        self.walk.limits.held.saturating_sub(self.walk.held)
+        self.walk.limits.held.saturating_sub(self.walk.held.get())
     }
 
     fn doubt(&mut self, bits: u64) -> bool {
         self.walk.doubts = self.walk.doubts.saturating_add(bits);
+        if let Some(counts) = &self.walk.counts {
+            let before = counts.doubts.fetch_add(bits, Ordering::Relaxed);
+            if before.saturating_add(bits) > MAX_DOUBTS {
+                self.walk.retry.hit();
+                return false;
+            }
+        }
         self.walk.doubts <= MAX_DOUBTS
     }
 }
 
 impl Walk<'_, '_> {
+    fn stop(&self) {
+        self.retry.start_again();
+    }
+
+    fn stopped(&self) -> bool {
+        self.retry.is_over()
+    }
+
+    fn files_left(&self) -> usize {
+        let files = self.counts.as_ref().map_or(self.files, |counts| {
+            usize::try_from(counts.files.load(Ordering::Relaxed)).unwrap_or(usize::MAX)
+        });
+        let left = self.limits.files.saturating_sub(files);
+        if left == 0 && self.counts.is_some() {
+            self.retry.hit();
+        }
+        left
+    }
+
+    fn count_file(&mut self) {
+        self.files += 1;
+        if let Some(counts) = &self.counts {
+            if counts.files.fetch_add(1, Ordering::Relaxed) >= self.limits.files as u64 {
+                self.retry.hit();
+            }
+        }
+    }
+
+    fn hold(&mut self, bytes: u64) -> io::Result<()> {
+        self.held.take(bytes).ok_or_else(|| {
+            self.stop();
+            io::Error::other(compress::TOO_MUCH)
+        })
+    }
+
     /// Something is in an archive, which links can lead to.
     fn there(&mut self, archive: &str, name: &str) {
         if self.pay_for(archive, name) {
@@ -335,8 +528,7 @@ impl Walk<'_, '_> {
         let bytes = |size| all(size, FIRST_BYTES, BYTES_PER_BYTE, self.limits.total);
         let work = |size| all(size, FIRST_WORK, WORK_PER_BYTE, self.limits.work);
         let (before, now) = (self.size, self.size.saturating_add(size));
-        self.left
-            .set(self.left.get() + (bytes(now) - bytes(before)));
+        self.left.allow(bytes(now) - bytes(before));
         self.budget.allow(work(now) - work(before));
         self.size = now;
     }
@@ -347,11 +539,12 @@ impl Walk<'_, '_> {
         for (path, reason) in images.resolve(&self.contents) {
             self.unread(&path, &reason);
         }
-        for detector in self.detectors.iter_mut() {
+        let files = self.files;
+        self.detectors.each(|detector| {
             let outcome = detector.finish();
             let mut state = outcome.state;
             let mut reason = outcome.reason;
-            if self.files == 0 && state == State::Covered {
+            if files == 0 && state == State::Covered {
                 state = State::NotCovered;
                 reason = Some("There was no file to read.".to_owned());
             }
@@ -365,7 +558,7 @@ impl Walk<'_, '_> {
             }
             detectors.push(record);
             findings[detector.name()] = json!(outcome.findings);
-        }
+        });
         let containers = self.contents.answer(artifact, &findings);
         let images = images.answer(&findings);
         let mut answer =
@@ -377,14 +570,13 @@ impl Walk<'_, '_> {
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
-        for detector in self.detectors.iter_mut() {
-            detector.unread(path, reason);
-        }
+        self.detectors
+            .each(|detector| detector.unread(path, reason));
     }
 
     /// Why reading failed: the limit, or else this.
     fn why(&self, otherwise: &'static str) -> &'static str {
-        if self.left.get() == 0 || self.files >= self.limits.files {
+        if self.left.get() == 0 || self.files_left() == 0 {
             PAST_LIMIT
         } else if self.budget.is_over() {
             SPENT
@@ -400,13 +592,13 @@ impl Walk<'_, '_> {
         otherwise: &'static str,
         read: impl FnOnce(&mut Self) -> io::Result<()>,
     ) {
-        let held = self.held;
+        let held = self.held.get();
         match catch_unwind(AssertUnwindSafe(|| read(self))) {
             Ok(Ok(())) => {}
             Ok(Err(_)) => self.unread(path, self.why(otherwise)),
             Err(_) => self.unread(path, BROKE),
         }
-        self.held = held;
+        self.held.restore(held);
     }
 
     /// An artifact is a file or a folder. A link isn't followed: what it leads
@@ -448,7 +640,15 @@ impl Walk<'_, '_> {
                     return Ok(());
                 }
                 file.seek(io::SeekFrom::Start(0))?;
-                walk.stream(name, &mut file, 0)
+                if let Some(detector) = walk.layer_detector(name) {
+                    let layer = walk.layer_job().read(name, &mut file, 0, detector);
+                    if walk.absorb_layer(layer).is_none() {
+                        walk.stop();
+                    }
+                    Ok(())
+                } else {
+                    walk.stream(name, &mut file, 0)
+                }
             });
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
@@ -465,18 +665,18 @@ impl Walk<'_, '_> {
         let Some(read) = unpack::image(disk) else {
             return Ok(false);
         };
-        if self.files >= self.limits.files || depth > self.limits.depth {
+        if self.files_left() == 0 || depth > self.limits.depth {
             self.unread(path, PAST_LIMIT);
             return Ok(true);
         }
-        self.files += 1;
+        self.count_file();
         read(disk, &mut Files::new(self, path, depth))?;
         Ok(true)
     }
 
     /// Read a file, and keep its digest if there are others in it.
     fn stream(&mut self, path: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
-        if self.files >= self.limits.files || depth > self.limits.depth {
+        if self.files_left() == 0 || depth > self.limits.depth {
             self.unread(path, PAST_LIMIT);
             return Ok(());
         }
@@ -484,6 +684,7 @@ impl Walk<'_, '_> {
         let mut input = Hashed::new(Metered {
             input,
             left: self.left,
+            retry: self.retry,
         });
         let read = self.open(path, &mut input, depth);
         // What stands behind the end of an archive belongs to its digest too.
@@ -506,12 +707,17 @@ impl Walk<'_, '_> {
         }
         let mut whole = Cursor::new(head.clone()).chain(input);
         if dmg::may_begin(&head) {
-            let mut bytes = Vec::new();
             let most = self.room();
-            (&mut whole).take(most).read_to_end(&mut bytes)?;
-            self.held += bytes.len() as u64;
+            let bytes = if self.counts.is_some() {
+                self.read_whole(&mut whole, most)?
+            } else {
+                let mut bytes = Vec::new();
+                (&mut whole).take(most).read_to_end(&mut bytes)?;
+                self.hold(bytes.len() as u64)?;
+                bytes
+            };
             let read = if dmg::is_dmg(&&bytes[..]) {
-                self.files += 1;
+                self.count_file();
                 let read = self.image(path, &&bytes[..], depth).map(|_| ());
                 if !is_stream(&head) {
                     let digest = contents::sha256(&bytes);
@@ -522,13 +728,13 @@ impl Walk<'_, '_> {
                 .last()
                 .is_some_and(|end| archive::is_last(&bytes, *end))
             {
-                self.files += 1;
+                self.count_file();
                 self.whole(path, &bytes, depth);
                 Ok(())
             } else {
                 self.sequence(path, &head, Cursor::new(&bytes).chain(whole), depth)
             };
-            self.held -= bytes.len() as u64;
+            self.held.release(bytes.len() as u64);
             return read;
         }
         self.sequence(path, &head, whole, depth)
@@ -536,7 +742,7 @@ impl Walk<'_, '_> {
 
     /// How much more can be read at once.
     fn room(&self) -> u64 {
-        let held = self.limits.held.saturating_sub(self.held);
+        let held = self.limits.held.saturating_sub(self.held.get());
         self.limits.file.min(held)
     }
 
@@ -549,20 +755,29 @@ impl Walk<'_, '_> {
         depth: usize,
     ) -> io::Result<()> {
         if let Some(kind) = compress::kind(head) {
-            let memory = self.limits.held.saturating_sub(self.held);
+            let memory = self.limits.held.saturating_sub(self.held.get());
             let meter = Meter::new(&self.budget);
+            let needs = compress::needs(kind, head);
+            let reserved = self.counts.is_some() && needs <= memory;
+            if reserved {
+                self.hold(needs)?;
+            }
             let Some(mut inner) = compress::open(kind, head, whole, memory, &meter) else {
+                if reserved {
+                    self.held.release(needs);
+                }
                 self.unread(path, compress::TOO_MUCH);
                 return Ok(());
             };
             inner = inner.with_aside();
-            let needs = compress::needs(kind, head);
             self.budget.unpack(COMPRESSED).ok_or_else(over)?;
-            self.held += needs;
+            if !reserved {
+                self.hold(needs)?;
+            }
             let read = self.stream(path, &mut inner, depth + 1);
             let aside = inner.aside();
             let rest = inner.rest();
-            self.held -= needs;
+            self.held.release(needs);
             unpack::aside(&aside, path, &mut Files::new(self, path, depth));
             read?;
             if let Some(mut rest) = rest? {
@@ -579,44 +794,35 @@ impl Walk<'_, '_> {
             (cpio::is_cpio(head), cpio::read),
         ];
         if let Some((_, read)) = reads.iter().find(|(is, _)| *is) {
-            self.files += 1;
+            self.count_file();
             return read(&mut whole, &mut Files::new(self, path, depth));
         }
         if archive::is_tar(head) {
-            self.files += 1;
+            self.count_file();
             self.images.archive(path);
-            return archive::tar(&mut whole, &mut |name, entry| match entry {
-                Entry::File(content) => self.inner(path, name, None, content, depth),
-                Entry::Missed(reason) => {
-                    self.inner(path, name, Some(reason), &mut io::empty(), depth);
-                }
-                Entry::Empty => self.there(path, name),
-                Entry::Link(to) => {
-                    self.images.entry(path, name);
-                    self.link(path, name, to);
-                }
-            });
+            return self.tar(path, &mut whole, depth);
         }
         if head.starts_with(archive::AR) {
-            self.files += 1;
+            self.count_file();
             return archive::ar(&mut whole, &mut |name, entry| {
                 self.inner(path, name, None, entry, depth);
             });
         }
         let most = self.room();
-        let bytes = read_whole(&mut whole, most + 1)?;
-        self.files += 1;
+        let bytes = self.read_whole(&mut whole, most + 1)?;
+        self.count_file();
         if bytes.len() as u64 > most {
+            self.held.release(bytes.len() as u64);
             self.unread(path, "is too large to be read whole");
             return Ok(());
         }
         if bytes.len() >= archive::BLOCK && bytes.iter().all(|byte| *byte == 0) {
             // A tar with nothing in it, such as a layer that only has settings.
             self.images.empty(path, &bytes);
+            self.held.release(bytes.len() as u64);
             return Ok(());
         }
         self.images.file(path, &bytes);
-        self.held += bytes.len() as u64;
         let before = self.contents.inside;
         if !self.image(path, &&bytes[..], depth)? {
             self.whole(path, &bytes, depth);
@@ -628,7 +834,7 @@ impl Walk<'_, '_> {
             let digest = contents::sha256(&bytes);
             self.contents.add(path, Content::new(digest, is_program));
         }
-        self.held -= bytes.len() as u64;
+        self.held.release(bytes.len() as u64);
         Ok(())
     }
 
@@ -712,7 +918,7 @@ impl Walk<'_, '_> {
         let skipped = file.err();
         let mut bytes = Cursor::new(file.unwrap_or_default());
         self.inner(path, name, skipped, &mut bytes, depth);
-        if self.files < self.limits.files && self.left.get() > 0 {
+        if self.files_left() > 0 && self.left.get() > 0 {
             return true;
         }
         self.unread(path, PAST_LIMIT);
@@ -721,9 +927,9 @@ impl Walk<'_, '_> {
 
     /// A file for the detectors. None of them has read it unless it says so.
     fn show(&mut self, path: &str, bytes: &[u8]) {
-        for detector in self.detectors.iter_mut() {
-            self.budget.begin(bytes.len());
-            let budget = &self.budget;
+        let budget = &self.budget;
+        self.detectors.each(|detector| {
+            budget.begin(bytes.len());
             let file = File {
                 path,
                 bytes,
@@ -731,18 +937,21 @@ impl Walk<'_, '_> {
             };
             let look = catch_unwind(AssertUnwindSafe(|| detector.file(&file)));
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
-            let spent = self.budget.is_spent().then(|| SPENT.into());
+            let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
                 detector.unread(path, &reason);
             }
-        }
+        });
     }
 
     /// Returns where the first file in it starts.
     fn zip(&mut self, path: &str, bytes: &[u8], end: Option<usize>, depth: usize) -> usize {
         // The list of files is kept in memory, so it is counted before.
         let listed = memchr_count(bytes, b"PK\x01\x02");
-        if listed > self.limits.files.saturating_sub(self.files) {
+        if listed > self.files_left() {
+            if self.counts.is_some() {
+                self.retry.hit();
+            }
             self.unread(path, PAST_LIMIT);
             return 0;
         }
@@ -810,6 +1019,136 @@ impl Walk<'_, '_> {
         start
     }
 
+    fn tar(&mut self, archive: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
+        let mut pending = Pending::default();
+        let read = archive::tar(input, &mut |name, entry| {
+            if self.stopped() {
+                return;
+            }
+            if let Entry::File(content, size) = entry {
+                if !self.queue_layer(&mut pending, archive, name, content, size, depth) {
+                    self.drain_layers(&mut pending);
+                    if !self.stopped() {
+                        self.inner(archive, name, None, content, depth);
+                    }
+                }
+                return;
+            }
+            self.drain_layers(&mut pending);
+            if self.stopped() {
+                return;
+            }
+            match entry {
+                Entry::File(_, _) => unreachable!(),
+                Entry::Missed(reason) => {
+                    self.inner(archive, name, Some(reason), &mut io::empty(), depth);
+                }
+                Entry::Empty => self.there(archive, name),
+                Entry::Link(to) => {
+                    self.images.entry(archive, name);
+                    self.link(archive, name, to);
+                }
+            }
+        });
+        self.drain_layers(&mut pending);
+        read
+    }
+
+    fn queue_layer(
+        &mut self,
+        pending: &mut Pending,
+        archive: &str,
+        name: &str,
+        input: &mut dyn Read,
+        size: u64,
+        depth: usize,
+    ) -> bool {
+        if !matches!(self.detectors, Readers::Layered(_))
+            || self.threads < 2 && self.cache.is_none()
+            || size > self.room() / 2
+        {
+            return false;
+        }
+        let path = within(archive, name);
+        let Some(detector) = self.layer_detector(&path) else {
+            return false;
+        };
+        if pending.len() >= self.threads {
+            self.join_layer(pending);
+        }
+        let reserved = self.held.reserve(size).or_else(|| {
+            self.drain_layers(pending);
+            self.held.reserve(size)
+        });
+        let Some(reserved) = reserved else {
+            return false;
+        };
+        if self.stopped() {
+            return true;
+        }
+        self.enter(archive, name);
+        self.images.part(&path);
+        let mut bytes = Vec::new();
+        let Ok(size) = usize::try_from(size) else {
+            self.stop();
+            return true;
+        };
+        if bytes.try_reserve_exact(size).is_err() {
+            self.stop();
+            return true;
+        }
+        bytes.resize(size, 0);
+        if input.read_exact(&mut bytes).is_err() {
+            self.stop();
+            return true;
+        }
+        let job = self.layer_job();
+        let task = move || {
+            let layer = job.read_buffered(&path, &bytes, depth + 1, detector);
+            drop(bytes);
+            drop(reserved);
+            layer
+        };
+        match std::thread::Builder::new().spawn(task) {
+            Ok(worker) => pending.push(worker),
+            Err(_) => self.stop(),
+        }
+        true
+    }
+
+    fn join_layer(&mut self, pending: &mut Pending) {
+        if let Some(joined) = pending.pop() {
+            let absorbed = catch_unwind(AssertUnwindSafe(|| {
+                joined.ok().and_then(|layer| self.absorb_layer(layer))
+            }));
+            if self.stopped() || absorbed.ok().flatten().is_none() {
+                self.stop();
+            }
+        }
+    }
+
+    fn drain_layers(&mut self, pending: &mut Pending) {
+        while pending.len() != 0 {
+            self.join_layer(pending);
+        }
+    }
+
+    fn enter(&mut self, archive: &str, name: &str) {
+        self.contents.inside += 1;
+        self.images.entry(archive, name);
+        self.there(archive, name);
+    }
+
+    fn layer_detector(&self, path: &str) -> Option<Cryptography> {
+        match &self.detectors {
+            Readers::Layered(detector) if image::is_blob(path) => {
+                let apart = detector.for_layer()?;
+                self.retry.split().then_some(apart)
+            }
+            _ => None,
+        }
+    }
+
     /// One file of an archive. A broken one says nothing about the others.
     fn inner(
         &mut self,
@@ -819,9 +1158,7 @@ impl Walk<'_, '_> {
         input: &mut dyn Read,
         depth: usize,
     ) {
-        self.contents.inside += 1;
-        self.images.entry(archive, name);
-        self.there(archive, name);
+        self.enter(archive, name);
         // Whoever reads it could take it for a file even if it's called a folder.
         let path = within(archive, name);
         if let Some(reason) = skipped {
@@ -830,7 +1167,224 @@ impl Walk<'_, '_> {
         if image::is_blob(&path) {
             self.images.part(&path);
         }
+        if let Some(detector) = self.layer_detector(&path) {
+            let layer = self.layer_job().read(&path, input, depth + 1, detector);
+            if self.absorb_layer(layer).is_none() {
+                self.stop();
+            }
+            return;
+        }
         self.guarded(&path, DAMAGED, |walk| walk.stream(&path, input, depth + 1));
+    }
+
+    fn layer_job(&self) -> LayerJob {
+        LayerJob {
+            limits: self.limits,
+            left: self.left.fork(),
+            retry: self.retry.clone(),
+            held: self.held.child(),
+            budget: self.budget.fork(),
+            counts: self.counts.clone(),
+            links: self.links.for_layer(self.cache.is_some()),
+            cache: self.cache.clone(),
+        }
+    }
+
+    fn absorb_layer(&mut self, layer: Layer) -> Option<()> {
+        let Layer {
+            detector,
+            contents,
+            images,
+            links,
+            files,
+            doubts,
+            bytes,
+            work,
+            memory,
+            reused,
+        } = layer;
+        if self.stopped()
+            || self.files.checked_add(files)? > self.limits.files
+            || self.doubts.checked_add(doubts)? > MAX_DOUBTS
+            || bytes > self.limits.total
+            || work > self.limits.work
+            || memory > self.limits.held
+        {
+            return None;
+        }
+        let Readers::Layered(into) = &mut self.detectors else {
+            return None;
+        };
+        self.contents.absorb(contents)?;
+        self.images.absorb(images)?;
+        self.links.absorb(links)?;
+        into.absorb(detector)?;
+        self.files += files;
+        self.doubts += doubts;
+        self.reused += usize::from(reused);
+        Some(())
+    }
+
+    /// Reserve before growing a buffer, and release room that wasn't used.
+    fn read_whole(&mut self, input: &mut dyn Read, most: u64) -> io::Result<Vec<u8>> {
+        let pooled = self.counts.is_some();
+        let mut bytes = Vec::new();
+        loop {
+            let room = most.saturating_sub(bytes.len() as u64);
+            let next = room.min((bytes.len() as u64).max(64 << 10));
+            if pooled {
+                self.hold(next)?;
+            }
+            bytes.reserve_exact(next as usize);
+            let count = (&mut *input).take(next).read_to_end(&mut bytes)? as u64;
+            if pooled {
+                self.held.release(next - count);
+            }
+            if count != next || next == 0 {
+                bytes.shrink_to_fit();
+                if !pooled {
+                    self.hold(bytes.len() as u64)?;
+                }
+                return Ok(bytes);
+            }
+        }
+    }
+}
+
+struct LayerJob {
+    limits: Limits,
+    left: Remaining,
+    retry: Arc<Reached>,
+    held: Held,
+    budget: Budget,
+    counts: Option<Arc<Counts>>,
+    links: Links,
+    cache: Option<Arc<Kept>>,
+}
+
+impl LayerJob {
+    fn read_buffered(
+        mut self,
+        path: &str,
+        bytes: &[u8],
+        depth: usize,
+        mut detector: Cryptography,
+    ) -> Layer {
+        let Some(cache) = self.cache.take() else {
+            return self.read(path, &mut Cursor::new(bytes), depth, detector);
+        };
+        let key = cache.key(
+            bytes,
+            detector.version(),
+            self.limits,
+            depth,
+            path,
+            detector.context(),
+        );
+        let cached = cache
+            .read::<layers::Snapshot>(&key, path, &self.held)
+            .and_then(|(layer, file)| {
+                catch_unwind(AssertUnwindSafe(|| layer.open(&self.links)))
+                    .ok()
+                    .flatten()
+                    .map(|layer| (layer, file))
+            });
+        if let Some((layer, file)) = cached {
+            self.charge(&layer);
+            if !self.retry.is_over() {
+                kept::used(&file);
+            }
+            return layer;
+        }
+        detector.prepare_cache();
+        let retry = self.retry.clone();
+        let layer = self.read(path, &mut Cursor::new(bytes), depth, detector);
+        if !retry.is_over() && layer.images.is_layer(path) {
+            if let Some(snapshot) = layer.snapshot() {
+                let _ = cache.write(&key, path, &snapshot);
+            }
+        }
+        layer
+    }
+
+    fn charge(&self, layer: &Layer) {
+        let bytes = self.left.take(layer.bytes);
+        let work = self.budget.scan.take(layer.work);
+        let files = self.counts.as_ref().map_or(0, |counts| {
+            let previous = counts
+                .files
+                .fetch_add(layer.files as u64, Ordering::Relaxed);
+            counts.doubts.fetch_add(layer.doubts, Ordering::Relaxed);
+            previous.saturating_add(layer.files as u64)
+        });
+        if bytes.is_none()
+            || work.is_none()
+            || files > self.limits.files as u64
+            || layer.memory > self.limits.held
+        {
+            self.retry.start_again();
+        }
+    }
+
+    fn read(
+        self,
+        path: &str,
+        input: &mut dyn Read,
+        depth: usize,
+        mut detector: Cryptography,
+    ) -> Layer {
+        let Self {
+            limits,
+            left,
+            retry,
+            held,
+            budget,
+            counts,
+            links,
+            cache: _,
+        } = self;
+        let mut readers: [&mut dyn Detector; 1] = [&mut detector];
+        let mut layer = Walk {
+            detectors: Readers::All(&mut readers),
+            limits,
+            left: &left,
+            retry: &retry,
+            held,
+            doubts: 0,
+            files: 0,
+            budget: Rc::new(budget),
+            size: 0,
+            contents: Contents::default(),
+            images: Images::default(),
+            links,
+            counts,
+            threads: 1,
+            cache: None,
+            reused: 0,
+        };
+        layer.guarded(path, DAMAGED, |walk| walk.stream(path, input, depth));
+        let Walk {
+            files,
+            doubts,
+            contents,
+            images,
+            links,
+            held,
+            budget,
+            ..
+        } = layer;
+        Layer {
+            detector,
+            contents,
+            images,
+            links,
+            files,
+            doubts,
+            bytes: left.spent(),
+            work: budget.scan.spent(),
+            memory: held.peak,
+            reused: false,
+        }
     }
 }
 
@@ -857,20 +1411,6 @@ pub fn state(about: &std::fs::Metadata) -> io::Result<impl PartialEq> {
     #[cfg(not(unix))]
     let changed = ();
     Ok((about.len(), about.modified()?, changed))
-}
-
-/// All of it, without taking twice the memory for something that is very large.
-fn read_whole(input: &mut dyn Read, most: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    loop {
-        let room = most.saturating_sub(bytes.len() as u64);
-        let next = room.min((bytes.len() as u64).max(64 << 10));
-        bytes.reserve_exact(next as usize);
-        if (&mut *input).take(next).read_to_end(&mut bytes)? as u64 != next || next == 0 {
-            bytes.shrink_to_fit();
-            return Ok(bytes);
-        }
-    }
 }
 
 fn memchr_count(bytes: &[u8], wanted: &[u8]) -> usize {

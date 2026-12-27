@@ -10,7 +10,7 @@ use super::{
 use crate::{shortened, Budget};
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -37,20 +37,22 @@ pub(super) enum Value {
 pub(super) struct Values {
     pub known: BTreeSet<Value>,
     pub open: bool,
+    /// Only what it has if nothing else was set, as in `@cost ||= 10`.
+    pub usual: bool,
 }
 
 impl Values {
     pub fn open() -> Self {
         Self {
-            known: BTreeSet::new(),
             open: true,
+            ..Self::default()
         }
     }
 
     fn one(value: Value) -> Self {
         Self {
             known: [value].into(),
-            open: false,
+            ..Self::default()
         }
     }
 
@@ -65,6 +67,7 @@ impl Values {
 
     fn add(&mut self, other: Self) {
         self.open |= other.open;
+        self.usual |= other.usual;
         self.known.extend(other.known);
         while self.known.len() > MAX_VALUES {
             self.open = true;
@@ -98,7 +101,7 @@ enum Source {
 }
 
 /// What a name belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 enum Of {
     /// A function, or the file by itself.
     Function(u32),
@@ -137,7 +140,7 @@ pub(super) struct Program<'a> {
     /// Whether the methods of this class give back what belongs to it.
     is_library: fn(Language, &str) -> bool,
     scope_of: Vec<u32>,
-    names: HashMap<Name<'a>, Vec<Source>>,
+    names: BTreeMap<Name<'a>, Vec<Source>>,
     /// Those that only the file itself can change.
     closed: HashSet<&'a [u8]>,
     by_name: HashMap<&'a [u8], Vec<u32>>,
@@ -168,7 +171,7 @@ impl<'a> Program<'a> {
             shape: Shape::default(),
             is_library,
             scope_of: Vec::new(),
-            names: HashMap::new(),
+            names: BTreeMap::new(),
             closed: HashSet::new(),
             by_name: HashMap::new(),
             calls: HashMap::new(),
@@ -1107,6 +1110,7 @@ impl<'a> Program<'a> {
                 return Values {
                     known: BTreeSet::new(),
                     open: self.asked.borrow().last() != Some(&name),
+                    usual: false,
                 };
             }
             None => {}
@@ -1158,6 +1162,7 @@ impl<'a> Program<'a> {
                 let mut all = Values {
                     known: BTreeSet::new(),
                     open: of.open,
+                    usual: false,
                 };
                 for value in of.known {
                     match value {
@@ -1175,6 +1180,7 @@ impl<'a> Program<'a> {
                 let mut all = Values {
                     known: BTreeSet::new(),
                     open: of.open || of.known.is_empty(),
+                    usual: false,
                 };
                 for value in of.known {
                     let part = match value {
@@ -1265,6 +1271,7 @@ impl<'a> Program<'a> {
         let mut values = Values {
             known: BTreeSet::new(),
             open: !function.is_private || function.name.is_empty(),
+            usual: false,
         };
         if from < to {
             values.add(self.value(from, to, depth));
@@ -1325,6 +1332,7 @@ impl<'a> Program<'a> {
         let mut values = Values {
             known: BTreeSet::new(),
             open: !function.is_final && self.language == Language::Php,
+            usual: false,
         };
         let mut is_told = false;
         for at in from..to {
@@ -1385,7 +1393,16 @@ impl<'a> Program<'a> {
         values
     }
 
-    fn value_new(&self, mut start: u32, mut end: u32, depth: usize) -> Values {
+    fn value_new(&self, start: u32, end: u32, depth: usize) -> Values {
+        let mut values = self.value_between(start, end, depth);
+        let before = start.wrapping_sub(1);
+        values.usual |= [&b"||="[..], b"??=", b"//="]
+            .iter()
+            .any(|sign| self.is_sign(before, sign));
+        values
+    }
+
+    fn value_between(&self, mut start: u32, mut end: u32, depth: usize) -> Values {
         let Some(depth) = depth.checked_sub(1) else {
             return Values::open();
         };
@@ -2225,6 +2242,7 @@ impl<'a> Program<'a> {
         let mut all = Values {
             known: BTreeSet::new(),
             open: of.open || of.known.is_empty(),
+            usual: false,
         };
         for value in &of.known {
             let Value::List(from, to) = value else {
@@ -2381,6 +2399,7 @@ impl<'a> Program<'a> {
         Some(Values {
             open: texts.open || known.is_empty(),
             known,
+            usual: false,
         })
     }
 
@@ -2497,5 +2516,6 @@ fn joined(parts: Vec<Values>) -> Values {
     Values {
         open: all.is_empty(),
         known: all.into_iter().map(Value::Text).collect(),
+        usual: false,
     }
 }

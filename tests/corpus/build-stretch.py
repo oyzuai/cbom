@@ -210,7 +210,11 @@ if "--compiled" in sys.argv:
         )
         (work / "Derive.cs").write_text(CSHARP, encoding="utf-8")
         subprocess.run(
-            ["dotnet", "build", str(project), "-c", "Release", "-o", str(work / "out")],
+            [
+                "dotnet", "build", str(project), "-c", "Release", "-o", str(work / "out"),
+                # Its symbols would name the folder that it was made in.
+                "-p:DebugType=none",
+            ],
             check=True,
         )
         archive("stretch-dotnet-assembly", {"Derive.dll": (work / "out/Derive.dll").read_bytes()})

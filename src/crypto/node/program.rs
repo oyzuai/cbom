@@ -7,18 +7,18 @@ use crate::Budget;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
-    rc::Rc,
+    sync::Arc,
 };
 
 /// What an expression can be, as far as it matters here.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Value {
     /// With [`HOLE`] for each part that isn't known.
-    Text(Rc<str>),
+    Text(Arc<str>),
     Number(i64),
     Null,
     /// Something of a module: its name, and the names that lead to the thing.
-    Module(Rc<str>, Vec<Rc<str>>),
+    Module(Arc<str>, Vec<Arc<str>>),
     /// These begin at that token.
     Object(u32),
     Array(u32),
@@ -59,7 +59,7 @@ impl Values {
         }
     }
 
-    pub fn modules(&self) -> impl Iterator<Item = (&Rc<str>, &Vec<Rc<str>>)> {
+    pub fn modules(&self) -> impl Iterator<Item = (&Arc<str>, &Vec<Arc<str>>)> {
         self.known.iter().filter_map(|value| match value {
             Value::Module(name, path) => Some((name, path)),
             _ => None,
@@ -84,7 +84,7 @@ const MAX_ALIAS: u32 = 40;
 enum Known {
     /// It is being told, as the so many-th at once.
     Asked(u32),
-    Told(Rc<Values>),
+    Told(Arc<Values>),
 }
 
 /// The names that show that something could be cryptography.
@@ -193,7 +193,7 @@ pub(super) struct Program<'a> {
     /// `arguments[0] = a` is somewhere, which changes a parameter.
     changes_arguments: bool,
     /// The parts of a bundle that only stand for a module.
-    modules: HashMap<Vec<u8>, Rc<str>>,
+    modules: HashMap<Vec<u8>, Arc<str>>,
     /// Where each name of the file is used.
     uses: HashMap<u32, Vec<u32>>,
     /// The other way around, until the names that matter are found.
@@ -1517,7 +1517,7 @@ impl<'a> Program<'a> {
             self.circle.set(NONE);
         }
         values.open |= values.known.is_empty();
-        let told = Known::Told(Rc::new(values.clone()));
+        let told = Known::Told(Arc::new(values.clone()));
         self.known.borrow_mut().insert(name, told);
         values
     }
@@ -2304,7 +2304,7 @@ impl<'a> Joined<'a> {
 
     /// `None` once nothing that comes behind makes a difference.
     fn add(&mut self, part: Values) -> Option<()> {
-        let mut ends: Vec<Rc<str>> = Vec::new();
+        let mut ends: Vec<Arc<str>> = Vec::new();
         for value in part.known {
             ends.push(match value {
                 Value::Text(text) => text,
@@ -2347,7 +2347,7 @@ impl<'a> Joined<'a> {
 }
 
 /// The name of a module without what makes no difference.
-fn module(name: &str) -> Rc<str> {
+fn module(name: &str) -> Arc<str> {
     let name = name.strip_prefix("node:").unwrap_or(name);
     let name = name.strip_suffix(".js").unwrap_or(name);
     // Bundlers can name them by where they were.
