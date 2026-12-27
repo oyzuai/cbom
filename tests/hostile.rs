@@ -57,6 +57,63 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut artifact = b"Cr24\x03\0\0\0".to_vec();
+    artifact.extend((header.len() as u32).to_le_bytes());
+    artifact.extend(header);
+    artifact.extend(zip(files));
+    artifact
+}
+
+#[test]
+fn extension_payload_is_read_after_a_damaged_signature_header() {
+    let script = br#"const c=globalThis.crypto.subtle;c["digest"]("SHA-256",new Uint8Array(1));"#;
+    let bytes = crx3(&[0x12, 0x04, 0x0a], &[("background.min.js", script)]);
+    let answer = scan("extension.crx", &bytes, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("extension.crx!/(signature)"));
+    assert!(unread(&answer).contains("CRX3"));
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(findings.iter().any(|finding| {
+        finding["name"] == "SHA-256"
+            && finding["occurrences"][0]["location"] == "extension.crx!/background.min.js"
+    }));
+}
+
+#[test]
+fn repeated_extension_header_fields_pay_for_work() {
+    let header = [0x28, 0].repeat(30_000);
+    let bytes = crx3(&header, &[("manifest.json", b"{}")]);
+    let limits = Limits {
+        work: 10_000,
+        ..Limits::default()
+    };
+    let answer = scan("extension.crx", &bytes, limits);
+    assert_eq!(state(&answer), "partial");
+    let unread = unread(&answer);
+    assert!(unread.contains("extension.crx!/(signature)"));
+    assert!(unread.contains(oyzu_cbom::SPENT));
+}
+
+#[test]
+fn unread_extension_signatures_are_named() {
+    let xpi = zip(&[
+        ("META-INF/cose.sig", b"\xd8\x62\x84"),
+        ("manifest.json", b"{}"),
+    ]);
+    let answer = scan("extension.xpi", &xpi, Limits::default());
+    assert!(unread(&answer).contains("extension.xpi!/META-INF/cose.sig"));
+    assert!(unread(&answer).contains("COSE"));
+
+    let vsix = zip(&[
+        (".signature.p7s", b"not a CMS signature"),
+        ("extension/index.js", b"0;"),
+    ]);
+    let answer = scan("extension.vsix", &vsix, Limits::default());
+    assert!(unread(&answer).contains("extension.vsix!/.signature.p7s"));
+    assert!(unread(&answer).contains("PKCS #7"));
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 
