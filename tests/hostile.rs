@@ -2922,6 +2922,39 @@ fn java_source_is_read_as_java_reads_it() {
 
 /// Nothing that asks for cryptography is taken for a file without any.
 #[test]
+fn imported_library_calls_keep_their_meaning_and_limits() {
+    let text = "import static io.jsonwebtoken.security.Keys.hmacShaKeyFor;\n\
+                class A { Object key(byte[] bytes) { return hmacShaKeyFor(bytes); } }";
+    let answer = java_source(text);
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("Keys.hmacShaKeyFor"), "{answer}");
+
+    let text = "import com.password4j.Password.hash as password\n\
+                fun encoded(s: String) = password(s).addRandomSalt().withArgon2()";
+    let answer = kotlin_source(text);
+    assert!(
+        answer["findings"]["cryptography"]
+            .to_string()
+            .contains("Argon2"),
+        "{answer}"
+    );
+
+    let text = "import shop.HashBuilder\n\
+                fun ordinary(builder: HashBuilder) = builder.withArgon2()";
+    let answer = kotlin_source(text);
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(answer["findings"]["cryptography"], serde_json::json!([]));
+}
+
+#[test]
+fn repeated_unlisted_crypto_imports_take_bounded_work() {
+    let mut source = "import example.vendor.crypto.Tool;\n".repeat(32_768);
+    source.push_str("class A {}\n");
+    let answer = is_cheap_source("A.java", source.as_bytes());
+    assert!(answer.contains("partial"), "{answer}");
+}
+
+#[test]
 fn java_source_says_what_it_does_not_follow() {
     // These are known well enough.
     for text in [

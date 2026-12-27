@@ -65,6 +65,7 @@ jar_of "$out/checks.jar" -C "$work/java/checks" .
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/known" "$here/src/java/known/ex/Known.java"
 jar_of "$out/known.jar" -C "$work/java/known" .
+python3 "$here/java-library-meanings.py"
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/filled" "$here/src/java/filled/ex/Filled.java"
 jar_of "$out/filled.jar" -C "$work/java/filled" .
