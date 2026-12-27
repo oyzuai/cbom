@@ -48,7 +48,12 @@ and a `parameters` object. SARIF puts that object in the result's
 `password_stretching` property. The numbers describe that occurrence.
 `memory-kib` is in KiB. A parameter chosen by the program at runtime is
 `chosen when it runs`. An omitted argument with a library default is
-`default applies` when the library version is unknown.
+`default applies` when the library version is unknown. A documented numeric default has
+`default` and `source` members.
+
+Stored password settings can also carry a scheme and the numbers written in
+its header. BCrypt's `cost` is the written logarithmic cost. Argon2 records
+its version, KiB, passes and lanes. SHA-crypt records `iterations`.
 
 When every recorded occurrence has the same explicit parameter set, it also
 appears in `algorithmProperties.parameterSetIdentifier`, unless the

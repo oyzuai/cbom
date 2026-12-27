@@ -24,6 +24,11 @@
       {"name": "PBKDF2", "kind": "password", "evidence": "source"},
       {"name": "SHA-256", "kind": "digest", "evidence": "source"}
     ],
+    "stretch-settings": [
+      {"name": "bcrypt", "kind": "password", "evidence": "config"},
+      {"name": "Argon2", "kind": "password", "evidence": "config"},
+      {"name": "SHA-512", "kind": "digest", "evidence": "config"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3484,6 +3489,20 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-settings.zip",
+      "stack": "Server settings",
+      "shape": "Stored password schemes with synthetic fields made from made-up words",
+      "planted": ["stretch-settings"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-settings-clean.zip",
+      "stack": "Server settings",
+      "shape": "Password file with a locked account",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "stretch-c-source.zip",
       "stack": "C and C++",

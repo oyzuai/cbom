@@ -1,4 +1,5 @@
 """Make the planted and clean password-stretching source archives."""
+from base64 import b64encode
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
@@ -125,3 +126,19 @@ void keys(const char *word, const unsigned char *material, unsigned char *out, i
 """
 archive("stretch-c-source", {"derive.c": C_SOURCE})
 archive("stretch-c-clean-source", {"derive.c": "int count(void) { return 10000; }\n"})
+
+# These records are synthetic. Their opaque fields are encodings of made-up
+# words, and are present only to exercise the readers of stored hash formats.
+def opaque(word):
+    return b64encode(word.encode("ascii")).decode("ascii").rstrip("=")
+
+BCRYPT_BODY = opaque("glimnorkingquosthrindlewumpflinderblortle")[:53]
+ARGON_FIELDS = opaque("quastlement") + "$" + opaque("splimwiffleglunter")
+SHA_FIELDS = opaque("shromfleep") + "$" + opaque("plithermubblefozzlening")
+archive("stretch-settings", {"shadow": (
+    "synthetic-a:$2y$10$" + BCRYPT_BODY + ":1::::::\n"
+    "synthetic-b:$argon2id$v=19$m=65536,t=3,p=4$" + ARGON_FIELDS + ":1::::::\n"
+    "synthetic-c:$6$rounds=5000$" + SHA_FIELDS + ":1::::::\n"
+    "synthetic-d:$6$" + SHA_FIELDS + ":1::::::\n"
+)})
+archive("stretch-settings-clean", {"shadow": "synthetic:!:1::::::\n"})

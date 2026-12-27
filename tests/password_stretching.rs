@@ -244,3 +244,51 @@ fn openssl_reads_the_iteration_argument() {
         ]
     );
 }
+
+#[test]
+fn stored_settings_report_only_the_scheme_and_work() {
+    let bytes = include_bytes!("corpus/built/stretch-settings.zip");
+    let name = "stretch-settings.zip";
+    let answer = scan(bytes, name);
+    let work =
+        |name, index: usize| occurrences(&answer, name)[index]["password_stretching"].clone();
+    assert_eq!(
+        work("bcrypt", 0),
+        json!({"cost": 10, "scheme": "bcrypt-2y"})
+    );
+    assert_eq!(
+        work("Argon2", 0),
+        json!({
+            "version": 19, "memory-kib": 65536, "passes": 3, "lanes": 4, "scheme": "argon2id"
+        })
+    );
+    assert_eq!(
+        work("SHA-512", 0),
+        json!({"iterations": 5000, "scheme": "sha512crypt"})
+    );
+    assert_eq!(
+        work("SHA-512", 1),
+        json!({"iterations": "default applies", "scheme": "sha512crypt"})
+    );
+
+    let artifact = Artifact {
+        name,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    };
+    let bill = cyclonedx::bill(std::slice::from_ref(&artifact));
+    let sarif = sarif::log(&[artifact]);
+    // Read the planted opaque fields as data. Assertions never print them.
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut records = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("shadow").unwrap(), &mut records).unwrap();
+    for row in records.lines() {
+        let field = row.split(':').nth(1).unwrap();
+        for secret in field.rsplit('$').take(2).filter(|value| value.len() > 12) {
+            for report in [&answer, &bill, &sarif] {
+                assert!(!report.to_string().contains(secret), "opaque field leaked");
+            }
+        }
+    }
+}

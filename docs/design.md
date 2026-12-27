@@ -171,6 +171,9 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  The stored password reader takes numbers from the bcrypt, Argon2 and
+  SHA-crypt headers. It recognizes the modular fields before the opaque
+  payload. Other encodings give the algorithm where the setting identifies it.
 - *Any other text* that names cryptography is reported as not read.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)

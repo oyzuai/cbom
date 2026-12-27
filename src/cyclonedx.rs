@@ -437,7 +437,10 @@ fn common_work(uses: &Uses) -> Option<String> {
         }
         for place in places {
             let parameters = place["password_stretching"].as_object()?;
-            if !parameters.values().all(Value::is_u64) {
+            if !parameters
+                .iter()
+                .all(|(key, value)| value.is_u64() || key == "scheme" && value.is_string())
+            {
                 return None;
             }
             if common.is_some_and(|previous| previous != parameters) {
@@ -450,7 +453,10 @@ fn common_work(uses: &Uses) -> Option<String> {
     Some(
         parameters
             .iter()
-            .map(|(key, value)| format!("{key}={value}"))
+            .map(|(key, value)| match value.as_str() {
+                Some(scheme) => format!("{key}={scheme}"),
+                None => format!("{key}={value}"),
+            })
             .collect::<Vec<_>>()
             .join(","),
     )
