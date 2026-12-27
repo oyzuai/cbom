@@ -492,20 +492,31 @@ fn keys_in_kept_image_layers_give_the_same_report() {
     .into_iter()
     .map(|name| (name, identity_fixture(name)))
     .collect();
-    let setting = b"secret_key_base: 0123456789abcdef0123456789abcdef0123456789abcdef".as_slice();
+    let setting = format!(
+        "<configuration><system.web><machineKey validationKey=\"{0}\" decryptionKey=\"{0}\" \
+         validation=\"HMACSHA256\" decryption=\"AES\" /></system.web></configuration>",
+        "AB".repeat(32),
+    );
     let layer = |files: &[(&str, Vec<u8>)]| {
         let mut entries: Vec<_> = files
             .iter()
             .map(|(name, bytes)| (*name, b'0', bytes.as_slice()))
             .collect();
-        entries.push(("config/secrets.yml", b'0', setting));
+        entries.push(("web.config", b'0', setting.as_bytes()));
         tar(&entries)
     };
     let (one, other) = (layer(&files[..6]), layer(&files[6..]));
     let folder = std::env::temp_dir().join(format!("cbom-kept-keys-{}", std::process::id()));
     std::fs::create_dir(&folder).unwrap();
-    for order in [["one.tar", "other.tar"], ["other.tar", "one.tar"]] {
-        let bytes = image(&[("one.tar", &one), ("other.tar", &other)], &order);
+    // Only a layer that is named after its digest is kept.
+    let blob = |layer: &[u8]| {
+        let digest = Sha256::digest(layer);
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("blobs/sha256/{digest}")
+    };
+    let (first, second) = (blob(&one), blob(&other));
+    for order in [[&*first, &*second], [&*second, &*first]] {
+        let bytes = image(&[(&first, &one), (&second, &other)], &order);
         let old = scan("image.tar", &bytes, Limits::default());
         let mut detector = Cryptography::new([]);
         let layers = walk::bytes_layers(&bytes, "image.tar", &mut detector, Limits::default());
@@ -526,6 +537,7 @@ fn keys_in_kept_image_layers_give_the_same_report() {
             (report, reused.is_some())
         };
         let (fresh, _) = report(false);
+        assert!(fresh.to_string().contains("crypto:key:secret-key"));
         assert_eq!(report(true).0, fresh);
         assert_eq!(report(true), (fresh, true));
     }
