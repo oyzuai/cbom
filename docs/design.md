@@ -357,6 +357,20 @@ their names. Which side of an `#ifdef` is built can't be known, so both are read
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched.
 
+`native/system.rs` adds tables for the following system libraries:
+
+| Library | What is read | What is reported as unread |
+| --- | --- | --- |
+| LibTomCrypt | Native imports with a LibTomCrypt dependency, or source calls with a literal `tomcrypt.h` include. The imported descriptor names and direct operations identify algorithms. In source a registry selector can take a literal name, a descriptor address, or a local index assigned once from a known call to the registry. | Other registry values, including compiled indices, descriptors that cannot be resolved, and operations that take the cipher from a context. |
+| Crypto++ | Qualified types in source with a Crypto++ header, and library classes in Itanium C++ symbols. Some templates identify the mode and cipher together. | Unknown types, modes supplied through another object, and namespace or type aliases the reader cannot follow. |
+| Botan | Qualified classes and literal factory arguments in source with a Botan header. The C interface reads literal arguments in source and strings passed to imported functions in built code. | Unsupported types and calls, runtime names, and C++ `std::string` factory arguments in built code. |
+| NSS and softoken | Known `PK11_`, `HASH_` and `SECOID_` calls. NSS OID tags, hash identifiers and PKCS#11 mechanisms have separate tables. Source accepts their published constant names or numeric values. | Unknown tags, mechanisms and calls, arguments passed through mechanism structures, and calls through function lists. |
+
+Calls identified as coming from libxcrypt, libssh, libssh2, s2n and Kerberos
+still say that their algorithms are not listed yet. The source reader looks at
+individual files. It follows simple local selector values, with no preprocessing
+of included headers or analysis across translation units.
+
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 
 An app for iPhones (`ipa`) or Macs is a folder with native programs and frameworks,

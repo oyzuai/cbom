@@ -1,0 +1,576 @@
+//! Public names of system libraries. Short LibTomCrypt names need a header or
+//! linked library before they can be used.
+
+use super::super::algorithms::hmac;
+use super::names::{sized, spelled, By, Known, Meaning};
+use crate::{mark, turned};
+
+pub(super) const CRYPTOPP: &str = "uses Crypto++, with types or calls that are not read";
+pub(super) const BOTAN: &str = "uses Botan, with types or calls that are not read";
+const TOMCRYPT: &str = "uses LibTomCrypt, with functions or descriptors that are not read";
+const NSS: &str = "uses NSS, with functions that are not read";
+const SOFTOKEN: &str = "uses NSS softoken, with mechanisms or calls that are not read";
+const XCRYPT: &str = "uses libxcrypt, whose algorithms are not listed yet";
+const SSH: &str = "uses libssh, whose algorithms are not listed yet";
+const SSH2: &str = "uses libssh2, whose algorithms are not listed yet";
+const S2N: &str = "uses s2n, whose algorithms are not listed yet";
+const KERBEROS: &str = "uses Kerberos, whose algorithms are not listed yet";
+
+pub(super) const DEFERRED: &[(&[&str], &str)] = &[
+    (&["libssh", "ssh"], SSH),
+    (&["libssh2", "ssh2"], SSH2),
+    (&["libs2n", "s2n"], S2N),
+    (
+        &["libkrb5", "libgssapi_krb5", "libk5crypto", "krb5"],
+        KERBEROS,
+    ),
+];
+
+fn uses(algorithm: &str, action: Option<&'static str>) -> Option<Meaning> {
+    Some(Meaning::Uses(vec![(sized(algorithm)?, action)]))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::crypto) enum Registry {
+    Hash,
+    Cipher,
+    Prng,
+}
+
+impl Registry {
+    pub(super) fn register(self) -> &'static str {
+        match self {
+            Self::Hash => "register_hash",
+            Self::Cipher => "register_cipher",
+            Self::Prng => "register_prng",
+        }
+    }
+
+    pub(super) fn find(self) -> &'static str {
+        match self {
+            Self::Hash => "find_hash",
+            Self::Cipher => "find_cipher",
+            Self::Prng => "find_prng",
+        }
+    }
+
+    pub(super) fn descriptor(self, name: &str) -> Vec<Known> {
+        self.algorithm(name.strip_suffix("_desc").unwrap_or(""))
+    }
+
+    pub(super) fn algorithm(self, name: &str) -> Vec<Known> {
+        let canonical = match (self, name) {
+            (Self::Hash, "md2") => "MD2",
+            (Self::Hash, "md4") => "MD4",
+            (Self::Hash, "md5") => "MD5",
+            (Self::Hash, "sha1") => "SHA-1",
+            (Self::Hash, "sha224") => "SHA-224",
+            (Self::Hash, "sha256") => "SHA-256",
+            (Self::Hash, "sha384") => "SHA-384",
+            (Self::Hash, "sha512") => "SHA-512",
+            (Self::Hash, "sha512_224" | "sha512-224") => "SHA-512/224",
+            (Self::Hash, "sha512_256" | "sha512-256") => "SHA-512/256",
+            (Self::Hash, "sha3_224" | "sha3-224") => "SHA3-224",
+            (Self::Hash, "sha3_256" | "sha3-256") => "SHA3-256",
+            (Self::Hash, "sha3_384" | "sha3-384") => "SHA3-384",
+            (Self::Hash, "sha3_512" | "sha3-512") => "SHA3-512",
+            (Self::Hash, "rmd160") => "RIPEMD-160",
+            (Self::Hash, "tiger") => "Tiger",
+            (Self::Hash, "whirlpool") => "Whirlpool",
+            (Self::Cipher, "aes" | "aes_enc" | "rijndael" | "rijndael_enc") => "AES",
+            (Self::Cipher, "des") => "DES",
+            (Self::Cipher, "3des" | "des3") => "3DES",
+            (Self::Cipher, "blowfish") => "Blowfish",
+            (Self::Cipher, "camellia") => "Camellia",
+            (Self::Cipher, "cast5") => "CAST5",
+            (Self::Cipher, "kseed") => "SEED",
+            (Self::Cipher, "rc2") => "RC2",
+            (Self::Cipher, "twofish") => "Twofish",
+            (Self::Prng, "rc4") => "RC4",
+            _ => return Vec::new(),
+        };
+        sized(canonical)
+            .map(|one| (one, None))
+            .into_iter()
+            .collect()
+    }
+}
+
+pub(super) fn index_mode(all: Vec<Known>, mode: Option<&str>) -> Vec<Known> {
+    all.into_iter()
+        .filter_map(|(algorithm, action)| {
+            let algorithm = match mode {
+                Some("HMAC") => hmac(algorithm.name)?,
+                Some(mode) => algorithm.in_mode(mode),
+                None => algorithm,
+            };
+            Some((algorithm, action))
+        })
+        .collect()
+}
+
+pub(super) fn tomcrypt(name: &str) -> Option<Meaning> {
+    use Registry::{Cipher, Hash, Prng};
+    for registry in [Hash, Cipher, Prng] {
+        if name == registry.register() {
+            return Some(Meaning::Chooses(0, By::Descriptor(registry)));
+        }
+        if name == registry.find() {
+            return Some(Meaning::Chooses(0, By::RegistryName(registry)));
+        }
+        if name.ends_with("_desc") {
+            let all = registry.descriptor(name);
+            if !all.is_empty() {
+                return Some(Meaning::Uses(all));
+            }
+        }
+    }
+    let index =
+        |argument, registry, mode| Some(Meaning::Chooses(argument, By::Index(registry, mode)));
+    match name {
+        "find_hash_any" => Some(Meaning::Chooses(0, By::RegistryName(Hash))),
+        "find_cipher_any" => Some(Meaning::Chooses(0, By::RegistryName(Cipher))),
+        "hash_memory" | "hash_memory_multi" | "hash_file" | "hash_filehandle" => {
+            index(0, Hash, None)
+        }
+        "hmac_init" => index(1, Hash, Some("HMAC")),
+        "hmac_memory" | "hmac_memory_multi" | "hmac_file" => index(0, Hash, Some("HMAC")),
+        "ecb_start" => index(0, Cipher, Some("ECB")),
+        "cbc_start" => index(0, Cipher, Some("CBC")),
+        "cfb_start" => index(0, Cipher, Some("CFB")),
+        "ofb_start" => index(0, Cipher, Some("OFB")),
+        "ctr_start" => index(0, Cipher, Some("CTR")),
+        "gcm_init" => index(1, Cipher, Some("GCM")),
+        "gcm_memory" => index(0, Cipher, Some("GCM")),
+        "ccm_memory" => index(0, Cipher, Some("CCM")),
+        "ecc_make_key" | "ecc_make_key_ex" => uses("EC", Some("keygen")),
+        "ecc_shared_secret" => uses("ECDH", Some("keyderive")),
+        "ecc_sign_hash" | "ecc_sign_hash_rfc7518" => uses("ECDSA", Some("sign")),
+        "ecc_verify_hash" | "ecc_verify_hash_rfc7518" => uses("ECDSA", Some("verify")),
+        "rsa_make_key" => uses("RSA", Some("keygen")),
+        "rsa_sign_hash" | "rsa_sign_hash_ex" => uses("RSA", Some("sign")),
+        "rsa_verify_hash" | "rsa_verify_hash_ex" => uses("RSA", Some("verify")),
+        "rsa_encrypt_key" | "rsa_encrypt_key_ex" => uses("RSA", Some("encrypt")),
+        "rsa_decrypt_key" | "rsa_decrypt_key_ex" => uses("RSA", Some("decrypt")),
+        "dsa_make_key" | "dsa_generate_key" => uses("DSA", Some("keygen")),
+        "dsa_sign_hash" | "dsa_sign_hash_raw" => uses("DSA", Some("sign")),
+        "dsa_verify_hash" | "dsa_verify_hash_raw" => uses("DSA", Some("verify")),
+        "chacha_setup" | "chacha_crypt" | "chacha_keystream" | "chacha_ivctr32"
+        | "chacha_ivctr64" => uses("ChaCha", None),
+        "poly1305_init" | "poly1305_process" | "poly1305_done" | "poly1305_memory" => {
+            uses("Poly1305", None)
+        }
+        "hmac_process" | "hmac_done" => uses("HMAC", None),
+        "ctr_encrypt" | "ctr_decrypt" | "ctr_done" | "cbc_encrypt" | "cbc_decrypt" => {
+            Some(Meaning::Later)
+        }
+        "ecc_ansi_x963_export" | "ecc_ansi_x963_import" => uses("EC", None),
+        "crypt_argchk" | "ecc_free" | "rsa_free" | "dsa_free" | "ltc_ecc_new_point"
+        | "ltc_ecc_del_point" => Some(Meaning::Uses(Vec::new())),
+        _ => {
+            let (algorithm, operation) = name.split_once('_')?;
+            if matches!(operation, "init" | "process" | "done") {
+                let all = Hash.algorithm(algorithm);
+                if !all.is_empty() {
+                    return Some(Meaning::Uses(all));
+                }
+            }
+            if matches!(operation, "setup" | "ecb_encrypt" | "ecb_decrypt" | "done") {
+                let all = Cipher.algorithm(algorithm);
+                if !all.is_empty() {
+                    let mode = operation.starts_with("ecb_").then_some("ECB");
+                    return Some(Meaning::Uses(index_mode(all, mode)));
+                }
+            }
+            const STARTS: &[&str] = &[
+                "aes_",
+                "rijndael_",
+                "sha",
+                "md2_",
+                "md4_",
+                "md5_",
+                "rmd",
+                "ecc_",
+                "rsa_",
+                "dsa_",
+                "chacha_",
+                "poly1305_",
+                "hmac_",
+                "ctr_",
+                "cbc_",
+                "ecb_",
+                "cfb_",
+                "ofb_",
+                "gcm_",
+                "ccm_",
+                "ltc_",
+                "register_",
+                "unregister_",
+                "find_hash",
+                "find_cipher",
+                "find_prng",
+                "hash_memory",
+            ];
+            (name.ends_with("_desc") || STARTS.iter().any(|start| name.starts_with(start)))
+                .then_some(Meaning::Unread(TOMCRYPT))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::crypto) enum Nss {
+    Mechanism,
+    Oid,
+    Hash,
+}
+
+impl Nss {
+    fn table(self) -> &'static [(i64, &'static str, &'static str)] {
+        match self {
+            Self::Mechanism => MECHANISMS,
+            Self::Oid => OIDS,
+            Self::Hash => HASHES,
+        }
+    }
+}
+
+pub(super) fn nss_number(table: Nss, number: i64) -> Vec<Known> {
+    nss_value(table, |row| row.0 == number)
+}
+
+pub(super) fn nss_name(table: Nss, name: &str) -> Vec<Known> {
+    nss_value(table, |row| row.1 == name)
+}
+
+fn nss_value(table: Nss, matches: impl Fn(&(i64, &str, &str)) -> bool) -> Vec<Known> {
+    table
+        .table()
+        .iter()
+        .find(|row| matches(row))
+        .and_then(|row| sized(row.2))
+        .map(|one| (one, None))
+        .into_iter()
+        .collect()
+}
+
+// NSS 3.98: pkcs11t.h, secoidt.h and hasht.h use independent numbers.
+const MECHANISMS: &[(i64, &str, &str)] = &[
+    (0x0000, "CKM_RSA_PKCS_KEY_PAIR_GEN", "RSA"),
+    (0x0001, "CKM_RSA_PKCS", "RSA"),
+    (0x0009, "CKM_RSA_PKCS_OAEP", "RSAES-OAEP"),
+    (0x000d, "CKM_RSA_PKCS_PSS", "RSASSA-PSS"),
+    (0x0010, "CKM_DSA_KEY_PAIR_GEN", "DSA"),
+    (0x0011, "CKM_DSA", "DSA"),
+    (0x0020, "CKM_DH_PKCS_KEY_PAIR_GEN", "DH"),
+    (0x0021, "CKM_DH_PKCS_DERIVE", "DH"),
+    (0x0131, "CKM_DES3_KEY_GEN", "3DES"),
+    (0x0132, "CKM_DES3_ECB", "3DES-ECB"),
+    (0x0133, "CKM_DES3_CBC", "3DES-CBC"),
+    (0x0210, "CKM_MD5", "MD5"),
+    (0x0220, "CKM_SHA_1", "SHA-1"),
+    (0x0221, "CKM_SHA_1_HMAC", "HMAC-SHA-1"),
+    (0x0250, "CKM_SHA256", "SHA-256"),
+    (0x0251, "CKM_SHA256_HMAC", "HMAC-SHA-256"),
+    (0x0255, "CKM_SHA224", "SHA-224"),
+    (0x0256, "CKM_SHA224_HMAC", "HMAC-SHA-224"),
+    (0x0260, "CKM_SHA384", "SHA-384"),
+    (0x0261, "CKM_SHA384_HMAC", "HMAC-SHA-384"),
+    (0x0270, "CKM_SHA512", "SHA-512"),
+    (0x0271, "CKM_SHA512_HMAC", "HMAC-SHA-512"),
+    (0x02b0, "CKM_SHA3_256", "SHA3-256"),
+    (0x02b5, "CKM_SHA3_224", "SHA3-224"),
+    (0x02c0, "CKM_SHA3_384", "SHA3-384"),
+    (0x02d0, "CKM_SHA3_512", "SHA3-512"),
+    (0x03b0, "CKM_PKCS5_PBKD2", "PBKDF2"),
+    (0x1040, "CKM_EC_KEY_PAIR_GEN", "EC"),
+    (0x1041, "CKM_ECDSA", "ECDSA"),
+    (0x1050, "CKM_ECDH1_DERIVE", "ECDH"),
+    (0x1080, "CKM_AES_KEY_GEN", "AES"),
+    (0x1081, "CKM_AES_ECB", "AES-ECB"),
+    (0x1082, "CKM_AES_CBC", "AES-CBC"),
+    (0x1085, "CKM_AES_CBC_PAD", "AES-CBC"),
+    (0x1086, "CKM_AES_CTR", "AES-CTR"),
+    (0x1087, "CKM_AES_GCM", "AES-GCM"),
+    (0x1088, "CKM_AES_CCM", "AES-CCM"),
+    (0x2109, "CKM_AES_KEY_WRAP", "AES-KW"),
+];
+
+const OIDS: &[(i64, &str, &str)] = &[
+    (1, "SEC_OID_MD2", "MD2"),
+    (2, "SEC_OID_MD4", "MD4"),
+    (3, "SEC_OID_MD5", "MD5"),
+    (4, "SEC_OID_SHA1", "SHA-1"),
+    (16, "SEC_OID_PKCS1_RSA_ENCRYPTION", "RSA"),
+    (183, "SEC_OID_AES_128_ECB", "AES-ECB-128"),
+    (184, "SEC_OID_AES_128_CBC", "AES-CBC-128"),
+    (185, "SEC_OID_AES_192_ECB", "AES-ECB-192"),
+    (186, "SEC_OID_AES_192_CBC", "AES-CBC-192"),
+    (187, "SEC_OID_AES_256_ECB", "AES-ECB-256"),
+    (188, "SEC_OID_AES_256_CBC", "AES-CBC-256"),
+    (191, "SEC_OID_SHA256", "SHA-256"),
+    (192, "SEC_OID_SHA384", "SHA-384"),
+    (193, "SEC_OID_SHA512", "SHA-512"),
+    (291, "SEC_OID_PKCS5_PBKDF2", "PBKDF2"),
+    (309, "SEC_OID_SHA224", "SHA-224"),
+    (318, "SEC_OID_AES_128_GCM", "AES-GCM-128"),
+    (319, "SEC_OID_AES_192_GCM", "AES-GCM-192"),
+    (320, "SEC_OID_AES_256_GCM", "AES-GCM-256"),
+    (364, "SEC_OID_SHA3_224", "SHA3-224"),
+    (365, "SEC_OID_SHA3_256", "SHA3-256"),
+    (366, "SEC_OID_SHA3_384", "SHA3-384"),
+    (367, "SEC_OID_SHA3_512", "SHA3-512"),
+];
+
+const HASHES: &[(i64, &str, &str)] = &[
+    (1, "HASH_AlgMD2", "MD2"),
+    (2, "HASH_AlgMD5", "MD5"),
+    (3, "HASH_AlgSHA1", "SHA-1"),
+    (4, "HASH_AlgSHA256", "SHA-256"),
+    (5, "HASH_AlgSHA384", "SHA-384"),
+    (6, "HASH_AlgSHA512", "SHA-512"),
+    (7, "HASH_AlgSHA224", "SHA-224"),
+];
+
+fn nss(name: &str) -> Option<Meaning> {
+    use Meaning::{Chooses, Later, Unread};
+    use Nss::{Hash, Mechanism, Oid};
+    Some(match name.strip_suffix("_Util").unwrap_or(name) {
+        "PK11_HashBuf" | "PK11_CreateDigestContext" | "SECOID_FindOIDByTag" => {
+            Chooses(0, By::Nss(Oid))
+        }
+        "SECOID_SetAlgorithmID" => Chooses(2, By::Nss(Oid)),
+        "HASH_Create" | "HASH_HashBuf" => Chooses(0, By::Nss(Hash)),
+        "PK11_CreateContextBySymKey"
+        | "PK11_CreateContextByPubKey"
+        | "PK11_CreateContextByPrivKey" => Chooses(0, By::Nss(Mechanism)),
+        "PK11_Encrypt"
+        | "PK11_Decrypt"
+        | "PK11_PubEncrypt"
+        | "PK11_PrivDecrypt"
+        | "PK11_SignWithMechanism"
+        | "PK11_VerifyWithMechanism"
+        | "PK11_KeyGen"
+        | "PK11_KeyGenWithTemplate"
+        | "PK11_GenerateKeyPair"
+        | "PK11_GenerateKeyPairWithFlags"
+        | "PK11_GenerateKeyPairWithOpFlags"
+        | "PK11_Derive"
+        | "PK11_DeriveWithFlags"
+        | "PK11_DeriveWithFlagsPerm"
+        | "PK11_DeriveWithTemplate" => Chooses(1, By::Nss(Mechanism)),
+        "PK11_GetBestSlot" | "PK11_GetBestSlotWithAttributes" | "PK11_ParamFromIV" => {
+            Chooses(0, By::Nss(Mechanism))
+        }
+        "PK11_Sign" | "PK11_Verify" | "PK11_GetMechanism" | "SECOID_GetAlgorithmTag" => Later,
+        "PK11_FreeSlot" | "PK11_FreeSymKey" | "PK11_DestroyContext" | "PK11_Authenticate" => {
+            Meaning::Uses(Vec::new())
+        }
+        word if word.starts_with("PK11_") || word.starts_with("SECOID_") => Unread(NSS),
+        _ => return None,
+    })
+}
+
+pub(super) fn softoken(name: &str) -> Option<Meaning> {
+    if name.starts_with("NSC_") || name.starts_with("FC_") {
+        return Some(Meaning::Unread(SOFTOKEN));
+    }
+    Some(match name {
+        "C_EncryptInit"
+        | "C_DecryptInit"
+        | "C_DigestInit"
+        | "C_SignInit"
+        | "C_VerifyInit"
+        | "C_SignRecoverInit"
+        | "C_VerifyRecoverInit"
+        | "C_GenerateKey"
+        | "C_GenerateKeyPair"
+        | "C_DeriveKey"
+        | "C_WrapKey"
+        | "C_UnwrapKey"
+        | "C_GetFunctionList" => Meaning::Unread(SOFTOKEN),
+        _ => return None,
+    })
+}
+
+pub(super) fn botan_name(name: &str) -> Vec<Known> {
+    if name.len() > 48 {
+        return Vec::new();
+    }
+    let (name, padding) = name.split_once('/').unwrap_or((name, ""));
+    let text = if matches!(padding, "" | "PKCS7" | "NoPadding" | "OneAndZeros" | "CTS") {
+        name.replace('/', "-")
+    } else {
+        // A mode can follow the slash, with optional padding after it.
+        let (mode, end) = padding.split_once('/').unwrap_or((padding, ""));
+        if !matches!(end, "" | "PKCS7" | "NoPadding" | "OneAndZeros" | "CTS") {
+            return Vec::new();
+        }
+        format!("{name}-{mode}")
+    };
+    spelled(&text)
+}
+
+pub(super) fn function(name: &str) -> Option<Meaning> {
+    use Meaning::{Chooses, Later, Unread};
+    Some(match name {
+        "botan_hash_init"
+        | "botan_mac_init"
+        | "botan_cipher_init"
+        | "botan_block_cipher_init"
+        | "botan_privkey_create" => Chooses(1, By::BotanName),
+        "botan_kdf"
+        | "botan_pwdhash"
+        | "botan_pwdhash_timed"
+        | "botan_pbkdf"
+        | "botan_pbkdf_timed" => Chooses(0, By::BotanName),
+        "botan_pk_op_encrypt_create"
+        | "botan_pk_op_decrypt_create"
+        | "botan_pk_op_sign_create"
+        | "botan_pk_op_verify_create"
+        | "botan_pk_op_key_agreement_create" => Later,
+        "botan_hash_update"
+        | "botan_hash_final"
+        | "botan_hash_destroy"
+        | "botan_cipher_set_key"
+        | "botan_cipher_destroy"
+        | "botan_mac_destroy" => Meaning::Uses(Vec::new()),
+        "crypt" | "crypt_r" | "crypt_rn" | "crypt_ra" => Unread(XCRYPT),
+        "s2n_negotiate" => return None, // TLS is already reported by the shared table.
+        name if name.starts_with("botan_") => Unread(BOTAN),
+        name if name.starts_with("libssh2_") => Unread(SSH2),
+        name if name.starts_with("s2n_") => Unread(S2N),
+        name if name.starts_with("krb5_") => Unread(KERBEROS),
+        "ssh_new" | "ssh_connect" | "ssh_bind_new" | "ssh_options_set" => Unread(SSH),
+        _ => return nss(name).or_else(|| mangled(name)),
+    })
+}
+
+pub(super) fn cpp(
+    namespace: &str,
+    class: &str,
+    method: Option<&str>,
+    inner: Option<&str>,
+) -> Option<Meaning> {
+    let algorithm = match (namespace, class) {
+        ("CryptoPP", "SHA1") => "SHA-1",
+        ("CryptoPP", "SHA224") | ("Botan", "SHA_224") => "SHA-224",
+        ("CryptoPP", "SHA256") | ("Botan", "SHA_256") => "SHA-256",
+        ("CryptoPP", "SHA384") | ("Botan", "SHA_384") => "SHA-384",
+        ("CryptoPP", "SHA512") | ("Botan", "SHA_512") => "SHA-512",
+        ("CryptoPP", "SHA3_224") | ("Botan", "SHA_3_224") => "SHA3-224",
+        ("CryptoPP", "SHA3_256") | ("Botan", "SHA_3_256") => "SHA3-256",
+        ("CryptoPP", "SHA3_384") | ("Botan", "SHA_3_384") => "SHA3-384",
+        ("CryptoPP", "SHA3_512") | ("Botan", "SHA_3_512") => "SHA3-512",
+        ("CryptoPP", "MD4") => "MD4",
+        ("CryptoPP", "MD5") => "MD5",
+        ("CryptoPP", "AES" | "Rijndael") => "AES",
+        ("CryptoPP", "DES_EDE2" | "DES_EDE3") => "3DES",
+        ("CryptoPP", "RSA" | "RSAFunction" | "InvertibleRSAFunction") => "RSA",
+        ("CryptoPP", "HMAC" | "HMAC_Base") if inner.is_none() => "HMAC",
+        ("Botan", "AES_128") => "AES-128",
+        ("Botan", "AES_192") => "AES-192",
+        ("Botan", "AES_256") => "AES-256",
+        ("Botan", "RSA_PrivateKey" | "RSA_PublicKey") => "RSA",
+        ("Botan", "DH_PrivateKey" | "DH_PublicKey") => "DH",
+        (
+            "Botan",
+            "HashFunction"
+            | "BlockCipher"
+            | "Cipher_Mode"
+            | "MessageAuthenticationCode"
+            | "PasswordHashFamily"
+            | "KDF",
+        ) if matches!(method, Some("create" | "create_or_throw")) => {
+            return Some(Meaning::Chooses(0, By::BotanCppName));
+        }
+        ("CryptoPP", _) => {
+            let mode = match class {
+                "CBC_Mode" | "CBC_Mode_ExternalCipher" | "CBC_Mode_ExternalCipherBase" => "CBC",
+                "CTR_Mode" | "CTR_Mode_ExternalCipher" => "CTR",
+                "ECB_Mode" | "ECB_Mode_ExternalCipher" => "ECB",
+                "CFB_Mode" | "CFB_Mode_ExternalCipher" => "CFB",
+                "OFB_Mode" | "OFB_Mode_ExternalCipher" => "OFB",
+                "GCM" => "GCM",
+                "HMAC" => "HMAC",
+                _ => return Some(Meaning::Unread(CRYPTOPP)),
+            };
+            if let Some(Meaning::Uses(all)) =
+                inner.and_then(|inner| cpp(namespace, inner, None, None))
+            {
+                let all = index_mode(all, Some(mode));
+                if !all.is_empty() {
+                    return Some(Meaning::Uses(all));
+                }
+            }
+            return Some(Meaning::Unread(CRYPTOPP));
+        }
+        ("Botan", _) => return Some(Meaning::Unread(BOTAN)),
+        _ => return None,
+    };
+    uses(algorithm, None)
+}
+
+// Itanium identifier lengths, as used by the existing C++ name reader.
+pub(super) fn identifier(text: &str) -> Option<(&str, &str)> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let length = text.get(..digits)?.parse::<usize>().ok()?;
+    text.get(digits..)?.split_at_checked(length)
+}
+
+fn mangled(name: &str) -> Option<Meaning> {
+    let encoded = name.strip_prefix("_Z")?;
+    let nested = encoded.strip_prefix('N').or_else(|| {
+        ["TVN", "TIN", "TSN", "TTN"]
+            .iter()
+            .find_map(|start| encoded.strip_prefix(start))
+    });
+    let Some(nested) = nested else {
+        return cpp_unread(encoded);
+    };
+    let nested = nested.trim_start_matches(['K', 'V', 'r', 'R', 'O']);
+    let Some((namespace, rest)) = identifier(nested) else {
+        return cpp_unread(encoded);
+    };
+    let (class, rest) = identifier(rest)?;
+    let (class, rest) = if namespace == "CryptoPP" && class == "Weak1" {
+        identifier(rest)?
+    } else {
+        (class, rest)
+    };
+    let template = rest
+        .strip_prefix("INS_")
+        .or_else(|| rest.strip_prefix("IN8CryptoPP"))
+        .and_then(identifier);
+    if namespace == "CryptoPP" && class == "CipherModeFinalTemplate_CipherHolder" {
+        if let Some((cipher, tail)) = template {
+            let tail = identifier(tail).map(|(_, tail)| tail).unwrap_or(tail);
+            let mode = tail
+                .strip_prefix('E')
+                .and_then(|tail| identifier(tail.strip_prefix("NS_").unwrap_or(tail)));
+            if matches!(mode, Some(("CBC_Encryption" | "CBC_Decryption", _))) {
+                return cpp(namespace, "CBC_Mode", None, Some(cipher));
+            }
+        }
+    }
+    let inner = template.map(|(inner, _)| inner);
+    cpp(
+        namespace,
+        class,
+        identifier(rest).map(|(method, _)| method),
+        inner,
+    )
+    .or_else(|| cpp_unread(encoded))
+}
+
+fn cpp_unread(encoded: &str) -> Option<Meaning> {
+    // These are length-prefixed namespace names, not arbitrary text matches.
+    static CRYPTOPP_PART: [u8; 9] = turned(b"8CryptoPP");
+    static BOTAN_PART: [u8; 6] = turned(b"5Botan");
+    if crate::contains(encoded.as_bytes(), &mark(&CRYPTOPP_PART)) {
+        Some(Meaning::Unread(CRYPTOPP))
+    } else if crate::contains(encoded.as_bytes(), &mark(&BOTAN_PART)) {
+        Some(Meaning::Unread(BOTAN))
+    } else {
+        None
+    }
+}

@@ -13,9 +13,9 @@
   <text class="small" x="95" y="178" text-anchor="middle">ELF, PE or Mach-O,</text>
   <text class="small" x="95" y="195" text-anchor="middle">stripped or not</text>
   <rect x="230" y="20" width="230" height="80" rx="6"/>
-  <text x="345" y="48" text-anchor="middle">Functions it names</text>
-  <text class="small" x="345" y="68" text-anchor="middle">EVP_sha256, BCryptHash,</text>
-  <text class="small" x="345" y="85" text-anchor="middle">aes_encrypt_block</text>
+  <text x="345" y="48" text-anchor="middle">Symbols and their libraries</text>
+  <text class="small" x="345" y="68" text-anchor="middle">functions, C++ classes, descriptors</text>
+  <text class="small" x="345" y="85" text-anchor="middle">sha256_desc with LibTomCrypt</text>
   <rect x="230" y="130" width="230" height="80" rx="6"/>
   <text x="345" y="158" text-anchor="middle">Fixed tables in it</text>
   <text class="small" x="345" y="178" text-anchor="middle">the S-box of AES, the rounds</text>
@@ -26,7 +26,7 @@
   <text class="small" x="345" y="305" text-anchor="middle">RC4, X25519, packed code</text>
   <rect x="520" y="20" width="150" height="80" rx="6"/>
   <text x="595" y="48" text-anchor="middle">Their arguments</text>
-  <text class="small" x="595" y="68" text-anchor="middle">"AES-128-CBC", 3072,</text>
+  <text class="small" x="595" y="68" text-anchor="middle">names and mechanism IDs</text>
   <text class="small" x="595" y="85" text-anchor="middle">from the registers</text>
   <rect x="720" y="20" width="140" height="80" rx="6"/>
   <text x="790" y="48" text-anchor="middle">Own call</text>

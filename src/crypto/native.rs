@@ -13,6 +13,7 @@ mod loaded;
 mod names;
 pub(super) mod source;
 mod swift;
+mod system;
 pub(super) mod wasm;
 
 pub(super) use apple::{encrypted, signed};
@@ -429,12 +430,19 @@ fn found(
 
     // What it calls, in the order of the names.
     let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
+    let needs = |libraries| names.needs.iter().any(|name| is_one_of(name, libraries));
+    let tomcrypt = needs(&["libtomcrypt", "tomcrypt"]);
+    let softoken = needs(&["libsoftokn3", "softokn3"]);
+    let imported = |name: &str| {
+        function(name)
+            .or_else(|| tomcrypt.then(|| system::tomcrypt(name)).flatten())
+            .or_else(|| softoken.then(|| system::softoken(name)).flatten())
+    };
     let called: Vec<(&str, Meaning, Evidence)> = names
         .calls
         .iter()
-        .map(|name| (name, used))
-        .chain(own_names.map(|name| (name, Evidence::Linked)))
-        .filter_map(|(name, evidence)| Some((&**name, function(name)?, evidence)))
+        .filter_map(|name| Some((&**name, imported(name)?, used)))
+        .chain(own_names.filter_map(|name| Some((&**name, function(name)?, Evidence::Linked))))
         .collect();
     if names.calls.iter().any(|name| apple::connects(name)) {
         reasons.insert(apple::CONNECTS);
@@ -544,7 +552,7 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses = true;
+                chooses |= !by.is_system();
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
                     let told = code
@@ -591,8 +599,8 @@ fn found(
                 finding.versions.extend(version);
                 any = true;
             }
-            Some(Meaning::Chooses(..)) => {
-                chooses = true;
+            Some(Meaning::Chooses(_, by)) => {
+                chooses |= !by.is_system();
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
@@ -661,6 +669,11 @@ fn found(
     }
     if names.is_unclear {
         reasons.insert(UNLISTED);
+    }
+    for &(libraries, reason) in system::DEFERRED {
+        if needs(libraries) {
+            reasons.insert(reason);
+        }
     }
     for reason in reasons {
         into.missed(file.path, reason);
@@ -856,6 +869,16 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
             .and_then(|at| code.wide_text(at))
             .map(|text| windows(&text))
             .unwrap_or_default(),
+        By::BotanName => address
+            .and_then(|at| code.text(at))
+            .map(|text| system::botan_name(&text))
+            .unwrap_or_default(),
+        By::Nss(table) => number.map_or_else(Vec::new, |number| system::nss_number(table, number)),
+        By::RegistryName(registry) => address
+            .and_then(|at| code.text(at))
+            .map(|text| registry.algorithm(&text))
+            .unwrap_or_default(),
+        By::BotanCppName | By::Descriptor(_) | By::Index(..) => Vec::new(),
         By::Curve => {
             let name = address.and_then(|at| code.text(at));
             let on = name.and_then(|name| curve(&name));
@@ -1047,8 +1070,11 @@ fn is_known(name: &str) -> bool {
         "bcrypt",
         "commoncrypto",
         "libargon2",
+        "libbotan",
         "libcrypt",
         "libcrypto",
+        "libcrypto++",
+        "libcryptopp",
         "libgcrypt",
         "libgnutls",
         "libhogweed",
@@ -1060,13 +1086,18 @@ fn is_known(name: &str) -> bool {
         "libnss3",
         "liboqs",
         "libsecp256k1",
+        "libsoftokn3",
         "libsodium",
+        "libssl3",
         "libssl",
         "libtls",
+        "libtomcrypt",
         "libwolfssl",
         "ncrypt",
         "nss3",
         "security",
+        "softokn3",
+        "tomcrypt",
     ];
     is_one_of(name, NAMES)
 }
