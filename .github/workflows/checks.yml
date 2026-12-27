@@ -57,16 +57,25 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scoreboard/test_scoreboard.py
+      - run: python3 .github/checks/test_contribution.py
       # With gVisor, so that the tests of the box run too.
       - run: sudo sh watch/machine.sh
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
       - run: cargo build --release --locked
       - run: bash action/test.sh target/release/oyzu-cbom
 
+  security:
+    if: github.event.repository.private != true
+    name: Security
+    permissions:
+      contents: read
+      security-events: write # `security.yml` says what for
+    uses: ./.github/workflows/security.yml
+
   # One name that the rules for main can ask for.
   all:
     name: All checks
-    needs: [rust, scripts]
+    needs: [rust, scripts, security]
     if: always() && github.event.repository.private != true
     runs-on: ubuntu-24.04
     permissions: {}
