@@ -217,6 +217,8 @@ def report(scanner, path, library):
         status = detail["status"] + (f" ({offer})" if offer else "")
         if detail.get("program-choices"):
             status += " · " + ", ".join(detail["program-choices"])
+        if detail.get("possible-program-choices"):
+            status += " · possible choices in " + ", ".join(detail["possible-program-choices"])
         return detail.get("version", ""), status, set(detail.get("groups", []))
     return "", ", ".join(sorted(groups)) or "no default groups", groups
 

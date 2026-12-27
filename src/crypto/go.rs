@@ -17,7 +17,7 @@ use super::{
 };
 use aho_corasick::AhoCorasick;
 use object::{Object, ObjectSection, ObjectSegment};
-use program::{Program, Use};
+use program::{GroupChoices, Program, Use};
 pub(super) use source::{finish, module, read as source, Later};
 use std::{
     collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap},
@@ -706,19 +706,30 @@ impl<'b> Seen<'_, 'b> {
                 BTreeMap::new()
             };
             let names: Vec<_> = settings.values().copied().collect();
-            let (choices, unchecked) = if protocol == tls() {
-                self.program.map_or((Vec::new(), true), |program| {
+            let choices = self.program.filter(|_| protocol == tls()).map_or_else(
+                || GroupChoices {
+                    unread: true,
+                    ..GroupChoices::default()
+                },
+                |program| {
                     program
                         .tls_group_choices(|function| self.build.whose(function) != Whose::Standard)
-                })
-            } else {
-                (Vec::new(), true)
-            };
-            for function in &choices {
+                },
+            );
+            for function in &choices.complete {
                 into.missed(
                     self.file.path,
                     format!(
                         "may set Go TLS groups in {} that are not followed",
+                        name(function)
+                    ),
+                );
+            }
+            for function in &choices.partial {
+                into.missed(
+                    self.file.path,
+                    format!(
+                        "could not check the possible Go TLS group choice in {}",
                         name(function)
                     ),
                 );
@@ -746,7 +757,8 @@ impl<'b> Seen<'_, 'b> {
                     row.map(|_| key_exchange::UNCONFIRMED)
                 }
             } else if row.is_some() {
-                match (settings.is_empty(), adjusted.is_some(), unchecked) {
+                let doubt = choices.unread || (!settings.is_empty() && !choices.partial.is_empty());
+                match (settings.is_empty(), adjusted.is_some(), doubt) {
                     (true, _, _) if version.is_empty() => None,
                     (true, _, true) => Some(key_exchange::UNCONFIRMED),
                     (true, _, false) => None,
@@ -773,13 +785,16 @@ impl<'b> Seen<'_, 'b> {
                 protocol,
                 self.file.path,
                 status,
-                (!names.is_empty() || !choices.is_empty() || adjusted.is_some()).then_some(
-                    BuildSettings {
-                        names: &names,
-                        groups: adjusted.as_deref(),
-                        program_choices: &choices,
-                    },
-                ),
+                (!names.is_empty()
+                    || !choices.complete.is_empty()
+                    || !choices.partial.is_empty()
+                    || adjusted.is_some())
+                .then_some(BuildSettings {
+                    names: &names,
+                    groups: adjusted.as_deref(),
+                    program_choices: &choices.complete,
+                    possible_program_choices: &choices.partial,
+                }),
             );
         }
     }

@@ -100,6 +100,13 @@ pub(super) struct Uses<'a> {
     pub in_data: Vec<bool>,
 }
 
+#[derive(Default)]
+pub(super) struct GroupChoices<'a> {
+    pub complete: Vec<&'a str>,
+    pub partial: Vec<&'a str>,
+    pub unread: bool,
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     let value = bytes.get(at..at.checked_add(4)?)?;
     Some(u32::from_le_bytes(value.try_into().ok()?))
@@ -694,30 +701,31 @@ impl<'a> Program<'a> {
     }
 
     /// Names possible slice assignments whose function or direct caller uses the Config type.
-    pub(super) fn tls_group_choices(&self, app: impl Fn(&str) -> bool) -> (Vec<&'a str>, bool) {
+    pub(super) fn tls_group_choices(&self, app: impl Fn(&str) -> bool) -> GroupChoices<'a> {
         const MOST: usize = 4;
         let configs = self.configs();
         let offsets: Vec<_> = configs.iter().filter_map(|config| config.curves).collect();
+        let mut choices = GroupChoices::default();
         if offsets.is_empty() {
-            return (Vec::new(), true);
+            choices.unread = true;
+            return choices;
         }
         const MAX_TYPED_FUNCTIONS: usize = 4096;
-        let mut could_set = false;
         let mut typed = std::collections::BTreeMap::new();
         for (index, function) in self.functions.iter().enumerate() {
             let Some(function) = self.name(function.name) else {
-                could_set = true;
+                choices.unread = true;
                 continue;
             };
             if !app(function) {
                 continue;
             }
             let Some((start, code)) = self.code(index) else {
-                could_set = true;
+                choices.unread = true;
                 continue;
             };
             if self.budget.spend(code.len()).is_none() {
-                could_set = true;
+                choices.unread = true;
                 break;
             }
             let mut config_at = None;
@@ -730,17 +738,17 @@ impl<'a> Program<'a> {
                 continue;
             };
             if typed.len() >= MAX_TYPED_FUNCTIONS && !typed.contains_key(&index) {
-                could_set = true;
+                choices.unread = true;
                 continue;
             }
             typed.insert(index, Some(at));
             if self.budget.spend(code.len()).is_none() {
-                could_set = true;
+                choices.unread = true;
                 break;
             }
             self.calls(start, code, |_, target| {
                 if self.budget.spend(8).is_none() {
-                    could_set = true;
+                    choices.unread = true;
                     return;
                 }
                 if let Ok(callee) = self
@@ -750,44 +758,50 @@ impl<'a> Program<'a> {
                     if typed.len() < MAX_TYPED_FUNCTIONS {
                         typed.entry(callee).or_insert(None);
                     } else if !typed.contains_key(&callee) {
-                        could_set = true;
+                        choices.unread = true;
                     }
                 }
             });
         }
-        let mut choices = Vec::new();
         for (index, config_at) in typed {
             let Some(function) = self.name(self.functions[index].name) else {
-                could_set = true;
+                choices.unread = true;
                 continue;
             };
             if !app(function) {
                 continue;
             }
             let Some((_, code)) = self.code(index) else {
-                could_set = true;
+                choices.unread = true;
                 continue;
             };
             if self.budget.spend(code.len() * offsets.len()).is_none() {
-                could_set = true;
+                choices.unread = true;
                 break;
             }
+            let mut partial = false;
             for &offset in &offsets {
-                let (partial, slice) = self.writes_slice(code, offset, config_at);
+                let (writes, slice) = self.writes_slice(code, offset, config_at);
                 if let Some(empty) = slice {
                     if !empty {
-                        choices.push(function);
+                        choices.complete.push(function);
                     }
+                    partial = false;
                     break;
                 }
-                could_set |= partial;
+                partial |= writes;
+            }
+            if partial {
+                choices.partial.push(function);
             }
         }
-        choices.sort_unstable();
-        choices.dedup();
-        could_set |= choices.len() > MOST;
-        choices.truncate(MOST);
-        (choices, could_set)
+        for names in [&mut choices.complete, &mut choices.partial] {
+            names.sort_unstable();
+            names.dedup();
+            choices.unread |= names.len() > MOST;
+            names.truncate(MOST);
+        }
+        choices
     }
 
     /// A complete header is a pointer, a length and a capacity on the same base.

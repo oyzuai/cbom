@@ -82,6 +82,27 @@ fn go_build_information_survives_an_absent_elf_section_table() {
 }
 
 #[test]
+fn go_tls_without_a_readable_version_reports_the_earlier_groups() {
+    let mut bytes = go_program();
+    let marker = b"\xff Go buildinf:";
+    let info = bytes
+        .windows(marker.len())
+        .position(|word| word == marker)
+        .unwrap();
+    let version = &mut bytes[info + 33..info + 41];
+    assert_eq!(version, b"go1.27.5");
+    version.copy_from_slice(b"unknown!");
+    let answer = scan(&bytes, "go-tls");
+    let offer = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(offer["version-status"], "version isn't known", "{answer}");
+    assert_eq!(
+        offer["groups"],
+        serde_json::json!(["X25519", "P-256", "P-384", "P-521"])
+    );
+    assert!(answer.to_string().contains("doesn't say which Go built it"));
+}
+
+#[test]
 fn each_bundled_java_runtime_has_its_own_offer() {
     let folder = std::env::temp_dir().join(format!("cbom-jdk-offers-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("jdk-a")).unwrap();

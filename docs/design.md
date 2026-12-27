@@ -523,10 +523,10 @@ program's `Config.KeyExchanges`.
 Recognized GODEBUG settings filter the Go TLS list. In amd64 and arm64 code
 the reader looks for individual stores or paired stores to the three words
 of `CurvePreferences`. It checks the type in the function or a direct caller,
-and skips a slice whose length it can see is zero. It names possible choices
-alongside the default and in the unread-parts report. An unread function,
-unsupported processor or partial store in a function that uses the type can
-leave the choice uncertain. The reader cannot trace the object across
+and skips a slice whose length it can see is zero. It names group assignments
+and partial stores separately alongside the default and in the unread-parts
+report. Unread functions and unsupported processors leave the choice
+uncertain without a function name. The reader cannot trace the object across
 indirect calls, reflection, or arbitrary runtime code.
 
 For ELF programs that name `libssl.so.3`, the native reader looks for the

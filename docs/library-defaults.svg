@@ -12,7 +12,7 @@
     <text x="345" y="48">Program or setting choice?</text>
     <text x="585" y="48">Checked release in this line?</text>
     <text x="345" y="94">Describe choices found</text>
-    <text x="585" y="94">Report the default or say it is unknown</text>
+    <text x="585" y="94">Report the offer or uncertainty</text>
   </g>
   <path d="M345 66v10m240-10v10" fill="none" stroke="#475569"/>
 </svg>

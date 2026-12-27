@@ -25,7 +25,7 @@ pub(in crate::crypto) const BUILD_UNCONFIRMED: &str =
     "offers with build settings (a program choice couldn't be ruled out)";
 pub(in crate::crypto) const MACHINE: &str = "that of the machine it runs on";
 pub(in crate::crypto) const BUILD_DEPENDENT: &str = "depends on how it was built";
-const UNVERSIONED_GO: &str = "offers by default (Go release unknown; earlier Go groups)";
+const UNVERSIONED_GO: &str = "offers by default (earlier Go groups, release unknown)";
 
 pub(in crate::crypto) fn row(library: &str, version: &str) -> Option<&'static Value> {
     let entries = &TABLE[library];
@@ -133,6 +133,7 @@ pub(in crate::crypto) struct BuildSettings<'a> {
     pub names: &'a [&'a str],
     pub groups: Option<&'a [&'static str]>,
     pub program_choices: &'a [&'a str],
+    pub possible_program_choices: &'a [&'a str],
 }
 
 impl Library<'_> {
@@ -192,15 +193,15 @@ impl Library<'_> {
                 .map(|name| shown(name))
                 .collect::<Vec<_>>());
         }
-        if let Some(build) = build
-            .as_ref()
-            .filter(|build| !build.program_choices.is_empty())
-        {
-            out["program-choices"] = json!(build
-                .program_choices
-                .iter()
-                .map(|name| shown(name))
-                .collect::<Vec<_>>());
+        if let Some(build) = &build {
+            for (field, choices) in [
+                ("program-choices", build.program_choices),
+                ("possible-program-choices", build.possible_program_choices),
+            ] {
+                if !choices.is_empty() {
+                    out[field] = json!(choices.iter().map(|name| shown(name)).collect::<Vec<_>>());
+                }
+            }
         }
         let groups: Option<Vec<_>> = match (status, row, build) {
             (BUILD | BUILD_UNCONFIRMED, Some(_), Some(build)) => build.groups.map(<[_]>::to_vec),
@@ -226,7 +227,7 @@ impl Library<'_> {
             out["checked-release"] = json!(checked);
             if groups.is_some() {
                 let doubt = if matches!(status, UNCONFIRMED | BUILD_UNCONFIRMED) {
-                    "; a program choice couldn't be ruled out"
+                    ", and a program choice couldn't be ruled out"
                 } else {
                     ""
                 };

@@ -164,7 +164,8 @@ The TLS record says whether that offer includes `X25519MLKEM768`.
 
 For an unchecked patch, `checked-release` identifies the older release of
 the same line that supplies the list. `program-choices` names Go functions
-that may set their own groups for some connections. Wide Go struct copies
+that may set their own groups for some connections. `possible-program-choices`
+names functions where the reader saw only part of the assignment. Wide Go struct copies
 can carry a group list into a `tls.Config` without a recognizable slice write.
 OpenSSH settings such as `KexAlgorithms` in `/etc/ssh/ssh_config` can change its offer.
 
