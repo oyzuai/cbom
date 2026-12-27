@@ -356,7 +356,7 @@ fn pem_at_extension_signature_paths_is_read_once() {
         let artifact = zip(&[(entry, pem.as_bytes())]);
         let answer = scan(package, &artifact, Limits::default());
         let findings = answer["findings"]["cryptography"].as_array().unwrap();
-        assert_eq!(findings.len(), 4, "{package}: {answer}");
+        assert_eq!(findings.len(), 5, "{package}: {answer}");
         for name in [
             "CN=Extension fixture",
             "RSA-2048",
@@ -368,6 +368,19 @@ fn pem_at_extension_signature_paths_is_read_once() {
             assert_eq!(places.len(), 1, "{package}: {finding}");
             assert_eq!(places[0]["location"], format!("{package}!/{entry}"));
         }
+        let certificate = findings
+            .iter()
+            .find(|one| one["kind"] == "certificate")
+            .unwrap();
+        let public = findings
+            .iter()
+            .find(|one| one["name"] == "RSA-2048 public key")
+            .unwrap();
+        assert!(public["public_fingerprint"].is_string());
+        assert_eq!(
+            certificate["public_fingerprint"],
+            public["public_fingerprint"]
+        );
         assert_eq!(state(&answer), "covered", "{package}: {answer}");
     }
 }
