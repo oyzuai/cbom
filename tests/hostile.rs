@@ -7529,6 +7529,18 @@ fn libraries_that_a_program_loads_itself_are_named() {
         Limits::default(),
     );
     assert!(!finds(&answer, "MD5"), "{answer}");
+    // Two texts that a compiler put together are not a function.
+    let loads = |texts| {
+        scan(
+            "tool",
+            &with_names(&["dlsym"], &[], texts),
+            Limits::default(),
+        )
+    };
+    let answer = loads(b"crypto_shorthashHashAlgorithmNamurce\0");
+    assert!(!finds(&answer, "SipHash"), "{answer}");
+    let answer = loads(b"crypto_shorthash_siphash24\0");
+    assert!(finds(&answer, "SipHash"), "{answer}");
     // And one that loads something else is like any other.
     let answer = scan(
         "tool",

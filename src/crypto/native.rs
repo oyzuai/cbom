@@ -721,6 +721,15 @@ const LOADS: &[&str] = &[
     "dlvsym",
 ];
 
+/// Whether it only starts like a function. Compilers put texts of 16 bytes next to
+/// each other with nothing in between, so `crypto_shorthash` and `HashAlgorithmNam`
+/// can look like one name. Those libraries have no capitals in theirs.
+fn is_joined(text: &str) -> bool {
+    const SMALL: [&str; 6] = ["crypto_", "gcry_", "gnutls_", "mbedtls_", "nettle_", "psa_"];
+    SMALL.iter().any(|start| text.starts_with(start))
+        && text.contains(|c: char| c.is_ascii_uppercase())
+}
+
 /// The libraries and functions with cryptography that a program can load, by the
 /// texts in it.
 fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
@@ -731,6 +740,7 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
     let is_name = |text: &str| {
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
+            && !is_joined(text)
             && spelled(text).is_empty()
     };
     let mut functions = BTreeMap::new();
