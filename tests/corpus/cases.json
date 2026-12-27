@@ -13,6 +13,9 @@
         "evidence": "linked"
       }
     ],
+    "aot-dotnet-runtime": [
+      {"name": "SHA-1", "kind": "digest", "evidence": "linked"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -5944,40 +5947,40 @@
     },
     {
       "artifact": "aot-layout-dotnet-linux",
-      "stack": "Compiled ahead (layout models)",
-      "shape": "Native AOT ELF with no sections",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with no sections",
       "planted": ["aot-layout"],
       "coverage": "partial",
       "unread": [".NET Native AOT", "has code of its own"]
     },
     {
       "artifact": "aot-layout-dotnet-windows.exe",
-      "stack": "Compiled ahead (layout models)",
-      "shape": "Native AOT PE with a CNG import and a frozen string",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT PE layout model with a CNG import and a frozen string",
       "planted": ["aot-layout"],
       "coverage": "partial",
       "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
     },
     {
       "artifact": "aot-layout-graal-linux",
-      "stack": "Compiled ahead (layout models)",
-      "shape": "GraalVM ELF with no sections",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with no sections",
       "planted": ["aot-layout"],
       "coverage": "partial",
       "unread": ["GraalVM Native Image", "has code of its own"]
     },
     {
       "artifact": "aot-layout-graal-windows.exe",
-      "stack": "Compiled ahead (layout models)",
-      "shape": "GraalVM PE with a heap section",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM PE layout model with a heap section",
       "planted": ["aot-layout"],
       "coverage": "partial",
       "unread": ["GraalVM Native Image", "names a cryptography package in its GraalVM SBOM"]
     },
     {
       "artifact": "aot-layout-dotnet-clean",
-      "stack": "Compiled ahead (layout models)",
-      "shape": "Native AOT ELF with an ordinary string",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with an ordinary string",
       "planted": [],
       "coverage": "partial",
       "nameless": true,
@@ -5985,8 +5988,8 @@
     },
     {
       "artifact": "aot-layout-graal-clean",
-      "stack": "Compiled ahead (layout models)",
-      "shape": "GraalVM ELF with an ordinary string",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with an ordinary string",
       "planted": [],
       "coverage": "partial",
       "nameless": true,
@@ -6003,12 +6006,11 @@
     {
       "artifact": "dotnet-aot-linux-x64-clean.zst",
       "stack": "Compiled ahead",
-      "shape": "Clean .NET 10.0.1 Native AOT, Linux x86-64",
-      "planted": [],
+      "shape": "Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64",
+      "planted": ["aot-dotnet-runtime"],
       "coverage": "partial",
       "nameless": true,
-      "unread": [".NET Native AOT", "has code of its own"],
-      "also": {"SHA-1": "Constants in the Native AOT runtime"}
+      "unread": [".NET Native AOT", "has code of its own"]
     },
     {
       "artifact": "graal-aot-linux-x64-planted.zst",
@@ -6016,7 +6018,7 @@
       "shape": "GraalVM 25.0.1 Native Image with SBOM, Linux x86-64",
       "planted": ["aot-layout"],
       "coverage": "partial",
-      "unread": ["GraalVM Native Image", "has code of its own"]
+      "unread": ["GraalVM Native Image", "has code of its own", "can load cryptography when it runs"]
     }
   ],
   "joined": [
