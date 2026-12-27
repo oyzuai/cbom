@@ -1,0 +1,404 @@
+//! The same scan answers for people at a terminal and for tools reading bytes.
+
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{self, Artifact},
+    text,
+    walk::{self, Limits},
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+const DEMO: &str = "#!/bin/sh\nsha256sum input.txt\n";
+const EXAMPLE: &str = "\
+demo.sh: read completely
+Hashes
+  SHA-256 | used by its own code | 1 place
+    First: demo.sh:2
+
+For the full CycloneDX document, run the scan with --format cyclonedx.
+";
+
+struct Demo(PathBuf);
+
+impl Demo {
+    fn new(test: &str) -> Self {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("output-{}-{test}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("demo.sh"), DEMO).unwrap();
+        Self(folder)
+    }
+
+    fn scan(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        command.current_dir(&self.0).arg("scan").args(args);
+        command
+    }
+}
+
+impl Drop for Demo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stdout(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn explicit_text_matches_the_documented_example() {
+    let demo = Demo::new("text");
+    let run = || {
+        demo.scan(&["--format", "text", "demo.sh"])
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout(output), EXAMPLE);
+    assert_eq!(stdout(run()), EXAMPLE);
+    let saved = demo
+        .scan(&["--format", "text", "-o", "answer.txt", "demo.sh"])
+        .output()
+        .unwrap();
+    assert!(stdout(saved).is_empty());
+    assert_eq!(
+        fs::read_to_string(demo.0.join("answer.txt")).unwrap(),
+        EXAMPLE
+    );
+}
+
+#[test]
+fn default_pipe_and_files_keep_the_cyclonedx_bytes() {
+    let demo = Demo::new("json");
+    let answer = walk::artifact(
+        &demo.0.join("demo.sh"),
+        "demo.sh",
+        &mut [&mut Cryptography::new([])],
+        Limits::default(),
+    );
+    let sha256: String = Sha256::digest(DEMO)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let expected = cyclonedx::bill(&[Artifact {
+        name: "demo.sh",
+        sha256: Some(&sha256),
+        answer: &answer,
+        is_source: false,
+    }]);
+    let expected = serde_json::to_string_pretty(&expected).unwrap() + "\n";
+    let pipe = stdout(demo.scan(&["demo.sh"]).output().unwrap());
+    assert_eq!(pipe, expected);
+    let file = fs::File::create(demo.0.join("stdout.json")).unwrap();
+    let redirect = demo
+        .scan(&["demo.sh"])
+        .stdout(Stdio::from(file))
+        .status()
+        .unwrap();
+    assert!(redirect.success());
+    assert_eq!(
+        fs::read(demo.0.join("stdout.json")).unwrap(),
+        expected.as_bytes()
+    );
+    let saved = demo
+        .scan(&["--output", "answer.json", "demo.sh"])
+        .output()
+        .unwrap();
+    assert!(stdout(saved).is_empty());
+    assert_eq!(
+        fs::read(demo.0.join("answer.json")).unwrap(),
+        expected.as_bytes()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminal_defaults_to_text_and_honors_explicit_formats() {
+    let demo = Demo::new("terminal");
+    let run = |command, no_color| {
+        let mut script = Command::new("script");
+        script
+            .current_dir(&demo.0)
+            .env("CBOM_TEST", env!("CARGO_BIN_EXE_oyzu-cbom"));
+        script.env("TERM", "xterm").env_remove("NO_COLOR");
+        if no_color {
+            script.env("NO_COLOR", "1");
+        }
+        stdout(
+            script
+                .args(["-qec", command, "/dev/null"])
+                .output()
+                .unwrap(),
+        )
+        .replace("\r\n", "\n")
+    };
+    assert_eq!(run(r#"exec "$CBOM_TEST" scan demo.sh"#, true), EXAMPLE);
+    assert!(run(r#"exec "$CBOM_TEST" scan --format text demo.sh"#, false).contains('\x1b'));
+    for (command, format, member) in [
+        (
+            r#"exec "$CBOM_TEST" scan --format cyclonedx demo.sh 2>/dev/null"#,
+            "cyclonedx",
+            "bomFormat",
+        ),
+        (
+            r#"exec "$CBOM_TEST" scan --format sarif demo.sh 2>/dev/null"#,
+            "sarif",
+            "runs",
+        ),
+    ] {
+        let explicit = run(command, false);
+        let pipe = stdout(
+            demo.scan(&["--format", format, "demo.sh"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(explicit, pipe);
+        let json: serde_json::Value = serde_json::from_str(&explicit).unwrap();
+        assert!(!json[member].is_null());
+    }
+    let saved = run(
+        r#"exec "$CBOM_TEST" scan -o terminal.json demo.sh 2>/dev/null"#,
+        false,
+    );
+    assert!(saved.is_empty());
+    assert_eq!(
+        fs::read(demo.0.join("terminal.json")).unwrap(),
+        demo.scan(&["demo.sh"]).output().unwrap().stdout
+    );
+}
+
+#[test]
+fn certificates_end_on_a_day_and_private_keys_show_their_kind() {
+    let demo = Demo::new("keys");
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/keys.tar.gz");
+    let ran = demo.scan(&["--format", "text"]).arg(keys).output().unwrap();
+    assert!(ran.status.success());
+    let text = String::from_utf8(ran.stdout).unwrap();
+    let (before_keys, keys) = text.split_once("Keys\n").unwrap();
+    assert!(before_keys
+        .lines()
+        .next()
+        .unwrap()
+        .ends_with("not read completely"));
+    let (_, certificates) = before_keys.split_once("Certificates\n").unwrap();
+    assert!(
+        certificates.lines().any(|line| {
+            let Some((_, date)) = line.split_once(" | ends ") else {
+                return false;
+            };
+            date.len() == 10
+                && date
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        }),
+        "the report must give a certificate end date as a day"
+    );
+    let entries = keys.lines().take_while(|line| !line.is_empty());
+    let private: Vec<_> = entries
+        .filter(|line| line.contains("private key"))
+        .collect();
+    assert!(
+        private.contains(&"  Encrypted private key"),
+        "the report must list the encrypted private key by kind"
+    );
+    assert!(
+        private.iter().all(|line| line.ends_with(" private key")),
+        "a private key entry must end with the kind"
+    );
+    assert!(
+        certificates.lines().any(|line| line.contains(".crt")),
+        "a certificate needs a place"
+    );
+    assert!(
+        keys.lines().any(|line| line.contains("locked.key")),
+        "the encrypted private key needs a place"
+    );
+}
+
+#[test]
+fn text_distinguishes_dependency_calls_from_presence() {
+    let demo = Demo::new("evidence");
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    let text = stdout(
+        demo.scan(&["--format", "text"])
+            .arg(corpus.join("node-shipped.tar.gz"))
+            .arg(corpus.join("own.dll"))
+            .output()
+            .unwrap(),
+    );
+    let (node, assembly) = text.split_once("\nown.dll:").unwrap();
+    assert!(node.contains("used by a dependency"), "{node}");
+    assert!(assembly.contains("only there"), "{assembly}");
+    assert!(assembly.find("Hashes\n").unwrap() < assembly.find("Ciphers\n").unwrap());
+}
+
+fn report(parts: &[String], note: &str, findings: &[Value]) -> String {
+    let answer = json!({
+        "detectors": [{"name": "cryptography", "state": "partial", "parts": parts, "reason": note}],
+        "findings": {"cryptography": findings}
+    });
+    text::report(
+        &[Artifact {
+            name: "sample",
+            sha256: None,
+            answer: &answer,
+            is_source: false,
+        }],
+        false,
+    )
+}
+
+fn finding(kind: &str, name: &str, evidence: &str) -> Value {
+    json!({"kind": kind, "name": name, "seen": 1,
+        "occurrences": [{"evidence": evidence, "location": "sample"}]})
+}
+
+#[test]
+fn coverage_reasons_and_notes_wrap_within_the_report_budget() {
+    let reason = "can load NativeAot when it runs, and what it uses of that is only told by names in the file";
+    let mut reasons = vec![format!("sample: {reason}")];
+    reasons.extend((1..2_000).map(|n| format!("sample: reason {n}")));
+    let note = format!(
+        "A note with {}a finishing detail.",
+        "another detail, ".repeat(15)
+    );
+    let said = report(&reasons, &note, &[]);
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(reason), "{said}");
+    assert!(flat.contains(&note), "{said}");
+    assert!(
+        said.lines()
+            .any(|line| line.starts_with("            ") && line.trim_start().starts_with("only"))
+            || said
+                .lines()
+                .any(|line| line.starts_with("            ") && line.contains("names in the file")),
+        "{said}"
+    );
+    assert_eq!(said.matches("  Not read: ").count(), reasons.len());
+    assert!(said.lines().all(|line| line.len() <= 80));
+
+    let long_note = format!("{}{}", "a word ".repeat(110), "outside the note budget");
+    let said = report(&[], &long_note, &[]);
+    assert!(said.contains("chars omitted"));
+    assert!(!said.contains("outside the note budget"));
+    assert!(said.lines().all(|line| line.len() <= 80));
+}
+
+#[test]
+fn overflow_lists_names_and_bounds_hostile_output() {
+    let keys: Vec<_> = (0..2_000)
+        .map(|i| finding("key", &format!("key-{i:04}\x1b\n\u{202e}"), "certificate"))
+        .collect();
+    let said = report(&[], "", &keys);
+    let (_, extra) = said.split_once("Also there: ").unwrap();
+    assert!(extra.contains(r"key-0005\u{1b}\u{a}\u{202e}"));
+    assert!(extra.contains("key-0104"));
+    assert!(extra.contains("1895 more names"));
+    assert!(!extra.contains("key-0105"));
+    assert!(said.lines().all(|line| line.len() <= 80));
+    assert!(said.len() < 8_000);
+    assert!(!said.contains(['\x1b', '\u{202e}']));
+    assert_eq!(said, report(&[], "", &keys));
+}
+
+#[test]
+fn algorithms_are_ordered_by_use_then_priority_then_name() {
+    let algorithms = [
+        ("BLAKE2b", "hash", "library-name"),
+        ("SHA-256", "hash", "own-call"),
+        ("MD4", "hash", "library-name"),
+        ("SHA-1", "hash", "config"),
+        ("MD2", "hash", "library-name"),
+        ("MD5", "hash", "dependency-call"),
+        ("AES-CBC", "block-cipher", "own-call"),
+        ("DES-CBC", "block-cipher", "own-call"),
+        ("AES-ECB", "block-cipher", "own-call"),
+        ("RC4", "block-cipher", "own-call"),
+        ("RC2", "block-cipher", "own-call"),
+        ("3DES", "block-cipher", "own-call"),
+        ("EC", "other", "own-call"),
+        ("RSA-1024", "other", "own-call"),
+        ("RSA-2048", "other", "own-call"),
+        ("ECDSA", "signature", "own-call"),
+        ("DSA-1024", "signature", "own-call"),
+        ("DSA-2048", "signature", "own-call"),
+    ];
+    let values: Vec<_> = algorithms
+        .iter()
+        .map(|(name, primitive, evidence)| {
+            let mut value = finding("algorithm", name, evidence);
+            value["primitive"] = json!(primitive);
+            value
+        })
+        .collect();
+    let said = report(&[], "", &values);
+    let rows: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.trim().split_once(" | ").map(|(name, _)| name))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "MD5", "SHA-1", "SHA-256", "MD2", "MD4", "3DES", "AES-ECB", "DES-CBC", "RC2", "RC4",
+            "DSA-1024", "DSA-2048", "ECDSA", "RSA-1024", "EC", "RSA-2048"
+        ]
+    );
+    assert!(said.contains("Also there: BLAKE2b"));
+    assert!(said.contains("Also there: AES-CBC"));
+}
+
+#[test]
+fn protocols_show_versions_and_list_other_names() {
+    let mut protocols: Vec<_> = ["SSH", "TLS", "a", "b", "c", "d", "e"]
+        .into_iter()
+        .map(|name| finding("protocol", name, "own-call"))
+        .collect();
+    protocols[0]["versions"] = json!(["2"]);
+    protocols[1]["versions"] = json!(["1.0", "1.2"]);
+    let said = report(&[], "", &protocols);
+    assert!(said.contains("TLS (1.0, 1.2) |"), "{said}");
+    assert!(said.contains("SSH (2) |"), "{said}");
+    assert!(said.contains("Also there: d, e"), "{said}");
+}
+
+#[test]
+fn a_joined_report_shows_source_places_not_found_in_the_jar() {
+    let demo = Demo::new("joined");
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let said = stdout(
+        demo.scan(&["--format", "text", "--source"])
+            .arg(corpus.join("src/joined/java"))
+            .arg(corpus.join("built/joined.jar"))
+            .output()
+            .unwrap(),
+    );
+    let (source, _) = said.split_once("\njoined.jar:").unwrap();
+    let (_, missing) = source.split_once("Not found in what ships\n").unwrap();
+    assert!(
+        missing.contains("MD5") && missing.contains("Auth.java:"),
+        "{source}"
+    );
+    assert!(
+        missing.contains("3DES-CBC") && missing.contains("AuthTest.java:"),
+        "{source}"
+    );
+    assert!(!missing.contains("SHA-384"), "{source}");
+}
