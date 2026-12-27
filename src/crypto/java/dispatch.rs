@@ -8,11 +8,7 @@ use super::{
 use crate::{crypto::Cryptography, Budget, File};
 use std::collections::{BTreeMap, BTreeSet};
 
-const BOOTSTRAP: (&str, &str, &str) = (
-    "org/codehaus/groovy/vmplugin/v8/IndyInterface",
-    "bootstrap",
-    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;I)Ljava/lang/invoke/CallSite;",
-);
+const GROOVY_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;I)Ljava/lang/invoke/CallSite;";
 const OBJECT: &str = "Ljava/lang/Object;";
 const CLASS: &str = "Ljava/lang/Class;";
 const CHARACTERS: &str = "Ljava/lang/CharSequence;";
@@ -21,17 +17,42 @@ pub(super) const ADAPTER: &str = "org/codehaus/groovy/runtime/ScriptBytecodeAdap
 pub(super) const GSTRING: &str = "org/codehaus/groovy/runtime/GStringImpl";
 const PROCESS: &str = "org/codehaus/groovy/runtime/ProcessGroovyMethods";
 const URL: &str = "java/net/URL";
-pub(super) const LEGACY: &str = "uses Groovy call-site arrays whose calls are not read";
+const LEGACY: &str = "uses Groovy call-site arrays whose calls are not read";
+pub(super) const DYNAMIC: &str = "has a dynamic call whose target could not be read";
 
-/// Older Groovy compilers put their method names in String[] initializers.
-pub(super) fn legacy(class: &Class, member: &Member, flow: &Flow) -> Option<bool> {
-    if !member.name.starts_with("$createCallSiteArray_") || member.kind != "([Ljava/lang/String;)V"
-    {
-        return Some(false);
+#[derive(Default)]
+pub(super) struct Legacy {
+    calls: bool,
+    names: Option<bool>,
+}
+
+impl Legacy {
+    pub(super) fn see(&mut self, class: &Class, method: &Member, flow: &Flow) -> Option<()> {
+        if !self.calls {
+            class.budget.spend(flow.calls.len())?;
+            self.calls = flow.calls.values().any(|call| {
+                call.owner == "org/codehaus/groovy/runtime/callsite/CallSite"
+                    && call.name.starts_with("call")
+            });
+        }
+        if self.names != Some(true)
+            && method.is_static()
+            && method.kind == "([Ljava/lang/String;)V"
+            && let Some(names) = flow.puts.get(&Source::Parameter(0))
+        {
+            self.names = Some(legacy(class, names)?);
+        }
+        Some(())
     }
-    let Some(names) = flow.puts.get(&Source::Parameter(0)) else {
-        return Some(false);
-    };
+
+    pub(super) fn finish(&self, into: &mut Cryptography, path: &str) {
+        if self.calls && self.names != Some(false) {
+            into.missed(path, LEGACY);
+        }
+    }
+}
+
+fn legacy(class: &Class, names: &Value) -> Option<bool> {
     let cryptographic_class = || {
         crypto_class_in(class, |class| {
             CRYPTOGRAPHY.iter().any(|group| class.starts_with(group))
@@ -158,11 +179,45 @@ impl<'a> Calls<'a> {
             is_static: member.is_static(),
         };
         for (&at, call) in &flow.calls {
-            let outcome = if call.owner.is_empty()
-                && matches!(call.name, "invoke" | "init" | "getProperty")
-                && class.bootstrap(call.index) == Some(BOOTSTRAP)
-            {
-                method.groovy(&calls, at, call)
+            let outcome = if call.owner.is_empty() {
+                match class.bootstrap(call.index) {
+                    Some((
+                        "org/codehaus/groovy/vmplugin/v7/IndyInterface"
+                        | "org/codehaus/groovy/vmplugin/v8/IndyInterface",
+                        "bootstrap",
+                        GROOVY_BOOTSTRAP,
+                    )) => match call.name {
+                        "invoke" | "init" | "getProperty" | "setProperty" => {
+                            method.groovy(&calls, at, call)
+                        }
+                        "cast" => Some(Outcome::Other),
+                        _ => Some(Outcome::Open(DYNAMIC)),
+                    },
+                    Some((
+                        "java/lang/invoke/LambdaMetafactory",
+                        "metafactory" | "altMetafactory",
+                        _,
+                    ))
+                    | Some((
+                        "java/lang/invoke/StringConcatFactory",
+                        "makeConcat" | "makeConcatWithConstants",
+                        _,
+                    ))
+                    | Some(("java/lang/runtime/ObjectMethods", "bootstrap", _))
+                    | Some((
+                        "java/lang/runtime/SwitchBootstraps",
+                        "typeSwitch" | "enumSwitch",
+                        _,
+                    ))
+                    | Some((
+                        "scala/runtime/LambdaDeserialize"
+                        | "scala/runtime/StructuralCallSite"
+                        | "scala/runtime/SymbolLiteral",
+                        "bootstrap",
+                        _,
+                    )) => Some(Outcome::Other),
+                    _ => Some(Outcome::Open(DYNAMIC)),
+                }
             } else if let Some(reflector) = reflector(call) {
                 method.clojure(&calls, at, call, reflector, &escaped)
             } else if call.owner == ADAPTER {
@@ -184,10 +239,7 @@ impl<'a> Calls<'a> {
                 Some(Outcome::Open(CHOSEN)) => chosen(into, file.path),
                 Some(Outcome::Open(reason)) => into.missed(file.path, reason),
                 Some(Outcome::Other) => {}
-                None => into.missed(
-                    file.path,
-                    "has a dynamic call whose target could not be read",
-                ),
+                None => into.missed(file.path, DYNAMIC),
             }
         }
         (!budget.is_spent()).then_some(calls)

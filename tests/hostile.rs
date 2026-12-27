@@ -103,7 +103,7 @@ fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
         .iter()
         .any(|place| place["symbol"] == "MessageDigest.getInstance"));
 
-    jvm_fixture("groovy4-clean.jar", "covered", &[], "own-call");
+    jvm_fixture("groovy4-clean.jar", "partial", &[], "own-call");
 }
 
 #[test]

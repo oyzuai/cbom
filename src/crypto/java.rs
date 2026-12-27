@@ -42,7 +42,7 @@ use names::{asked_of, choice, meaning, padding, says_enough, tink_template};
 use program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH};
 use std::{
     borrow::Cow,
-    cell::{Cell, OnceCell},
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashSet},
     rc::Rc,
 };
@@ -215,22 +215,27 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     runtime::compiled(into, file);
     let mut reader = Reading::new(file, &class, evidence, None);
     reader.declare(&mut into.java.program);
-    let recipes = OnceCell::new();
-    let class_recipes = || recipes.get_or_init(|| reader.recipes()).as_slice();
-    let mut legacy = false;
+    let mut recipes = None;
+    if !class.bindings_valid().ok_or(SPENT)? {
+        into.missed(file.path, dispatch::DYNAMIC);
+    }
+    let mut legacy = dispatch::Legacy::default();
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
             Some(flow) => {
-                if !legacy && dispatch::legacy(&class, method, &flow).ok_or(SPENT)? {
-                    into.missed(file.path, dispatch::LEGACY);
-                    legacy = true;
+                if recipes.is_none() {
+                    file.budget.spend(flow.calls.len()).ok_or(SPENT)?;
+                    if flow.calls.values().any(|call| reader.needs_recipes(call)) {
+                        recipes = Some(reader.recipes());
+                    }
                 }
+                legacy.see(&class, method, &flow).ok_or(SPENT)?;
                 let calls =
                     dispatch::Calls::read(into, file, &class, method, &flow).ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
                 let mut reader = Reading::new(file, &class, evidence, None);
-                reader.recipes = Some(&class_recipes);
+                reader.recipes = recipes.as_deref().unwrap_or_default();
                 reader.method = method.name;
                 let ways = |stops: &[u32]| ways_past(stops, code, file.budget);
                 reader.unchecked(into, method, code, &flow, ways);
@@ -239,6 +244,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             None => into.missed(file.path, "has a method that could not be followed"),
         }
     }
+    legacy.finish(into, file.path);
     let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);
@@ -248,6 +254,14 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
 
 const SHORT: &str = "has classes with shortened names and no mapping file, so whose code \
     asks for something, and which libraries it has, can't always be told";
+
+pub(super) fn tasty(file: &File) -> Result<bool, &'static str> {
+    class::tasty_names(file.bytes, file.budget).ok_or(if file.budget.is_spent() {
+        SPENT
+    } else {
+        "is not Scala code that can be read"
+    })
+}
 const OTHER: &str = "has classes with shortened names, and the mapping file beside it is about \
     something else, so whose code asks for something, and which libraries it has, can't always be told";
 const ALONE: &str = "has classes with shortened names, and is too large to be kept until its \
@@ -1177,7 +1191,7 @@ struct Reading<'a, 'b> {
     /// How many texts are being put together out of each other.
     depth: Cell<usize>,
     /// The parts of the class's texts that have marks for others in them.
-    recipes: Option<&'b dyn Fn() -> &'b [&'a str]>,
+    recipes: &'b [&'a str],
 }
 
 /// Texts that are put together out of others that are put together are followed
@@ -1254,7 +1268,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             evidence,
             method: "",
             depth: Cell::new(0),
-            recipes: None,
+            recipes: &[],
         }
     }
 
@@ -1792,7 +1806,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             if let Some(parts) = self.own_parts(call) {
                 return Some(parts);
             }
-            let recipes = self.recipes.map_or(&[][..], |recipes| recipes());
+            let recipes = self.recipes;
             // Whoever has nothing left to spend says so by itself.
             let is_paid = self.file.budget.spend(recipes.len()).is_some();
             return Some(recipes.iter().copied().filter(|_| is_paid).collect());
@@ -1855,10 +1869,7 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// The parts of the text that this call has the marks of, with what is
     /// given for them. `None` if it can't be told which text that is.
     fn own_parts(&self, call: &Call<'a>) -> Option<Vec<&'a str>> {
-        let recipe = match self.class.get(*self.class.binding(call.index)?.first()?) {
-            Constant::String(text) => self.class.text(text)?,
-            _ => return None,
-        };
+        let recipe = self.recipe(call)?;
         let budget = self.file.budget;
         budget.spend(1 + recipe.len() / 4)?;
         let mut parts: Vec<_> = recipe.split('\u{1}').collect();
@@ -1871,6 +1882,24 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
         parts.retain(|part| says_enough(part));
         Some(parts)
+    }
+
+    fn needs_recipes(&self, call: &Call) -> bool {
+        call.owner.is_empty()
+            && call.name == "makeConcatWithConstants"
+            && matches!(
+                self.class.bootstrap(call.index),
+                Some(("java/lang/invoke/StringConcatFactory", "makeConcatWithConstants", _))
+            )
+            && self.recipe(call).is_none()
+    }
+
+    fn recipe(&self, call: &Call) -> Option<&'a str> {
+        let Constant::String(text) = self.class.get(*self.class.binding(call.index)?.first()?)
+        else {
+            return None;
+        };
+        self.class.text(text)
     }
 
     /// The parts of all such texts in the class.

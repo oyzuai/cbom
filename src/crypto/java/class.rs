@@ -53,6 +53,49 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn natural(reader: &mut Reader) -> Option<usize> {
+    let mut value = 0_u32;
+    for _ in 0..5 {
+        let byte = reader.u1()?;
+        value = value.checked_mul(128)?.checked_add(u32::from(byte & 127))?;
+        if byte >= 128 {
+            return usize::try_from(value).ok();
+        }
+    }
+    None
+}
+
+pub(super) fn tasty_names(bytes: &[u8], budget: &Budget) -> Option<bool> {
+    let mut reader = Reader::new(bytes.get(4..)?);
+    for _ in 0..3 {
+        natural(&mut reader)?;
+    }
+    let version = natural(&mut reader)?;
+    reader.take(version)?;
+    reader.take(16)?;
+    let length = natural(&mut reader)?;
+    let mut names = Reader::new(reader.take(length)?);
+    let (mut java, mut security) = (false, false);
+    while names.at < length {
+        let tag = names.u1()?;
+        let size = natural(&mut names)?;
+        budget.spend(1 + size)?;
+        let word = names.take(size)?;
+        if tag != 1 {
+            continue;
+        }
+        match word {
+            b"java" | b"javax" => java = true,
+            b"crypto" | b"security" | b"ssl" => security = true,
+            b"Cipher" | b"MessageDigest" | b"KeyFactory" | b"SSLContext" | b"KeyGenerator" => {
+                return Some(true);
+            }
+            _ => {}
+        }
+    }
+    Some(java && security)
+}
+
 pub(super) struct Class<'a> {
     pub budget: &'a Budget,
     pub constants: Vec<Constant<'a>>,
@@ -146,7 +189,6 @@ impl<'a> Class<'a> {
         }
         class.fields = class.members(&mut reader)?;
         class.methods = class.members(&mut reader)?;
-        // What a call is given is only a help, and a class is read without it.
         class.bindings = class.bindings(&mut reader).unwrap_or_default();
         Some(class)
     }
@@ -171,7 +213,7 @@ impl<'a> Class<'a> {
                 }
                 all.push(Binding { handle, arguments });
             }
-            return Some(all);
+            return (content.at == length).then_some(all);
         }
         None
     }
@@ -186,6 +228,25 @@ impl<'a> Class<'a> {
             return None;
         };
         self.member(member)
+    }
+
+    pub(super) fn bindings_valid(&self) -> Option<bool> {
+        self.budget.spend(self.constants.len())?;
+        for (index, constant) in self.constants.iter().enumerate() {
+            let Constant::Dynamic(binding, _) = constant else {
+                continue;
+            };
+            let Some(binding) = self.bindings.get(usize::from(*binding)) else {
+                return Some(false);
+            };
+            let Constant::Handle(6 | 8, member) = self.get(binding.handle) else {
+                return Some(false);
+            };
+            if self.member(member).is_none() || self.dynamic(index as u16).is_none() {
+                return Some(false);
+            }
+        }
+        Some(true)
     }
 
     fn bootstrap_entry(&self, index: u16) -> Option<&Binding> {
