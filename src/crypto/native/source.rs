@@ -329,17 +329,23 @@ fn tokens<'a>(
             [byte, ..] if byte.is_ascii_digit() => {
                 let mut end = 1;
                 let mut is_split = false;
+                let mut has_power = false;
                 while let Some(byte) = rest.get(end) {
                     let is_next = |is: fn(u8) -> bool| rest.get(end + 1).is_some_and(|n| is(*n));
                     match byte {
                         // `1e+5`, and with it whatever is right behind.
-                        b'+' | b'-' if matches!(rest[end - 1], b'e' | b'E' | b'p' | b'P') => {}
+                        b'+' | b'-' if matches!(rest[end - 1], b'e' | b'E') => {}
+                        b'+' | b'-' if matches!(rest[end - 1], b'p' | b'P') => has_power = true,
                         b'\'' if is_next(is_letter) => is_split = !is_split,
                         b'.' => {}
                         byte if is_letter(*byte) => {}
                         _ => break,
                     }
                     end += 1;
+                }
+                // Before C++17, `0x1p` ends at its sign, and `R"(a)"` can follow.
+                if has_power && rest[end - 1] == b'R' && rest.get(end) == Some(&b'"') {
+                    reasons.insert(QUOTES);
                 }
                 // Before C23 and C++14, a character starts at the `'` in `1'000`.
                 if is_split {

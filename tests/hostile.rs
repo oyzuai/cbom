@@ -8441,6 +8441,11 @@ fn quotes_that_start_elsewhere_hide_nothing() {
             "found",
         ),
         (
+            "a.cpp",
+            format!("DROP(0x1p+R\"(\")\") {call} char c = '\"'; //'"),
+            "part",
+        ),
+        (
             "a.h",
             format!("const char *s = R\"(\"; {call} {text}"),
             "part",
