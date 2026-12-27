@@ -8420,3 +8420,15 @@ fn a_long_name_around_a_check_of_boost_takes_no_long_time() {
         assert!(!said.contains("too much work"), "{count}: {said}");
     }
 }
+
+#[test]
+fn many_unresolved_system_library_calls_are_reported_once() {
+    let body = "botan_hash_init(&hash, choice, 0);".repeat(9_000);
+    let source = format!("#include <botan/ffi.h>\nvoid f(const char *choice) {{ {body} }}");
+    let said = is_cheap_as("a.c", source.as_bytes(), false);
+    assert_eq!(
+        said.matches("chooses an algorithm when it runs").count(),
+        1,
+        "{said}"
+    );
+}

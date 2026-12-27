@@ -3336,6 +3336,12 @@
         "kind": "digest"
       }
     ],
+    "system-crypto-source": [
+      {"name": "SHA-256", "kind": "digest", "in": "tomcrypt.c"},
+      {"name": "SHA-512", "kind": "digest", "in": "cryptopp.cpp"},
+      {"name": "SHA-384", "kind": "digest", "in": "botan.cpp"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "nss.c"}
+    ],
     "c-source": [
       {
         "name": "AES-GCM-256",
@@ -4843,6 +4849,22 @@
       "planted": [
         "c-source"
       ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "system-crypto.tar",
+      "stack": "System cryptography libraries",
+      "shape": "C and C++ source calling LibTomCrypt, Crypto++, Botan and NSS",
+      "planted": ["system-crypto-source"],
+      "source": true,
+      "coverage": "covered"
+    },
+    {
+      "artifact": "system-crypto-clean.tar",
+      "stack": "System cryptography libraries",
+      "shape": "C source with a project-local find_hash",
+      "planted": [],
+      "source": true,
       "coverage": "covered"
     },
     {
