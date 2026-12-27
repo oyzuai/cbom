@@ -67,6 +67,14 @@ javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/li
 jar_of "$out/known.jar" -C "$work/java/known" .
 python3 "$here/java-library-meanings.py"
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/library-calls" "$here/src/java/library-meanings/Calls.java"
+jar_of "$out/java-library-calls.jar" -C "$work/java/library-calls" .
+java -cp "$KOTLIN/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
+  -cp "$(echo "$KOTLIN"/kotlin-stdlib-[0-9]*.jar)" -jvm-target 17 \
+  -d "$work/java/library-calls-kotlin" "$here/src/java/library-meanings/Calls.kt" \
+  "$here/src/java/libraries"
+jar_of "$out/kotlin-library-calls.jar" -C "$work/java/library-calls-kotlin" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/filled" "$here/src/java/filled/ex/Filled.java"
 jar_of "$out/filled.jar" -C "$work/java/filled" .
 jar_of "$out/planted.jar" -C "$work/java/planted" .
