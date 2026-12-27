@@ -13,7 +13,7 @@ const SEARCH: usize = 8192;
 const LIMIT: &str = "has an include chain that could not all be read";
 const NO_TOMCRYPT: &str = "has a possible LibTomCrypt call whose header could not be identified";
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Direct(u16);
 
 impl Direct {
@@ -46,7 +46,7 @@ fn library_header(path: &str) -> Option<Library> {
     })
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Header {
     direct: Direct,
     quoted: BTreeSet<String>,
@@ -60,6 +60,25 @@ pub(in crate::crypto) struct Later {
     declared: BTreeMap<String, BTreeSet<String>>,
 }
 
+impl Later {
+    pub(super) fn same_file(&self, other: &Self, path: &str) -> bool {
+        if let Some(path) = local_path(path, None) {
+            if self.files.get(&path) != other.files.get(&path)
+                || self.pending.get(&path) != other.pending.get(&path)
+            {
+                return false;
+            }
+        }
+        let root = project(path);
+        other.declared.get(root).is_none_or(|theirs| {
+            self.declared
+                .get(root)
+                .is_some_and(|ours| theirs.is_subset(ours))
+        })
+    }
+}
+
+#[derive(PartialEq, Eq)]
 pub(super) struct Pending {
     pub place: Occurrence,
     pub all: Vec<Known>,
