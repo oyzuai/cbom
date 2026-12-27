@@ -7,8 +7,8 @@ use super::super::{
     code::Kind,
     outline::{Link, Outline},
 };
-pub(in crate::crypto::mobile) use names::is_replaced;
 use names::Names;
+pub(in crate::crypto::mobile) use names::{is_replaced, names_method};
 use std::collections::{HashMap, HashSet};
 
 /// How deep a condition is followed.

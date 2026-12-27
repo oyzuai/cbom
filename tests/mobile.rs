@@ -1430,6 +1430,15 @@ fn swift_that_changes_what_the_system_says_in_another_file() {
         ("func check<A, URLProtectionSpace>(_ a: URLProtectionSpace) where URLProtectionSpace: Own {}".into(), false),
         ("func check<URLProtectionSpace>(_ a: URLProtectionSpace) where URLProtectionSpace == Own {}".into(), false),
         ("struct Check<URLAuthenticationChallenge: Own> {}".into(), false),
+        ("struct Check<URLAuthenticationChallenge> {}\nextension Check<Own> {}".into(), false),
+        ("struct Check<A: Has<B>, URLProtectionSpace> {}".into(), false),
+        ("struct Check { init?<each URLProtectionSpace>(_ a: Int) {} }".into(), false),
+        ("struct Check<A: Has<URLProtectionSpace>> {}\nlet a: Check<URLProtectionSpace>".into(), true),
+        ("import class Own.URLAuthenticationChallenge".into(), false),
+        ("import class Foundation.URLAuthenticationChallenge".into(), true),
+        // A method that is only named when it runs has nothing to do with this one.
+        ("let a = NSSelectorFromString(\"credential\" + \"ForTrust:\")".into(), true),
+        ("func a(_ b: Selector) { log(\"no serverTrust there\") }".into(), true),
         ("let (SecTrustEvaluateWithError, other) = own()".into(), false),
         ("import func Own.SecTrustEvaluateWithError".into(), false),
         ("import func Security.SecTrustEvaluateWithError".into(), true),
@@ -1442,7 +1451,11 @@ fn swift_that_changes_what_the_system_says_in_another_file() {
         // So can a credential.
         ("extension URLCredential { convenience init(trust: SecTrust) { self.init(own: a) } }".into(), false),
         ("extension URLCredential { public convenience init?<T>(trust server: T) { self.init(own: a) } }".into(), false),
-        ("extension URLCredential { convenience init(user: String) { self.init(own: user) } }".into(), true),
+        ("extension URLCredential { convenience init(user: String) { self.init(own: user) } }".into(), false),
+        ("extension URLCredential { func name() -> String { user } }".into(), true),
+        ("class Own: URLCredential { override init(trust: SecTrust) { super.init(trust: a) } }".into(), false),
+        ("typealias Other = URLCredential\nclass Own: Other { init(_ a: Int) { super.init(trust: b) } }".into(), false),
+        ("class Own: Other { init(_ a: Int) { super.init(a) } }".into(), true),
         (format!("class Own: URLProtectionSpace {{ override public internal(set) final dynamic nonisolated {server} }}"), false),
         (format!("class Own: URLProtectionSpace {{ override @available(iOS 13.0, macOS 10.15, tvOS 13.0, *) {server} }}"), false),
         (format!("class Own: Other {{ override func a() {{}}\n{server} }}"), true),
@@ -1458,5 +1471,57 @@ fn swift_that_changes_what_the_system_says_in_another_file() {
         let files = [("a/Sources/A/a.swift", ask), ("a/Sources/A/b.swift", &*helper)];
         let said = uses(&checkout(&files)).1;
         assert_eq!(!said.contains("may turn the check of certificates off"), is_known, "{helper}: {said}");
+    }
+}
+
+#[test]
+fn swift_that_gets_a_credential_by_the_name_of_a_method() {
+    let said = |code: &str| {
+        let code = format!("import Foundation\nclass A {{\n\
+            func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {{\n\
+            let t = challenge.protectionSpace.serverTrust!\n{code}\n}}\n}}\n");
+        uses(&checkout(&[("a/Sources/A/a.swift", &code)])).1
+    };
+    let make = |name: &str| {
+        format!("let c = (URLCredential.self as AnyObject).perform({name}, with: t)!.takeUnretainedValue() as! URLCredential")
+    };
+    for name in [
+        "NSSelectorFromString(\"credential\" + \"ForTrust:\")",
+        "Selector((\"credentialForTrust:\"))",
+        "NSSelectorFromString(name)",
+        "Selector.init(name)",
+        "names.map(NSSelectorFromString)[0]",
+    ] {
+        for hand in [
+            "completionHandler(.useCredential, c)",
+            "completionHandler(URLSession.AuthChallengeDisposition(rawValue: 0)!, c)",
+            "challenge.sender?.use(c, for: challenge)",
+        ] {
+            let said = said(&format!("{}\n{hand}", make(name)));
+            assert!(
+                said.contains("may turn the check of certificates off"),
+                "{name}: {said}"
+            );
+        }
+    }
+    // Or by an initializer of its own.
+    let own =
+        "}\nextension URLCredential { convenience init(_ t: SecTrust) { self.init(trust: a) }";
+    for hand in ["URLCredential(t)", "saved"] {
+        let code = format!("if SecTrustEvaluateWithError(t, nil) {{ completionHandler(.useCredential, {hand}) }}\n}}\n{own}\nfunc b() {{");
+        let said = said(&code);
+        assert!(
+            said.contains("may turn the check of certificates off"),
+            "{hand}: {said}"
+        );
+    }
+    for code in [
+        "completionHandler(.useCredential, saved)",
+        "let a = Selector((\"next:\")); let b = NSSelectorFromString(\"last\")\ncompletionHandler(.useCredential, saved)",
+        "let a = NSSelectorFromString(name)\ncompletionHandler(.useCredential, URLCredential(user: a, password: b, persistence: .none))",
+        "let a = NSSelectorFromString(name)\ncompletionHandler(.performDefaultHandling, nil)",
+    ] {
+        let said = said(code);
+        assert!(!said.contains("may turn"), "{code}: {said}");
     }
 }

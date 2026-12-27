@@ -615,6 +615,7 @@ const REPLACES: &[&str] = &[
     "_silgen_name",
     "class_addMethod",
     "class_addMethodsBulk",
+    "class_copyMethodList",
     "class_replaceMethod",
     "class_replaceMethodsBulk",
     "class_replaceProperty",
@@ -633,6 +634,8 @@ const SELECTORS: &[&str] = &[
     "protectionSpace",
     "serverTrust",
 ];
+/// Those that make one.
+const MAKES: &[&str] = &["credentialForTrust", "initWithTrust"];
 
 /// Types that an answer of the system has.
 const OURS: &[&str] = &["Bool", "CFError", "SecTrustResultType"];
@@ -649,7 +652,10 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
         if is_set || REPLACES.contains(&word) || outline.text(at).is_some_and(is_answer) {
             return Some(true);
         }
-        if is_shadowed(outline, at) || gives_server(outline, at)? {
+        if is_shadowed(outline, at) || has_parameter(outline, at)? {
+            return Some(true);
+        }
+        if gives_server(outline, at)? || has_own_credential(outline, at)? {
             return Some(true);
         }
         let is_type = matches!(
@@ -715,11 +721,98 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
     Some(false)
 }
 
+/// Whether a file can get a credential from a method or function that is only named when
+/// it runs: `perform(Selector(("credentialForTrust:")), with: trust)`.
+pub(in crate::crypto::mobile) fn names_method(outline: &Outline) -> Option<bool> {
+    let makes = |text: &str| MAKES.iter().any(|name| text.contains(name));
+    for at in 1..outline.count() {
+        outline.budget.spend(1)?;
+        if REPLACES.contains(&outline.word(at))
+            || outline.text(at).is_some_and(makes)
+            || is_open_selector(outline, at)
+            || has_own_credential(outline, at)?
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// The name of a function that says or changes what the system says, as a text.
 fn is_answer(text: &str) -> bool {
     let name = text.trim_start_matches('_');
     let is_answer = name.starts_with("SecTrustSet") || name.starts_with("SecTrustEvaluate");
     is_answer && name.bytes().all(|byte| byte.is_ascii_alphanumeric()) && !HARMLESS.contains(&name)
+}
+
+/// Whether it is one of the types that the system asks with.
+fn is_asker(word: &str) -> bool {
+    super::ASKS_WITH.iter().any(|(name, _)| *name == word)
+}
+
+/// Whether what is declared here can be about any type, and calls that one like one of
+/// the system: `struct Check<URLProtectionSpace> {`. An `extension Check<Own>` says
+/// elsewhere what it is.
+fn has_parameter(outline: &Outline, at: u32) -> Option<bool> {
+    let mut open = match outline.keyword(at) {
+        "actor" | "class" | "enum" | "func" | "macro" | "protocol" | "struct" | "typealias" => {
+            at + 2
+        }
+        "init" | "subscript" => at + 1,
+        _ => return Some(false),
+    };
+    // `init?<T>`, and an operator of more than one sign.
+    while outline.kind(open) == Some(Kind::Sign) && !outline.word(open).starts_with('<') {
+        outline.budget.spend(1)?;
+        open += 1;
+    }
+    if !outline.is(open, "<") {
+        return Some(false);
+    }
+    let (mut depth, mut is_name) = (1_usize, true);
+    let mut at = open + 1;
+    while at < outline.count() {
+        outline.budget.spend(1)?;
+        match outline.word(at) {
+            "{" | "}" | ";" => break,
+            "," if depth == 1 => is_name = true,
+            ":" if depth == 1 => is_name = false,
+            word if word.bytes().all(|byte| byte == b'<') => depth += word.len(),
+            word if word.bytes().all(|byte| byte == b'>') => {
+                depth = depth.saturating_sub(word.len());
+                if depth == 0 {
+                    break;
+                }
+            }
+            word if is_name && depth == 1 && is_asker(word) => return Some(true),
+            _ => {}
+        }
+        at = outline.next(at);
+    }
+    Some(false)
+}
+
+/// Whether a method is chosen by a name that isn't written there, so it can be one that
+/// makes a credential.
+fn is_open_selector(outline: &Outline, at: u32) -> bool {
+    match outline.word(at) {
+        "NSExpression" => outline.is(at + 1, "(") && outline.is(at + 2, "forFunction"),
+        "NSSelectorFromString" | "sel_getUid" | "sel_registerName" => {
+            !outline.is(at + 1, "(") || !is_text(outline, at + 1)
+        }
+        "Selector" if outline.is(at + 1, "(") => !is_text(outline, at + 1),
+        // `Selector.init`, `typealias Name = Selector`
+        "Selector" => outline.is(at + 1, ".") || outline.is(at - 1, "="),
+        _ => false,
+    }
+}
+
+/// `("name")`, `(("name"))`
+fn is_text(outline: &Outline, mut open: u32) -> bool {
+    if outline.is(open + 1, "(") {
+        open += 1;
+    }
+    outline.text(open + 1).is_some() && outline.is(open + 2, ")")
 }
 
 /// Whether a name of the system is used here in a way that can give it another meaning.
@@ -734,8 +827,12 @@ fn is_shadowed(outline: &Outline, at: u32) -> bool {
     if word.starts_with("SecTrustEvaluate") && !outline.is(at + 1, "(") {
         return !(before == "." && outline.is(at.saturating_sub(2), "Security"));
     }
-    if !super::ASKS_WITH.iter().any(|(name, _)| *name == word) {
+    if !is_asker(word) {
         return false;
+    }
+    // `import class Own.URLProtectionSpace`
+    if before == "." && outline.keyword(at.saturating_sub(4)) == "import" {
+        return !outline.word(at - 2).starts_with("Foundation");
     }
     // `func check<URLProtectionSpace: Own>`, also with `where` or `==`. These aren't:
     // `[URLProtectionSpace: Int]`, `extension URLProtectionSpace: Has`, `case is …:`.
@@ -768,7 +865,7 @@ fn gives_server(outline: &Outline, at: u32) -> Option<bool> {
             before -= 1;
             match outline.word(before) {
                 "override" => return Some(true),
-                "{" | "}" | ";" => break,
+                "{" | "}" | ";" | "(" | "[" => break,
                 _ if matches!(outline.keyword(before), "func" | "let" | "var") => break,
                 _ if outline.kind(before) == Some(Kind::Close) => {
                     before = outline.other(before).min(before);
@@ -807,6 +904,38 @@ fn makes_credential(outline: &Outline, at: u32) -> Option<bool> {
         open += 1;
     }
     Some(outline.is(open, "(") && outline.is(open + 1, "trust"))
+}
+
+/// Whether what begins here is a credential with an initializer of its own, which can be
+/// for another server: `class Own: URLCredential { override init(trust: SecTrust) {`.
+fn has_own_credential(outline: &Outline, at: u32) -> Option<bool> {
+    // `self.init(trust: …)`, `super.init(trust: …)`
+    if outline.is(at, "init") && outline.is(at + 1, "(") && outline.is(at + 2, "trust") {
+        let before = outline.word(at.saturating_sub(2));
+        let is_passed_on = outline.is(at - 1, ".") && matches!(before, "self" | "super");
+        if is_passed_on || outline.keyword(at - 1) == "override" {
+            return Some(true);
+        }
+    }
+    if !matches!(outline.keyword(at - 1), "class" | "extension") || is_brought(outline, at) {
+        return Some(false);
+    }
+    let Some(start) = body_of(outline, at, outline.count())? else {
+        return Some(false);
+    };
+    outline.budget.spend(start.saturating_sub(at) as usize)?;
+    if !(at..start).any(|name| outline.is(name, "URLCredential")) {
+        return Some(false);
+    }
+    let (mut member, end) = (start + 1, outline.other(start));
+    while member < end {
+        outline.budget.spend(1)?;
+        if outline.keyword(member) == "init" {
+            return Some(true);
+        }
+        member = outline.next(member);
+    }
+    Some(false)
 }
 
 /// `import struct Shop.Kind` declares nothing.

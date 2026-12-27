@@ -751,7 +751,7 @@ struct Unit {
     /// What turns the check of certificates off.
     checks: Vec<(Off, Occurrence)>,
     /// It has something that is called like what asks the system about a server.
-    is_replaced: bool,
+    others: checks::Others,
 }
 
 struct Pending {
@@ -815,7 +815,10 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         size += place.size() + size_of::<(Off, Occurrence)>();
         unit.checks.push((off, place));
     }
-    unit.is_replaced = checks::is_replaced(&outline).ok_or(SPENT)?;
+    unit.others = checks::Others {
+        is_replaced: checks::is_replaced(&outline).ok_or(SPENT)?,
+        names_method: checks::names_method(&outline).ok_or(SPENT)?,
+    };
     let mut connects = false;
     let has_session = (0..outline.count()).any(|at| outline.is(at, "URLSession"));
     // What a session connects to is told by its calls, if there are any here.
@@ -1016,7 +1019,10 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         methods.entry(module).or_default().extend(&unit.methods);
     }
     let words = count_words(later.units.iter().map(|unit| &unit.words));
-    let is_replaced = later.units.iter().any(|unit| unit.is_replaced);
+    let others = checks::Others {
+        is_replaced: later.units.iter().any(|unit| unit.others.is_replaced),
+        names_method: later.units.iter().any(|unit| unit.others.names_method),
+    };
     let own: HashSet<&str> = modules.iter().flatten().map(String::as_str).collect();
     let mut unknown: BTreeMap<&str, &str> = BTreeMap::new();
     for (unit, module) in later.units.iter().zip(&modules) {
@@ -1036,7 +1042,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             place
         };
         for (off, place) in &unit.checks {
-            off.tell(into, is_replaced, within(place.clone()));
+            off.tell(into, others, within(place.clone()));
         }
         for one in &unit.uses {
             let is_seen = FROM_C.contains(&one.package)

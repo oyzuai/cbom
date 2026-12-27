@@ -18,8 +18,8 @@ use crate::{
     },
     Budget,
 };
-pub(super) use trust::is_replaced;
 use trust::Trust;
+pub(super) use trust::{is_replaced, names_method};
 
 /// Something that turns it off, and whether that is certain.
 pub(super) struct Off {
@@ -30,11 +30,21 @@ pub(super) struct Off {
     /// Only if the program has something of its own that is called like what asks the
     /// system.
     is_replaced: bool,
+    /// Only if the program can have a credential from elsewhere: an initializer of its
+    /// own, or a method that isn't named in its source.
+    is_named: bool,
+}
+
+/// What the files of a program can do to what the others ask.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Others {
+    pub is_replaced: bool,
+    pub names_method: bool,
 }
 
 impl Off {
-    pub fn tell(&self, into: &mut Cryptography, is_replaced: bool, place: Occurrence) {
-        if self.is_replaced && !is_replaced {
+    pub fn tell(&self, into: &mut Cryptography, others: Others, place: Occurrence) {
+        if self.is_replaced && !others.is_replaced || self.is_named && !others.names_method {
             return;
         }
         if self.is_certain {
@@ -105,6 +115,7 @@ pub(super) fn dart(outline: &Outline) -> Option<Vec<Off>> {
                 checks: Checks::Off,
                 is_certain,
                 is_replaced: false,
+                is_named: false,
             });
         }
     }
@@ -225,6 +236,7 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                     checks: Checks::Off,
                     is_certain: verdict == Some(true),
                     is_replaced: verdict.is_none(),
+                    is_named: false,
                 });
             }
             continue;
@@ -236,6 +248,7 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 checks,
                 is_certain,
                 is_replaced: false,
+                is_named: false,
             });
         };
         if let Some((_, symbol)) = OPEN.iter().find(|row| row.0 == word) {
@@ -250,6 +263,15 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 other if other.starts_with(char::is_uppercase) => {}
                 _ => off(symbol, *checks, false),
             }
+        } else if uses_credential(outline, at) {
+            all.push(Off {
+                at,
+                symbol: "URLCredential.trust",
+                checks: Checks::Off,
+                is_certain: false,
+                is_replaced: false,
+                is_named: true,
+            });
         } else if outline.is(at + 1, "(") && outline.is(at + 2, "trust") {
             let Some(is_known) = is_credential(outline, at)? else {
                 continue;
@@ -273,10 +295,38 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 checks: Checks::Off,
                 is_certain: verdict == Some(true) && is_known,
                 is_replaced: verdict.is_none(),
+                is_named: false,
             });
         }
     }
     Some(all)
+}
+
+/// Whether a credential is handed over here that can be from anywhere. One that is made
+/// right there is looked at by itself.
+fn uses_credential(outline: &Outline, at: u32) -> bool {
+    match outline.word(at) {
+        "useCredential" => {
+            !(outline.is(at + 1, ",")
+                && outline.is(at + 2, "URLCredential")
+                && outline.is(at + 3, "(")
+                && matches!(outline.word(at + 4), "identity" | "trust" | "user"))
+        }
+        // `URLSession.AuthChallengeDisposition(rawValue: 0)`
+        "AuthChallengeDisposition" => outline.is(at + 1, "("),
+        // `challenge.sender?.use(credential, for: challenge)`
+        "use" => {
+            let end = if outline.is(at + 1, "(") {
+                outline.other(at + 1)
+            } else {
+                at
+            };
+            matches!(outline.word(at.saturating_sub(1)), "." | "?.")
+                && (at + 2..end.min(at + 16))
+                    .any(|at| outline.is(at, ",") && outline.is(at + 1, "for"))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a name with `(trust: …)` behind it makes the answer that a server is
