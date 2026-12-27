@@ -739,12 +739,10 @@ pub(super) fn find_in_wasm(bytes: &[u8], code: &[Range<usize>]) -> Vec<Mark> {
     search(bytes, code, groups)
 }
 
+type NumberReader = fn(&[u8], &mut dyn FnMut(usize, u64), &mut Rotations);
+
 /// `numbers` says which numbers the code has, and where.
-fn search(
-    bytes: &[u8],
-    code: &[Range<usize>],
-    numbers: fn(&[u8], &mut dyn FnMut(usize, u64), &mut Rotations),
-) -> Vec<Mark> {
+fn search(bytes: &[u8], code: &[Range<usize>], numbers: NumberReader) -> Vec<Mark> {
     let mut tracker = Tracker::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
         let part = SEARCH.parts[found.pattern().as_usize()];
@@ -934,9 +932,12 @@ mod tests {
             // ROR W0, W0, right is EXTR W0, W0, W0, right.
             let code = round.map(|left| 0x1380_0000 | (32 - left) << 10);
             bytes.extend(words(&code));
-            assert_eq!(find(&bytes, &[16..32])[0].name, STREAM);
+            assert_eq!(
+                find(&bytes, std::slice::from_ref(&(16..32)))[0].name,
+                STREAM
+            );
             bytes.extend(words(&code));
-            assert_eq!(find(&bytes, &[16..48])[0].name, name);
+            assert_eq!(find(&bytes, std::slice::from_ref(&(16..48)))[0].name, name);
             assert_eq!(names(&bytes), [STREAM]);
         }
     }
