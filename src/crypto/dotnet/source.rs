@@ -1694,6 +1694,40 @@ struct Given {
     is_named: bool,
 }
 
+#[derive(Default)]
+struct Locals {
+    values: HashMap<Word, Value>,
+    undo: Vec<(Word, Option<Value>)>,
+}
+
+impl Locals {
+    fn insert(&mut self, name: Word, value: Value) {
+        self.undo.push((name, self.values.insert(name, value)));
+    }
+
+    fn get(&self, name: &Word) -> Option<&Value> {
+        self.values.get(name)
+    }
+
+    fn get_mut(&mut self, name: &Word) -> Option<&mut Value> {
+        self.values.get_mut(name)
+    }
+
+    fn mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    fn restore(&mut self, mark: usize) {
+        while self.undo.len() > mark {
+            let (name, old) = self.undo.pop().expect("a declaration");
+            match old {
+                Some(value) => self.values.insert(name, value),
+                None => self.values.remove(&name),
+            };
+        }
+    }
+}
+
 /// Goes through some code in the order that it runs.
 struct Walker<'a, 'b, 'c> {
     all: &'b Follower<'a>,
@@ -1705,7 +1739,7 @@ struct Walker<'a, 'b, 'c> {
     at: usize,
     end: usize,
     depth: usize,
-    locals: HashMap<Word, Value>,
+    locals: Locals,
     /// Methods inside of this one, by what they give back.
     inner: HashMap<Word, Type>,
     gives: Option<Type>,
@@ -1733,7 +1767,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             at: from as usize,
             end: to as usize,
             depth: 0,
-            locals: HashMap::new(),
+            locals: Locals::default(),
             inner: HashMap::new(),
             gives: None,
             given: Type::unknown(),
@@ -1882,17 +1916,155 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn statements(&mut self) {
+        let mark = self.locals.mark();
+        let mut scopes = Vec::<(usize, usize)>::new();
+        let mut pending = None::<(usize, usize)>;
         while self.at < self.end {
             let before = self.at;
             if self.all.budget.spend(8).is_none() {
                 self.at = self.end;
-                return;
+                break;
+            }
+            while scopes.last().is_some_and(|&(end, _)| end <= self.at) {
+                let (_, mark) = scopes.pop().expect("an open scope");
+                self.locals.restore(mark);
+            }
+            if let Some((start, end)) = pending.filter(|&(start, _)| start <= self.at) {
+                pending = None;
+                if start < end && self.at < end {
+                    scopes.push((end, self.locals.mark()));
+                }
+            }
+            let limit = scopes.last().map_or(self.end, |&(end, _)| end);
+            if let Some((start, end)) = self.statement_scope(limit) {
+                if start == self.at {
+                    scopes.push((end, self.locals.mark()));
+                } else {
+                    pending = Some((start, end));
+                }
             }
             self.statement();
             if self.at == before {
                 self.at += 1;
             }
         }
+        self.locals.restore(mark);
+    }
+
+    fn statement_scope(&self, limit: usize) -> Option<(usize, usize)> {
+        let head = self.at + 1;
+        let body = |head| self.code.close(head).min(limit) + 1;
+        let (start, end) = match self.what() {
+            What::Sign(b'{') => (self.at, self.close() + 1),
+            What::Name(CASE) => (self.at, self.section_end(head, limit)),
+            What::Name(DEFAULT) if self.ahead(1) == What::Sign(b':') => {
+                (self.at, self.section_end(head + 1, limit))
+            }
+            What::Name(FOR | FOREACH | USING | WHILE | FIXED | LOCK)
+                if self.code.is(head, b'(') =>
+            {
+                (self.at, self.embedded_end(body(head), limit))
+            }
+            What::Name(CATCH) => (self.at, self.embedded_end(self.catch_body(head), limit)),
+            What::Name(IF) if self.code.is(head, b'(') && !self.code.is(body(head), b'{') => {
+                let start = body(head);
+                (start, self.embedded_end(start, limit))
+            }
+            What::Name(ELSE | DO) if !self.code.is(head, b'{') => {
+                (head, self.embedded_end(head, limit))
+            }
+            _ => return None,
+        };
+        let end = end.min(limit);
+        (start < end).then_some((start, end))
+    }
+
+    fn catch_body(&self, mut at: usize) -> usize {
+        if self.code.is(at, b'(') {
+            at = self.code.close(at) + 1;
+        }
+        if self.code.is_word(at, WHEN) && self.code.is(at + 1, b'(') {
+            at = self.code.close(at + 1) + 1;
+        }
+        at
+    }
+
+    fn section_end(&self, mut at: usize, limit: usize) -> usize {
+        while at < limit && self.all.budget.spend(4).is_some() {
+            at = match self.code.what(at) {
+                What::Name(CASE) | What::Sign(b'}') => break,
+                What::Name(DEFAULT) if self.code.is(at + 1, b':') => break,
+                What::Name(GOTO) => at + 2,
+                What::Sign(b'(' | b'[' | b'{') => self.code.close(at) + 1,
+                _ => at + 1,
+            };
+        }
+        at
+    }
+
+    fn embedded_end(&self, mut at: usize, limit: usize) -> usize {
+        let mut tails = Vec::new();
+        'statement: while at < limit && self.all.budget.spend(4).is_some() {
+            match self.code.what(at) {
+                What::Sign(b'{') => at = self.code.close(at) + 1,
+                What::Name(word @ (IF | FOR | FOREACH | WHILE | USING | LOCK | FIXED | SWITCH))
+                    if self.code.is(at + 1, b'(') =>
+                {
+                    if word == IF {
+                        tails.push(IF);
+                    }
+                    at = self.code.close(at + 1) + 1;
+                    continue;
+                }
+                What::Name(word @ (DO | TRY)) => {
+                    tails.push(word);
+                    at += 1;
+                    continue;
+                }
+                What::Name(AWAIT | CHECKED | UNCHECKED | UNSAFE)
+                    if matches!(
+                        self.code.what(at + 1),
+                        What::Name(USING | FOREACH) | What::Sign(b'{')
+                    ) =>
+                {
+                    at += 1;
+                    continue;
+                }
+                _ => {
+                    while at < limit && self.all.budget.spend(4).is_some() {
+                        at = match self.code.what(at) {
+                            What::Sign(b';') => {
+                                at += 1;
+                                break;
+                            }
+                            What::Sign(b'}') => break,
+                            What::Sign(b'(' | b'[' | b'{') => self.code.close(at) + 1,
+                            _ => at + 1,
+                        };
+                    }
+                }
+            }
+            while let Some(tail) = tails.pop() {
+                match (tail, self.code.what(at)) {
+                    (IF, What::Name(ELSE)) | (TRY, What::Name(FINALLY)) => {
+                        at += 1;
+                        continue 'statement;
+                    }
+                    (TRY, What::Name(CATCH)) => {
+                        at = self.catch_body(at + 1);
+                        tails.push(TRY);
+                        continue 'statement;
+                    }
+                    (DO, What::Name(WHILE)) if self.code.is(at + 1, b'(') => {
+                        at = self.code.close(at + 1) + 1;
+                        at += usize::from(self.code.is(at, b';'));
+                    }
+                    _ => {}
+                }
+            }
+            break;
+        }
+        at
     }
 
     fn statement(&mut self) {
@@ -1986,6 +2158,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// `from key in keys where key.KeySize > 1024 select key.SignData(data)`
     fn query(&mut self) -> Option<Value> {
         let start = self.at;
+        let mark = self.locals.mark();
         self.at += 1;
         if !self.each() {
             self.at = start;
@@ -2027,6 +2200,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 }
             }
         }
+        self.locals.restore(mark);
         Some(Value::of(holding(of)))
     }
 
@@ -2083,7 +2257,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 }
                 self.inner.insert(name, of);
                 self.at = end + 1;
-                self.parameters(None);
+                self.function(None, None);
                 true
             }
             What::Sign(b'=' | b';' | b',' | b')' | b']' | b'}' | ARROW)
@@ -2452,6 +2626,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         self.at += 1;
         while self.at < close {
             let before = self.at;
+            let mark = self.locals.mark();
             self.pattern();
             if self.is_word(WHEN) {
                 self.at += 1;
@@ -2465,6 +2640,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 });
             }
             self.takes(b',');
+            self.locals.restore(mark);
             if self.at == before {
                 self.at += 1;
             }
@@ -2682,10 +2858,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             What::Name(DELEGATE) => {
                 self.at += 1;
-                if self.is(b'(') {
-                    self.parameters(wanted);
-                }
-                self.function()
+                self.function(wanted, None)
             }
             What::Name(GLOBAL) if self.ahead(1) == What::Sign(SCOPE) => {
                 self.at += 1;
@@ -2696,12 +2869,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             What::Name(word) => {
                 if self.ahead(1) == What::Sign(ARROW) {
-                    // `key => key.SignData(…)`
-                    let of = wanted.and_then(|wanted| self.asks(wanted).into_iter().next());
-                    let of = of.unwrap_or_else(Type::unknown);
-                    self.locals.insert(word, Value::of(of));
                     self.at += 1;
-                    return self.function();
+                    return self.function(wanted, Some(word));
                 }
                 if word == FROM && matches!(self.ahead(1), What::Name(_)) {
                     if let Some(all) = self.query() {
@@ -2743,8 +2912,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
-    /// The code of a function that is a value, from its arrow or bracket on.
-    fn function(&mut self) -> Value {
+    fn function(&mut self, wanted: Option<&Type>, parameter: Option<Word>) -> Value {
+        let mark = self.locals.mark();
+        if let Some(name) = parameter {
+            let of = wanted.and_then(|wanted| self.asks(wanted).into_iter().next());
+            self.locals
+                .insert(name, Value::of(of.unwrap_or_else(Type::unknown)));
+        } else if self.is(b'(') {
+            self.parameters(wanted);
+        }
         self.takes(ARROW);
         let gives = self.gives.take();
         let returned = self.returned.take();
@@ -2764,6 +2940,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         self.gives = gives;
         self.returned = returned;
+        self.locals.restore(mark);
         let given = std::mem::replace(&mut self.given, given);
         let mut of = Type::of(Is::Outside(DELEGATE));
         of.arguments = Rc::new([given]);
@@ -2774,8 +2951,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     fn brackets(&mut self, wanted: Option<&Type>) -> Value {
         let close = self.close();
         if self.code.is(close + 1, ARROW) && close + 1 < self.end {
-            self.parameters(wanted);
-            return self.function();
+            return self.function(wanted, None);
         }
         let start = self.at;
         self.at += 1;

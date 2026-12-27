@@ -433,6 +433,10 @@ impl<'a> Lower<'a> {
     }
 
     fn close(&mut self, keyword: &str, line: u32) -> Result<()> {
+        if keyword == "select" && matches!(self.blocks.last(), Some(Block::Flow("case"))) {
+            self.blocks.pop();
+            self.sign(b'}', line);
+        }
         let fits = match *self.blocks.last().ok_or(BROKEN)? {
             Block::Space => keyword == "namespace",
             Block::Type(..) => matches!(
@@ -1402,6 +1406,13 @@ impl<'a> Lower<'a> {
                 return Ok(());
             }
             "case" => {
+                if matches!(self.blocks.last(), Some(Block::Flow("case"))) {
+                    self.close("case", line)?;
+                }
+                if !matches!(self.blocks.last(), Some(Block::Flow("select"))) {
+                    return Err(BROKEN);
+                }
+                self.open(Block::Flow("case"), line)?;
                 for piece in split(&parts[1..], ",") {
                     if piece.first().is_some_and(|part| part.is("else")) {
                         continue;
