@@ -151,7 +151,7 @@ fn beam_unresolved_apply_is_named_and_the_rest_is_read() {
         .windows(4)
         .position(|code| code == [64, 0x42, 0x03, 64])
         .unwrap();
-    bytes[set_module + 1] = 0x43;
+    bytes[set_module + 1] = 0x03;
     let answer = scan("module.beam", &bytes, Limits::default());
     assert_eq!(state(&answer), "partial", "{answer}");
     assert!(unread(&answer).contains("target is chosen when it runs"));
@@ -170,7 +170,8 @@ fn beam_literal_options_are_attached_to_the_tls_call() {
         .iter()
         .find(|finding| finding["name"] == "TLS")
         .unwrap();
-    assert_eq!(tls["versions"], json!(["1.2"]));
+    assert_eq!(tls["versions"], json!(["1.3"]));
+    assert_eq!(tls["suites"], json!(["TLS_AES_128_GCM_SHA256"]));
     assert_eq!(tls["certificate_check"], "off");
     assert_eq!(tls["occurrences"][0]["symbol"], "ssl:connect/2");
 }

@@ -65,6 +65,10 @@ def etf_pair(key, value):
     return b"h\x02" + etf_atom(key) + value
 
 
+def etf_string(text):
+    return b"k" + struct.pack(">H", len(text)) + text
+
+
 def module(names, imports, functions, literal, *, last_opcode=78, modern_atoms=False, compressed=False):
     code = b""
     exports = b""
@@ -103,7 +107,8 @@ def planted():
     connect = op(64, b"\x47" + u(0), x(1)) + op(78, u(2), u(1))
     tls = etf_list(
         etf_pair(b"verify", etf_atom(b"verify_none")),
-        etf_pair(b"versions", etf_list(etf_atom(b"tlsv1.2"))),
+        etf_pair(b"versions", etf_list(etf_atom(b"tlsv1.3"))),
+        etf_pair(b"ciphers", etf_list(etf_string(b"TLS_AES_128_GCM_SHA256"))),
     )
     return module(names, [(3, 4, 2), (7, 6, 2)], [(2, 1, digest), (6, 1, connect)], tls)
 

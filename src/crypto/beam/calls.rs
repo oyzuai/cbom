@@ -52,6 +52,10 @@ pub(super) fn relevant(target: Target<'_>) -> bool {
     meaning(target).is_some()
 }
 
+pub(super) fn fun_hint(hint: &str) -> bool {
+    at!(hint, b"safe", b"unsafe")
+}
+
 fn meaning(target: Target<'_>) -> Option<Call> {
     let Target {
         module,
@@ -474,7 +478,9 @@ impl Site<'_, '_, '_> {
                     self.into.found(algorithm, None, place.clone());
                 }
             }
-            Call::Runtime => self.missed(CHOSEN),
+            Call::Runtime => self
+                .into
+                .missed(self.file.path, format!("{CHOSEN} at {}", place.symbol)),
         }
         if self.file.budget.is_spent() {
             return Err(SPENT);

@@ -1,6 +1,7 @@
 {
   "planted": {
     "beam": [
+      {"name": "AES-GCM-128", "kind": "cipher"},
       {"name": "SHA-256", "kind": "digest"},
       {"name": "TLS", "kind": "protocol"}
     ],

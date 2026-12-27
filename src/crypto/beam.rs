@@ -185,7 +185,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                             return Err(CALL.into());
                         }
                         fun = Value::Local;
-                    } else if a.as_atom().is_none() {
+                    } else if !a
+                        .as_atom()
+                        .and_then(|index| module.atom(index))
+                        .is_some_and(calls::fun_hint)
+                    {
                         return Err(CALL.into());
                     }
                     (arity, fun)
@@ -214,11 +218,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                     }
                 };
                 if instruction.opcode == 171
-                    && (instruction.extra_count > instruction.extra.len()
-                        || instruction
-                            .extra
-                            .iter()
-                            .any(|&arg| terms.external(value(arg))))
+                    && instruction
+                        .extra
+                        .ok_or(OPERAND)?
+                        .into_iter()
+                        .any(|arg| terms.external(value(arg)))
                 {
                     site.missed(ESCAPED);
                 }
@@ -260,17 +264,14 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 registers.set(b, result.unwrap_or_default())?;
             }
             164 => {
-                let result = if instruction.extra_count <= instruction.extra.len() {
-                    terms.tuple(
-                        instruction.extra[..instruction.extra_count]
-                            .iter()
-                            .copied()
-                            .map(value)
-                            .collect(),
-                    )
-                } else {
-                    Value::Unknown
-                };
+                let result = terms.tuple(
+                    instruction
+                        .extra
+                        .ok_or(OPERAND)?
+                        .into_iter()
+                        .map(value)
+                        .collect(),
+                );
                 registers.set(a, result)?;
             }
             169 => {
@@ -279,7 +280,14 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 registers.set(a, right)?;
                 registers.set(b, left)?;
             }
-            172 => registers.only_bank(3, file)?,
+            172 => {
+                for register in instruction.extra.ok_or(OPERAND)? {
+                    if register.tag != 4 {
+                        return Err(OPERAND.into());
+                    }
+                    registers.set(register, Value::Nil)?;
+                }
+            }
             149 | 179 => {} // on_load marks a local function and nif_start marks its stub.
             _ => {
                 // Known instructions in the rest of the table cannot invoke

@@ -115,8 +115,7 @@ const ARITIES: &[u8] = &[
 pub(super) struct Instruction {
     pub opcode: u8,
     pub args: [Arg; 8],
-    pub extra: [Arg; 8],
-    pub extra_count: usize,
+    pub extra: Option<Vec<Arg>>,
 }
 
 impl Instruction {
@@ -134,24 +133,29 @@ impl Instruction {
             .filter(|_| opcode != 0 && usize::from(opcode) <= module.last_opcode)
             .ok_or("has an unsupported BEAM opcode")? as usize;
         let mut args = [Arg::OTHER; 8];
-        let mut extra = [Arg::OTHER; 8];
-        let mut extra_count = 0;
+        let mut extra = None;
         for (at, arg) in args[..count].iter_mut().enumerate() {
             let raw = code.compact().ok_or(BAD)?;
             if raw.tag == 7 && raw.value == 1 {
                 if at + 1 != count {
                     return Err(BAD);
                 }
-                extra_count = code.compact().and_then(Arg::as_unsigned).ok_or(BAD)?;
+                let extra_count = code.compact().and_then(Arg::as_unsigned).ok_or(BAD)?;
                 if extra_count > code.0.len() {
                     return Err(BAD);
                 }
                 budget.spend(extra_count).ok_or(SPENT)?;
-                for index in 0..extra_count {
+                if matches!(opcode, 164 | 171 | 172) {
+                    if extra_count > MAX_ROWS {
+                        return Err("has too many BEAM operands to follow");
+                    }
+                    extra = Some(Vec::with_capacity(extra_count));
+                }
+                for _ in 0..extra_count {
                     let raw = code.compact().ok_or(BAD)?;
                     let value = module.operand(code, raw, literals).ok_or(BAD)?;
-                    if let Some(slot) = extra.get_mut(index) {
-                        *slot = value;
+                    if let Some(operands) = &mut extra {
+                        operands.push(value);
                     }
                 }
             } else {
@@ -162,7 +166,6 @@ impl Instruction {
             opcode,
             args,
             extra,
-            extra_count,
         })
     }
 }
