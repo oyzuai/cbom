@@ -3665,6 +3665,14 @@
       "unread": ["uses org.bouncycastle"]
     },
     {
+      "artifact": "java-library-parameters.jar",
+      "stack": "Java",
+      "shape": "Tink parameters and a Bouncy Castle parser that are elsewhere",
+      "planted": ["java-library-parameters"],
+      "coverage": "partial",
+      "unread": ["uses org.bouncycastle"]
+    },
+    {
       "artifact": "java-library-clean.zip",
       "stack": "Java",
       "shape": "Java and Kotlin source with a class from the same project",

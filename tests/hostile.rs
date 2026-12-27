@@ -3071,6 +3071,7 @@ fn bouncy_castle_certificate_and_message_types_are_reported() {
             "covered",
         ),
         ("org/bouncycastle/asn1/ASN1Object", "covered"),
+        ("org/bouncycastle/cms/CMSException", "covered"),
         ("org/bouncycastle/util/Arrays", "covered"),
         ("org/bouncycastle/math/ec/ECPoint", "covered"),
     ] {

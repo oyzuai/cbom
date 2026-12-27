@@ -355,13 +355,14 @@ pub(super) fn is_accounted(class: &str) -> bool {
     class_info(class).is_some()
 }
 
-/// Bouncy Castle's shared data structures and provider registration are not a
+/// Bouncy Castle's shared data structures, exceptions and provider registration are not a
 /// use of a cryptographic implementation on their own.
 pub(super) fn is_bouncy_support(class: &str) -> bool {
     let package = class.split('/').nth(2).unwrap_or_default();
     let name = class.rsplit('/').next().unwrap_or_default();
     let outer = name.split('$').next().unwrap_or(name);
     matches(symbols!(b"asn1", b"util", b"math"), package)
+        || outer.ends_with("Exception")
         || matches(
             symbols!(
                 b"BouncyCastleProvider",

@@ -69,6 +69,9 @@ python3 "$here/java-library-meanings.py"
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/library-calls" "$here/src/java/library-meanings/Calls.java"
 jar_of "$out/java-library-calls.jar" -C "$work/java/library-calls" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/library-parameters" "$here/src/java/library-meanings/Parameters.java"
+jar_of "$out/java-library-parameters.jar" -C "$work/java/library-parameters" .
 java -cp "$KOTLIN/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
   -cp "$(echo "$KOTLIN"/kotlin-stdlib-[0-9]*.jar)" -jvm-target 17 \
   -d "$work/java/library-calls-kotlin" "$here/src/java/library-meanings/Calls.kt" \

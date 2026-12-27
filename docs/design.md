@@ -169,8 +169,8 @@ declared there. A wildcard import can also name a package in the checkout.
 The fallback skips platform namespaces and checks whole words in unlisted
 package or class names, with boundaries for camel case, acronyms and separators.
 Unexplained types from listed libraries give an unread reason in source and
-compiled files. Bouncy Castle's ASN.1, utility and math packages and its provider
-registration types are excluded from that rule. Unlisted names without a
+compiled files. Bouncy Castle's ASN.1, utility and math packages, its exceptions and
+its provider registration types are excluded from that rule. Unlisted names without a
 recognized word and types that require external classpath resolution remain
 outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
