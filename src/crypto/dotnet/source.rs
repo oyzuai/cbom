@@ -10,7 +10,7 @@ use super::{
     checks, cipher,
     commands::{Kind, Text},
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
-    implements, numbers,
+    derives, implements, numbers,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
 };
@@ -18,8 +18,8 @@ use crate::{
     crypto::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{tls, Algorithm},
-        name as short, rust, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
-        MORE_PLACES,
+        derivations, name as short, rust, settings, Cryptography, Evidence, File, Occurrence,
+        LIBRARY, MORE_PLACES,
     },
     join::within,
     Budget, SPENT,
@@ -359,6 +359,11 @@ struct Follower<'a> {
     openings: RefCell<Vec<(Occurrence, From)>>,
     /// Where programs are started: the file, the line and the method.
     spots: RefCell<Vec<(usize, u32, Rc<str>)>>,
+    /// What each type of the file that is read calls of .NET's cryptography, and where
+    /// first.
+    hashed: RefCell<BTreeMap<u32, (u32, derives::Uses)>>,
+    /// The functions within its methods, with their types.
+    inner: RefCell<Vec<(u32, Word)>>,
     /// Methods that are handed on, to be called by anyone.
     reached: RefCell<HashSet<At>>,
 }
@@ -409,6 +414,8 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         addresses: RefCell::default(),
         openings: RefCell::default(),
         spots: RefCell::default(),
+        hashed: RefCell::default(),
+        inner: RefCell::default(),
         reached: RefCell::default(),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
@@ -904,6 +911,46 @@ impl<'a> Follower<'a> {
     }
 
     /// The name of a type as an assembly has it.
+    /// Key derivations that a type does itself, with a hash of .NET.
+    fn derives(&self, into: &mut Cryptography, file: usize) {
+        let mut methods: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+        let hashed = self.hashed.take();
+        let bodies = self
+            .unit(file)
+            .bodies
+            .iter()
+            .filter(|body| body.field.is_none());
+        let bodies = bodies.map(|body| (body.kind, body.name));
+        for (kind, name) in bodies.chain(self.inner.take()) {
+            if hashed.contains_key(&kind) {
+                methods.entry(kind).or_default().push(self.words.text(name));
+            }
+        }
+        for (kind, (line, uses)) in hashed {
+            let symbol = self.symbol(file, kind);
+            let methods = methods.remove(&kind).unwrap_or_default();
+            if self
+                .budget
+                .spend(16 + symbol.len() + 8 * methods.len())
+                .is_none()
+            {
+                return;
+            }
+            for name in uses.derives(&symbol, methods.into_iter()) {
+                let place = Occurrence {
+                    evidence: Evidence::Source,
+                    location: self.files[file].path.clone(),
+                    line: Some(line),
+                    symbol: derivations::symbol(name),
+                    caller: Some(symbol.clone()),
+                    source: None,
+                };
+                let algorithm = rust::algorithm(name).expect("derivations have known names");
+                into.found(algorithm, None, place);
+            }
+        }
+    }
+
     fn symbol(&self, file: usize, kind: u32) -> String {
         let kind = &self.unit(file).kinds[kind as usize];
         let mut out = String::new();
@@ -1102,6 +1149,8 @@ impl<'a> Follower<'a> {
             _ => None,
         });
         let names = checks::Names::new(self.words, others);
+        self.hashed.borrow_mut().clear();
+        self.inner.borrow_mut().clear();
         for body in &unit.bodies {
             let symbol = self.symbol(file, body.kind);
             if self.budget.spend(16 + symbol.len()).is_none() {
@@ -1131,6 +1180,7 @@ impl<'a> Follower<'a> {
             walker.reader = Some(&mut reader);
             walker.body(body);
         }
+        self.derives(into, file);
         // A class without a constructor has one that makes what is above it.
         for (number, kind) in (0..).zip(&unit.kinds) {
             if kind.form != Form::Class || kind.has_constructor || kind.bases.is_empty() {
@@ -1182,6 +1232,8 @@ struct Walker<'a, 'b, 'c> {
     all: &'b Follower<'a>,
     code: &'a Code,
     file: usize,
+    /// The type that the code is in, by its number in the file and as a place.
+    kind: u32,
     node: Node,
     at: usize,
     end: usize,
@@ -1209,6 +1261,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             all,
             code: &all.unit(file).code,
             file,
+            kind,
             node: all.nodes[file][kind as usize],
             at: from as usize,
             end: to as usize,
@@ -1558,6 +1611,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     return false;
                 }
                 let of = self.resolve(&written);
+                if self.reader.is_some() {
+                    self.all.inner.borrow_mut().push((self.kind, name));
+                }
                 self.inner.insert(name, of);
                 self.at = end + 1;
                 self.parameters(None);
@@ -3421,6 +3477,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             takes_value_type: overload.has_value,
         };
         if let Some(reader) = &mut self.reader {
+            if of.space == CRYPTOGRAPHY {
+                let mut hashed = self.all.hashed.borrow_mut();
+                let (first, uses) = hashed
+                    .entry(self.kind)
+                    .or_insert_with(|| (line, <_>::default()));
+                if !uses.has_hash() {
+                    *first = line;
+                }
+                uses.member(of.name, name);
+            }
             reader.place.line = Some(line);
             let last = given.values.last();
             let number = last.and_then(|last| i32::try_from(last.number?).ok());

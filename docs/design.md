@@ -94,7 +94,8 @@ it is, and has a reader for each:
   made the cipher. The addresses that it connects to are followed through all of the
   assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
   `HttpClient` uses TLS. Algorithms that a type does itself are told by its numbers
-  (`crypto/dotnet/numbers.rs`). A program that it starts with `Process.Start` is put
+  (`crypto/dotnet/numbers.rs`), and HKDF and its like as in Java
+  (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put
   together where all addresses are known (`crypto/dotnet/commands.rs`), and goes to the
   reader for shell scripts.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and

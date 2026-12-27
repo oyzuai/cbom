@@ -577,7 +577,7 @@
         "kind": "digest"
       }
     ],
-    "java-derives": [
+    "derives": [
       {
         "name": "HKDF",
         "kind": "password",
@@ -3540,7 +3540,7 @@
       "shape": "Jar with algorithms of its own",
       "planted": [
         "own",
-        "java-derives"
+        "derives"
       ],
       "coverage": "covered"
     },
@@ -3751,7 +3751,8 @@
       "stack": ".NET",
       "shape": "Assembly with algorithms of its own",
       "planted": [
-        "own"
+        "own",
+        "derives"
       ],
       "coverage": "covered"
     },
@@ -5149,7 +5150,7 @@
       "shape": "App with algorithms of its own",
       "planted": [
         "own",
-        "java-derives"
+        "derives"
       ],
       "coverage": "covered"
     },

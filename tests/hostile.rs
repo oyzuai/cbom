@@ -3003,6 +3003,25 @@ fn csharp_syntax_that_never_ends_does() {
             "query.cs",
             value(&("from a in b ".repeat(200_000) + "select a")),
         ),
+        // Ways to derive a key within each other, and very many of them.
+        (
+            "within.cs",
+            format!(
+                "{using} {}",
+                (0..100).map(|at| format!("class Hkdf{at} {{ ")).collect::<String>()
+            ) + &(0..50_000)
+                .map(|at| format!("byte[] Hkdf{at}(byte[] a) => SHA256.HashData(a); "))
+                .collect::<String>()
+                + &"}".repeat(100),
+        ),
+        (
+            "local.cs",
+            body(
+                &(0..50_000)
+                    .map(|at| format!("byte[] Hkdf{at}() => SHA256.HashData(d); "))
+                    .collect::<String>(),
+            ),
+        ),
         // Commands that are made of each other, or are started very often.
         (
             "commands.cs",
