@@ -59,7 +59,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             continue;
         }
         if name == "\u{5}DigitalSignature" {
-            signed(&content, out)?;
+            signature::file("(signature)/DigitalSignature", &content, false, out)?;
             continue;
         }
         let name = match name.strip_prefix('\u{5}') {
@@ -75,28 +75,6 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
         }
     }
     ole.rest(out)
-}
-
-fn signed(content: &Spread, out: &mut dyn Out) -> io::Result<()> {
-    const NAME: &str = "(signature)/DigitalSignature";
-    let mut bytes = Vec::new();
-    out.pay(signature::work(content.size() as usize))?;
-    out.hold(content.size().min(signature::MAX as u64))?;
-    Pieces::whole(content)
-        .take(signature::MAX as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    let read = match bytes.len() > signature::MAX {
-        true => Err(signature::WRONG),
-        false => signature::read(&bytes),
-    };
-    match read {
-        Ok(signature) => signature::show(NAME, signature, out),
-        Err(reason) => {
-            out.file(NAME, &mut Pieces::whole(content));
-            out.missed(NAME, reason);
-        }
-    }
-    Ok(())
 }
 
 /// What the name of a table begins with once it is decoded.

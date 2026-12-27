@@ -6,12 +6,15 @@
 # FOLDER has what release/build.sh made, and SYSTEM is the end of a name in it, such as
 # aarch64-windows. The program reads every planted artifact, and has to say the very
 # same as the one for Linux on x86-64 did, which is written to EXPECTED by the first
-# run, where that isn't there yet. PROGRAM is where to leave the program for more tries.
+# run, where that isn't there yet. PROGRAM is the folder to leave the program in, for
+# more tries.
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n '2,4s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
 folder=$(cd "$1" && pwd) system=$2
 mkdir -p "$3" && expected=$(cd "$3" && pwd)
+leave=
+[ $# -lt 4 ] || leave=$(cd "$4" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -22,7 +25,15 @@ name=${archive%.tar.gz} name=${name%.zip}
 wanted=$(grep -E "^[0-9a-f]{64} [ *]$archive\$" "$folder/SHA256SUMS" | cut -c 1-64)
 [ "$(digest "$folder/$archive" | cut -c 1-64)" = "$wanted" ] || { echo "$archive isn't what was built" >&2; exit 1; }
 case $archive in
-  *.zip) unzip -q "$folder/$archive" -d "$work" ;;
+  # The shell that comes with Git on Windows has no unzip. Windows has a tar that opens
+  # these, and takes the C: of a path for another machine.
+  *.zip)
+    if command -v unzip >/dev/null; then
+      unzip -q "$folder/$archive" -d "$work"
+    else
+      (cd "$work" && cp "$folder/$archive" . && "$SYSTEMROOT/System32/tar.exe" -xf "$archive")
+    fi
+    ;;
   *) tar -xzf "$folder/$archive" -C "$work" ;;
 esac
 program=$work/$name/oyzu-cbom
@@ -56,5 +67,5 @@ elif ! cmp -s "$work/answer" "$expected/checkout"; then
   different=$((different + 1))
 fi
 [ "$different" = 0 ] || { echo "$different of $((count + 1)) answers differ on $system." >&2; exit 1; }
-[ $# -lt 4 ] || cp "$program"* "$4"
+[ -z "$leave" ] || cp "$program"* "$leave"
 echo "All $((count + 1)) answers on $system are as they should be."

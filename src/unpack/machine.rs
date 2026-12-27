@@ -4,6 +4,7 @@
 use super::{
     damaged,
     disk::{array, bytes, has, u16_at, u32_at, u64_at, Disk, Part},
+    dmg,
     used::Used,
     Meter, Out,
 };
@@ -30,6 +31,7 @@ pub enum Kind {
     Fixed,
     Dynamic,
     New,
+    Mac,
 }
 
 pub fn kind(disk: &dyn Disk) -> Option<Kind> {
@@ -46,6 +48,8 @@ pub fn kind(disk: &dyn Disk) -> Option<Kind> {
         Some(Kind::Dynamic)
     } else if last.is_some_and(|at| has(disk, at, b"conectix")) {
         Some(Kind::Fixed)
+    } else if dmg::is_dmg(disk) {
+        Some(Kind::Mac)
     } else {
         None
     }
@@ -55,6 +59,9 @@ pub fn read(kind: Kind, disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     if kind == Kind::Fixed {
         out.disk("", &Part::new(disk, 0, disk.size() - 512));
         return Ok(());
+    }
+    if kind == Kind::Mac {
+        return dmg::read(disk, out);
     }
     let mut used = Used::new(disk.size(), 512, out)?;
     let shown = show(kind, disk, &mut used, out);
@@ -76,7 +83,7 @@ fn show(kind: Kind, disk: &dyn Disk, used: &mut Used, out: &mut dyn Out) -> io::
         Kind::Vmware => vmware(disk, used, out)?,
         Kind::VirtualBox => virtual_box(disk, used, out)?,
         Kind::New => new(disk, used, out)?,
-        Kind::Dynamic | Kind::Fixed => dynamic(disk, used, out)?,
+        Kind::Dynamic | Kind::Fixed | Kind::Mac => dynamic(disk, used, out)?,
     };
     let pieces = match opened {
         Ok(pieces) => pieces,

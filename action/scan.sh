@@ -30,7 +30,9 @@ released() {
   (cd "$work" && grep -E "^[0-9a-f]{64} [ *]$name\.$end\$" "$list" | digest) ||
     fail "$name.$end isn't the file that was released."
   case $end in
-    zip) unzip -q "$file" -d "$work" ;;
+    # The shell that comes with Git on Windows has no unzip. Windows has a tar that
+    # opens these, and takes the C: of a path for another machine.
+    zip) (cd "$work" && "${SYSTEMROOT:?}/System32/tar.exe" -xf "$name.$end") ;;
     *) tar -xzf "$file" -C "$work" ;;
   esac
   program=$work/$name/oyzu-cbom
