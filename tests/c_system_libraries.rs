@@ -121,6 +121,37 @@ fn unassigned_imports_are_filtered_and_summarized() {
     assert!(!parts.contains("inflate"), "{answer}");
 }
 
+#[test]
+fn a_program_function_does_not_identify_a_linked_library() {
+    let fixture = include_bytes!("corpus/built/system-clean.so.zst");
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(&fixture[..]).unwrap();
+    let mut bytes = Vec::new();
+    decoder.read_to_end(&mut bytes).unwrap();
+    let from = b"read_first\0";
+    let to = b"gss_custom\0";
+    let mut changed = false;
+    for at in 0..=bytes.len() - from.len() {
+        if &bytes[at..at + from.len()] == from {
+            bytes[at..at + to.len()].copy_from_slice(to);
+            changed = true;
+        }
+    }
+    assert!(changed);
+    let mut detector = Cryptography::new([]);
+    let answer = walk::bytes(
+        &bytes,
+        "library.so",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    assert!(
+        !answer["detectors"][0]["parts"]
+            .to_string()
+            .contains("GSS-API"),
+        "{answer}"
+    );
+}
+
 fn has(answer: &Value, name: &str) -> bool {
     answer["findings"]["cryptography"]
         .as_array()
