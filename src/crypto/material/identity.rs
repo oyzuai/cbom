@@ -178,7 +178,7 @@ pub(super) fn public_integer(
         return None;
     }
     let words = modulus.len().div_ceil(8);
-    budget.spend(words * words * exponent.len() * 2)?;
+    budget.spend(words * words * exponent.len() * 3)?;
     let [p, g, x] = [modulus, generator, exponent].map(BigUint::from_bytes_be);
     if !p.bit(0) || p.bits() < 2 || g >= p || g.bits() < 2 || x >= p {
         return None;

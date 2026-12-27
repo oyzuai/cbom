@@ -472,8 +472,10 @@ fn private_key(file: &File, der: &[u8]) -> Option<KeyInfo> {
             } else if matches!(id, RSA | identity::RSA_PSS) {
                 let mut numbers = Der(content).sequence()?;
                 numbers.of(INTEGER)?;
-                let subject = identity::rsa(numbers.of(INTEGER)?, numbers.of(INTEGER)?)?;
-                identity::public(id, parameters, &subject)
+                let public = identity::rsa(numbers.of(INTEGER)?, numbers.of(INTEGER)?)
+                    .and_then(|public| identity::public(id, parameters, &public));
+                unread = public.is_none();
+                public
             } else if id == EC {
                 let mut sec1 = Der(content).sequence()?;
                 if sec1.of(INTEGER)? != [1] {
@@ -1025,7 +1027,10 @@ fn java_store(into: &mut Cryptography, file: &File) -> Option<()> {
             }
             2 => 1,
             3 if file.bytes.starts_with(&[0xce; 4]) => {
-                into.missed(file.path, "has a secret key behind a password");
+                into.missed(
+                    file.path,
+                    "has a secret key behind a password, and what is behind it was not read",
+                );
                 key(
                     into,
                     file,
@@ -1091,7 +1096,11 @@ pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) -> M
         let Some(start) = begun.take() else {
             continue;
         };
-        if found.start() - start > MAX_BLOCK || file.budget.spend(found.start() - start).is_none() {
+        if found.start() - start > MAX_BLOCK {
+            into.missed(file.path, "has a block that is too large to be a key");
+            continue;
+        }
+        if file.budget.spend(found.start() - start).is_none() {
             into.missed(file.path, crate::SPENT);
             break;
         }
@@ -1149,11 +1158,16 @@ fn block(
     };
     let position = Position { offset, entry: 0 };
     let read = match label {
-        "CERTIFICATE" | "X509 CERTIFICATE" => certificate(into, file, &der),
-        // A certificate with what it is trusted for behind it.
-        "TRUSTED CERTIFICATE" => {
-            let item = Der(&der).item();
-            item.is_some_and(|item| certificate(into, file, item.whole))
+        // OpenSSL passes over what is behind a certificate, and puts there what
+        // a trusted one is trusted for.
+        "CERTIFICATE" | "X509 CERTIFICATE" | "TRUSTED CERTIFICATE" => {
+            let mut rest = Der(&der);
+            let item = rest.item();
+            let read = item.is_some_and(|item| certificate(into, file, item.whole));
+            if read && label != "TRUSTED CERTIFICATE" && !rest.0.is_empty() {
+                into.missed(file.path, "has bytes behind a certificate");
+            }
+            read
         }
         "PUBLIC KEY" => match Der(&der).sequence().and_then(public_key) {
             Some(info) => {
@@ -1428,7 +1442,12 @@ pub(super) fn putty(into: &mut Cryptography, file: &File) -> Option<Result<(), &
     if body.len() > MAX_BLOCK || file.budget.spend(body.len()).is_none() {
         return Some(Err(crate::SPENT));
     }
-    Some(read_putty(into, file, body).ok_or("has a PuTTY key whose public part could not be read"))
+    let read = read_putty(into, file, body);
+    if read.is_none() {
+        // It can be another file that only begins like one.
+        embedded(into, file, true);
+    }
+    Some(read.ok_or("has a PuTTY key whose public part could not be read"))
 }
 
 fn read_putty(into: &mut Cryptography, file: &File, body: &[u8]) -> Option<()> {
@@ -1452,19 +1471,34 @@ fn read_putty(into: &mut Cryptography, file: &File, body: &[u8]) -> Option<()> {
     let mut text = Vec::new();
     for _ in 0..count {
         let line = lines.next()?;
-        if line.len() > 64
-            || !line
-                .iter()
-                .all(|&b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
-        {
+        if !is_putty_line(line) {
             return None;
         }
         text.extend_from_slice(line);
     }
     let (algorithm, public) = ssh_public(&base64(&text)?, Some(kind))?;
-    // Confirm the envelope without decoding the private section.
-    let count = line_count(lines.find_map(|line| line.strip_prefix(b"Private-Lines: "))?)?;
-    lines.nth(count.checked_sub(1)?)?;
+    // Confirm the envelope without decoding the private section. Nothing else
+    // may stand in it, since nobody would look at that.
+    let count = loop {
+        let line = lines.next()?;
+        if let Some(count) = line.strip_prefix(b"Private-Lines: ") {
+            break line_count(count)?;
+        }
+        let is_known = [&b"Key-Derivation: "[..], b"Argon2-"]
+            .iter()
+            .any(|start| line.starts_with(start));
+        if !is_known {
+            return None;
+        }
+    };
+    if count == 0 {
+        return None;
+    }
+    for _ in 0..count {
+        if !is_putty_line(lines.next()?) {
+            return None;
+        }
+    }
     lines.next()?.strip_prefix(b"Private-MAC: ")?;
     if lines.next().is_some() {
         return None;
@@ -1478,6 +1512,13 @@ fn read_putty(into: &mut Cryptography, file: &File, body: &[u8]) -> Option<()> {
         Position::default(),
     );
     Some(())
+}
+
+fn is_putty_line(line: &[u8]) -> bool {
+    line.len() <= 64
+        && line
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
 }
 
 fn line_count(text: &[u8]) -> Option<usize> {
