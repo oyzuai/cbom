@@ -29,8 +29,11 @@ fn finds_in_itself_what_it_uses_and_nothing_else() {
         .filter_map(|one| one["name"].as_str())
         .collect();
     // Without optimization, what opens zip files still has the code for a password.
-    let used = |name: &&str| ["SHA-256", "ZipCrypto"].contains(name);
-    assert!(found.contains(&"SHA-256"), "{found:?} {said}");
+    let used = |name: &&str| ["SHA-1", "SHA-256", "SHA-512", "ZipCrypto"].contains(name);
+    // An installer for a Mac says in one of these what is in it.
+    for name in ["SHA-1", "SHA-256", "SHA-512"] {
+        assert!(found.contains(&name), "{found:?} {said}");
+    }
     assert!(found.iter().all(used), "{found:?} {said}");
 }
 
@@ -40,7 +43,11 @@ fn takes_a_list_of_licences_for_no_setting() {
     let folder = std::env::temp_dir().join(format!("oyzu-cbom-itself-{}", std::process::id()));
     let of = |name: &str| {
         std::fs::create_dir_all(&folder).expect("a folder");
-        std::fs::write(folder.join(name), "sha2 0.11.3: MIT\nAES-256-GCM\n").expect("a file");
+        std::fs::write(
+            folder.join(name),
+            "sha2 0.11.3: MIT\nThe code for AES-256-GCM is that of its authors.\n",
+        )
+        .expect("a file");
         let program = env!("CARGO_BIN_EXE_oyzu-cbom");
         let made = Command::new(program).arg("scan").arg(&folder).output();
         std::fs::remove_dir_all(&folder).expect("it is there");
