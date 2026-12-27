@@ -176,7 +176,10 @@ algorithm evidence.
 The fallback examines wildcard and alias imports as well as the resolved types
 of source expressions, including fully qualified receivers and constructors.
 An explicit import belongs to the checkout when its type, alias or member is
-declared there. A wildcard import can also name a package in the checkout.
+declared there. Simple type names can resolve through the current package or a
+wildcard import. Supertypes, type arguments, bounds, and class values in
+annotations use the same type resolver. A known algorithm on a supertype is
+reported at the declaration. Compiled scans track read classes by their full name.
 The fallback skips platform namespaces and checks whole words in unlisted
 package or class names, with boundaries for camel case, acronyms and separators.
 Unexplained types from listed libraries give an unread reason in source and

@@ -160,8 +160,8 @@ pub(super) struct Later {
     inherited: BTreeSet<(Name, String)>,
     /// The libraries whose code was seen, and those that other code uses, with
     /// the file that does.
-    present: BTreeSet<&'static str>,
-    used: BTreeSet<(&'static str, String)>,
+    present: BTreeSet<String>,
+    used: BTreeSet<(&'static str, String, String)>,
     /// Programs that it starts, until all that their words can be is known.
     commands: Vec<commands::Command>,
     /// The words in arrays that fields are set to, and `None` for those that are set
@@ -212,6 +212,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     runtime::compiled(into, file);
     let mut reader = Reading::new(file, &class, evidence, None);
     reader.declare(&mut into.java.program);
+    let mut complete = true;
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
         reader.method = method.name;
@@ -221,14 +222,32 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 reader.unchecked(into, method, code, &flow, ways);
                 reader.method(into, method, code, &flow).ok_or(SPENT)?;
             }
-            None => into.missed(file.path, "has a method that could not be followed"),
+            None => {
+                complete = false;
+                into.missed(file.path, "has a method that could not be followed");
+            }
         }
     }
     let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);
     reader.written_out(into, &table).ok_or(SPENT)?;
-    reader.derives(into).ok_or(SPENT)
+    reader.derives(into).ok_or(SPENT)?;
+    if complete && !file.budget.is_spent() {
+        class_read(into, file.path, class.name);
+    }
+    Ok(())
+}
+
+fn class_read(into: &mut Cryptography, path: &str, class: &str) {
+    if source::unread_library(class).is_some() && !into.java.present.contains(class) {
+        let saved = name(class);
+        if saved == class && into.keep(saved.len() + 64) {
+            into.java.present.insert(saved);
+        } else {
+            into.missed(path, MORE_PLACES);
+        }
+    }
 }
 
 const SHORT: &str = "has classes with shortened names and no mapping file, so whose code \
@@ -430,6 +449,7 @@ fn read_classes(
         let mut reader = Reading::new(file, &class, evidence, libraries);
         reader.declare(&mut into.java.program);
         let mut names = dex::Names::new(libraries);
+        let mut complete = true;
         for method in &class.methods {
             let Some(code) = &method.code else { continue };
             let code = &tables.code(code).ok_or_else(why)?;
@@ -442,7 +462,10 @@ fn read_classes(
                     reader.method(into, method, code, &flow).ok_or(SPENT)?;
                 }
                 None if file.budget.is_spent() => return Err(SPENT),
-                None => into.missed(file.path, "has a method that could not be followed"),
+                None => {
+                    complete = false;
+                    into.missed(file.path, "has a method that could not be followed");
+                }
             }
         }
         let (of, code, flow) = dex::starts(class.name, starts, &mut names);
@@ -458,6 +481,9 @@ fn read_classes(
         reader.classes(into);
         reader.written_out(into, &table).ok_or(SPENT)?;
         reader.derives(into).ok_or(SPENT)?;
+        if complete && !file.budget.is_spent() {
+            class_read(into, file.path, own);
+        }
         // The shrinker puts short methods into those that call them.
         has_library |= libraries.is_some_and(|known| !known.within(class.name).is_empty());
         // The code that opens an address can be among them.
@@ -2773,8 +2799,6 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// The classes of Bouncy Castle and Tink are algorithms by themselves.
     fn classes(&self, into: &mut Cryptography) {
         self.hands_on(into);
-        let own = source::library_of(&self.original(self.class.name));
-        into.java.present.extend(own);
         let within = self.libraries.map(|known| known.within(self.class.name));
         let within = within.unwrap_or_default();
         self.file.budget.spend(within.len() * self.cost());
@@ -2790,9 +2814,18 @@ impl<'a, 'b> Reading<'a, 'b> {
                         let class = crate::crypto::name(&name);
                         self.not_told(into, &class.replace(['/', '$'], "."));
                     } else {
-                        let used = (library, self.file.path.to_owned());
-                        if !into.java.used.contains(&used) && into.keep(used.1.len() + 64) {
-                            into.java.used.insert(used);
+                        let saved = crate::crypto::name(&name);
+                        if saved == name {
+                            let used = (library, saved, self.file.path.to_owned());
+                            if !into.java.used.contains(&used) {
+                                if into.keep(used.1.len() + used.2.len() + 64) {
+                                    into.java.used.insert(used);
+                                } else {
+                                    into.missed(self.file.path, MORE_PLACES);
+                                }
+                            }
+                        } else {
+                            into.missed(self.file.path, MORE_PLACES);
                         }
                     }
                 }
@@ -3394,8 +3427,9 @@ pub(super) fn finish(into: &mut Cryptography) {
     let is_factory = |class: &str| asks(class, "getInstance", "(Ljava/lang/String;)V", 1).is_some();
     let mappings = std::mem::take(&mut into.java.mappings);
     let known = read_waiting(into, &mappings);
-    for (library, path) in std::mem::take(&mut into.java.used) {
-        if !into.java.present.contains(library) {
+    let mut reported = BTreeSet::new();
+    for (library, class, path) in std::mem::take(&mut into.java.used) {
+        if !into.java.present.contains(&class) && reported.insert((library, path.clone())) {
             into.missed(
                 &path,
                 format!("uses {library}, whose code is not here to be read"),
