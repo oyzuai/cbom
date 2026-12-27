@@ -93,5 +93,7 @@ them were made for these tests and are used nowhere else.
 releases of libraries. The part that measures them is in [watch/](watch/README.md), and
 [WATCHED.md](WATCHED.md) has what it found.
 
+oyzu-cbom is under the [Apache License 2.0](LICENSE). A release carries the licences of
+all that is linked into it, which `release/notices.py` gathers from what the build uses.
 All dependencies are under licences that allow any use:
 [docs/dependencies.md](docs/dependencies.md) lists them.

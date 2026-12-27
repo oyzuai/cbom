@@ -8,6 +8,7 @@
 #   rust            the version in rust-toolchain.toml, with rustup for its targets
 #   zig             links the programs for Mac and Windows, without their SDKs
 #   cargo-zigbuild  tells it how: cargo install --locked cargo-zigbuild@0.25.1
+#   python3         gathers the licences of everything that is linked in
 #
 # The same commit gives the same files: no path, no time and no file mode of this
 # machine is in them. Linux programs are linked with musl and need nothing of the system they run
@@ -60,7 +61,9 @@ for triple; do
   name=${name/-unknown-linux-musl/-linux} name=${name/-apple-darwin/-macos}
   name=${name/-pc-windows-gnullvm/-windows}
   mkdir "$work/$name"
-  install -m 644 README.md COVERAGE.md "$work/$name"
+  install -m 644 README.md COVERAGE.md LICENSE "$work/$name"
+  # What the licences of all that is linked in ask for.
+  release/notices.py "$triple" "$work/$name/licences"
   case $triple in
     *-windows-*) install -m 755 "$built/oyzu-cbom.exe" "$work/$name" ;;
     *) install -m 755 "$built/oyzu-cbom" "$work/$name" ;;
