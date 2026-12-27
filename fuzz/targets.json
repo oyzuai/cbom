@@ -286,7 +286,7 @@
   {
     "name": "whole",
     "runs": 5000,
-    "reads": ["walk"],
+    "reads": ["walk", "text"],
     "names": ["a.tar", "a.zip", "a.tar.gz", "a.tar.xz", "a.tar.bz2", "a.tar.zst", "a.tar.lz4",
       "a.jar", "a.phar", "a.asar", "a.deb", "a.a", "a.gem", "a.crate", "a", "a.msi", "a.exe",
       "a.cab", "a.7z", "a.rpm", "a.flatpak", "a.AppImage", "a.run", "a.img", "a.iso", "a.qcow2",
