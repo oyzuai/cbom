@@ -11,6 +11,22 @@ const UNREAD: &str = "has package metadata that could not be read";
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
     let file_name = file.name();
     let path = file.path;
+    let project = super::own_source(path) && path.contains('/');
+    if matches!(
+        file_name,
+        "go.work" | "settings.gradle" | "settings.gradle.kts"
+    ) {
+        if project {
+            if file.bytes.len() > MAX_MANIFEST || file.budget.spend(file.bytes.len()).is_none() {
+                into.missed(path, UNREAD);
+            } else if let Ok(text) = std::str::from_utf8(file.bytes) {
+                super::workspace::read(into, file, text);
+            } else {
+                into.missed(path, UNREAD);
+            }
+        }
+        return;
+    }
     let in_maven = path
         .rsplit_once("META-INF/maven/")
         .filter(|(scope, _)| scope.ends_with('/'));
@@ -21,17 +37,17 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
         "composer.json" => Kind::Composer,
         "METADATA" if parent.ends_with(".dist-info") => Kind::Python,
         "PKG-INFO" if !parent.ends_with(".egg-info") => Kind::Python,
-        "requirements.txt" | "pyproject.toml" => Kind::Python,
+        "requirements.txt" | "pyproject.toml" if project => Kind::Python,
         "metadata" | "metadata.gz" if in_gem => Kind::Gem,
-        "Gemfile" => Kind::Gem,
+        "Gemfile" if project => Kind::Gem,
         "pom.properties" if in_maven.is_some() => Kind::Maven,
         "MANIFEST.MF" if path.ends_with(".jar!/META-INF/MANIFEST.MF") => Kind::Maven,
-        "pom.xml" | "build.gradle" | "build.gradle.kts" => Kind::Maven,
-        "go.mod" => Kind::Go,
+        "pom.xml" | "build.gradle" | "build.gradle.kts" if project => Kind::Maven,
+        "go.mod" if project => Kind::Go,
         "Cargo.toml" => Kind::Cargo,
-        "pubspec.yaml" => Kind::Pub,
-        "packages.config" => Kind::Nuget,
-        name if name.ends_with(".csproj") || name.ends_with(".nuspec") => Kind::Nuget,
+        "pubspec.yaml" if project => Kind::Pub,
+        "packages.config" if project => Kind::Nuget,
+        name if (project && name.ends_with(".csproj")) || name.ends_with(".nuspec") => Kind::Nuget,
         _ => return,
     };
     if file.bytes.len() > MAX_MANIFEST || file.budget.spend(file.bytes.len()).is_none() {
@@ -43,6 +59,14 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
         return;
     };
     let text = text.trim_start_matches('\u{feff}');
+    if project
+        && matches!(
+            file_name,
+            "package.json" | "pom.xml" | "Cargo.toml" | "pyproject.toml"
+        )
+    {
+        super::workspace::read(into, file, text);
+    }
     let mut record = |package: &str, version: &str, scope: &str, origin| {
         add(
             into,
@@ -55,7 +79,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
         );
     };
     let okay = match file_name {
-        "package.json" | "composer.json" => json_metadata(kind, text, parent, &mut record),
+        "package.json" | "composer.json" => json_metadata(kind, text, parent, project, &mut record),
         "METADATA" | "PKG-INFO" => {
             let mut package = "";
             let mut version = "";
@@ -131,7 +155,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
                     Origin::Declared,
                 );
             };
-            let okay = toml(text, &mut declares, false);
+            let okay = !project || toml(text, &mut declares, false);
             if let Some((archive, _)) = path.rsplit_once(".crate!/") {
                 let mut in_package = false;
                 let (mut name, mut version) = ("", "");
@@ -232,6 +256,7 @@ fn json_metadata(
     kind: Kind,
     text: &str,
     scope: &str,
+    project: bool,
     out: &mut impl FnMut(&str, &str, &str, Origin),
 ) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
@@ -267,14 +292,14 @@ fn json_metadata(
         };
         for (name, version) in entries {
             match version.as_str() {
-                Some(version) => {
+                Some(version) if project || kind == Kind::Npm && version.starts_with("npm:") => {
                     let origin = match *field {
                         "devDependencies" | "require-dev" => Origin::Development,
                         _ => Origin::Declared,
                     };
                     out(name, version, scope, origin);
                 }
-                None if known(kind, name) => okay = false,
+                None if project && known(kind, name) => okay = false,
                 _ => {}
             }
         }
@@ -446,7 +471,7 @@ fn toml(text: &str, out: &mut impl FnMut(&str, &str, &str), python: bool) -> boo
     okay && !array
 }
 
-fn uncomment(line: &str, marker: char) -> &str {
+pub(super) fn uncomment(line: &str, marker: char) -> &str {
     let mut quote = None;
     for (at, letter) in line.char_indices() {
         if quote == Some(letter) {
@@ -463,7 +488,7 @@ fn uncomment(line: &str, marker: char) -> &str {
     line
 }
 
-fn quoted_values(mut text: &str) -> (Vec<&str>, bool) {
+pub(super) fn quoted_values(mut text: &str) -> (Vec<&str>, bool) {
     let mut values = Vec::new();
     loop {
         text = text.trim_start_matches(|ch: char| ch.is_whitespace() || ch == ',');
@@ -619,15 +644,15 @@ fn xml_declarations(text: &str, out: &mut impl FnMut(&str, &str)) -> bool {
     let (mut group, mut artifact, mut version, mut include) =
         (String::new(), String::new(), String::new(), None);
     xml_fields(text, |path, attrs, text| match path {
-        [.., "dependencies", "dependency"] if attrs.is_some() => {
+        ["project", "dependencies", "dependency"] if attrs.is_some() => {
             group.clear();
             artifact.clear();
             version.clear();
         }
-        [.., "dependencies", "dependency", "groupId"] => group.push_str(text),
-        [.., "dependencies", "dependency", "artifactId"] => artifact.push_str(text),
-        [.., "dependencies", "dependency", "version"] => version.push_str(text),
-        [.., "dependencies"] if !artifact.is_empty() && attrs.is_none() => {
+        ["project", "dependencies", "dependency", "groupId"] => group.push_str(text),
+        ["project", "dependencies", "dependency", "artifactId"] => artifact.push_str(text),
+        ["project", "dependencies", "dependency", "version"] => version.push_str(text),
+        ["project", "dependencies"] if !artifact.is_empty() && attrs.is_none() => {
             if group.len() + artifact.len() < super::MAX_NAME {
                 out(
                     &format!("{}/{}", group.trim(), artifact.trim()),

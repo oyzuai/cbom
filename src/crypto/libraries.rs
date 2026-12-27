@@ -1,11 +1,15 @@
 //! Package claims and library attribution for CycloneDX.
 
 mod manifests;
+mod workspace;
 
 use super::{shown, Algorithm, Cryptography, Evidence, File, Finding, Occurrence, MAX_NAME};
 use crate::{mark, Budget, SPENT};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_DECLARATIONS: usize = 1024;
+const MAX_WORKSPACE_MEMBERS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Kind {
@@ -367,6 +371,8 @@ fn known(kind: Kind, package: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Inventory {
     by_scope: BTreeMap<String, BTreeSet<Claim>>,
+    workspaces: BTreeSet<String>,
+    declarations: usize,
     imports: BTreeMap<Kind, BTreeSet<String>>,
     read_sources: BTreeSet<Kind>,
     partial_sources: BTreeSet<Kind>,
@@ -484,6 +490,22 @@ fn add_named(
     {
         return;
     }
+    if origin.declared() {
+        if (!own_source(file.path) || !file.path.contains('/')) && !version.starts_with("npm:") {
+            return;
+        }
+        if into.libraries.declarations >= MAX_DECLARATIONS {
+            if into.libraries.declarations == MAX_DECLARATIONS {
+                into.missed(
+                    file.path,
+                    "has more dependency declarations than could be read",
+                );
+                into.libraries.declarations += 1;
+            }
+            return;
+        }
+        into.libraries.declarations += 1;
+    }
     if package.len() > MAX_NAME
         || module.len() > MAX_NAME
         || scope.len() > MAX_NAME
@@ -562,6 +584,26 @@ impl Inventory {
         let mut inferred = BTreeMap::<Claim, BTreeSet<String>>::new();
         let work = Budget::of(32 << 20);
         let mut unread = None;
+        let mut projects = BTreeSet::new();
+        'scopes: for (scope, claims) in &self.by_scope {
+            if !claims.iter().any(|claim| claim.origin.declared()) {
+                continue;
+            }
+            if !scope.contains('/') || self.workspaces.contains(scope) {
+                projects.insert(scope.as_str());
+                continue;
+            }
+            for pattern in &self.workspaces {
+                if work.spend(pattern.len() + scope.len() + 1).is_none() {
+                    unread = claims.first().map(|claim| claim.path.clone());
+                    break 'scopes;
+                }
+                if workspace::matches(pattern, scope) {
+                    projects.insert(scope.as_str());
+                    break;
+                }
+            }
+        }
         {
             'findings: for (algorithm, finding) in findings {
                 let kind = if algorithm.primitive.is_some() {
@@ -575,7 +617,7 @@ impl Inventory {
                 for place in finding.places.all.keys().filter(|place| {
                     !matches!(place.evidence, Evidence::Config | Evidence::Certificate)
                 }) {
-                    let Some(claims) = self.at(place, &work) else {
+                    let Some(claims) = self.at(place, &work, &projects) else {
                         unread = Some(shown(&place.location));
                         break 'findings;
                     };
@@ -599,9 +641,9 @@ impl Inventory {
             .filter(|claim| !claim.origin.declared())
             .map(|&claim| (claim.kind, claim.package.as_str()))
             .collect();
-        for claim in self
-            .by_scope
-            .values()
+        for claim in projects
+            .into_iter()
+            .filter_map(|scope| self.by_scope.get(scope))
             .flatten()
             .filter(|claim| claim.origin.declared() && !claim.version.starts_with("npm:"))
         {
@@ -638,7 +680,12 @@ impl Inventory {
         (report, unread)
     }
 
-    fn at(&self, place: &Occurrence, work: &Budget) -> Option<Attribution<'_>> {
+    fn at(
+        &self,
+        place: &Occurrence,
+        work: &Budget,
+        projects: &BTreeSet<&str>,
+    ) -> Option<Attribution<'_>> {
         let npm = npm_symbol(place);
         let java = if matches!(
             place.location.rsplit_once('.').map(|(_, ext)| ext),
@@ -669,6 +716,9 @@ impl Inventory {
                     && claim.version.starts_with("npm:")
                 {
                     return Some(Attribution::Uncertain);
+                }
+                if claim.origin.declared() && !projects.contains(scope) {
+                    continue;
                 }
                 if claim.kind == Kind::Maven && !claim.origin.declared() && !scope.ends_with('!') {
                     continue;

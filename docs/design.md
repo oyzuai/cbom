@@ -485,12 +485,17 @@ continues to come from the language reader.
   itself in `Cargo.toml`.
 - Go's build information and Rust's cargo-auditable list describe one binary.
   A Go replacement and a Cargo non-registry source leave the package URL
-  open. The .NET assembly table and OpenSSL version texts are claims about
+  open. A source `go.mod` uses a same-module replacement version when one is
+  written and leaves the version open for a directory replacement. The .NET
+  assembly table and OpenSSL-family version texts are claims about
   an individual program or library.
 - Declarations are read from literal dependency sections in `package.json`,
   `requirements.txt`, `pyproject.toml`, `pom.xml`, Gradle build files,
   `go.mod`, `Cargo.toml`, `.csproj`, `packages.config`, `composer.json`,
-  `Gemfile`, and `pubspec.yaml`. They can carry requirements, exact
+  `Gemfile`, and `pubspec.yaml`. This inventory uses the project root and
+  its declared workspace members. Manifests from installed dependencies
+  supply package identity. Maven's `dependencyManagement` supplies
+  version configuration. Declarations can carry requirements, exact
   versions, or references to versions set elsewhere. Version catalogs,
   inherited versions, build expressions, and package-manager resolution
   are outside this reading. A declaration alone supplies no algorithm.

@@ -76,10 +76,15 @@ findings. Package URLs identify a concrete version in a known package
 ecosystem. An assembly version, an OpenSSL version text, and a dependency
 requirement by themselves leave the package URL absent.
 
-A known crypto dependency declared in a manifest can also appear with its
-requirement as written and `oyzu-cbom:usage` set to `declared-no-use-seen`.
-CycloneDX includes the artifact's dependency edge and leaves out the
-library's `provides` edge. The property describes what this scan observed.
+A known crypto dependency declared by the project or a workspace member can
+also appear as a library. The `oyzu-cbom:declared-as` property preserves the
+requirement, including ranges and tags. When the source reader completed its
+read and saw no import of the library, the component can carry
+`oyzu-cbom:usage` set to `declared-no-use-seen`. An import counts even when it
+produces no algorithm finding. A declaration alone has a dependency edge
+and supplies no algorithm.
+When assembly metadata supplies the only .NET version, look for
+`oyzu-cbom:assembly-version`.
 Use an SBOM for the full package inventory.
 
 ## Algorithm strength and identifiers
