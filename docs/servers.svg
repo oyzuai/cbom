@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
   <title id="title">Proposed server check and offline scan</title>
-  <desc id="desc">An explicit server command validates targets and pins one address per target. A bounded TCP connection carries TLS or SSH. Byte readers hand findings and gaps to the report. The separate scan path reads files offline.</desc>
+  <desc id="desc">An explicit server command validates targets and pins one address per target. It plans up to seven TLS attempts or one SSH attempt per target, one connection at a time. Byte readers hand findings and gaps to the report. The separate scan path reads files offline.</desc>
   <rect width="880" height="360" fill="#f8fafc"/>
   <rect x="18" y="18" width="844" height="240" rx="8" fill="#eff6ff" stroke="#94a3b8"/>
   <text x="36" y="45" font-size="16" font-weight="bold" fill="#0f172a">Explicit server command</text>
@@ -26,7 +26,7 @@
     <text x="121" y="131">at most 20</text>
     <text x="327" y="131">one lookup, pin one IP</text>
     <text x="533" y="131">one socket at a time</text>
-    <text x="762" y="131">TLS or SSH</text>
+    <text x="762" y="131">Up to 7 TLS or 1 SSH</text>
     <text x="533" y="222">no socket access</text>
     <text x="327" y="222">findings and gaps</text>
   </g>

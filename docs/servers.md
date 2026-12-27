@@ -4,10 +4,10 @@ This is a proposal. The `server` command and the behavior described here do not 
 
 If you run a server, you can use the proposed `oyzu-cbom server example.com:443`
 to see which cryptography answers at that address. You get a CycloneDX bill of
-cryptography and a text report. Use them to check which TLS versions, cipher suites,
-and key exchange groups answered, including `X25519MLKEM768`. The check also reads
-certificates sent in the clear by TLS 1.2. An SSH check lists the algorithms advertised
-before login. Only ask servers that you own or have permission to test.
+cryptography and a text report. See whether a reply picked an older TLS version
+or cipher suite, or selected `X25519MLKEM768`. The check can also read certificates
+sent in the clear. An SSH check lists the algorithms advertised before login.
+Only ask servers that you own or have permission to test.
 
 ![The server command checks an explicit target, pins its address, and reads bounded replies. The scan command stays offline.](servers.svg)
 
@@ -78,8 +78,8 @@ The pause has a fixed minimum. No option lowers it.
 | --- | --- |
 | Concurrency | One target TCP connection at a time across the run. Preflight lookups run one at a time, before dialing. |
 | Pause | At least 250 ms from the end of one TCP attempt until the start of the next, even across addresses or after a failed dial. |
-| Per host | At most 12 TCP attempts, 30 seconds of work, and 1,000,000 TCP payload bytes sent plus received per pinned IP. A failed dial counts. Time includes resolution, dial, write, read, parsing, and pauses before this host's attempts. Idle time while working on another host is excluded. Each lookup has its own 5-second preflight deadline. Debit its actual elapsed time from the pinned IP's remaining time once known. |
-| Per TCP attempt | At most 5 seconds from before the dial through the last parse or close. Limit each TLS attempt to 250,000 bytes and each SSH attempt to 65,536 bytes. Apply the smaller remaining host allowance on every operation. The byte count includes framing, alerts, and invalid bytes the process reads. The resolver has its own result and time limits. |
+| Per host | At most 12 TCP attempts, 45 seconds of work, and 1,300,000 TCP payload bytes sent plus received per pinned IP. A failed dial counts. Time includes resolution, dial, write, read, parsing, and pauses before this host's attempts. Idle time while working on another host is excluded. Each lookup has its own 5-second preflight deadline. Debit its actual elapsed time from the pinned IP's remaining time once known. |
+| Per TCP attempt | At most 5 seconds from before the dial through the last parse or close. TLS offers 1–4 get 250,000 bytes each. Offers 5–7 get 16,384 bytes each, except offer 5 gets 250,000 bytes if it may read a certificate. An SSH attempt gets 65,536 bytes. Apply the smaller remaining host allowance on every operation. The byte count includes framing, alerts, and invalid bytes the process reads. The resolver has its own result and time limits. |
 | Stops | Dial each scheduled offer once. After TCP refusal, stop checking that target. After one timeout, the next distinct offer may run if time remains. Two consecutive timeouts stop all work for that IP. An attempt ending for any other reason breaks the timeout streak. Expired budgets prevent new attempts and mark skipped offers as `couldn't tell (limit reached)`. |
 
 Use a monotonic clock and absolute deadlines for I/O and parsing. Before each
@@ -90,11 +90,19 @@ The command stops reading and closes its socket at the cap.
 
 | One named host | Planned TCP attempts | Maximum work for one address with one name | TCP payload ceiling |
 | --- | ---: | ---: | ---: |
-| TLS | 4: one TLS 1.2, one mixed TLS 1.3, one hybrid-only, one classical-only | 5 s lookup + 4 × 5 s + 3 × 0.25 s = 25.75 s with the planned pauses | 4 × 250,000 = 1,000,000 bytes |
+| TLS | 7: four modern offers, then three legacy offers | 5 s lookup + 7 × 5 s + 6 × 0.25 s = 41.5 s at minimum spacing | 5 × 250,000 + 2 × 16,384 = 1,282,768 bytes if offer 5 may read a certificate. Otherwise 4 × 250,000 + 3 × 16,384 = 1,049,152 bytes. |
 | SSH | 1: identification and one algorithm list | 5 s lookup + 5 s = 10 s | 65,536 bytes |
 
-These counts fit within 12 attempts per IP. The 30-second deadline still applies
-if scheduling takes longer, a pause crosses hosts, or aliases share the budget.
+These totals fit within the IP limits. The 45-second deadline still applies if
+scheduling takes longer, a pause crosses hosts, or aliases share the budget.
+A silent TLS target still stops after two timeouts. With a lookup and one
+250 ms pause, those attempts can take 15.25 seconds.
+
+For 20 targets with distinct addresses, the full TLS schedule has 140 attempts,
+up to 25,655,360 payload bytes, and 834.75 seconds at the per-attempt deadlines
+and minimum spacing. The SSH schedule has 20 attempts, up to 1,310,720 bytes,
+and 204.75 seconds on the same basis. Both estimates include 20 lookups at 5
+seconds each and 19 pauses between targets.
 
 Send only the initial messages below and any TLS alerts needed to end the
 exchange. No login, password, client certificate, HTTP, malformed probe,
@@ -119,7 +127,7 @@ registry lookup runs during a check. [RFC 9846, §§4.2–4.3, 5.1][tls13],
 [RFC 5246, §§6.2, 7.4.1][tls12], [IANA TLS parameters][ianatls],
 [IANA TLS extensions][ianaext].
 
-| Field | TLS 1.2 probe | TLS 1.3 probes |
+| Field | Offer 1, modern TLS 1.2 | Offers 2–4, TLS 1.3 |
 | --- | --- | --- |
 | TLS record | `16 03 03` and a 2-byte record length | `16 03 01` and a 2-byte record length, allowed for an initial ClientHello |
 | Handshake | `01` and a 3-byte body length | Same |
@@ -128,25 +136,60 @@ registry lookup runs during a check. [RFC 9846, §§4.2–4.3, 5.1][tls13],
 | Compression methods | `01 00` | `01 00` |
 | Extensions | 2-byte total length, followed by the entries below | Same framing |
 
+Run the offers in order. Offer 2 mixes hybrid and classical groups, offer 3
+uses the hybrid group alone, and offer 4 uses only classical groups. Then try
+the older offers. Offer 5 reads a certificate only if offer 1 read none. That
+decision sets its byte limit before dialing.
+
+| Offer | Version and first record | Cipher suite vector |
+| --- | --- | --- |
+| 5, older suites | TLS 1.2 (`03 03`), record `16 03 03` | Length `00 34`, then all 26 codes below in order. |
+| 6 | TLS 1.1 (`03 02`), record `16 03 02` | Length `00 1c`, then the 14 codes marked `5–7`, in order. |
+| 7 | TLS 1.0 (`03 01`), record `16 03 01` | Same vector as offer 6. |
+
+Use each offer's version in the first two bytes of the ClientHello body.
+Record and handshake lengths, the random, empty session ID, and `01 00`
+compression methods use the framing above. Offers 5–7 use the same SNI and
+extensions as offer 1 except for the signature list below.
+
+| Cipher suites in order | Offers | IANA codes |
+| --- | --- | --- |
+| AES-CBC with SHA-1, ECDHE-ECDSA, ECDHE-RSA, and DHE-RSA | 5–7 | `c009 c00a c013 c014 0033 0039` |
+| AES-CBC with SHA-256 or SHA-384, ECDHE-ECDSA, ECDHE-RSA, static RSA, and DHE-RSA | 5 | `c023 c024 c027 c028 003c 003d 0067 006b` |
+| AES-GCM, DHE-RSA and static RSA | 5 | `009e 009f 009c 009d` |
+| AES-CBC with SHA-1, static RSA | 5–7 | `002f 0035` |
+| 3DES, static RSA, ECDHE-RSA, and ECDHE-ECDSA | 5–7 | `000a c012 c008` |
+| RC4, static RSA, ECDHE-RSA, and ECDHE-ECDSA | 5–7 | `0005 c011 c007` |
+
+The SHA-2 CBC and GCM rows require TLS 1.2. The other 14 suite IDs predate it.
+These fixed checks leave out NULL, anonymous and export suites, and SSL 3.0.
+They omit `TLS_FALLBACK_SCSV` (`56 00`) because each offer is an independent
+check of a version. That signal requests rejection when a higher version is
+available. [IANA cipher suites][ianaciphers], [RFC 5246, appendix A.5][tls12],
+[RFC 3268][aescbc], [RFC 5288][gcm], [RFC 5289][eccsuites], [RFC 7507, §3][fallback].
+
 Each extension entry starts with its 2-byte type and 2-byte data length. In
 order, write these entries where applicable.
 
 | Extension | Data bytes and when to send them |
 | --- | --- |
 | `server_name` (`00 00`) | DNS targets only. Write the 2-byte list length `3 + N`, `00` for DNS name, a 2-byte length `N`, and the `N` ASCII bytes of the normalized input name without its final dot. Use the original target name for every offer, never its pinned IP or DNS alias. [RFC 6066, §3][sni]. |
-| `supported_versions` (`00 2b`) | TLS 1.3 only. `02 03 04` offers exactly TLS 1.3. The TLS 1.2 probe uses the version in its body. |
-| `supported_groups` (`00 0a`) | TLS 1.2 and classical-only TLS 1.3 use `00 06 00 1d 00 17 00 18` for X25519, P-256, and P-384. The mixed probe uses `00 08 00 1d 00 17 00 18 11 ec`. The hybrid-only probe uses `00 02 11 ec`. `11 ec` is `X25519MLKEM768`, group 4588. It combines X25519 with ML-KEM-768. [RFC 10024, §7.1][hybrid], [IANA TLS groups][ianatls]. |
-| `signature_algorithms` (`00 0d`) | Both versions use `00 12 04 03 05 03 08 07 08 04 08 05 08 09 08 0a 04 01 05 01`. The last two identifiers cover RSA PKCS#1 certificate signatures in TLS 1.3 and can also be used in TLS 1.2. |
-| `ec_point_formats` (`00 0b`) | TLS 1.2 only. `01 00` asks for uncompressed points. |
-| `extended_master_secret` (`00 17`) | TLS 1.2 only. Zero bytes. [RFC 7627][ems]. |
-| `renegotiation_info` (`ff 01`) | TLS 1.2 only. `00` is an empty prior-verify-data vector. The command never renegotiates. [RFC 5746][reneg]. |
+| `supported_versions` (`00 2b`) | Offers 2–4 use `02 03 04` to offer exactly TLS 1.3. The other offers use the version in the ClientHello body. |
+| `supported_groups` (`00 0a`) | Offers 1 and 4–7 use `00 06 00 1d 00 17 00 18` for X25519, P-256, and P-384. The mixed probe uses `00 08 00 1d 00 17 00 18 11 ec`. The hybrid-only probe uses `00 02 11 ec`. `11 ec` is `X25519MLKEM768`, group 4588. It combines X25519 with ML-KEM-768. [RFC 10024, §7.1][hybrid], [IANA TLS groups][ianatls]. |
+| `signature_algorithms` (`00 0d`) | Offers 1–4 use `00 12 04 03 05 03 08 07 08 04 08 05 08 09 08 0a 04 01 05 01`. The last two identifiers cover RSA PKCS#1 certificate signatures in TLS 1.3 and can also be used in TLS 1.2. For offer 5, replace `00 12` with `00 16` and append `02 01 02 03` for RSA and ECDSA with SHA-1. Offers 6 and 7 omit the extension. |
+| `ec_point_formats` (`00 0b`) | Offers 1 and 5–7 use `01 00` to ask for uncompressed points. |
+| `extended_master_secret` (`00 17`) | Offers 1 and 5–7 use zero bytes. [RFC 7627][ems]. |
+| `renegotiation_info` (`ff 01`) | Offers 1 and 5–7 use `00` for an empty prior-verify-data vector. The command never renegotiates. [RFC 5746][reneg]. |
 | `key_share` (`00 33`) | TLS 1.3 only. `00 00` is the length of an empty share vector. This explicitly asks the server to choose a group. No private key or fake share is generated. [RFC 9846, §4.3.8][tls13]. |
 
 There is no PSK, resumption, ALPN, early data, padding extension, or application
-request. The TLS 1.2 suite list covers six ECDHE suites with RSA or ECDSA and
-AES-GCM or ChaCha20-Poly1305. A server may need a suite, group, signature, or ALPN
-outside these offers. The report leaves it unknown. The command does not offer
-TLS 1.0, TLS 1.1, or SSL. [RFC 8996][oldtls].
+request. Offer 1 covers six ECDHE suites with RSA or ECDSA and AES-GCM or
+ChaCha20-Poly1305. A server may need a suite, group, signature, or ALPN outside
+these offers. The report leaves it unknown. The legacy checks deliberately
+send historical ClientHellos to look for outdated configurations. Current TLS
+standards prohibit offering RC4 and sending a ClientHello with TLS 1.0 or 1.1
+in its version field. The probes end before completing any handshake.
+[RFC 7465, §2][rc4], [RFC 8996, §§4–5][oldtls].
 
 ### TLS replies
 
@@ -179,13 +222,18 @@ Stop at the first record that requires decryption. [RFC 9846, §§4.2.3–4.2.4,
   key share and no PSK. End the exchange after the first valid retry. Do not send
   a second ClientHello, process a key share, or carry the cookie to another
   connection. [RFC 9846, §§4.2.4, 4.3.2, 4.3.8][tls13].
-- For TLS 1.2, require a ServerHello (`02`) with negotiated version `03 03`,
+- For offers 1 and 5–7, require a ServerHello (`02`) with a 2-byte version,
   a 32-byte random, a 1-byte session ID length up to 32, one offered suite,
   and zero compression. The optional extension block has a 2-byte total length.
-  It cannot contain `supported_versions`. Count the selected suite only. An
-  ECDHE ServerKeyExchange (`0c`) carries curve type `03`, a 2-byte group, a
-  1-byte-length public point, the 2-byte signature scheme, and a 2-byte-length
-  signature. Check the group and signature scheme against the offer. Require a
+  It cannot contain `supported_versions`. Accept a selected version from TLS 1.0
+  through the offer's maximum only when the chosen suite applies to that version.
+  Count the actual version and selected suite. Offer 1 thus requires TLS 1.2.
+  Offers 5–7 stop after ServerHello, except offer 5 may read through Certificate
+  when offer 1 read none. They do not read ServerKeyExchange.
+  [RFC 2246, §7.4.1.3][tls10], [RFC 4346, §7.4.1.3][tls11], [RFC 5246, §7.4.1.3][tls12].
+- For offer 1, an ECDHE ServerKeyExchange (`0c`) carries curve type `03`, a
+  2-byte group, a 1-byte-length public point, a 2-byte signature scheme, and a
+  2-byte-length signature. Check the group and signature scheme against the offer. Require a
   32-byte X25519 point, or a byte `04` followed by 64 or 96 bytes for P-256 or
   P-384. Check signature framing without verifying the signature. Record the
   group and signature scheme as observed values.
@@ -193,19 +241,23 @@ Stop at the first record that requires decryption. [RFC 9846, §§4.2.3–4.2.4,
   server's empty ServerHelloDone (`0e 00 00 00`), or sooner on failure or a limit.
   Send no ClientKeyExchange, Finished, or answer to CertificateRequest.
   [RFC 5246, §§7.4.1–7.4.5][tls12], [RFC 8422, §5.4][ecc].
-- TLS 1.2 Certificate (`0b`) is in cleartext. Its 3-byte list length frames
-  entries of a 3-byte length followed by DER. Limit the list to 192 KiB, each
-  DER entry to 64 KiB, and the list to 16 certificates. Reuse the existing DER
+- Certificate (`0b`) is in cleartext on TLS 1.0–1.2. Its 3-byte list length
+  frames entries of a 3-byte length followed by DER. Limit the list to 192 KiB,
+  each DER entry to 64 KiB, and the list to 16 certificates. Reuse the existing DER
   reader for certificate algorithms and keys. A malformed, absent, truncated,
   or oversized certificate is a gap with its reason, including when a preceding
   certificate could be read. Show the chain as presented. There is no trust or
   identity verdict and no certificate URL, AIA, CRL, or OCSP fetch. TLS 1.3
   encrypts certificates after ServerHello. This first version has no keys to
-  read them. [RFC 5246, §7.4.2][tls12], [RFC 9846, §4.5.1][tls13].
+  read them. Label a chain with the offer and the version selected in its reply.
+  [RFC 2246, §7.4.2][tls10], [RFC 4346, §7.4.2][tls11], [RFC 5246, §7.4.2][tls12],
+  [RFC 9846, §4.5.1][tls13].
 
 When ending an otherwise valid TLS exchange early, send `user_canceled` and
 then `close_notify` while alerts still use cleartext and the limits allow both
-records. Send `15 03 03 00 02 01 5a` followed by `15 03 03 00 02 01 00`.
+records. Send `15 vv vv 00 02 01 5a` followed by `15 vv vv 00 02 01 00`.
+Use `03 03` in both records for TLS 1.3. For offers 1 and 5–7, use the version
+selected by the reply.
 Close without waiting for a reply. If the peer has already closed, framing is
 unsafe, or a limit has expired, close the TCP socket at once.
 [RFC 9846, §6.1][tls13], [RFC 5246, §7.2][tls12].
@@ -267,12 +319,14 @@ The report says **what answered at this address**. A firewall or load balancer
 may speak for the server. A different client or a different connection may get
 a different answer. The probes stop before authentication and do not enumerate
 every possible TLS suite or group. A TLS reply selects a suite. An SSH list
-advertises algorithms. Neither proves that a full handshake would succeed.
+advertises algorithms. `Took` and `picked` describe one reply. They give no
+answer for the other suites in that offer or for a full handshake. Every TLS
+report includes `SSL 3.0, NULL, anonymous, and export suites were not tested`.
 
 | Status | What makes it true |
 | --- | --- |
 | `offered` | A valid reply selected the TLS version, suite, or group named in the finding, or advertised the SSH algorithm in its KEXINIT. The evidence names the offer and whether the value was selected or advertised. |
-| `refused` | A valid cleartext alert record (`15`) with the complete fatal `protocol_version` alert (`02 46`) answered an offer for a single TLS version. This is a refusal of that version on that connection only. |
+| `refused` | A valid cleartext alert record (`15`) with the complete fatal `protocol_version` alert (`02 46`) answered an offer. Count the version named by that offer as refused on this connection only. A valid lower selection shows what the reply picked. It leaves the requested higher version unknown. |
 | `couldn't tell` | A timeout, reset, TCP refusal, hang-up, general TLS alert, malformed or unexpected reply, unselected value, or skipped offer. TLS `handshake_failure` and `insufficient_security` can cover multiple incompatible parameters. Neither identifies an unsupported group or suite. |
 
 A fatal `unrecognized_name` alert (`02 70`) gives `couldn't tell (server name
@@ -289,9 +343,11 @@ another name or without SNI. [RFC 6066, §3][sni], [IANA TLS alerts][ianatls].
 | Hybrid-only selects `X25519MLKEM768` and classical-only selects a classical group | The report lists both selections. A classical-only connection selected a group at this address. |
 | Hybrid-only selects `X25519MLKEM768`, while classical-only gives a general alert or no reply | `X25519MLKEM768 offered. Classical-only: couldn't tell.` The first version cannot establish that a server insists on hybrid key exchange. |
 | A server ignores an empty key share | `TLS 1.3 group: couldn't tell (timeout)` or the actual failure reason. Two consecutive timeouts stop all remaining offers. Any earlier TLS 1.2 evidence stays visible. |
-| A TLS 1.2-only server answers the TLS 1.2 probe | `TLS 1.2 offered` and the selected suite, group, and any readable certificates. TLS 1.3 is `refused` only with the version alert. Silence or a general alert gives `couldn't tell`. The TLS report always says `TLS 1.0 and 1.1 not tested`. |
-| TLS 1.3 answers and TLS 1.2 explicitly refuses the version | `Certificate not read (only TLS 1.3 answered, and its certificates are encrypted)`. If TLS 1.2 gives no version answer, say `TLS 1.3 certificate not read (encrypted). TLS 1.2: couldn't tell` and include the reason. If TLS 1.2 sends a chain, label it TLS 1.2 only. |
-| A balancer gives different replies | Show each answer beside its offer and IP. If one TLS 1.3 offer selects a version and another refuses that same version, add `Different replies at this address`. A difference in selected values remains visible in the offer rows. There is no backend count or claim that all answers came from one server. |
+| A TLS 1.2-only server answers a TLS 1.2 offer | `TLS 1.2 offered` and the selected suite, plus a group and certificates if read. Other version offers show `refused` only with a version alert. Silence or a general alert gives `couldn't tell`. |
+| Offer 5 gets a valid `c0 13` selection | `Offer 5 picked ECDHE-RSA-AES128-SHA from 26 older suites. The other suites were not tested individually.` Include the version picked in that reply. |
+| Offer 7 gets a valid RC4 selection | `Offer 7 took RC4 with TLS 1.0`. Include the exact IANA suite name. A general alert to offer 6 or 7 gives `couldn't tell`. |
+| TLS 1.3 answers and all older offers refuse their versions | `Certificate not read (only TLS 1.3 answered, and its certificates are encrypted)`. If an older offer gives no version answer, report its `couldn't tell` reason beside `TLS 1.3 certificate not read (encrypted)`. Any cleartext chain is labelled with the version that sent it. |
+| A balancer gives different replies | Show each answer beside its offer and IP. Add `Different replies at this address` when one TLS 1.3 offer selects the version and another explicitly refuses it. Also add it when offers 1 and 5 pick different versions, or one picks TLS 1.2 and the other explicitly refuses it. Show suite differences in the offer rows. The report gives no backend count. |
 
 The CBOM uses the same CycloneDX version and algorithm identifiers as a scan.
 Give a server component the original target, numeric address, port, protocol,
@@ -314,8 +370,9 @@ Exit `2` for invalid arguments or a forbidden address. Report no completed
 check when preflight rejects the run. Codes `3` and `4` belong to the rules for
 reports. Exit `5` when a target was not reached. This includes a name that
 preflight cannot resolve and a target that never completes a TCP connection.
-Keep the results for reachable targets. A peer that connects and then sends nothing still gets
-`couldn't tell`. Exit `1` for local failures such as a failed report write.
+Keep the results for reachable targets. A peer that connects and then sends
+nothing still gets `couldn't tell`. Exit `1` for local failures such as a failed
+report write.
 Otherwise exit `0`, regardless of the peer's algorithms or reply.
 
 ## What could go wrong
@@ -324,9 +381,11 @@ All connection tests in step 2 use services started by the test on `127.0.0.1`.
 Test address decisions and DNS changes with injected resolver and dialer
 results. They never dial a DNS fixture's external address or use live DNS.
 Check OpenSSL, nginx, Go, and OpenSSH in local containers with external network
-access disabled. Compare what those peers send with local `openssl s_client`
-and `ssh -vv` results within the scope of the same offers. A test of each limit
-must fail if that limit is removed.
+access disabled. Include an OpenSSL server limited to TLS 1.0 and TLS 1.1 with
+`-cipher 'ALL:@SECLEVEL=0'`. Include a separate TLS 1.2 server limited to CBC
+with `-cipher 'ECDHE-RSA-AES128-SHA:@SECLEVEL=0'`. Compare what those peers send
+with local `openssl s_client` and `ssh -vv` results within the same offers.
+A test of each limit must fail if that limit is removed. [OpenSSL server options][opensslserver].
 
 | Risk | What stops it | Step 2 test |
 | --- | --- | --- |
@@ -334,11 +393,12 @@ must fail if that limit is removed.
 | A network call escapes the source check | On GitHub's standard Linux runner, trace the full scan process tree. Fail on the first network syscall, including `socket` and `connect`. Trace libc lookup entry points separately since a lookup satisfied by a local file can make no network syscall. | Run `strace -f -e trace=network` on `scan` against the full corpus through every supported option and its applicable argument forms. The same trace checker must catch `server` dialing loopback. The libc lookup check must catch the test's positive control using a local hosts entry. Compare scan output byte for byte in a networkless namespace. On macOS and Windows, document that only the source and dependency test applies. |
 | An argument, DNS reply, or later lookup changes where traffic goes | Preflight the entire list, normalize and check all addresses, then dial only the pinned numeric address and port. | Check 20 and 21 inputs, invalid names and ports, files, standard input, mapped and blocked addresses, locally directed broadcasts, mixed DNS results, and a resolver that supplies a new address if called again. Assert zero target connects on preflight rejection and exactly one lookup per distinct name. Check the printed address and test alternate-address fallback is absent. |
 | Proxies, credentials, or follow-on protocols leak data | A direct socket and a fixed offer are the only ways to send. No ambient credentials, automatic discovery, or application requests. | Set proxy, TLS key-log, and credential environment traps. A loopback peer records every byte. Assert the exact initial messages and allowed shutdown, with zero requests for auth, application data, redirects, or certificate URLs. |
-| A server stalls, drips bytes, floods, or hangs up | Absolute deadlines and read caps apply before each operation. Partial evidence stays visible. | A local peer stalls, sends a byte just before an idle timeout, floods, and closes mid-record. Check the 5-second and 30-second deadlines with a controlled clock, one active socket, the 250 ms minimum pause, byte limits in both directions, and cleanup at the deadline. |
+| A server stalls, drips bytes, floods, or hangs up | Absolute deadlines and read caps apply before each operation. Partial evidence stays visible. | A local peer stalls, sends a byte just before an idle timeout, floods, and closes mid-record. Check the 5-second and 45-second deadlines with a controlled clock, one active socket, the 250 ms minimum pause, byte limits in both directions, and cleanup at the deadline. |
 | Repeated work overloads a host | Count failed dials, share limits across aliases and ports, stop after refusal or two consecutive timeouts as specified, and cap the knobs. | Exercise the 12th and 13th attempt using aliases, TCP refusal with one dial, one timeout followed by a different offer, and two timeouts with no later offer. Check that lowering any exposed limit works and raising one fails before dialing. |
 | Nested lengths lie, input is fragmented, or a certificate claims gigabytes | Byte readers have no socket access. Check lengths before using them. Bound active server-derived buffers and parser state to 2 MiB, including DER work. Bound retained report data to 64 KiB per target. Charge repeated or skipped input to the same byte and time budgets. | Feed split and coalesced TLS records, truncated vectors, bad SSH packet lengths and padding, overlong banners, duplicate extensions, and oversized certificate entries. Assert bounded buffering and specific reported gaps on every rejection. Add one byte-parser fuzz target for TLS and one for SSH in `fuzz/targets.json`. |
 | A peer writes a terminal escape, fake line, or forged evidence | Keep registry IDs and bounded validated names. Pass displayed names through `name()` and the terminal sanitizer. Escape JSON with the serializer. Omit all other peer text, including subject names that would need raw display. | Give the peer control characters, ANSI escapes, invalid UTF-8, and overlong names. Assert no raw control sequences in stdout or stderr and valid output JSON. Replay known, unknown, skipped, and conflicting replies with a fixed clock and compare the exact output. |
 | An answer looks stronger than the evidence | Keep one result per offer, preserve gaps, and attach certificate evidence to its TLS version. | Assert the output for an ignored key share, TLS 1.2-only and TLS 1.3-only modes, a cookie-only retry, SNI required, mixed balancer replies, all exit codes, and a peer whose only reply is a general alert or reset. Assert no hybrid requirement, trust verdict, or SSH negotiation from early replies. |
+| A legacy check overstates what an older reply shows | Older suites and versions have fixed offers after modern TLS. A reply gives one selected suite and version. | Assert the seven-offer order, exact suite and extension bytes, the cutoff after ServerHello or the optional certificate, and both byte limits for offer 5. Check old-version and CBC-only replies, RC4 with a scripted local peer, and `Different replies at this address` when offers 1 and 5 disagree on TLS 1.2. |
 
 ## Open questions
 
@@ -360,11 +420,10 @@ must fail if that limit is removed.
   detached worker. If a platform cannot meet this rule, enable only literal
   addresses there until the resolver is reviewed. Confirm that limitation with
   the security reader before implementation.
-- **How much should the first version offer?** Keep the four TLS offers above
-  and the one SSH exchange. Ask for a new review before adding share generation,
-  older suites, additional groups, address fallback, or more connections. No
-  additional offer can turn an ambiguous general alert into proof of a hybrid
-  requirement.
+- **Should the first version check older TLS?** Keep the seven TLS offers above
+  and the one SSH exchange if security review accepts the historical ClientHellos.
+  Keep the legacy offers after the modern ones, end them at ServerHello or the
+  optional certificate, and review any expansion separately.
 
 [ipv6]: https://www.rfc-editor.org/rfc/rfc4291.html#section-2.5.5
 [translation]: https://www.rfc-editor.org/rfc/rfc6052.html
@@ -374,14 +433,23 @@ must fail if that limit is removed.
 [aws]: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-existing-instances.html
 [gcp]: https://docs.cloud.google.com/compute/docs/metadata/overview
 [tls13]: https://www.rfc-editor.org/info/rfc9846/
+[tls10]: https://www.rfc-editor.org/rfc/rfc2246.html
+[tls11]: https://www.rfc-editor.org/rfc/rfc4346.html
 [tls12]: https://www.rfc-editor.org/rfc/rfc5246.html
 [ianatls]: https://www.iana.org/assignments/tls-parameters/
+[ianaciphers]: https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-4
 [ianaext]: https://www.iana.org/assignments/tls-extensiontype-values/
 [sni]: https://www.rfc-editor.org/rfc/rfc6066.html#section-3
 [hybrid]: https://www.rfc-editor.org/info/rfc10024/
 [ems]: https://www.rfc-editor.org/rfc/rfc7627.html
 [reneg]: https://www.rfc-editor.org/rfc/rfc5746.html
 [oldtls]: https://www.rfc-editor.org/rfc/rfc8996.html
+[rc4]: https://www.rfc-editor.org/rfc/rfc7465.html
+[aescbc]: https://www.rfc-editor.org/rfc/rfc3268.html
+[gcm]: https://www.rfc-editor.org/rfc/rfc5288.html
+[eccsuites]: https://www.rfc-editor.org/rfc/rfc5289.html
+[fallback]: https://www.rfc-editor.org/rfc/rfc7507.html
+[opensslserver]: https://docs.openssl.org/3.5/man1/openssl-s_server/
 [ecc]: https://www.rfc-editor.org/rfc/rfc8422.html#section-5.4
 [ssh]: https://www.rfc-editor.org/rfc/rfc4253.html
 [sshtypes]: https://www.rfc-editor.org/rfc/rfc4251.html#section-5
