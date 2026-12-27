@@ -80,7 +80,7 @@ def report(scanner, path):
     component = next((entry for entry in bill["components"]
                       if entry.get("name") == "TLS" and entry.get("type") == "cryptographic-asset"), None)
     if component is None:
-        return "", "no TLS finding"
+        return "", "no TLS finding", 0
     protocol = component["cryptoProperties"]["protocolProperties"]
     sets = [group for suite in protocol.get("cipherSuites", []) for group in suite.get("tlsGroups", [])]
     for property_ in component.get("properties", []):
@@ -91,8 +91,8 @@ def report(scanner, path):
         if detail["library"] == "crypto/tls":
             version = detail.get("version", "")
             offer = ", ".join(detail.get("groups", []))
-            return version, detail["status"] + (f" ({offer})" if offer else "")
-    return "", ", ".join(sets) or "no default groups"
+            return version, detail["status"] + (f" ({offer})" if offer else ""), len(detail.get("groups", []))
+    return "", ", ".join(sets) or "no default groups", len(set(sets))
 
 
 def main():
@@ -107,13 +107,16 @@ def main():
     if args.head:
         print("| Published program | Platform | Inferred Go version | Main | Draft |")
         print("| --- | --- | --- | --- | --- |")
+    group_counts = {}
     for name, tag, platform, address, path in binaries(args.scratch):
         if args.head:
-            _, before = report(args.main, path)
-            version, after = report(args.head, path)
+            _, before, _ = report(args.main, path)
+            version, after, group_counts[name] = report(args.head, path)
             print(f"| [{name} {tag}]({address}) | {platform} | {version} | {before} | {after} |")
         else:
             print(str(path))
+    if args.head and group_counts != {"caddy": 0, "gh": 7, "rclone": 7, "hugo": 7, "restic": 7}:
+        raise SystemExit(f"unexpected upstream Go group counts: {group_counts}")
 
 
 if __name__ == "__main__":

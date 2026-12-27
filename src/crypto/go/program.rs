@@ -712,32 +712,66 @@ impl<'a> Program<'a> {
             self.addresses(start, code, |_, target| {
                 makes_config |= configs.iter().any(|config| config.address == target);
             });
-            let writes_groups = offsets.iter().any(|&offset| self.writes_word(code, offset));
-            if makes_config && writes_groups {
-                return Some(true);
+            for &offset in &offsets {
+                let (writes_groups, writes_slice) = self.writes_slice(code, offset);
+                if makes_config && writes_slice {
+                    return Some(true);
+                }
+                could_set |= writes_groups;
             }
-            could_set |= makes_config || writes_groups;
+            could_set |= makes_config;
         }
         (!could_set).then_some(false)
     }
 
-    fn writes_word(&self, code: &[u8], offset: u32) -> bool {
+    fn writes_slice(&self, code: &[u8], offset: u32) -> (bool, bool) {
+        const NEAR: usize = 128;
+        let mut seen = false;
+        let mut fields = [[None; 3]; 32];
+        let mut write = |at: usize, base: usize, displacement: u32| {
+            let Some(part) = displacement.checked_sub(offset) else {
+                return false;
+            };
+            if !matches!(part, 0 | 8 | 16) {
+                return false;
+            }
+            seen = true;
+            let fields = &mut fields[base];
+            fields[(part / 8) as usize] = Some(at);
+            fields
+                .iter()
+                .all(|place| place.is_some_and(|place| at - place <= NEAR))
+        };
         match self.machine {
             Machine::Amd64 => {
-                let offset = offset.to_le_bytes();
-                code.windows(7).any(|instruction| {
-                    instruction[0] & 0xf8 == 0x48
+                for (at, instruction) in code.windows(7).enumerate() {
+                    if instruction[0] & 0xf8 == 0x48
                         && matches!(instruction[1], 0x89 | 0xc7)
-                        && instruction[2] & 0xc7 != 0x84
+                        && instruction[2] & 7 != 4
                         && instruction[2] >> 6 == 2
-                        && instruction[3..] == offset
-                })
+                    {
+                        let base = usize::from((instruction[0] & 1) << 3 | instruction[2] & 7);
+                        let displacement = u32_at(instruction, 3).unwrap_or(0);
+                        if write(at, base, displacement) {
+                            return (true, true);
+                        }
+                    }
+                }
             }
-            Machine::Arm64 => code.as_chunks::<4>().0.iter().any(|word| {
-                let word = u32::from_le_bytes(*word);
-                word >> 22 == 0x3e4 && (word >> 10 & 0xfff) * 8 == offset
-            }),
+            Machine::Arm64 => {
+                for (at, word) in code.as_chunks::<4>().0.iter().enumerate() {
+                    let word = u32::from_le_bytes(*word);
+                    let base = (word >> 5 & 31) as usize;
+                    if word >> 22 == 0x3e4
+                        && base != 31
+                        && write(at * 4, base, (word >> 10 & 0xfff) * 8)
+                    {
+                        return (true, true);
+                    }
+                }
+            }
         }
+        (seen, false)
     }
 
     /// Where a connection is set up without a check of the certificate, and

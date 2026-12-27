@@ -37,9 +37,11 @@ printf '%s  %s\n' 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff
 tar -xzf "$work/go.tgz" -C "$work"
 (
   cd "$here/src/go"
-  GOTOOLCHAIN=local GOPROXY=off GOCACHE="$work/go-cache" CGO_ENABLED=0 \
+  export GOTOOLCHAIN=local GOPROXY=off GOCACHE="$work/go-cache" CGO_ENABLED=0
+  for fixture in tls-debug tls-custom; do
     "$work/go/bin/go" build -trimpath -buildvcs=false -ldflags="-s -w" \
-    -o "$work/go-tls-debug" ./tls-debug
+      -o "$work/go-$fixture" "./$fixture"
+  done
 )
 "$work/go/bin/go" version -m "$work/go-tls-debug" | sed -n '/go1\.27\.5\|DefaultGODEBUG/p'
 "$scanner" scan "$work/go-tls-debug" > "$work/go-debug.json"
@@ -55,6 +57,22 @@ print("Compiler-built directive:", offer)
 if (offer["settings"] != ["tlsmlkem=0"] or offer["x25519mlkem768"]
         or len(offer["groups"]) != 4):
     raise SystemExit("unexpected groups for //go:debug tlsmlkem=0")
+PY
+then
+  failed=1
+fi
+"$scanner" scan "$work/go-tls-custom" > "$work/go-custom.json"
+if ! python3 - "$work/go-custom.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as file:
+    bill = json.load(file)
+choices = [json.loads(prop["value"]) for component in bill["components"]
+           for prop in component.get("properties", [])
+           if prop["name"] == "oyzu-cbom:key-exchange-default"]
+choice, = [entry for entry in choices if entry["library"] == "crypto/tls"]
+print("Compiler-built group choice:", choice)
+if choice["status"] != "set by the program, not followed" or "groups" in choice:
+    raise SystemExit("unexpected default for a compiler-built CurvePreferences assignment")
 PY
 then
   failed=1

@@ -516,8 +516,9 @@ Recognized build-time GODEBUG settings filter the verified list. The finding nam
 the build settings and the groups they leave enabled. Unknown choices give no
 group list. The Go 1.20 and 1.21 rows include the server's TLS 1.0 and 1.1
 defaults. Their clients start at TLS 1.2. In amd64 and arm64
-programs the reader can recognize a write to `CurvePreferences` near a local
-`tls.Config` allocation. It says “set by the program, not followed” and leaves
+programs the reader looks for a write to all three words of the
+`CurvePreferences` slice through the same register in a function that uses the
+`tls.Config` type. It says “set by the program, not followed” and leaves
 the default out. It does not follow a settings object through calls, reflection,
 or other code at runtime. If type information or a potential write leaves the
 choice uncertain, the finding still names the upstream offer and says that a
