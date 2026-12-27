@@ -7,6 +7,7 @@ leaves no cache behind for others.
 | Check | What stops a merge | To run it yourself |
 | --- | --- | --- |
 | Rust, scripts | A test, a lint or the format fails | `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check` |
+| Fuzzing | A file that was made to break a reader breaks it, holds it up or fills the memory ([how to run it](fuzzing.md)) | `fuzz/run.py build` and `fuzz/run.py quick` |
 | Dependencies and licences | Any known vulnerability, a licence not in [deny.toml](../deny.toml), a source other than crates.io | `cargo deny check` |
 | Secrets | A key or password anywhere in the history | `gitleaks git .` |
 | Code | CodeQL finds something critical or high in Rust, Python or the workflows | It is under Security once it ran |

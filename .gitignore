@@ -3,3 +3,4 @@
 /fuzz/corpus
 /fuzz/artifacts
 __pycache__/
+/fuzz/learned
