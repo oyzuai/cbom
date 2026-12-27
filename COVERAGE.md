@@ -162,6 +162,8 @@ the lists under the table say what is known to go wrong.
 | Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
+| Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
+| Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 
 ## Not found
 
@@ -269,7 +271,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | --- | --- | --- | --- |
 | Go | Programs | **Started** | **Started** |
 | Java | Classes, jar, war, ear | **Started** | **Started** |
-| Kotlin, Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
+| Kotlin | The same as Java's | **Started** | **Started** |
+| Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |

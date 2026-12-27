@@ -9,13 +9,14 @@
 
 use super::{
     archive, ask, asks, by_class, checks, choice, chosen, commands, connecting, curve, is_inside,
-    is_key_builder, is_name, is_piece, is_text, keep_command, libraries, library, names, numbers,
-    opened, parse,
+    is_key_builder, is_name, is_piece, is_text, keep_command, kotlin, libraries, library, modes,
+    names, numbers, opened, parse,
     parse::{is_named, Id, Node, Type, Unit},
     passes, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
-    says_enough, size, Asked, ADDRESS_BUILDERS, COMPARES, CONNECTION, CURVE, HASHES, LIBRARY, MAC,
-    MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN, TEXT, TEXTS,
+    says_enough, size, Asked, KeyKind, ADDRESS, ADDRESS_BUILDERS, COMPARES, CONNECTION,
+    CRYPTOGRAPHY, CURVE, HASHES, LIBRARY, LOOKED_UP, MAC, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN,
+    TEXT, TEXTS, UNTOLD, WEB_CLIENT,
 };
 use crate::{
     crypto::{
@@ -32,6 +33,26 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
+
+/// What a file imports.
+#[derive(Default)]
+struct Imports {
+    /// By what it is called there, and whether it can be something that a class or
+    /// package has.
+    named: HashMap<Name, Vec<(Imported, bool)>>,
+    /// All of a class or package: `java.util.*`.
+    whole: Vec<Imported>,
+}
+
+struct Imported {
+    /// Its place among them.
+    at: usize,
+    class: Name,
+    /// The same as a package, for Kotlin.
+    package: Option<Name>,
+    /// What it is called where it is from.
+    own: Option<Name>,
+}
 
 /// What is asked of everything of an unknown type is asked of this.
 const ANYTHING: &str = "?";
@@ -62,9 +83,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if into.java.program.is_full() {
         return Err(MORE_PLACES);
     }
+    let program = &mut into.java.program;
     let name = file.name();
-    let name = name.strip_suffix(".java").unwrap_or(name);
-    let unit = parse::parse(text, name, file.budget, &mut into.java.program)?;
+    let unit = match name.strip_suffix(".java") {
+        Some(name) => parse::parse(text, name, file.budget, program)?,
+        None => kotlin::parse(file.path, text, file.budget, program)?,
+    };
     if library(&unit.package).is_some() {
         into.missed(file.path, LIBRARY);
         return Ok(());
@@ -109,6 +133,14 @@ struct Index<'a> {
     above: HashMap<Name, Vec<Name>>,
     fields: HashMap<(Name, Name), At>,
     methods: HashMap<(Name, Name), Vec<At>>,
+    /// What Kotlin declares outside of classes, by its package: the classes that
+    /// have it.
+    tops: HashMap<(Name, Name), Vec<Name>>,
+    by_name: HashMap<Name, Vec<At>>,
+    /// Methods for a type that is not their own, by name.
+    extensions: HashMap<Name, Vec<At>>,
+    /// Other names for types, with where they stand and what for.
+    aliases: HashMap<Name, (At, Name)>,
     /// The methods of each class that have no code.
     missing: HashMap<Name, Vec<Name>>,
 }
@@ -119,6 +151,8 @@ struct Known {
     kinds: Vec<Kind>,
     /// The fields that names stand for.
     fields: Vec<Option<At>>,
+    /// Constants of the platform, which compilers write out.
+    texts: HashMap<Id, Name>,
 }
 
 struct Follower<'a> {
@@ -128,6 +162,7 @@ struct Follower<'a> {
     known: Vec<Known>,
     budget: Budget,
     types: RefCell<HashMap<(usize, u32, Name), Option<Name>>>,
+    imports: RefCell<HashMap<usize, Rc<Imports>>>,
     lines: RefCell<HashMap<Name, Rc<Vec<Name>>>>,
     /// The types of each method's parameters and what it gives back, as the
     /// program has them.
@@ -152,7 +187,7 @@ struct Signature {
 }
 
 /// Where the texts of a value come from.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Origins {
     texts: BTreeSet<Name>,
     places: BTreeSet<Place>,
@@ -162,6 +197,7 @@ struct Origins {
     parts: BTreeSet<Name>,
 }
 
+#[derive(Clone)]
 enum Section {
     Text(String),
     From(Origins),
@@ -176,6 +212,25 @@ struct Spot {
     call: Option<u32>,
     /// Only the class is told, as for the constants of a built one.
     is_class: bool,
+}
+
+/// What is said of a key in Android's store.
+#[derive(Default)]
+struct Key {
+    /// All that are made with it. `None` is one that isn't told.
+    kinds: BTreeSet<Option<KeyKind>>,
+    /// Only pairs have what it says.
+    is_pair: bool,
+    sizes: BTreeSet<&'static str>,
+}
+
+/// What a class that is looked up can be.
+#[derive(PartialEq)]
+enum Named {
+    Cryptography,
+    Other,
+    /// It isn't written here.
+    Anything,
 }
 
 enum Constant {
@@ -278,14 +333,83 @@ const PLATFORM: &[&str] = &[
     "javax/net/ssl/SSLSocketFactory",
 ];
 
+/// Constants of Android that say what a key is for.
+const KEY_PROPERTIES: &str = "android/security/keystore/KeyProperties";
+const KEY_STORE: &str = "android/security/keystore/Key";
+const CONSTANTS: &[(&str, &str)] = &[
+    ("BLOCK_MODE_CBC", "CBC"),
+    ("BLOCK_MODE_CTR", "CTR"),
+    ("BLOCK_MODE_ECB", "ECB"),
+    ("BLOCK_MODE_GCM", "GCM"),
+    ("DIGEST_MD5", "MD5"),
+    ("DIGEST_NONE", "NONE"),
+    ("DIGEST_SHA1", "SHA-1"),
+    ("DIGEST_SHA224", "SHA-224"),
+    ("DIGEST_SHA256", "SHA-256"),
+    ("DIGEST_SHA384", "SHA-384"),
+    ("DIGEST_SHA512", "SHA-512"),
+    ("ENCRYPTION_PADDING_NONE", "NoPadding"),
+    ("ENCRYPTION_PADDING_PKCS7", "PKCS7Padding"),
+    ("ENCRYPTION_PADDING_RSA_OAEP", "OAEPPadding"),
+    ("ENCRYPTION_PADDING_RSA_PKCS1", "PKCS1Padding"),
+    ("KEY_ALGORITHM_3DES", "DESede"),
+    ("KEY_ALGORITHM_AES", "AES"),
+    ("KEY_ALGORITHM_EC", "EC"),
+    ("KEY_ALGORITHM_HMAC_SHA1", "HmacSHA1"),
+    ("KEY_ALGORITHM_HMAC_SHA224", "HmacSHA224"),
+    ("KEY_ALGORITHM_HMAC_SHA256", "HmacSHA256"),
+    ("KEY_ALGORITHM_HMAC_SHA384", "HmacSHA384"),
+    ("KEY_ALGORITHM_HMAC_SHA512", "HmacSHA512"),
+    ("KEY_ALGORITHM_RSA", "RSA"),
+    ("KEY_ALGORITHM_XDH", "XDH"),
+    ("SIGNATURE_PADDING_RSA_PKCS1", "PKCS1"),
+    ("SIGNATURE_PADDING_RSA_PSS", "PSS"),
+];
+
 fn is_builder(owner: &str) -> bool {
     matches!(owner, "java/lang/StringBuilder" | "java/lang/StringBuffer")
 }
 
 const TEXT_CLASS: &str = "java/lang/String";
+
+/// The functions that Ktor adds to its client in Kotlin, with their packages. Each
+/// is given an address, or a block that sets it.
+const KTOR: &[(&str, &[&str])] = &[
+    (
+        "io.ktor.client.request",
+        &[
+            "HttpClient.delete",
+            "HttpClient.get",
+            "HttpClient.head",
+            "HttpClient.options",
+            "HttpClient.patch",
+            "HttpClient.post",
+            "HttpClient.prepareDelete",
+            "HttpClient.prepareGet",
+            "HttpClient.prepareHead",
+            "HttpClient.prepareOptions",
+            "HttpClient.preparePatch",
+            "HttpClient.preparePost",
+            "HttpClient.preparePut",
+            "HttpClient.prepareRequest",
+            "HttpClient.put",
+            "HttpClient.request",
+        ],
+    ),
+    (
+        "io.ktor.client.plugins.websocket",
+        &[
+            "HttpClient.webSocket",
+            "HttpClient.webSocketSession",
+            "HttpClient.ws",
+            "HttpClient.wss",
+        ],
+    ),
+];
+/// How the block says where to go.
+const KTOR_URL: &str = "HttpRequestBuilder.url";
 const URI_BUILDER: &str = "org/apache/http/client/utils/URIBuilder";
 const URI_BUILDER_5: &str = "org/apache/hc/core5/net/URIBuilder";
-const WEB_CLIENT: &str = "org/springframework/web/reactive/function/client/WebClient";
 
 /// The class of what a call on the way to an address gives back.
 fn made_by(owner: &str, name: &str) -> Option<&'static str> {
@@ -312,10 +436,11 @@ fn made_by(owner: &str, name: &str) -> Option<&'static str> {
             "org/springframework/web/client/RestClient",
             "get" | "head" | "post" | "put" | "patch" | "delete" | "options" | "method",
         ) => "org/springframework/web/client/RestClient$UriSpec",
-        ("okhttp3/HttpUrl", "get" | "parse" | "resolve") => "okhttp3/HttpUrl",
+        ("okhttp3/HttpUrl", "get" | "parse" | "resolve")
+        | (TEXT_CLASS, "toHttpUrl" | "toHttpUrlOrNull") => "okhttp3/HttpUrl",
         ("okhttp3/HttpUrl", "newBuilder") => "okhttp3/HttpUrl$Builder",
         ("okhttp3/HttpUrl$Builder", "build") => "okhttp3/HttpUrl",
-        ("android/net/Uri", "parse") => "android/net/Uri",
+        ("android/net/Uri", "parse") | (TEXT_CLASS, "toUri") => "android/net/Uri",
         ("android/net/Uri", "buildUpon") => "android/net/Uri$Builder",
         ("android/net/Uri$Builder", "build") => "android/net/Uri",
         ("org/springframework/web/util/UriComponentsBuilder", "build" | "buildAndExpand") => {
@@ -359,28 +484,49 @@ fn by_custom(name: &str) -> Option<String> {
 }
 
 impl<'a> Index<'a> {
-    fn new(files: &'a [Source]) -> Self {
+    fn new(files: &'a [Source], program: &mut Program) -> Self {
         let mut all = Self {
             files,
             classes: HashMap::new(),
             above: HashMap::new(),
             fields: HashMap::new(),
             methods: HashMap::new(),
+            tops: HashMap::new(),
+            extensions: HashMap::new(),
+            by_name: HashMap::new(),
+            aliases: HashMap::new(),
             missing: HashMap::new(),
         };
         for (file, Source { unit, .. }) in files.iter().enumerate() {
+            let package = program.number(&unit.package);
             let path = |class: u32| unit.classes[class as usize].path;
             for (at, class) in (0..).zip(&unit.classes) {
                 all.classes.insert(class.path, (file, at));
             }
+            for (alias, kind) in &unit.aliases {
+                let path = format!("{}{}", unit.package, program.name(*alias));
+                let path = program.number(&path);
+                all.aliases.insert(path, ((file, 0), kind.name));
+            }
             for (at, field) in (0..).zip(&unit.fields) {
                 all.fields
                     .insert((path(field.class), field.name), (file, at));
+                if unit.classes[field.class as usize].is_file {
+                    all.top((package, field.name), path(field.class));
+                }
             }
             for (at, method) in (0..).zip(&unit.methods) {
                 if !method.is_made_up {
                     let methods = all.methods.entry((path(method.class), method.name));
                     methods.or_default().push((file, at));
+                    all.by_name.entry(method.name).or_default().push((file, at));
+                    if unit.classes[method.class as usize].is_file {
+                        all.top((package, method.name), path(method.class));
+                    }
+                    if method.is_extension {
+                        let extensions = all.extensions.entry(method.name);
+                        extensions.or_default().push((file, at));
+                    }
                 }
                 if !method.has_code {
                     let missing = all.missing.entry(path(method.class));
@@ -389,6 +535,14 @@ impl<'a> Index<'a> {
             }
         }
         all
+    }
+
+    fn top(&mut self, of: (Name, Name), class: Name) {
+        let classes = self.tops.entry(of).or_default();
+        // A class's own come one after the other.
+        if classes.last() != Some(&class) {
+            classes.push(class);
+        }
     }
 
     fn unit(&self, file: usize) -> &'a Unit {
@@ -534,11 +688,12 @@ pub(super) fn follow(into: &mut Cryptography) {
         }
     }
     let mut follower = Follower {
-        all: Index::new(&files),
+        all: Index::new(&files, &mut into.java.program),
         libraries,
         known: Vec::new(),
         budget: Budget::new(work),
         types: RefCell::default(),
+        imports: RefCell::default(),
         lines: RefCell::default(),
         signatures: Vec::new(),
         anything: BTreeSet::new(),
@@ -641,9 +796,35 @@ impl<'a> Follower<'a> {
         if let Some(known) = self.types.borrow().get(&key) {
             return *known;
         }
-        let found = self.find(program, (file, class), name);
-        self.types.borrow_mut().insert(key, found);
+        let mut found = self.find(program, (file, class), name);
+        // Other names can stand for each other, also in a circle.
+        let mut seen = HashSet::new();
+        while let Some(path) = found.filter(|path| seen.insert(*path)) {
+            let Some((at, kind)) = self.all.aliases.get(&path) else {
+                break;
+            };
+            found = self.find(program, *at, *kind);
+        }
+        // Another file can ask for this too, and then on its own budget.
+        if !self.budget.is_spent() {
+            self.types.borrow_mut().insert(key, found);
+        }
         found
+    }
+
+    /// The path of a type once all other names for it are followed, or how it is
+    /// written there if it isn't known where that is from.
+    fn meant(&self, program: &mut Program, mut at: At, mut name: Name) -> Name {
+        let mut seen = HashSet::new();
+        loop {
+            let Some(path) = self.find(program, at, name) else {
+                return name;
+            };
+            match self.all.aliases.get(&path).filter(|_| seen.insert(path)) {
+                Some(next) => (at, name) = *next,
+                None => return path,
+            }
+        }
     }
 
     fn find(&self, program: &mut Program, at: At, name: Name) -> Option<Name> {
@@ -654,7 +835,8 @@ impl<'a> Follower<'a> {
         let (first, rest) = whole.split_once('.').unwrap_or((&whole, ""));
         let is_known = |program: &mut Program, path: &str| {
             let path = program.find(path)?;
-            self.all.classes.contains_key(&path).then_some(path)
+            let is = self.all.classes.contains_key(&path) || self.all.aliases.contains_key(&path);
+            is.then_some(path)
         };
         let below = |program: &mut Program, base: Name| {
             if rest.is_empty() {
@@ -677,23 +859,25 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        for import in unit.imports.iter().filter(|import| !import.is_all) {
-            let path = program.name(import.path);
-            if path.rsplit('.').next() == Some(first) {
-                let path = path.to_owned();
-                let found = self.full(program, &path);
-                return Some(below(program, found));
-            }
+        let imports = self.imports(program, at.0);
+        let named = program
+            .find(first)
+            .and_then(|name| imports.named.get(&name));
+        if let Some((one, _)) = named.and_then(|all| all.first()) {
+            let path = program.name(unit.imports[one.at].path).to_owned();
+            let found = self.full(program, &path);
+            return Some(below(program, found));
         }
         if let Some(found) = is_known(program, &format!("{}{first}", unit.package)) {
             return Some(below(program, found));
         }
         for import in unit.imports.iter().filter(|import| import.is_all) {
             let path = program.name(import.path).to_owned();
-            self.budget.spend(path.len() + first.len() + 32)?;
+            self.budget.spend(path.len() + first.len() + 64)?;
             // It can be all of a package, or all of a class.
             let package = format!("{}/{first}", path.replace('.', "/"));
             let is_there = PLATFORM.contains(&&*package)
+                || package.starts_with(KEY_STORE)
                 || by_class(&package).is_some()
                 || is_to_connect(&package)
                 || libraries::is_told(&package)
@@ -785,6 +969,8 @@ impl<'a> Follower<'a> {
                 }));
             }
             program.class(class.path, all.clone());
+            // Its parts are found like those from above.
+            all.extend(class.companion);
             self.all.above.entry(class.path).or_default().extend(all);
         }
         // Names were looked for without knowing all that is above.
@@ -794,6 +980,9 @@ impl<'a> Follower<'a> {
     fn is_text(&self, program: &mut Program, at: At, kind: Type) -> bool {
         if kind.arrays > 1 {
             return false;
+        }
+        if program.name(kind.name) == kotlin::INFERRED {
+            return true;
         }
         match self.resolve(program, at, kind.name) {
             Some(path) => matches!(
@@ -867,6 +1056,75 @@ impl<'a> Follower<'a> {
         }
     }
 
+    /// The type of what has none written beside it, by its value.
+    fn inferred(
+        &self,
+        program: &mut Program,
+        file: usize,
+        value: Option<Id>,
+        depth: usize,
+    ) -> Kind {
+        let (Some(value), Some(depth)) = (value, depth.checked_sub(1)) else {
+            return Kind::Unknown;
+        };
+        if self.budget.spend(4).is_none() {
+            return Kind::Unknown;
+        }
+        let unit = self.unit(file);
+        let at = (file, unit.class_of(value));
+        match unit.node(value) {
+            Node::Text(_) | Node::Join(_) => Kind::Of(program.number("java/lang/String"), 0),
+            Node::This => Kind::Of(unit.classes[at.1 as usize].path, 0),
+            Node::Any(all) => self.inferred(program, file, unit.list(all).first().copied(), depth),
+            Node::Local(variable) => {
+                let variable = &unit.variables[variable as usize];
+                if program.name(variable.kind.name) != kotlin::INFERRED {
+                    return self.kind(program, (file, variable.class), variable.kind);
+                }
+                self.inferred(program, file, variable.values.first().copied(), depth)
+            }
+            Node::Name(name) => {
+                let Some(field) = self.named(program, at, name) else {
+                    return Kind::Unknown;
+                };
+                self.kind_of_field(program, field, depth)
+            }
+            Node::Call(call) => {
+                let about = &unit.calls[call as usize];
+                if let Some(made) = about.made {
+                    return self.kind(program, at, made);
+                }
+                // `Cipher.getInstance`
+                let on = about.on.map(|on| unit.node(on));
+                match on {
+                    Some(Node::Name(name)) if program.name(about.name) == "getInstance" => {
+                        let path = self.resolve(program, at, name);
+                        path.map_or(Kind::Unknown, |path| Kind::Of(path, 0))
+                    }
+                    _ => Kind::Unknown,
+                }
+            }
+            _ => Kind::Unknown,
+        }
+    }
+
+    fn kind_of_field(&self, program: &mut Program, field: At, depth: usize) -> Kind {
+        let about = self.all.field(field);
+        if program.name(about.kind.name) == kotlin::INFERRED {
+            return self.inferred(program, field.0, about.value, depth);
+        }
+        self.kind(program, (field.0, about.class), about.kind)
+    }
+
+    fn kind_of_method(&self, program: &mut Program, method: At) -> Kind {
+        let about = self.all.method(method);
+        if program.name(about.returns.name) == kotlin::INFERRED {
+            let value = about.returned.first().map(|(value, _)| *value);
+            return self.inferred(program, method.0, value, MAX_CONSTANTS);
+        }
+        self.kind(program, (method.0, about.class), about.returns)
+    }
+
     /// The types of all values in a file. Each is only made of earlier ones.
     fn know(&mut self, into: &mut Cryptography, file: usize) {
         let unit = self.unit(file);
@@ -884,10 +1142,36 @@ impl<'a> Follower<'a> {
             } else {
                 (Kind::Unknown, None)
             };
+            if field.is_none() {
+                if let Some(text) = self.platform(program, &known, at, *node) {
+                    known.texts.insert(id, text);
+                }
+            }
             known.kinds.push(kind);
             known.fields.push(field);
         }
         self.known.push(known);
+    }
+
+    /// What a constant of the platform says, which is not in the checkout.
+    fn platform(&self, program: &mut Program, known: &Known, at: At, node: Node) -> Option<Name> {
+        let (Node::Name(name) | Node::Field(_, name)) = node else {
+            return None;
+        };
+        let own = program.name(name);
+        let (_, text) = *CONSTANTS.iter().find(|(constant, _)| *constant == own)?;
+        let is_there = match node {
+            Node::Field(on, _) => match known.kinds[on as usize] {
+                Kind::Class(class) => program.name(class) == KEY_PROPERTIES,
+                _ => false,
+            },
+            _ => {
+                let classes = self.imported(program, at.0, name);
+                let mut classes = classes.into_iter();
+                classes.any(|(class, _)| program.name(class) == KEY_PROPERTIES)
+            }
+        };
+        is_there.then(|| program.number(text))
     }
 
     fn know_one(
@@ -899,8 +1183,7 @@ impl<'a> Follower<'a> {
     ) -> (Kind, Option<At>) {
         let unit = self.unit(at.0);
         let of_field = |program: &mut Program, field: At| {
-            let kind = self.all.field(field);
-            let kind = self.kind(program, (field.0, kind.class), kind.kind);
+            let kind = self.kind_of_field(program, field, MAX_CONSTANTS);
             (kind, Some(field))
         };
         let kind = match node {
@@ -963,9 +1246,14 @@ impl<'a> Follower<'a> {
                     if libraries::has_constants(&path) {
                         return (Kind::Class(program.number(&path)), None);
                     }
-                    match program.find(&path) {
-                        Some(path) if self.all.classes.contains_key(&path) => Kind::Class(path),
-                        _ => Kind::Unknown,
+                    let path = program.find(&path);
+                    let path = path.filter(|path| self.all.classes.contains_key(path));
+                    if let Some(path) = path {
+                        Kind::Class(path)
+                    } else if let Some(getter) = self.getter(program, at.0, Some(class), name) {
+                        self.kind_of_method(program, getter)
+                    } else {
+                        Kind::Unknown
                     }
                 }
                 Kind::Package(package) => {
@@ -978,8 +1266,12 @@ impl<'a> Follower<'a> {
                         Kind::Package(program.number(&path))
                     }
                 }
-                Kind::Of(..) | Kind::Unknown => Kind::Unknown,
+                Kind::Of(..) | Kind::Unknown => match self.getter(program, at.0, None, name) {
+                    Some(getter) => self.kind_of_method(program, getter),
+                    None => Kind::Unknown,
+                },
             },
+            Node::Class(_) => Kind::Of(program.number("java/lang/Class"), 0),
             Node::Call(call) => self.given_back(program, known, at.0, call),
         };
         (kind, None)
@@ -988,7 +1280,8 @@ impl<'a> Follower<'a> {
     /// The type of what a call gives back.
     fn given_back(&self, program: &mut Program, known: &Known, file: usize, call: u32) -> Kind {
         let about = &self.unit(file).calls[call as usize];
-        if let Some(made) = about.made {
+        // In Kotlin what looks like a class can be a function.
+        if let Some(made) = about.made.filter(|_| !self.unit(file).is_kotlin) {
             let class = self.all.method((file, about.method)).class;
             return self.kind(program, (file, class), made);
         }
@@ -997,20 +1290,28 @@ impl<'a> Follower<'a> {
                 let Some(first) = methods.first() else {
                     return Kind::Unknown;
                 };
-                let method = self.all.method(*first);
-                self.kind(program, (first.0, method.class), method.returns)
+                if about.made.is_some() && program.name(self.all.method(*first).name) == "<init>" {
+                    let class = self.all.method((file, about.method)).class;
+                    return about.made.map_or(Kind::Unknown, |made| {
+                        self.kind(program, (file, class), made)
+                    });
+                }
+                self.kind_of_method(program, *first)
             }
             Target::Outside(owner) => {
+                let name = self.own_name(program, file, call, owner);
                 let path = program.name(owner);
-                let is_own = path == "java/lang/String"
-                    || program.name(about.name) == "getInstance"
-                    || is_builder(path) && program.name(about.name) == "append"
-                    || is_key_builder(path) && program.name(about.name).starts_with("set");
-                if is_own {
-                    Kind::Of(owner, 0)
-                } else if let Some(class) = made_by(path, program.name(about.name)) {
+                let is_made = about.made.is_some() && !path.is_empty();
+                let is_own = is_made
+                    || path == "java/lang/String"
+                    || program.name(name) == "getInstance"
+                    || is_builder(path) && program.name(name) == "append"
+                    || is_key_builder(path) && program.name(name).starts_with("set");
+                if let Some(class) = made_by(path, program.name(name)) {
                     Kind::Of(program.number(class), 0)
-                } else if program.name(about.name) == "toString" {
+                } else if is_own {
+                    Kind::Of(owner, 0)
+                } else if program.name(name) == "toString" {
                     Kind::Of(program.number("java/lang/String"), 0)
                 } else {
                     Kind::Unknown
@@ -1018,6 +1319,35 @@ impl<'a> Follower<'a> {
             }
             Target::Anything => Kind::Unknown,
         }
+    }
+
+    /// The method behind `config.name`, which Kotlin asks for in a class from Java.
+    /// It can also be declared for a type that has none.
+    fn getter(
+        &self,
+        program: &mut Program,
+        file: usize,
+        class: Option<Name>,
+        name: Name,
+    ) -> Option<At> {
+        if !self.unit(file).is_kotlin {
+            return None;
+        }
+        self.budget.spend(program.name(name).len())?;
+        let (getter, _) = kotlin::accessor_names(program.name(name));
+        let getter = program.number(&getter);
+        let own = class.map(|class| self.methods(class, getter));
+        let mut own = own.into_iter().flatten();
+        let own = own.find(|method| self.all.method(*method).parameters.is_empty());
+        own.or_else(|| {
+            let mut more = match class {
+                Some(class) => self.extending(program, (class, false), getter),
+                None => self.all.extensions.get(&getter)?.clone(),
+            };
+            self.budget.spend(more.len())?;
+            more.retain(|method| self.all.method(*method).parameters.len() == 1);
+            more.first().copied()
+        })
     }
 
     /// The field that a class has by a name, or has from above.
@@ -1040,7 +1370,7 @@ impl<'a> Follower<'a> {
                 return Some(field);
             }
         }
-        for class in self.imported(program, at.0, name) {
+        for (class, name) in self.imported(program, at.0, name) {
             if let Some(field) = self.field(class, name) {
                 return Some(field);
             }
@@ -1048,22 +1378,195 @@ impl<'a> Follower<'a> {
         None
     }
 
-    /// The classes that a name can be imported from by itself.
-    fn imported(&self, program: &mut Program, file: usize, name: Name) -> Vec<Name> {
+    /// What a file imports, by the names that it has there.
+    fn imports(&self, program: &mut Program, file: usize) -> Rc<Imports> {
+        if let Some(known) = self.imports.borrow().get(&file) {
+            return known.clone();
+        }
+        let unit = self.unit(file);
+        let mut all = Imports::default();
+        for (at, import) in unit.imports.iter().enumerate() {
+            let path = program.name(import.path);
+            if self.budget.spend(32 + 2 * path.len()).is_none() {
+                // Not all of it, so whoever asks next looks again.
+                return Rc::new(all);
+            }
+            let path = path.to_owned();
+            let (class, own) = match path.rsplit_once('.') {
+                _ if import.is_all => (&*path, None),
+                Some((class, last)) => (class, Some(program.number(last))),
+                None => ("", Some(import.path)),
+            };
+            let package = unit
+                .is_kotlin
+                .then(|| program.number(&format!("{}/", class.replace('.', "/"))));
+            let one = Imported {
+                at,
+                class: self.full(program, class),
+                package,
+                own,
+            };
+            // In Java, only a static one is of something that a class has.
+            let is_named = !class.is_empty() && (import.is_static || unit.is_kotlin);
+            match own.map(|own| import.alias.unwrap_or(own)) {
+                Some(called) => all.named.entry(called).or_default().push((one, is_named)),
+                None if is_named => all.whole.push(one),
+                None => {}
+            }
+        }
+        let all = Rc::new(all);
+        self.imports.borrow_mut().insert(file, all.clone());
+        all
+    }
+
+    /// The classes that a name can be from by itself, and what they call it.
+    fn imported(&self, program: &mut Program, file: usize, name: Name) -> Vec<(Name, Name)> {
         let mut out = Vec::new();
-        let imports = &self.unit(file).imports;
-        if self.budget.spend(imports.len()).is_none() {
+        let unit = self.unit(file);
+        let imports = self.imports(program, file);
+        let named = imports.named.get(&name).map_or(&[][..], Vec::as_slice);
+        let count = named.len() + imports.whole.len();
+        if self.budget.spend(4 + 8 * count).is_none() {
             return out;
         }
-        for import in imports.iter().filter(|import| import.is_static) {
-            let path = program.name(import.path).to_owned();
-            let class = match (import.is_all, path.rsplit_once('.')) {
-                (true, _) => &*path,
-                (false, Some((class, last))) if last == program.name(name) => class,
-                _ => continue,
+        if unit.is_kotlin {
+            let package = program.number(&unit.package);
+            out.extend(self.tops(package, name));
+        }
+        let named = named.iter().filter(|(_, is_named)| *is_named);
+        let mut all: Vec<_> = named.map(|(one, _)| one).chain(&imports.whole).collect();
+        all.sort_by_key(|one| one.at);
+        for one in all {
+            let own = one.own.unwrap_or(name);
+            out.extend(one.package.into_iter().flat_map(|it| self.tops(it, own)));
+            out.push((one.class, own));
+        }
+        out
+    }
+
+    /// What a package has outside of classes.
+    fn tops(&self, package: Name, name: Name) -> Vec<(Name, Name)> {
+        let classes = self.all.tops.get(&(package, name));
+        let classes = classes.map_or(&[][..], Vec::as_slice);
+        self.budget.spend(classes.len());
+        classes.iter().map(|class| (*class, name)).collect()
+    }
+
+    /// What is declared outside of a type for it, or for the class itself. A type
+    /// that isn't known can be any.
+    fn extending(
+        &self,
+        program: &mut Program,
+        (path, is_class): (Name, bool),
+        name: Name,
+    ) -> Vec<At> {
+        let all = self.all.extensions.get(&name);
+        let mut all = all.cloned().unwrap_or_default();
+        all.retain(|method| {
+            self.budget.spend(8).is_some() && self.extends(program, (path, is_class), *method)
+        });
+        all
+    }
+
+    fn extends(&self, program: &mut Program, (path, is_class): (Name, bool), method: At) -> bool {
+        let about = self.all.method(method);
+        let Some(kind) = about.parameters.first() else {
+            return true;
+        };
+        let is_outside = |class: &Name| !self.all.classes.contains_key(class);
+        let on = self.resolve(program, (method.0, about.class), kind.name);
+        // Only an object can be used by its name. For other classes it is the one
+        // that belongs to them.
+        let is_companion = program.name(kind.name).ends_with("Companion");
+        if is_class && is_outside(&path) {
+            return is_companion;
+        }
+        if kind.arrays > 0 {
+            return false;
+        }
+        let Some(on) = on else {
+            return true;
+        };
+        let line = self.line(path);
+        self.budget.spend(line.len());
+        let name = program.name(on);
+        let is_final = name == "java/lang/String" || parse::PRIMITIVES.contains(&name);
+        line.contains(&on)
+            || name == "java/lang/Object"
+            || is_companion && name.strip_suffix("$Companion") == Some(program.name(path))
+            // What those are is known only by their names.
+            || is_outside(&on) && !is_final && line.iter().any(is_outside)
+    }
+
+    /// The class outside of the checkout that a call in Kotlin is on, or that it
+    /// makes. What the class has itself is taken before what the checkout declares
+    /// for it, and it isn't known what that is.
+    fn hidden(&self, program: &mut Program, (file, call): At, target: &Target) -> Option<Name> {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        if !unit.is_kotlin {
+            return None;
+        }
+        // An import by its name comes before what a file or package declares.
+        let imports = self.imports(program, file);
+        let is_imported = imports.named.contains_key(&about.name);
+        if about.made.is_none() && about.on.is_none() && is_imported {
+            let is_file = |at: &At| {
+                let about = self.all.method(*at);
+                self.unit(at.0).classes[about.class as usize].is_file
             };
-            self.budget.spend(path.len());
-            out.push(self.full(program, class));
+            let found = match target {
+                Target::Methods(all) => all.iter().any(is_file),
+                _ => true,
+            };
+            let outside = found.then(|| self.outside_by_import(program, file, about.name));
+            if let Some(outside) = outside.flatten() {
+                return Some(outside);
+            }
+        }
+        let path = if let Some(made) = about.made {
+            let class = unit.methods[about.method as usize].class;
+            self.resolve(program, (file, class), made.name)?
+        } else {
+            match self.known[file].kinds[about.on.or(about.receiver)? as usize] {
+                Kind::Of(path, 0) | Kind::Class(path) => path,
+                _ => return None,
+            }
+        };
+        (!self.all.classes.contains_key(&path)).then_some(path)
+    }
+
+    /// What a method outside of the checkout is called there. In Kotlin, what makes
+    /// an object has the name of the class, and an import can call it something else.
+    fn own_name(&self, program: &mut Program, file: usize, call: u32, owner: Name) -> Name {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        if about.made.is_some() {
+            return program.number("<init>");
+        }
+        if about.on.is_some() || !unit.is_kotlin {
+            return about.name;
+        }
+        let all = self.imported(program, file, about.name);
+        let own = all.iter().find(|(class, _)| *class == owner);
+        own.map_or(about.name, |(_, own)| *own)
+    }
+
+    /// The methods that a name alone can call.
+    fn called(&self, program: &mut Program, at: At, name: Name) -> Vec<At> {
+        let mut around = self.all.around(at).map(|class| class.path);
+        let found = around
+            .find_map(|class| Some(self.methods(class, name)).filter(|found| !found.is_empty()));
+        if let Some(found) = found {
+            return found;
+        }
+        let mut out = Vec::new();
+        for (class, name) in self.imported(program, at.0, name) {
+            out.extend(self.methods(class, name));
+            // Java takes the first class that has it.
+            if !out.is_empty() && !self.unit(at.0).is_kotlin {
+                break;
+            }
         }
         out
     }
@@ -1092,11 +1595,19 @@ impl<'a> Follower<'a> {
         let (methods, owner) = if let Some(made) = about.made {
             let path = self.resolve(program, at, made.name);
             let path = path.unwrap_or(nowhere);
-            (self.own(path, init), path)
+            let mut methods = self.own(path, init);
+            if unit.is_kotlin && !self.all.classes.contains_key(&path) {
+                methods = self.called(program, at, about.name);
+            }
+            (methods, path)
         } else if let Some(on) = about.on {
             match known.kinds[on as usize] {
                 Kind::Of(path, 0) | Kind::Class(path) => {
-                    let methods = self.methods(path, about.name);
+                    let mut methods = self.methods(path, about.name);
+                    if unit.is_kotlin {
+                        let is_class = matches!(known.kinds[on as usize], Kind::Class(_));
+                        methods.extend(self.extending(program, (path, is_class), about.name));
+                    }
                     let given = match methods.is_empty() {
                         true => self.factory(program, path, about.name),
                         false => None,
@@ -1107,7 +1618,31 @@ impl<'a> Follower<'a> {
                     (Vec::new(), program.number(TEXTS))
                 }
                 Kind::Of(..) => (Vec::new(), nowhere),
-                Kind::Unknown | Kind::Package(_) => return Target::Anything,
+                Kind::Unknown | Kind::Package(_)
+                    if unit.is_kotlin
+                        && unit.list(about.arguments).is_empty()
+                        && matches!(
+                            program.name(about.name),
+                            "toHttpUrl" | "toHttpUrlOrNull" | "toUri"
+                        )
+                        && !self.all.extensions.contains_key(&about.name) =>
+                {
+                    // Only a text has these.
+                    (Vec::new(), program.number(TEXT_CLASS))
+                }
+                Kind::Unknown | Kind::Package(_) => {
+                    // What the file declares for a type or imports by its name is
+                    // meant, unless the type has one of its own.
+                    let mut found = Vec::new();
+                    if unit.is_kotlin && self.all.extensions.contains_key(&about.name) {
+                        found = self.called(program, at, about.name);
+                        found.retain(|method| self.all.method(*method).is_extension);
+                    }
+                    if found.is_empty() {
+                        return Target::Anything;
+                    }
+                    (found, nowhere)
+                }
             }
         } else {
             let own = unit.classes[class as usize].path;
@@ -1119,21 +1654,22 @@ impl<'a> Follower<'a> {
                     (self.own(above, init), above)
                 }
                 _ => {
-                    let mut around = self.all.around(at).map(|class| class.path);
-                    let found = around.find_map(|class| {
-                        Some(self.methods(class, about.name)).filter(|found| !found.is_empty())
-                    });
-                    let found = found.or_else(|| {
-                        let mut classes = self.imported(program, file, about.name).into_iter();
-                        classes.find_map(|class| {
-                            Some(self.methods(class, about.name)).filter(|found| !found.is_empty())
-                        })
-                    });
-                    let owner = match found {
-                        Some(_) => None,
-                        None => self.outside(program, at, about.name),
-                    };
-                    (found.unwrap_or_default(), owner.unwrap_or(nowhere))
+                    let found = self.called(program, at, about.name);
+                    // `cipher.apply { init(mode, key) }`
+                    let on = about.receiver.filter(|_| found.is_empty());
+                    match on.map(|on| known.kinds[on as usize]) {
+                        Some(Kind::Of(path, 0) | Kind::Class(path)) => {
+                            (self.methods(path, about.name), path)
+                        }
+                        Some(Kind::Unknown | Kind::Package(_)) => return Target::Anything,
+                        _ => {
+                            let owner = match found.is_empty() {
+                                true => self.outside(program, at, about.name),
+                                false => None,
+                            };
+                            (found, owner.unwrap_or(nowhere))
+                        }
+                    }
                 }
             }
         };
@@ -1141,11 +1677,8 @@ impl<'a> Follower<'a> {
         let fits: Vec<_> = methods
             .into_iter()
             .filter(|method| {
-                let method = self.all.method(*method);
-                let count = method.parameters.len();
-                self.budget.spend(1).is_some()
-                    && (count == arguments.len()
-                        || method.takes_more && arguments.len() + 1 >= count)
+                let given = arguments.len() + usize::from(self.is_extended(unit, *method));
+                self.budget.spend(8).is_some() && self.all.method(*method).fits(given)
             })
             .collect();
         if fits.is_empty() {
@@ -1157,7 +1690,12 @@ impl<'a> Follower<'a> {
             let Some(signature) = signature.map(|all| &all[method.1 as usize]) else {
                 return true;
             };
-            let mut both = signature.texts.iter().zip(arguments);
+            let is_named = |id: &Id| unit.named.contains_key(id);
+            if unit.is_kotlin && arguments.iter().any(is_named) {
+                return true;
+            }
+            let skipped = usize::from(self.is_extended(unit, **method));
+            let mut both = signature.texts.iter().skip(skipped).zip(arguments);
             self.budget.spend(arguments.len());
             both.all(|(is_text, argument)| match unit.node(*argument) {
                 Node::Text(_) | Node::Join(_) => *is_text,
@@ -1167,6 +1705,51 @@ impl<'a> Follower<'a> {
         };
         let suiting: Vec<_> = fits.iter().filter(suits).copied().collect();
         Target::Methods(if suiting.is_empty() { fits } else { suiting })
+    }
+
+    /// Whether a call here writes the first parameter before the name.
+    fn is_extended(&self, unit: &Unit, method: At) -> bool {
+        unit.is_kotlin && self.all.method(method).is_extension
+    }
+
+    /// What a call gives a method, and for which of its parameters.
+    fn given(&self, file: usize, call: u32, method: At) -> Vec<(Id, usize)> {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        let method_about = self.all.method(method);
+        let last = method_about.parameters.len().saturating_sub(1);
+        let mut out = Vec::new();
+        let mut next = 0;
+        if self.is_extended(unit, method) {
+            out.extend(about.on.or(about.receiver).map(|on| (on, 0)));
+            next = 1;
+        }
+        let arguments = unit.list(about.arguments);
+        for (at, argument) in arguments.iter().enumerate() {
+            let named = unit.named.get(argument).and_then(|name| {
+                self.budget.spend(method_about.names.len());
+                method_about.names.iter().position(|own| own == name)
+            });
+            // A block behind the brackets is for the last one.
+            let is_block = unit.is_kotlin
+                && at + 1 == arguments.len()
+                && unit.node(*argument) == Node::Function;
+            let index = match named {
+                Some(index) => index,
+                None if is_block => last,
+                None => next,
+            };
+            let index = if method_about.takes_more {
+                index.min(last)
+            } else {
+                index
+            };
+            if index <= last && !method_about.parameters.is_empty() {
+                out.push((*argument, index));
+            }
+            next = index + 1;
+        }
+        out
     }
 
     /// The class outside of the checkout that a class has a method from that is
@@ -1182,16 +1765,18 @@ impl<'a> Follower<'a> {
     fn outside(&self, program: &mut Program, at: At, name: Name) -> Option<Name> {
         let mut around = self.all.around(at);
         let above = around.find_map(|class| self.factory(program, class.path, name));
-        above.or_else(|| {
-            let classes = self.imported(program, at.0, name).into_iter();
-            let mut outside = classes.filter(|class| !self.all.classes.contains_key(class));
-            outside.find_map(|class| {
-                let is_known = |program: &Program| {
-                    libraries::by_call(program.name(class), program.name(name)).is_some()
-                };
-                self.factory(program, class, name)
-                    .or_else(|| is_known(program).then_some(class))
-            })
+        above.or_else(|| self.outside_by_import(program, at.0, name))
+    }
+
+    fn outside_by_import(&self, program: &mut Program, file: usize, name: Name) -> Option<Name> {
+        let classes = self.imported(program, file, name).into_iter();
+        let mut outside = classes.filter(|(class, _)| !self.all.classes.contains_key(class));
+        outside.find_map(|(class, own)| {
+            let is_known = |program: &Program| {
+                libraries::by_call(program.name(class), program.name(own)).is_some()
+            };
+            self.factory(program, class, own)
+                .or_else(|| is_known(program).then_some(class))
         })
     }
 
@@ -1211,6 +1796,9 @@ impl<'a> Follower<'a> {
         self.budget.spend(2)?;
         let depth = depth.checked_sub(1)?;
         let unit = self.unit(file);
+        if let Some(text) = self.known[file].texts.get(&id) {
+            return Some(Constant::Text(program.name(*text).to_owned()));
+        }
         match unit.node(id) {
             Node::Text(text) => Some(Constant::Text(program.name(text).to_owned())),
             Node::Number(number) => Some(Constant::Number(number)),
@@ -1300,6 +1888,10 @@ impl<'a> Follower<'a> {
             if !seen.insert(id) {
                 continue;
             }
+            if let Some(text) = self.known[file].texts.get(&id) {
+                from.texts.insert(*text);
+                continue;
+            }
             if let Some(field) = self.known[file].fields[id as usize] {
                 if let Some(constant) = self.constant(program, (file, id), MAX_CONSTANTS) {
                     match constant {
@@ -1315,6 +1907,11 @@ impl<'a> Follower<'a> {
                     from.open = true;
                     continue;
                 }
+                if let Some(getter) = about.getter.filter(|_| about.is_asked) {
+                    let place = self.place((field.0, getter), Part::Returned);
+                    from.places.insert(place);
+                    continue;
+                }
                 from.places.insert(Place {
                     class: self.unit(field.0).classes[about.class as usize].path,
                     name: about.name,
@@ -1325,13 +1922,27 @@ impl<'a> Follower<'a> {
             }
             match unit.node(id) {
                 Node::Nothing => {}
+                Node::Field(on, name) => {
+                    let class = match self.known[file].kinds[on as usize] {
+                        Kind::Of(class, 0) | Kind::Class(class) => Some(class),
+                        _ => None,
+                    };
+                    let getter = self.getter(program, file, class, name);
+                    let is_text = |at: &At| self.signatures[at.0][at.1 as usize].gives_text;
+                    match getter.filter(is_text) {
+                        Some(getter) => {
+                            from.places.insert(self.place(getter, Part::Returned));
+                        }
+                        None => from.open = true,
+                    }
+                }
                 Node::Unknown
                 | Node::Function
+                | Node::Class(_)
                 | Node::Number(_)
                 | Node::Truth(_)
                 | Node::This
-                | Node::Name(_)
-                | Node::Field(..) => from.open = true,
+                | Node::Name(_) => from.open = true,
                 Node::Text(text) => {
                     from.texts.insert(text);
                 }
@@ -1342,6 +1953,10 @@ impl<'a> Follower<'a> {
                 }
                 Node::Local(variable) => {
                     let variable = &unit.variables[variable as usize];
+                    if kotlin::is_number(program.name(variable.kind.name)) {
+                        from.open = true;
+                        continue;
+                    }
                     if let Some((method, index)) = variable.parameter {
                         let is_text = {
                             let signature = &self.signatures[file][method as usize];
@@ -1352,6 +1967,10 @@ impl<'a> Follower<'a> {
                             from.places.insert(self.place((file, method), part));
                         } else {
                             from.open = true;
+                        }
+                        if unit.is_kotlin {
+                            // Its only value is what it has if none is given.
+                            continue;
                         }
                     }
                     self.budget.spend(variable.values.len())?;
@@ -1412,7 +2031,12 @@ impl<'a> Follower<'a> {
                                 }
                             }
                             let all = count + usize::from(!is_static);
-                            let given = passes(program.name(owner), program.name(name), all);
+                            // In Kotlin it has the name of the class.
+                            let called = match about.made {
+                                Some(_) => "<init>",
+                                None => program.name(name),
+                            };
+                            let given = passes(program.name(owner), called, all);
                             let Some((index, open)) = given else {
                                 from.open = true;
                                 continue;
@@ -1716,7 +2340,21 @@ impl<'a> Follower<'a> {
             let spot = spot(*method, Some(*line), None);
             self.tells(into, asked.turns(), asked.symbol(), spot, *is_certain);
         }
+        for (method, line, name, is_certain) in &unit.unnamed {
+            let program = &mut into.java.program;
+            let at = (file, unit.methods[*method as usize].class);
+            let kind = self.meant(program, at, *name);
+            let kind = program.name(kind);
+            let simple = kind.rsplit(['/', '$', '.']).next().unwrap_or(kind);
+            // `verify(host: String, session: Named)`
+            let is_session = (simple == "SSLSession").then_some(checks::Asked::Verifier);
+            if let Some(asked) = checks::asked_of(simple).or(is_session) {
+                let spot = spot(*method, Some(*line), None);
+                self.tells(into, asked.turns(), asked.symbol(), spot, *is_certain);
+            }
+        }
         for field in &unit.fields {
+            self.accessors(into, file, field);
             let Some(value) = field.value else { continue };
             let at = (file, field.class);
             let kind = self.resolve(&mut into.java.program, at, field.kind.name);
@@ -1758,6 +2396,17 @@ impl<'a> Follower<'a> {
                 self.made(into, file, *value, kind);
             }
         }
+        for (variable, value, line) in &unit.defaults {
+            let parameter = unit.variables[*variable as usize].parameter;
+            let Some((method, index)) = parameter else {
+                continue;
+            };
+            let texts = &self.signatures[file][method as usize].texts;
+            if texts.get(usize::from(index)) == Some(&true) {
+                let to = self.place((file, method), Part::Parameter(index + 1));
+                self.flows(into, *value, to, spot(method, Some(*line), None));
+            }
+        }
         for (number, method) in (0..).zip(&unit.methods) {
             let at = (file, method.class);
             let kind = self.resolve(&mut into.java.program, at, method.returns.name);
@@ -1770,17 +2419,25 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        for handle in &unit.handles {
-            let class = match self.known[file].kinds[handle.on as usize] {
-                Kind::Of(class, _) | Kind::Class(class) => Some(class),
-                _ => None,
+        self.handed_on(into, file);
+        // `Cipher::class.java.methods`
+        for node in unit.nodes.iter().filter(|_| unit.is_kotlin) {
+            let Node::Field(on, name) = *node else {
+                continue;
             };
-            let methods = class.map(|class| self.methods(class, handle.name));
-            let methods = methods.unwrap_or_default();
-            if let (true, Some(class)) = (methods.is_empty(), class) {
+            let name = into.java.program.name(name);
+            if matches!(name, "methods" | "declaredMethods") {
+                let class = self.class_named(&into.java.program, file, on);
+                self.looks_up(into, file, class, None);
+            }
+        }
+        for (number, class, name) in self.handled(&mut into.java.program, file) {
+            let handle = &unit.handles[number];
+            let methods = self.methods(class, name);
+            if methods.is_empty() {
                 let spot = spot(handle.method, Some(handle.line), None);
-                self.hands_on(into, class, handle.name, spot);
-                let factory = self.factory(&into.java.program, class, handle.name);
+                self.hands_on(into, class, name, spot);
+                let factory = self.factory(&into.java.program, class, name);
                 if factory.is_some() {
                     chosen(into, &self.all.files[file].path);
                 }
@@ -1803,6 +2460,126 @@ impl<'a> Follower<'a> {
         self.names(into, file);
         self.written_out(into, file);
         self.derives(into, file);
+    }
+
+    /// The classes that each `Digests::make` can be of, with its name there: the one
+    /// before it, and for `::make` in Kotlin all that the file imports it from.
+    fn handled(&self, program: &mut Program, file: usize) -> Vec<(usize, Name, Name)> {
+        let unit = self.unit(file);
+        let mut out = Vec::new();
+        let mut imported: HashMap<Name, Vec<(Name, Name)>> = HashMap::new();
+        for (number, handle) in unit.handles.iter().enumerate() {
+            if self.budget.spend(4).is_none() {
+                break;
+            }
+            let kind = &self.known[file].kinds[handle.on as usize];
+            if let Kind::Of(class, _) | Kind::Class(class) = kind {
+                out.push((number, *class, handle.name));
+            }
+            if handle.is_alone {
+                let all = imported
+                    .entry(handle.name)
+                    .or_insert_with(|| self.imported(program, file, handle.name));
+                if self.budget.spend(8 * all.len()).is_none() {
+                    break;
+                }
+                let all = all.iter().map(|(class, own)| (number, *class, *own));
+                out.extend(all);
+            }
+        }
+        out
+    }
+
+    /// `digests.get("MD5", MessageDigest::getInstance)`: who asks for a name is
+    /// not told, and it can be any that is given beside the function.
+    fn handed_on(&mut self, into: &mut Cryptography, file: usize) {
+        let unit = self.unit(file);
+        let mut asked: HashMap<Id, Vec<_>> = HashMap::new();
+        for (number, class, name) in self.handled(&mut into.java.program, file) {
+            let handle = &unit.handles[number];
+            self.budget.spend(4);
+            let is_object = matches!(self.known[file].kinds[handle.on as usize], Kind::Of(..));
+            if is_object && !handle.is_alone {
+                continue;
+            }
+            let program = &into.java.program;
+            let (class, name) = (program.name(class), program.name(name));
+            if let Some(ask) = asks(class, name, "(Ljava/lang/String;)V", 1) {
+                let all = asked.entry(handle.at).or_default();
+                all.push((ask, handle, BTreeSet::new()));
+            }
+        }
+        if asked.is_empty() {
+            return;
+        }
+        for call in &unit.calls {
+            let arguments = unit.list(call.arguments);
+            self.budget.spend(arguments.len() + 1);
+            let is_asked = |id: &&Id| asked.contains_key(*id);
+            let (functions, names): (Vec<_>, Vec<_>) = arguments.iter().partition(is_asked);
+            for function in functions {
+                self.budget.spend(names.len());
+                if self.budget.is_spent() {
+                    return;
+                }
+                for (_, _, beside) in asked.get_mut(function).into_iter().flatten() {
+                    if self.budget.spend(names.len()).is_none() {
+                        return;
+                    }
+                    beside.extend(names.iter().copied());
+                    beside.extend(call.on);
+                }
+            }
+        }
+        let mut asked: Vec<_> = asked.into_iter().collect();
+        asked.sort_by_key(|(at, _)| *at);
+        for (ask, handle, beside) in asked.into_iter().flat_map(|(_, all)| all) {
+            let spot = Spot {
+                file,
+                method: handle.method,
+                line: Some(handle.line),
+                call: None,
+                is_class: false,
+            };
+            let mut all = Origins::default();
+            for value in beside {
+                let from = self.from(into, value, spot);
+                all.texts.extend(from.texts);
+                all.places.extend(from.places);
+            }
+            // What isn't a name for this was given for something else.
+            let program = &into.java.program;
+            all.texts
+                .retain(|text| !super::is_unknown(ask.on, program.name(*text)));
+            all.open = true;
+            self.ask_any(into, &ask, all, BTreeSet::new(), spot);
+        }
+    }
+
+    /// What gives and sets a variable for others.
+    fn accessors(&self, into: &mut Cryptography, file: usize, field: &parse::Field) {
+        let is_alone = field.getter.is_none() && field.setter.is_none();
+        if field.is_empty || is_alone || into.java.program.is_full() {
+            return;
+        }
+        let own = Place {
+            class: self.unit(file).classes[field.class as usize].path,
+            name: field.name,
+            kind: into.java.program.number(""),
+            part: Part::Field,
+        };
+        self.budget.spend(8);
+        let signature = |method: u32| &self.signatures[file][method as usize];
+        if let Some(getter) = field.getter.filter(|at| signature(*at).gives_text) {
+            let to = self.place((file, getter), Part::Returned);
+            into.java.program.flows(own, to);
+        }
+        let is_text = |at: &u32| signature(*at).texts.last() == Some(&true);
+        if let Some(setter) = field.setter.filter(is_text) {
+            let count = signature(setter).texts.len() as u16;
+            let from = self.place((file, setter), Part::Parameter(count));
+            into.java.program.flows(from, own);
+        }
     }
 
     /// A method of a known library that isn't known here is reported.
@@ -2095,10 +2872,31 @@ impl<'a> Follower<'a> {
         call: u32,
         libraries: &mut HashSet<(u32, Name)>,
     ) {
+        let target = self.target(&mut into.java.program, &self.known[file], file, call);
+        // None that has the name takes what is given, so it is another one.
+        let is_nowhere = matches!(target, Target::Outside(owner)
+            if into.java.program.name(owner).is_empty());
+        if is_nowhere || matches!(target, Target::Methods(_)) {
+            if let Some(owner) = self.hidden(&mut into.java.program, (file, call), &target) {
+                self.reaches(into, (file, call), Target::Outside(owner), libraries);
+                if is_nowhere {
+                    return;
+                }
+            }
+        }
+        self.reaches(into, (file, call), target, libraries);
+    }
+
+    fn reaches(
+        &mut self,
+        into: &mut Cryptography,
+        (file, call): At,
+        target: Target,
+        libraries: &mut HashSet<(u32, Name)>,
+    ) {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
         let arguments = unit.list(about.arguments);
-        let target = self.target(&mut into.java.program, &self.known[file], file, call);
         let mut spot = Spot {
             file,
             method: about.method,
@@ -2110,13 +2908,17 @@ impl<'a> Follower<'a> {
         if !matches!(target, Target::Methods(_)) {
             self.reflects(into, file, call);
         }
+        if let Some(symbol) = self.ktor(&into.java.program, file, call, &target) {
+            self.connects(into, (file, call), symbol, spot);
+            return;
+        }
         match target {
             Target::Outside(owner) => {
                 let program = &mut into.java.program;
                 // `super("SHA-256")` makes one, like `new`.
                 let name = match program.name(about.name) {
                     "<super>" => program.number("<init>"),
-                    _ => about.name,
+                    _ => self.own_name(program, file, call, owner),
                 };
                 let program = &into.java.program;
                 let path = program.name(owner);
@@ -2187,28 +2989,51 @@ impl<'a> Follower<'a> {
                 for method in methods {
                     let texts = self.signatures[method.0][method.1 as usize].texts.clone();
                     let of = self.all.method(method);
-                    if self.budget.spend(texts.len() + arguments.len()).is_none() {
+                    if self
+                        .budget
+                        .spend(32 + texts.len() + arguments.len())
+                        .is_none()
+                    {
                         return;
                     }
-                    for (index, argument) in arguments.iter().enumerate() {
-                        let last = texts.len().saturating_sub(1);
-                        let index = if of.takes_more {
-                            index.min(last)
-                        } else {
-                            index
-                        };
+                    for (argument, index) in self.given(file, call, method) {
                         let kind = of.parameters[index].name;
                         let kind = self.resolve(&mut into.java.program, (method.0, of.class), kind);
-                        self.made(into, file, *argument, kind);
+                        self.made(into, file, argument, kind);
                         if texts[index] {
                             let part = Part::Parameter(index as u16 + 1);
-                            to.push((*argument, self.place(method, part)));
+                            to.push((argument, self.place(method, part)));
                         }
                     }
                 }
                 spot.call = (to.len() > 1).then_some(call);
                 for (argument, to) in to {
                     self.flows(into, argument, to, spot);
+                }
+            }
+            Target::Anything if arguments.iter().any(|id| unit.named.contains_key(id)) => {
+                // Which of the parameters each is for is only known from those that
+                // it can be.
+                let methods = self.all.by_name.get(&about.name);
+                let methods = methods.cloned().unwrap_or_default();
+                for method in methods {
+                    let of = self.all.method(method);
+                    let cost = 32 + arguments.len() * (1 + of.names.len());
+                    let mut names = arguments.iter().filter_map(|id| unit.named.get(id));
+                    let is_one = self.budget.spend(cost).is_some()
+                        && names.all(|name| of.names.contains(name));
+                    if !is_one {
+                        continue;
+                    }
+                    self.budget.spend(256);
+                    for (argument, index) in self.given(file, call, method) {
+                        let signature = &self.signatures[method.0][method.1 as usize];
+                        if signature.texts[index] {
+                            let part = Part::Parameter(index as u16 + 1);
+                            let to = self.place(method, part);
+                            self.flows(into, argument, to, spot);
+                        }
+                    }
                 }
             }
             Target::Anything => {
@@ -2616,8 +3441,7 @@ impl<'a> Follower<'a> {
             // From `import static …SignatureAlgorithm.HS256`.
             Node::Name(name) => {
                 let mut classes = self.imported(program, file, name).into_iter();
-                let class = classes.find(|class| libraries::has_constants(program.name(*class)))?;
-                (class, name)
+                classes.find(|(class, _)| libraries::has_constants(program.name(*class)))?
             }
             _ => return None,
         };
@@ -2682,12 +3506,16 @@ impl<'a> Follower<'a> {
             self.takes_open(into, *argument, spot);
         }
         let program = &mut into.java.program;
-        let owner = match target {
+        let (owner, name) = match target {
             Target::Methods(_) => return,
-            Target::Outside(owner) => Some(program.name(*owner)).filter(|owner| !owner.is_empty()),
-            Target::Anything => None,
+            Target::Outside(owner) => {
+                let name = self.own_name(program, spot.file, call, *owner);
+                (Some(program.name(*owner)), name)
+            }
+            Target::Anything => (None, about.name),
         };
-        let name = program.name(about.name);
+        let owner = owner.filter(|owner| !owner.is_empty());
+        let name = program.name(name);
         if let (Some(owner), "<init>") = (owner, name) {
             if let Some((symbol, checks)) = checks::open_class(owner, None) {
                 self.tells(into, checks, symbol, spot, true);
@@ -2782,6 +3610,32 @@ impl<'a> Follower<'a> {
         spot: Spot,
     ) {
         let from = self.from(into, value, spot);
+        if asked.on != UNTOLD {
+            let parameters = self.parameters(&into.java.program, file, call);
+            self.ask_any(into, asked, from, parameters, spot);
+            return;
+        }
+        let key = self.key(&into.java.program, file, call);
+        if key.is_pair {
+            return;
+        }
+        for on in modes(&key.kinds) {
+            let asked = Asked {
+                on,
+                ..asked.clone()
+            };
+            self.ask_any(into, &asked, from.clone(), key.sizes.clone(), spot);
+        }
+    }
+
+    fn ask_any(
+        &mut self,
+        into: &mut Cryptography,
+        asked: &Asked,
+        from: Origins,
+        parameters: BTreeSet<&'static str>,
+        spot: Spot,
+    ) {
         let texts: Vec<String> = from
             .texts
             .iter()
@@ -2796,7 +3650,6 @@ impl<'a> Follower<'a> {
         {
             return;
         }
-        let parameters = self.parameters(&into.java.program, file, call);
         let at = self.seen(&into.java.program, asked.symbol, spot);
         let places = from.places.into_iter().collect();
         ask(into, asked, (&texts, places, from.open), parameters, &at);
@@ -2813,6 +3666,97 @@ impl<'a> Follower<'a> {
                 },
             )?;
         Some(program.number(names::scheme(&text)?))
+    }
+
+    /// The name of a function of Ktor's client, if a call is one. What a client is
+    /// kept in often has no type here, so the imports of the file tell.
+    fn ktor(
+        &self,
+        program: &Program,
+        file: usize,
+        call: u32,
+        target: &Target,
+    ) -> Option<&'static str> {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        let is_open = match target {
+            Target::Methods(_) => false,
+            Target::Outside(owner) => {
+                let owner = program.name(*owner);
+                owner.is_empty() || owner.starts_with("io/ktor/client/")
+            }
+            Target::Anything => true,
+        };
+        if !unit.is_kotlin || !is_open || about.made.is_some() {
+            return None;
+        }
+        let name = program.name(about.name);
+        let of = |symbol: &&&str| symbol.rsplit('.').next() == Some(name);
+        let known = KTOR.iter().find_map(|(package, symbols)| {
+            let symbol = symbols.iter().find(of)?;
+            Some((*package, *symbol))
+        });
+        let (package, symbol) = match known {
+            Some(known) => known,
+            None if name == "url" => ("io.ktor.client", KTOR_URL),
+            None => return None,
+        };
+        self.budget.spend(unit.imports.len())?;
+        let mut paths = unit
+            .imports
+            .iter()
+            .map(|import| (import, program.name(import.path)));
+        let is_imported = paths.any(|(import, path)| match path.strip_prefix(package) {
+            Some(rest) if symbol == KTOR_URL => rest.is_empty() || rest.starts_with('.'),
+            Some("") => import.is_all,
+            Some(rest) => rest.strip_prefix('.') == Some(name),
+            None => false,
+        });
+        is_imported.then_some(symbol)
+    }
+
+    /// See to a call of Ktor's client.
+    fn connects(&mut self, into: &mut Cryptography, at: At, symbol: &'static str, spot: Spot) {
+        let unit = self.unit(at.0);
+        let about = &unit.calls[at.1 as usize];
+        if symbol == "HttpClient.wss" {
+            let place = self.seen(&into.java.program, symbol, spot);
+            into.found(tls(), None, place);
+            return;
+        }
+        let arguments = unit.list(about.arguments);
+        let mut given = arguments.iter().copied().filter(|id| {
+            let name = unit.named.get(id).map(|name| into.java.program.name(*name));
+            unit.node(*id) != Node::Function && matches!(name, None | Some("urlString" | "url"))
+        });
+        if let Some(address) = given.next() {
+            let program = &into.java.program;
+            let known = self.constant(program, (at.0, address), MAX_CONSTANTS);
+            // `headers.get("Accept")` and `list.get(0)` look the same.
+            let is_key = match known {
+                Some(Constant::Text(key)) => !key.contains('/'),
+                Some(Constant::Number(_)) => true,
+                _ => false,
+            };
+            if is_key {
+                return;
+            }
+            let asked = Asked {
+                on: CONNECTION,
+                argument: 1,
+                symbol,
+            };
+            self.ask(into, &asked, at, address, spot);
+            return;
+        }
+        // The call in the block is looked at by itself.
+        self.budget.spend(unit.calls.len());
+        let is_told = unit.calls.iter().any(|other| {
+            other.method == about.method && into.java.program.name(other.name) == "url"
+        });
+        if symbol != KTOR_URL && !is_told {
+            into.missed(&self.all.files[at.0].path, ADDRESS);
+        }
     }
 
     /// The argument of a call that can be an address, counted with the object
@@ -2873,19 +3817,111 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
         let program = &into.java.program;
-        let looks = matches!(
-            program.name(about.name),
-            "getMethod" | "getDeclaredMethod" | "findStatic"
-        );
-        // The name comes first, or after the class.
-        let mut arguments = unit.list(about.arguments).iter().take(2);
-        let is_factory = arguments.any(|id| match self.constant(program, (file, *id), 4) {
-            Some(Constant::Text(name)) => name == "getInstance",
-            _ => false,
-        });
-        if looks && is_factory {
-            chosen(into, &self.all.files[file].path);
+        let arguments = unit.list(about.arguments);
+        let (class, name) = match (program.name(about.name), arguments) {
+            ("getMethod" | "getDeclaredMethod", [name, _, ..]) => (about.on, Some(name)),
+            ("findStatic", [class, name, _]) => (Some(*class), Some(name)),
+            ("getMethods" | "getDeclaredMethods", []) => (about.on, None),
+            _ => return,
+        };
+        let name = name.map(|name| self.constant(program, (file, *name), MAX_CONSTANTS));
+        let class = class.and_then(|class| self.class_named(program, file, class));
+        self.looks_up(into, file, class, name);
+    }
+
+    /// The class is `None` if nothing says that it is one.
+    fn looks_up(
+        &self,
+        into: &mut Cryptography,
+        file: usize,
+        class: Option<Named>,
+        method: Option<Option<Constant>>,
+    ) {
+        let is_all = method.is_none();
+        let (is_factory, is_open) = match method.flatten() {
+            Some(Constant::Text(name)) => (name == "getInstance", false),
+            _ => (false, true),
+        };
+        let path = &self.all.files[file].path;
+        match class {
+            Some(Named::Cryptography) if is_factory || is_open => chosen(into, path),
+            Some(Named::Anything) | None if is_factory => chosen(into, path),
+            Some(Named::Anything) if is_open => into.missed(path, LOOKED_UP),
+            None if is_open && !is_all => into.missed(path, LOOKED_UP),
+            _ => {}
         }
+    }
+
+    /// What a value of `Class` stands for: `Cipher.class`, `Class.forName(name)`.
+    fn class_named(&self, program: &Program, file: usize, value: Id) -> Option<Named> {
+        let unit = self.unit(file);
+        let named = |name: &str| {
+            let name = name.replace('.', "/");
+            let mut groups = CRYPTOGRAPHY.iter();
+            match groups.any(|group| name.starts_with(group)) || library(&name).is_some() {
+                true => Named::Cryptography,
+                false => Named::Other,
+            }
+        };
+        let mut value = value;
+        for _ in 0..MAX_CONSTANTS {
+            self.budget.spend(8)?;
+            let is_class = match self.known[file].kinds[value as usize] {
+                Kind::Of(class, 0) => program.name(class) == "java/lang/Class",
+                _ => false,
+            };
+            let other = is_class.then_some(Named::Anything);
+            match unit.node(value) {
+                Node::Class(on) => {
+                    return Some(match self.known[file].kinds[on as usize] {
+                        Kind::Class(class) => named(program.name(class)),
+                        _ => Named::Anything,
+                    })
+                }
+                // `Cipher::class.java`
+                Node::Field(on, name) => match (program.name(name), unit.node(on)) {
+                    ("java" | "javaObjectType", Node::Class(_)) => value = on,
+                    ("javaClass", _) => return Some(Named::Anything),
+                    _ => return other,
+                },
+                Node::Name(name) if program.name(name) == "javaClass" => {
+                    return Some(Named::Anything);
+                }
+                Node::Local(variable) => {
+                    match unit.variables[variable as usize].values.as_slice() {
+                        [one] => value = *one,
+                        _ => return other,
+                    }
+                }
+                Node::Call(call) => {
+                    let about = &unit.calls[call as usize];
+                    match program.name(about.name) {
+                        "getClass" => return Some(Named::Anything),
+                        "forName" | "loadClass" | "findClass" => {}
+                        _ => return other,
+                    }
+                    let name = unit.list(about.arguments).first()?;
+                    let all = self.constant(program, (file, *name), MAX_CONSTANTS);
+                    if let Some(Constant::Text(name)) = all {
+                        return Some(named(&name));
+                    }
+                    // One that is put together, with its first part written here.
+                    let start = match unit.node(*name) {
+                        Node::Join(all) => unit.list(all).first(),
+                        _ => None,
+                    };
+                    let start = start.and_then(|start| self.constant(program, (file, *start), 4));
+                    return Some(match start {
+                        Some(Constant::Text(start)) if named(&start) == Named::Cryptography => {
+                            Named::Cryptography
+                        }
+                        _ => Named::Anything,
+                    });
+                }
+                _ => return other,
+            }
+        }
+        None
     }
 
     /// The sizes and curves that are set on what a call made.
@@ -2905,13 +3941,139 @@ impl<'a> Follower<'a> {
             if !matches!(program.name(later.name), "initialize" | "init") {
                 continue;
             }
-            let on = later.on.is_some_and(|on| self.can_be(unit, on, call));
+            let on = later
+                .on
+                .or(later.receiver)
+                .is_some_and(|on| self.can_be(unit, on, call));
             let Some(first) = unit.list(later.arguments).first().filter(|_| on) else {
                 continue;
             };
             out.extend(self.sizes(program, file, *first));
+            if let Some(builder) = self.key_builder(program, file, *first) {
+                out.extend(self.key_of(program, file, builder).sizes);
+            }
         }
         out
+    }
+
+    /// The call that made the builder that a value comes from, where that is one
+    /// for keys in Android's store.
+    fn key_builder(&self, program: &Program, file: usize, value: Id) -> Option<u32> {
+        let unit = self.unit(file);
+        let mut value = value;
+        // Real ones are ten calls long.
+        for _ in 0..MAX_LINE {
+            self.budget.spend(2)?;
+            match unit.node(value) {
+                Node::Local(variable) => {
+                    let values = &unit.variables[variable as usize].values;
+                    value = *values.first()?;
+                }
+                Node::Call(call) => {
+                    let about = &unit.calls[call as usize];
+                    if about.made.is_none() {
+                        value = about.on.or(about.receiver)?;
+                        continue;
+                    }
+                    let Kind::Of(path, 0) = self.known[file].kinds[value as usize] else {
+                        return None;
+                    };
+                    return is_key_builder(program.name(path)).then_some(call);
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The same for a call on such a builder.
+    fn key(&self, program: &Program, file: usize, call: u32) -> Key {
+        let about = &self.unit(file).calls[call as usize];
+        let on = about.on.or(about.receiver);
+        let builder = on.and_then(|on| self.key_builder(program, file, on));
+        builder.map_or_else(Key::default, |builder| self.key_of(program, file, builder))
+    }
+
+    /// What the method that makes a key says of it.
+    fn key_of(&self, program: &Program, file: usize, builder: u32) -> Key {
+        let unit = self.unit(file);
+        let method = unit.calls[builder as usize].method;
+        let mut key = Key::default();
+        let calls = &unit.calls[builder as usize..];
+        for call in calls.iter().take_while(|call| call.method == method) {
+            if self.budget.spend(4).is_none() {
+                break;
+            }
+            let on = call.on.or(call.receiver);
+            let is_own = |value: Option<Id>| {
+                value.and_then(|value| self.key_builder(program, file, value)) == Some(builder)
+            };
+            let first = unit.list(call.arguments).first().copied();
+            match program.name(call.name) {
+                // Only pairs of keys sign, and only these have a specification.
+                "setSignaturePaddings" if is_own(on) => key.is_pair = true,
+                "setAlgorithmParameterSpec" if is_own(on) => {
+                    key.is_pair = true;
+                    let sizes = first.map(|first| self.sizes(program, file, first));
+                    key.sizes.extend(sizes.into_iter().flatten());
+                }
+                "setKeySize" if is_own(on) => {
+                    let sizes = first.map(|first| self.sizes(program, file, first));
+                    key.sizes.extend(sizes.into_iter().flatten());
+                }
+                "init" | "initialize" if is_own(first) => {
+                    let made = on.and_then(|on| self.made_by(file, on));
+                    let Some(made) = made else {
+                        key.kinds.insert(None);
+                        continue;
+                    };
+                    let about = &unit.calls[made as usize];
+                    let class = match about.on.map(|on| self.known[file].kinds[on as usize]) {
+                        Some(Kind::Class(class)) => program.name(class),
+                        _ => "",
+                    };
+                    let own = (class, program.name(about.name));
+                    if own == ("java/security/KeyPairGenerator", "getInstance") {
+                        key.kinds.insert(Some(KeyKind::Pair));
+                        continue;
+                    }
+                    if own != ("javax/crypto/KeyGenerator", "getInstance") {
+                        key.kinds.insert(None);
+                        continue;
+                    }
+                    let name = unit.list(about.arguments).first();
+                    let name =
+                        name.and_then(|name| self.constant(program, (file, *name), MAX_CONSTANTS));
+                    key.kinds.insert(match name {
+                        Some(Constant::Text(name)) if name.eq_ignore_ascii_case("AES") => {
+                            Some(KeyKind::Aes)
+                        }
+                        Some(Constant::Text(name)) if name.eq_ignore_ascii_case("DESede") => {
+                            Some(KeyKind::Triple)
+                        }
+                        _ => None,
+                    });
+                }
+                _ => {}
+            }
+        }
+        key
+    }
+
+    /// The call that a value comes from.
+    fn made_by(&self, file: usize, value: Id) -> Option<u32> {
+        let unit = self.unit(file);
+        match unit.node(value) {
+            Node::Call(call) => Some(call),
+            Node::Local(variable) => {
+                let first = unit.variables[variable as usize].values.first()?;
+                match unit.node(*first) {
+                    Node::Call(call) => Some(call),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Whether a value can be what this call made.
@@ -2984,14 +4146,10 @@ impl<'a> Follower<'a> {
     fn reach_all(&mut self, into: &mut Cryptography) {
         let program = &mut into.java.program;
         let class = program.number(ANYTHING);
-        let mut by_name: HashMap<Name, Vec<At>> = HashMap::new();
-        for ((_, name), methods) in &self.all.methods {
-            by_name.entry(*name).or_default().extend(methods);
-        }
         for (name, kind) in &self.anything {
             let count = program.name(*kind).trim_matches(['(', ')']).parse();
             let count: usize = count.unwrap_or_default();
-            let methods = by_name.get(name).map_or(&[][..], Vec::as_slice);
+            let methods = self.all.by_name.get(name).map_or(&[][..], Vec::as_slice);
             let is_one = self.is_one(methods);
             for method in methods {
                 if program.is_full() {
@@ -2999,9 +4157,9 @@ impl<'a> Follower<'a> {
                 }
                 let about = self.all.method(*method);
                 let signature = &self.signatures[method.0][method.1 as usize];
-                let fits = about.parameters.len() == count
-                    || about.takes_more && count + 1 >= about.parameters.len();
-                if !fits {
+                // What it is called on isn't told among what it is given.
+                let skipped = usize::from(about.is_extension);
+                if !about.fits(count + skipped) {
                     continue;
                 }
                 let any = |part: Part| Place {
@@ -3020,9 +4178,9 @@ impl<'a> Follower<'a> {
                 let last = signature.texts.len().saturating_sub(1);
                 for index in 0..count.min(255) {
                     let to = if about.takes_more {
-                        index.min(last)
+                        (index + skipped).min(last)
                     } else {
-                        index
+                        index + skipped
                     };
                     if signature.texts[to] {
                         program.flows(
