@@ -24,6 +24,7 @@ mod links;
 mod packed;
 mod phar;
 pub mod sarif;
+pub mod text;
 mod unpack;
 pub mod walk;
 
@@ -227,6 +228,10 @@ pub fn printable(text: &str) -> String {
         }
         out
     })
+}
+
+pub fn terminal_name(text: &str) -> String {
+    printable(&text.replace('\\', "\\\\"))
 }
 
 /// Letters that nobody sees, or that change how those around them are shown:
