@@ -64,7 +64,7 @@ def main(work):
         pack(dotnet / ("NativeAot" + suffix), work / f"dotnet-aot-{rid}-{kind.lower()}{suffix}")
         graal = f"graal-aot-{rid}-{kind.lower()}"
         sbom = "embed" if kind == "Planted" else "false"
-        run(native, "--no-fallback", "-J-Xmx3g", "--parallelism=6", f"--enable-sbom={sbom}",
+        run(native, "--no-fallback", "-Os", "-J-Xmx3g", "--parallelism=6", f"--enable-sbom={sbom}",
             "-cp", "classes", "-o", graal, kind, cwd=work)
         pack(work / (graal + suffix), work / (graal + suffix))
 
