@@ -13,7 +13,7 @@ import sys
 from time import sleep
 
 from guard import Problem, checked_sha, escaped, find_pull, get_changes, patch_lines
-from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured
+from review_providers import PROVIDERS, KINDS, SEVERITIES, ask, check_findings, configured, reservations
 from review_transport import GitHub, recipient, seal, unseal
 
 
@@ -175,9 +175,13 @@ def plain(text):
     return " ".join(SAFE_TEXT.sub(" ", text).split())[:300].rstrip()
 
 
-def not_reviewed(reason):
-    return {"state": "pending", "description": f"Not reviewed: {reason}"[:140], "findings": [],
+def empty_report(description, state="pending"):
+    return {"state": state, "description": description, "findings": [],
             "private": False, "dropped": 0, "omitted": [], "omitted_count": 0}
+
+
+def not_reviewed(reason):
+    return empty_report(f"Not reviewed: {reason}"[:140])
 
 
 def classify(payload, findings):
@@ -224,16 +228,34 @@ def classify(payload, findings):
     }, private_rows
 
 
-def limit_slots(slots, pr, head, now, selected):
+def slot_reservation(slot, provider):
+    amounts = slot.get("reservations")
+    cost = amounts.get(provider.name) if isinstance(amounts, dict) else None
+    maximum = provider.reservation()
+    return cost if type(cost) is int and 0 < cost <= maximum else maximum
+
+
+def admission_reason(slots, pr, head, now):
     if any(slot["head"] == head for slot in slots):
-        return [], "head already reserved"
+        return "head already reserved"
     day = [slot for slot in slots if slot["created"] >= now - timedelta(days=1) - LEASE]
     if len(day) >= 30 or sum(slot["pull"] == pr for slot in day) >= 3:
-        return [], "daily review limit reached"
+        return "daily review limit reached"
+    return None
+
+
+def limit_slots(slots, pr, head, now, requested):
+    if reason := admission_reason(slots, pr, head, now):
+        return [], reason
     month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    available = [provider.name for provider in PROVIDERS if provider.name in selected
-                 and (1 + sum(provider.name in slot["providers"] for slot in slots
-                              if slot["created"] + LEASE >= month)) * 2 * provider.reservation <= MONTHLY_BUDGET]
+    month_slots = [slot for slot in slots if slot["created"] + LEASE >= month]
+    available = []
+    for provider in PROVIDERS:
+        if provider.name not in requested:
+            continue
+        reserved = sum(slot_reservation(slot, provider) for slot in month_slots if provider.name in slot["providers"])
+        if reserved + requested[provider.name] <= MONTHLY_BUDGET:
+            available.append(provider.name)
     return (available, None) if available else ([], "monthly limit reached")
 
 
@@ -261,6 +283,10 @@ def artifact_name(name):
     return f"cbom-ai-review-{name}-{int(os.environ['GITHUB_RUN_ATTEMPT'])}"
 
 
+def review_instructions():
+    return (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
+
+
 def prepare(api, folder):
     pull = resolve(api)
     if pull is None:
@@ -281,7 +307,8 @@ def prepare(api, folder):
                and not status["description"].startswith("Not reviewed: ") for status in page):
             output(duplicate="true")
             return
-    allowed, reason = limit_slots(slots, target["pull"], target["head"], datetime.now(timezone.utc), selected)
+    now = datetime.now(timezone.utc)
+    reason = admission_reason(slots, target["pull"], target["head"], now)
     if reason == "head already reserved":
         output(duplicate="true")
         return
@@ -297,8 +324,17 @@ def prepare(api, folder):
     if not is_current(pull, api.get(f"pulls/{target['pull']}")):
         output(reason="pull request changed")
         return
-    save(folder / "input.json", {"target": target, "payload": make_input(pull, changes, main)})
-    save(folder / "slot.json", target | {"providers": allowed, "issued": datetime.now(timezone.utc).isoformat()})
+    payload = make_input(pull, changes, main)
+    estimate = reservations(json_text(payload), review_instructions())
+    requested = {name: estimate[name] for name in selected}
+    now = datetime.now(timezone.utc)
+    allowed, reason = limit_slots(slots, target["pull"], target["head"], now, requested)
+    if reason:
+        output(reason=reason)
+        return
+    save(folder / "input.json", {"target": target, "payload": payload})
+    save(folder / "slot.json", target | {"providers": allowed, "issued": now.isoformat(),
+                                        "reservations": {name: requested[name] for name in allowed}})
     output(send="true")
 
 
@@ -330,7 +366,10 @@ def ask_model(api, folder):
     if len(text) > MAX_INPUT:
         raise Problem("The review input was too large.")
     options = [provider for provider in PROVIDERS if provider.name in slot["providers"]]
-    instructions = (Path(__file__).resolve().parents[1] / "review/instructions.md").read_text(encoding="utf-8")
+    instructions = review_instructions()
+    estimate = reservations(text, instructions)
+    if any(estimate[provider.name] > slot_reservation(slot, provider) for provider in options):
+        raise Problem("The review input exceeds its reservation.")
     answer = ask(options, instructions, text, os.environ, print)
     details = []
     if answer.findings is None:
@@ -430,9 +469,9 @@ def publish(api, folder):
         boxed = api.run_artifact(os.environ["GITHUB_RUN_ID"], artifact_name("report"), "report.json")
         if boxed is not None and boxed["target"] == target:
             result = boxed["public"]
-            if (boxed["sealed"] and os.environ.get("PRIVATE_RESULT") != "success"
-                    and not result["private"] and result["state"] != "failure"):
-                result = not_reviewed("private delivery unavailable")
+            if boxed["sealed"] and os.environ.get("PRIVATE_RESULT") != "success":
+                state = "failure" if result["state"] == "failure" else "pending"
+                result = empty_report("Review details could not be delivered", state)
         show(summary, result)
     except (Problem, KeyError, TypeError, ValueError, OSError):
         result = not_reviewed("the review result could not be read")

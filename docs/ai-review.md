@@ -28,19 +28,23 @@ or unavailable review leaves it pending, and a complete review with no
 high or critical finding succeeds. Public locations are limited to new lines
 in newly added files absent from `main`, with a fixed sentence per kind.
 When provenance is uncertain, the status points the maintainer to the private
-review without giving finding details. Findings outside the supplied diff
-are dropped and counted. A changed head needs its own review.
+review without giving finding details. If delivery fails, the status says the
+details could not be delivered. It is pending unless a high or critical finding
+made it fail. Findings outside the supplied diff are dropped and counted. A
+changed head needs its own review.
 
 The admission job reserves one review per head, up to three per pull request
-and thirty across the repository in a day. It reserves worst-case charges for
-two attempts per available provider before a provider call can start. Keep the
-reservation history for at least 45 days and let it expire on schedule. Budget
-is reserved even if a run stops before using it.
+and thirty across the repository in a day. Each provider has its own monthly
+limit. The job uses the bytes in the input, instructions, and request framing
+as the upper bound for input tokens. It reserves that bound and the full
+output allowance for each possible attempt. Keep the reservation history for
+at least 45 days and let it expire on schedule. The reservation counts even if
+a run stops before using it.
 
 ## Setup
 
-Use a dedicated Claude workspace and OpenAI project. Set their monthly
-spend limits to the approved amount before adding the repository variables.
+Use a dedicated Claude workspace and OpenAI project. Set the monthly limit
+at each provider before adding the repository variables.
 Both providers use GitHub's discovery endpoint, with issuer
 `https://token.actions.githubusercontent.com`. The jobs use no GitHub
 environment. The repository uses GitHub's immutable default subject

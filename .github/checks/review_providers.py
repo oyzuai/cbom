@@ -13,6 +13,7 @@ from guard import NoRedirect
 
 
 MAX_OUTPUT = 16_000
+ATTEMPTS = 2
 MAX_FINDINGS = 100
 KINDS = ("prompt", "build", "code", "dependency", "data")
 SEVERITIES = ("critical", "high", "medium", "low")
@@ -47,8 +48,14 @@ class Provider:
     exchange: str
     endpoint: str
     variables: dict
-    # Upper bound per attempt, in microdollars, at standard prices and the full context.
-    reservation: int
+    context_tokens: int
+    input_rate: int
+    output_rate: int
+
+    def reservation(self, input_bytes=None):
+        # Rates are in microdollars per token at standard prices.
+        tokens = self.context_tokens if input_bytes is None else min(input_bytes, self.context_tokens)
+        return ATTEMPTS * (tokens * self.input_rate + MAX_OUTPUT * self.output_rate)
 
 
 CLAUDE = Provider(
@@ -56,13 +63,13 @@ CLAUDE = Provider(
     "https://api.anthropic.com/v1/oauth/token", "https://api.anthropic.com/v1/messages",
     {"federation_rule_id": "ANTHROPIC_FEDERATION_RULE_ID", "organization_id": "ANTHROPIC_ORGANIZATION_ID",
      "service_account_id": "ANTHROPIC_SERVICE_ACCOUNT_ID", "workspace_id": "ANTHROPIC_WORKSPACE_ID"},
-    1_000_000 * 4 + MAX_OUTPUT * 20,
+    context_tokens=1_000_000, input_rate=4, output_rate=20,
 )
 OPENAI = Provider(
     "OpenAI", "gpt-6.2-sol", "https://api.openai.com/v1",
     "https://auth.openai.com/oauth/token", "https://api.openai.com/v1/responses",
     {"identity_provider_id": "OPENAI_IDENTITY_PROVIDER_ID", "service_account_id": "OPENAI_SERVICE_ACCOUNT_ID"},
-    1_050_000 * 2 + MAX_OUTPUT * 10,
+    context_tokens=1_050_000, input_rate=2, output_rate=10,
 )
 PROVIDERS = (CLAUDE, OPENAI)
 
@@ -166,6 +173,13 @@ def request_body(provider, instructions, text):
             "text": {"format": fmt | {"name": "pull_request_review", "strict": True}}}
 
 
+def reservations(text, instructions):
+    input_bytes = len(text.encode("utf-8")) + len(instructions.encode("utf-8"))
+    # Count the response schema and fixed request framing along with the model's input.
+    return {provider.name: provider.reservation(input_bytes + len(json.dumps(request_body(provider, "", ""))))
+            for provider in PROVIDERS}
+
+
 def check_findings(value):
     if not isinstance(value, dict) or set(value) != {"findings"}:
         raise ValueError
@@ -222,7 +236,7 @@ def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_de
         if token:
             body = request_body(provider, instructions, text)
             headers = {"anthropic-version": "2026-10-21"} if provider.name == "Claude" else {}
-            for attempt in range(2):
+            for attempt in range(ATTEMPTS):
                 timeout = min(120, deadline - monotonic())
                 if timeout <= 0:
                     reason = TEMPORARY
@@ -247,7 +261,7 @@ def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_de
                     reason = WRONG_FORM
                 if reason not in (TEMPORARY, WRONG_FORM):
                     break
-                if attempt == 0:
+                if attempt + 1 < ATTEMPTS:
                     sleep(retry_delay)
         reasons.append(f"{provider.name} {reason}")
     return Answer(reason=". ".join(reasons) if reasons else CONFIG)
