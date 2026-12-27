@@ -117,6 +117,7 @@ pub(in crate::crypto) enum DotnetSource {
     Web,
     Handler,
     Razor,
+    OtherPage,
 }
 
 impl DotnetSource {
@@ -124,9 +125,10 @@ impl DotnetSource {
         match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
             "cs" => Some(Self::Csharp),
             "vb" => Some(Self::Basic),
-            "aspx" | "ascx" => Some(Self::Web),
+            "aspx" | "ascx" | "master" | "asax" => Some(Self::Web),
             "ashx" => Some(Self::Handler),
             "cshtml" | "razor" => Some(Self::Razor),
+            "asmx" | "svc" | "vbhtml" => Some(Self::OtherPage),
             _ => None,
         }
     }
@@ -145,6 +147,7 @@ pub(in crate::crypto) fn read(
     let files = &mut into.dotnet;
     let before = files.words.kept + files.basic_names.kept;
     let read = match source {
+        DotnetSource::OtherPage => return Err("has ASP.NET source in a format that is not read"),
         DotnetSource::Csharp => {
             declared(&text, &mut files.words, file.budget).map(|unit| (unit, false))
         }
@@ -336,7 +339,24 @@ fn read_basic_project(
                         .find(|attr| attr.name.eq_ignore_ascii_case(name))
                         .map(|attr| attr.value.as_str())
                 };
-                if name.eq_ignore_ascii_case("Import") {
+                if name.eq_ignore_ascii_case("Project") && value("Sdk").is_some() {
+                    if let Some(import) = basic::import(
+                        "System",
+                        &mut files.words,
+                        &mut files.basic_names,
+                        file.budget,
+                    )? {
+                        project.imports.push(import);
+                    }
+                } else if name.eq_ignore_ascii_case("PackageReference") {
+                    incomplete |= value("Include").is_some_and(|package| {
+                        settings::word(package.as_bytes()).is_some()
+                            || package
+                                .split('.')
+                                .next()
+                                .is_some_and(|stem| stem.eq_ignore_ascii_case("BouncyCastle"))
+                    });
+                } else if name.eq_ignore_ascii_case("Import") {
                     if let Some(include) = value("Include") {
                         if conditional {
                             incomplete = true;
@@ -646,9 +666,20 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
     }
     let has = |name| all.words.find(name).is_some();
-    let is_started = has("Diagnostics") && (has(PROCESS) || has(STARTS));
+    let basic_commands = all.sources.iter().any(|source| source.basic) && has("Shell");
+    let is_started = basic_commands || has("Diagnostics") && (has(PROCESS) || has(STARTS));
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
+    if basic_commands || has("CreateObject") {
+        all.words.number("Interaction");
+        let microsoft = place(&mut places, &mut below, ROOT, all.words.number("Microsoft"));
+        place(
+            &mut places,
+            &mut below,
+            microsoft,
+            all.words.number("VisualBasic"),
+        );
+    }
     if is_started {
         all.words.number(STARTS);
         // `System.Diagnostics.Process.Start(…)`
@@ -948,7 +979,7 @@ impl<'a> Follower<'a> {
                     let space = self.space(node, path)?;
                     space
                         .and_then(|space| self.below(space, name, count))
-                        .filter(|found| self.is_type(*found))
+                        .filter(|found| self.files[file].basic || self.is_type(*found))
                 }
                 Using::Static(written) if depth < 4 => {
                     let owner = self.walk(file, ROOT, written, depth + 1);
@@ -994,7 +1025,36 @@ impl<'a> Follower<'a> {
             true => written.arguments.len(),
             false => 0,
         };
-        let mut found = self.find(file, node, *first, count(0), depth)?;
+        let found = self
+            .find(file, node, *first, count(0), depth)
+            .and_then(|found| self.path_after(found, rest, count));
+        if found.is_some() || !self.files[file].basic || rest.is_empty() {
+            return found;
+        }
+        for using in &self.usings[file] {
+            self.budget.spend(8)?;
+            let Using::Basic(import) = using else {
+                continue;
+            };
+            let Some(namespace) = self.space(node, &import.path)? else {
+                continue;
+            };
+            if let Some(found) = self
+                .below(namespace, *first, count(0))
+                .and_then(|found| self.path_after(found, rest, count))
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn path_after(
+        &self,
+        mut found: Node,
+        rest: &[Word],
+        count: impl Fn(usize) -> usize,
+    ) -> Option<Node> {
         for (at, word) in (1..).zip(rest) {
             self.budget.spend(4)?;
             found = self.below(found, *word, count(at))?;
@@ -1286,7 +1346,13 @@ impl<'a> Follower<'a> {
 
     fn algorithm(&self, node: Node) -> Option<Algorithm> {
         let (file, kind) = *self.places[node as usize].kinds.first()?;
-        if !matches!(self.files[file].format, DotnetSource::Csharp) {
+        if !matches!(self.files[file].format, DotnetSource::Csharp)
+            && !api::TELLING.iter().any(|name| {
+                self.words
+                    .find(name)
+                    .is_some_and(|word| self.methods.contains_key(&(node, word)))
+            })
+        {
             return None;
         }
         let kind = &self.unit(file).kinds[kind];
@@ -3052,6 +3118,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             node = self.all.places[node as usize].up;
         }
         let count = arguments.len();
+        if self.all.files[self.file].basic && self.is(b'.') {
+            if let Some(value) = self.basic_qualified(name) {
+                return value;
+            }
+        }
         if let Some(found) = self.all.find(self.file, self.node, name, count, 0) {
             return self.at_node(found);
         }
@@ -3078,6 +3149,28 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             is_type: true,
             ..Value::unknown()
         }
+    }
+
+    fn basic_qualified(&mut self, name: Word) -> Option<Value> {
+        let mut written = Written {
+            path: vec![name],
+            ..Written::default()
+        };
+        let mut at = self.at;
+        while self.code.is(at, b'.') && written.path.len() < MAX_LINE {
+            self.all.budget.spend(8)?;
+            let next = self.code.name(at + 1)?;
+            written.path.push(next);
+            at += 2;
+            let Some(found) = self.all.walk(self.file, self.node, &written, 0) else {
+                continue;
+            };
+            if self.all.is_type(found) {
+                self.at = at;
+                return Some(self.at_node(found));
+            }
+        }
+        None
     }
 
     /// Whether a type of .NET has a property or constant by this name.
@@ -3242,6 +3335,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return self.call(&Value::kind(of), name, types, line);
             }
         }
+        if self.all.files[self.file].basic
+            && matches!(self.all.words.text(name), "Shell" | "CreateObject")
+        {
+            if let Some(interaction) = self.all.words.find("Interaction") {
+                let owner = Value::kind(Type::of(Is::Outside(interaction)));
+                return self.call(&owner, name, types, line);
+            }
+        }
         self.arguments(&[]);
         Value::unknown()
     }
@@ -3321,7 +3422,18 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             if !value.is_type {
                 // `System.Net.WebRequest`, of which nothing else is known.
                 let text = self.all.words.text(name);
-                let is_known = matches!(text, "Uri" | PROCESS | STARTS);
+                let visual_basic = self
+                    .all
+                    .words
+                    .find("Microsoft")
+                    .and_then(|name| self.all.below(ROOT, name, 0))
+                    .zip(self.all.words.find("VisualBasic"))
+                    .and_then(|(root, name)| self.all.below(root, name, 0));
+                let is_known = matches!(text, "Uri" | PROCESS | STARTS)
+                    || text == "Interaction" && visual_basic == Some(space);
+                if !is_known && self.all.files[self.file].basic && self.all.words.is_telling(name) {
+                    self.untold(&Type::of(Is::Outside(name)), "member", line);
+                }
                 return match is_known || addresses::is_telling(text) {
                     true => Value::kind(Type::of(Is::Outside(name))),
                     false => Value::unknown(),
@@ -3678,6 +3790,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// what it gives back.
     fn outside(&mut self, on: &Value, name: &str, given: &Given, line: u32) -> Option<Value> {
         let kind = self.kind(&on.of);
+        if (kind, name) == ("Interaction", "CreateObject") {
+            if let Some(reader) = &mut self.reader {
+                reader.into.missed(
+                    &reader.place.location,
+                    "has a Visual Basic runtime-bound object",
+                );
+            }
+        }
         let mut all = Vec::new();
         if !on.is_type {
             all.push(on);

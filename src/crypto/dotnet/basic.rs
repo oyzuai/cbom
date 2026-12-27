@@ -58,6 +58,11 @@ static PLATFORM: LazyLock<BTreeMap<String, &'static str>> = LazyLock::new(|| {
         "GetHashCode",
         "Equals",
         "ReferenceEquals",
+        "Microsoft",
+        "VisualBasic",
+        "Interaction",
+        "Shell",
+        "CreateObject",
     ] {
         add(word);
     }
@@ -199,17 +204,21 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<Vec<Part
                 text = &text[text.find('\n').unwrap_or(text.len())..];
                 continue;
             }
-            '"' => {
-                let mut at = 1;
+            quote @ ('"' | '\u{201c}' | '\u{201d}') => {
+                let mut at = quote.len_utf8();
                 loop {
-                    at += text[at..].find(['"', '\n']).ok_or(BROKEN)?;
-                    match text.as_bytes().get(at..at + 2) {
-                        Some(b"\"\"") => at += 2,
-                        _ if text.as_bytes()[at] == b'"' => break,
-                        _ => return Err(BROKEN),
+                    at += text[at..]
+                        .find(['"', '\u{201c}', '\u{201d}'])
+                        .ok_or(BROKEN)?;
+                    at += text[at..].chars().next().ok_or(BROKEN)?.len_utf8();
+                    let next = text[at..].chars().next();
+                    if let Some(next @ ('"' | '\u{201c}' | '\u{201d}')) = next {
+                        at += next.len_utf8();
+                    } else {
+                        break;
                     }
                 }
-                (Kind::Text, at + 1)
+                (Kind::Text, at)
             }
             '[' => {
                 let end = text.find([']', '\n']).ok_or(BROKEN)? + 1;
@@ -264,7 +273,9 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<Vec<Part
             line,
         });
         text = &text[len..];
-        line += u32::from(kind == Kind::Break);
+        line += out.last().map_or(0, |part| {
+            part.text.bytes().filter(|&byte| byte == b'\n').count() as u32
+        });
     }
     Ok(out)
 }
@@ -591,13 +602,19 @@ impl<'a> Lower<'a> {
                     self.gap.get_or_insert(OTHER);
                     return Ok(());
                 };
+                let is_new = of.first().is_some_and(|part| part.is("new"));
                 let end = position(of, "=").unwrap_or(of.len());
-                self.type_tokens(&of[..end])?;
+                if is_new {
+                    let limit = of.iter().position(|part| part.is("(")).unwrap_or(of.len());
+                    self.type_tokens(&of[1..limit])?;
+                } else {
+                    self.type_tokens(&of[..end])?;
+                }
                 let name = self.intern(property);
                 self.word(name, property.line);
-                if end < of.len() {
+                if is_new || end < of.len() {
                     self.sign(b'=', line);
-                    self.expression(&of[end + 1..], true)?;
+                    self.expression(if is_new { of } else { &of[end + 1..] }, true)?;
                 }
                 self.sign(b';', line);
                 Ok(())
@@ -844,15 +861,21 @@ impl<'a> Lower<'a> {
                 self.word(name, line);
                 self.sign(b'=', line);
             }
-            "if" | "elseif" => {
+            "if" | "elseif" | "else"
+                if keyword != "else" || parts.get(1).is_some_and(|part| part.is("if")) =>
+            {
                 let then = position(parts, "then").ok_or(BROKEN)?;
-                if keyword == "elseif" {
+                if keyword != "if" {
                     self.close("if", line)?;
                     self.word(ELSE, line);
                 }
+                let start = if keyword == "else" { 2 } else { 1 };
+                if start >= then {
+                    return Err(BROKEN);
+                }
                 self.word(IF, line);
                 self.sign(b'(', line);
-                self.expression(&parts[1..then], true)?;
+                self.expression(&parts[start..then], true)?;
                 self.sign(b')', line);
                 self.open(Block::Flow("if"), line)?;
                 if then + 1 < parts.len() {
@@ -878,13 +901,16 @@ impl<'a> Lower<'a> {
                     },
                     line,
                 );
-                if parts.len() > 1 {
+                self.open(Block::Flow(closes), line)?;
+                if keyword == "else" && parts.len() > 1 {
+                    self.body(&parts[1..])?;
+                } else if parts.len() > 1 {
                     // The handler body is still read, without its exception filter.
                     if parts.iter().any(|part| part.is("when")) {
                         self.gap.get_or_insert(OTHER);
                     }
                 }
-                return self.open(Block::Flow(closes), line);
+                return Ok(());
             }
             "try" => {
                 self.word(TRY, line);
@@ -960,6 +986,14 @@ impl<'a> Lower<'a> {
     }
 
     fn expression(&mut self, parts: &[Part<'_>], value: bool) -> Result<()> {
+        if parts.windows(7).any(|path| {
+            path.iter()
+                .zip(["my", ".", "computer", ".", "network", ".", "downloadfile"])
+                .all(|(part, word)| part.is(word))
+        }) {
+            self.gap
+                .get_or_insert("has a Visual Basic project service call that is not read");
+        }
         // An XML literal can contain VB expressions of its own.
         if parts.windows(2).enumerate().any(|(at, pair)| {
             pair[0].is("<")
@@ -1043,9 +1077,15 @@ impl<'a> Lower<'a> {
                 }
                 Kind::Text => {
                     self.budget.spend(part.text.len()).ok_or(SPENT)?;
-                    let inner = &part.text[1..part.text.len() - 1];
+                    let inner = &part.text[part.text.chars().next().ok_or(BROKEN)?.len_utf8()
+                        ..part.text.len()
+                            - part.text.chars().next_back().ok_or(BROKEN)?.len_utf8()];
                     let word = if inner.len() <= 4096 {
-                        self.words.number(&inner.replace("\"\"", "\""))
+                        self.words.number(
+                            &inner
+                                .replace(['\u{201c}', '\u{201d}'], "\"")
+                                .replace("\"\"", "\""),
+                        )
                     } else {
                         self.gap.get_or_insert(OTHER);
                         LONG

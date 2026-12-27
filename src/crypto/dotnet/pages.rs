@@ -23,7 +23,10 @@ enum Language {
 
 impl Language {
     fn of(text: &str) -> Option<Self> {
-        if text.eq_ignore_ascii_case("c#") || text.eq_ignore_ascii_case("csharp") {
+        if ["c#", "csharp", "cs"]
+            .iter()
+            .any(|name| text.eq_ignore_ascii_case(name))
+        {
             Some(Self::Csharp)
         } else if text.eq_ignore_ascii_case("vb") || text.eq_ignore_ascii_case("visualbasic") {
             Some(Self::Basic)
@@ -231,6 +234,20 @@ fn web<'a>(text: &'a str, handler: bool, budget: &Budget) -> Result<Web<'a>> {
             };
             let part = stream.until("%>").ok_or(WEB)?;
             code.push(part, line, form, budget)?;
+        } else if has_prefix(stream.rest, "<object")
+            && stream.rest[7..].starts_with(|c: char| c.is_whitespace() || c == '>')
+        {
+            let end = tag_end(stream.rest, budget)?.ok_or(WEB)?;
+            let tag = &stream.rest[7..end];
+            if attributes(tag).any(|attr| {
+                attr.is_ok_and(|(key, value)| {
+                    key.eq_ignore_ascii_case("runat") && value.eq_ignore_ascii_case("server")
+                })
+            }) {
+                code.gap
+                    .get_or_insert("has a declarative ASP.NET server object");
+            }
+            stream.take(7);
         } else if script_open(stream.rest) {
             let end = tag_end(stream.rest, budget)?.ok_or(WEB)?;
             budget.spend(end + 1).ok_or(SPENT)?;
@@ -407,6 +424,9 @@ pub(super) fn read(
     }
     if basic {
         let mut lower = basic::Lower::new(words, names, budget);
+        if let Some(import) = basic::import("System", lower.words, lower.names, budget)? {
+            lower.imports.push(import);
+        }
         for piece in pieces.iter().filter(|piece| piece.form == Form::Import) {
             if let Some(import) = basic::import(piece.text, lower.words, lower.names, budget)? {
                 lower.imports.push(import);
@@ -655,7 +675,9 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                         for attribute in attributes(tail) {
                             match attribute {
                                 Ok((_, value))
-                                    if !value.starts_with('@') && value.contains('(') =>
+                                    if !value.starts_with('@')
+                                        && !value.chars().all(is_name)
+                                        && value.parse::<f64>().is_err() =>
                                 {
                                     code.gap.get_or_insert(RAZOR);
                                 }

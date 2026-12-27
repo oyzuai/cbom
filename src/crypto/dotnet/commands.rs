@@ -298,6 +298,10 @@ impl Notes {
                 self.starts(what.clone(), at);
                 what
             }
+            ("Interaction", "Shell") => {
+                self.starts(first, at);
+                Text::Open
+            }
             ("StringBuilder", ".ctor") => {
                 let object = self.builder(at);
                 if is(1, Kind::Text) {
