@@ -4,15 +4,16 @@
 use super::{
     algorithms::{hash, named, size, Algorithm},
     checks::Checks,
-    name, settings, shortened, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES,
-    MAX_NAME, MORE_PLACES,
+    name, settings, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES, MAX_NAME,
+    MORE_PLACES,
 };
-use crate::finder;
+use crate::{finder, Budget};
 use aho_corasick::AhoCorasick;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeSet, fmt::Write, sync::LazyLock};
 
+pub(crate) mod chrome;
 mod plain;
 use plain::{is_structure, plain};
 pub(super) mod extension;
@@ -27,7 +28,7 @@ const MAX_BLOCK: usize = 16 << 20;
 
 /// What is kept of structures that had to be written anew, in all.
 const MAX_HELD: usize = 4 * MAX_BLOCK;
-const MAX_KEYS: usize = 20_000;
+pub(super) const MAX_KEYS: usize = 20_000;
 
 const SEQUENCE: u8 = 0x30;
 const INTEGER: u8 = 0x02;
@@ -100,6 +101,11 @@ impl<'a> Der<'a> {
         self.item()
             .filter(|item| item.tag == tag)
             .map(|item| item.content)
+    }
+
+    fn only(mut self, tag: u8) -> Option<&'a [u8]> {
+        let content = self.of(tag)?;
+        self.0.is_empty().then_some(content)
     }
 
     fn sequence(&mut self) -> Option<Der<'a>> {
@@ -256,6 +262,7 @@ fn key_algorithm(
     Ok(named(name).expect("these are all known").with(parameter))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct KeyInfo {
     algorithm: Result<Algorithm, String>,
     fingerprint: Option<Fingerprint>,
@@ -282,6 +289,28 @@ fn public_key(mut key: Der) -> Option<KeyInfo> {
     })
 }
 
+fn certificate_key(mut spki: Der) -> Option<KeyInfo> {
+    let mut key = public_key(spki)?;
+    if let Some(algorithm) = key
+        .algorithm
+        .as_mut()
+        .ok()
+        .filter(|algorithm| algorithm.name == "EC" && algorithm.parameter.is_none())
+    {
+        let mut identifier = spki.sequence()?;
+        identifier.of(OID)?;
+        if identifier
+            .only(SEQUENCE)
+            .and_then(|domain| chrome::p256_parameters(Der(domain)))
+            .is_some()
+        {
+            algorithm.parameter = Some("P-256");
+        }
+    }
+    Some(key)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Certificate {
     subject: String,
     issuer: String,
@@ -290,39 +319,75 @@ pub(super) struct Certificate {
     not_after: Option<String>,
     key: KeyInfo,
     signature: Result<Vec<Algorithm>, String>,
+    pub(super) chrome: Option<chrome::Details>,
+    chrome_unread: bool,
 }
 
 impl Certificate {
-    fn read(der: &[u8]) -> Option<Self> {
+    fn read(der: &[u8], budget: &Budget) -> Option<Result<Self, &'static str>> {
         let mut top = Der(der);
         let mut certificate = top.sequence()?;
         let mut body = certificate.sequence()?;
-        let outer = certificate.sequence()?.of(OID).and_then(oid)?;
-        certificate.of(BITS)?;
+        let mut outer = certificate.sequence()?;
+        let outer_id = outer.of(OID)?;
+        let signed = certificate.of(BITS)?;
         if !top.0.is_empty() || !certificate.0.is_empty() {
             return None;
         }
         body.optional(0xa0);
         let serial = body.of(INTEGER)?;
-        body.sequence()?;
+        let inner = body.sequence()?;
         let issuer = body.sequence()?;
         let mut validity = body.sequence()?;
         let (from, to) = (validity.item()?, validity.item()?);
         let subject = body.sequence()?;
-        let key = public_key(body.sequence()?)?;
+        let spki = body.sequence()?;
+        if budget.spend(der.len()).is_none() {
+            return Some(Err(crate::SPENT));
+        }
+        let key = certificate_key(spki)?;
+        let signature = signature(&oid(outer_id)?);
+        let ecdsa = signature
+            .as_ref()
+            .is_ok_and(|algorithms| algorithms.iter().any(|algorithm| algorithm.name == "ECDSA"));
+        let curve = key
+            .algorithm
+            .as_ref()
+            .ok()
+            .filter(|algorithm| algorithm.name == "EC");
+        let chrome = if chrome::valid_oid(outer_id)
+            && (!ecdsa || (inner.only(OID) == Some(outer_id) && outer.0.is_empty()))
+        {
+            chrome::Details::read(
+                body,
+                issuer.0,
+                subject.0,
+                spki.0,
+                curve.and_then(|algorithm| algorithm.parameter),
+                ecdsa.then_some(signed),
+            )
+        } else {
+            None
+        };
+        let chrome_unread = chrome.is_none()
+            && (ecdsa
+                || curve
+                    .is_some_and(|algorithm| matches!(algorithm.parameter, None | Some("P-256"))));
         let serial = serial
             .strip_prefix(&[0])
             .filter(|rest| !rest.is_empty())
             .unwrap_or(serial);
-        Some(Self {
-            subject: shortened(&distinguished(subject), MAX_NAME).into_owned(),
-            issuer: shortened(&distinguished(issuer), MAX_NAME).into_owned(),
+        Some(Ok(Self {
+            subject: super::name(&distinguished(subject)),
+            issuer: super::name(&distinguished(issuer)),
             serial: hexadecimal(serial.get(..64).unwrap_or(serial)),
             not_before: time(from),
             not_after: time(to),
             key,
-            signature: signature(&outer),
-        })
+            signature,
+            chrome,
+            chrome_unread,
+        }))
     }
 
     pub(super) fn render(&self, fingerprint: &str) -> Value {
@@ -595,17 +660,53 @@ struct Position {
     entry: usize,
 }
 
-#[derive(Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub(super) enum KeyId {
     Public(Fingerprint),
-    At(String, usize, usize, String),
+    At(
+        #[serde(with = "crate::wire::path")] String,
+        usize,
+        usize,
+        String,
+    ),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Key {
     algorithm: String,
     encrypted: bool,
     clear: bool,
     places: Places,
+}
+
+impl KeyId {
+    /// How much is kept for a key with this, without its places.
+    pub(super) fn kept(&self) -> usize {
+        let text = match self {
+            Self::At(location, _, _, symbol) => location.len() + symbol.len(),
+            Self::Public(_) => 64,
+        };
+        size_of::<Key>() + text + MAX_NAME
+    }
+}
+
+impl Key {
+    /// The same key in another layer of an image.
+    pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            algorithm,
+            encrypted,
+            clear,
+            places,
+        } = other;
+        // One without a place is only known from a certificate or private key.
+        if !places.all.is_empty() && (self.places.all.is_empty() || algorithm < self.algorithm) {
+            self.algorithm = algorithm;
+        }
+        self.encrypted |= encrypted;
+        self.clear |= clear;
+        self.places.absorb(places)
+    }
 }
 
 /// A symmetric key is known by where the setting is written.
@@ -634,15 +735,11 @@ fn save_key(
     path: &str,
     at: Option<Occurrence>,
 ) {
-    if !into.keys.contains_key(&identity) {
-        let text = match &identity.1 {
-            KeyId::At(location, _, _, symbol) => location.len() + symbol.len(),
-            KeyId::Public(_) => 64,
-        };
-        if into.keys.len() >= MAX_KEYS || !into.keep(size_of::<Key>() + text + MAX_NAME) {
-            into.missed(path, "has more keys than are listed");
-            return;
-        }
+    if !into.keys.contains_key(&identity)
+        && (into.keys.len() >= MAX_KEYS || !into.keep(identity.1.kept()))
+    {
+        into.missed(path, "has more keys than are listed");
+        return;
     }
     let key = into.keys.entry(identity).or_insert_with(|| Key {
         algorithm: name(algorithm),
@@ -783,9 +880,22 @@ pub(super) fn used(into: &mut Cryptography, file: &File, name: &str, symbol: &st
 }
 
 pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
-    let Some(certificate) = Certificate::read(der) else {
+    let Some(certificate) = Certificate::read(der, file.budget) else {
         return false;
     };
+    let certificate = match certificate {
+        Ok(certificate) => certificate,
+        Err(reason) => {
+            into.missed(file.path, reason);
+            return true;
+        }
+    };
+    if certificate.chrome_unread {
+        into.missed(
+            file.path,
+            "has a certificate with extensions or a signature that could not be read",
+        );
+    }
     let fingerprint = hexadecimal(&Sha256::digest(der));
     let at = place(file, &certificate.subject);
     if !into.certificates.contains_key(&fingerprint) && into.certificates.len() >= MAX_CERTIFICATES
@@ -804,6 +914,12 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
                     false,
                     file.path,
                     None,
+                );
+            }
+            if algorithm.name == "EC" && algorithm.parameter.is_none() {
+                into.missed(
+                    file.path,
+                    "has a certificate with an elliptic curve that is not known",
                 );
             }
         }

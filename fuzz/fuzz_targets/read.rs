@@ -48,16 +48,19 @@ struct Target {
     names: Vec<(String, bool)>,
     /// The names for a checkout, where the target reads two files.
     pairs: Option<Vec<String>>,
+    layers: bool,
 }
 
 static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let target = seeds::target();
     let names = seeds::texts(&target["names"]);
     let source = seeds::texts(&target["source"]);
+    let layers = target["name"] == "containers";
     if target["pairs"].is_array() {
         return Target {
             names: names.into_iter().map(|name| (name, false)).collect(),
             pairs: Some(source),
+            layers,
         };
     }
     let names = names.into_iter().map(|name| (name, false));
@@ -65,6 +68,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     Target {
         names: names.chain(source).collect(),
         pairs: None,
+        layers,
     }
 });
 
@@ -84,7 +88,11 @@ fn read<'a>(bytes: &[u8], name: &'a str, is_source: bool, is_joined: bool) -> Re
     }
     // The tool catches what breaks a reader and goes on. The fuzzer stops at it before
     // that, since libfuzzer-sys ends the process as soon as anything panics.
-    let answer = walk::bytes(bytes, name, &mut [&mut detector], LIMITS);
+    let answer = if TARGET.layers && !is_source {
+        walk::bytes_layers(bytes, name, &mut detector, LIMITS)
+    } else {
+        walk::bytes(bytes, name, &mut [&mut detector], LIMITS)
+    };
     let record = &answer["detectors"][0];
     let is_whole = record["parts"].as_array().is_none_or(Vec::is_empty);
     match record["state"].as_str() {

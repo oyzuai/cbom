@@ -139,11 +139,26 @@ it is, and has a reader for each:
   where it or a helper of it takes a hash (`crypto/python/derives.rs`).
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
+- *Elixir and Erlang* (`crypto/beam.rs`): BEAM modules are read in releases,
+  `.ez` archives and the `contents.tar.gz` in Hex packages. Source-only Hex
+  packages, `.ex`, `.exs`, `.erl` and `.hrl` files are reported as unread.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
   text inside any other file. They are indexed by public key when it can be read.
+  For the Chrome plan, the X.509 reader takes the CA flag from basic constraints,
+  the key identifiers from SKI and AKI, and the allowed purposes from EKU. It
+  checks the lengths of the signature and those extensions. Unread fields are
+  reported where the certificate can have a Chrome-plan role. Other extensions
+  are read as opaque values.
+  P-256 is recognised by its name or its explicit curve parameters.
+  Once all files in the artifact have been read, the issuer's encoded name and
+  key identifier are matched to a CA's encoded subject name and key identifier.
+  The issuer's curve and the signature width determine the issuer role.
+  This compares the certificate fields without verifying a signature or building
+  a trust chain. CycloneDX keeps each certificate, and SARIF counts CA keys once
+  per file. [Certificate flow](chrome-p256.svg).
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
   Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
@@ -465,6 +480,48 @@ processors can share a layer, so where a find is told for each of them, if they 
 Text of an image goes into a report only as far as it can't carry a secret or act on
 a terminal: the name of an instruction, and of a command the program.
 
+  ![Layer members are read separately and combined in archive order. A scan that reaches a shared limit restarts with the serial walker.](image-layers.svg)
+
+  Each layer has a fresh detector. Tar layers can be read on workers, as many as there
+  are cores and at most four, because each holds what its layer told. The walk absorbs
+  the results in archive-member order, which preserves the first location of each
+  diagnostic. Only after that does it follow links, finish the detector and use manifest
+  order to resolve whiteouts and replacements. Archives inside workers use the serial
+  reader.
+
+  | Scope | How the layer walk applies the limit |
+  | --- | --- |
+  | Unpacked bytes, file count, work, and unread material checked by chance | The workers and the enclosing walk spend the same artifact counters. |
+  | Memory held by the walker | Buffers and decoders reserve space from one pool for the artifact. A packed layer waits for room before a worker starts. Layers too large to queue are streamed. |
+  | One file's size, work and nesting depth | Each layer uses the original per-file limits and starts at its actual depth. Path and link length limits also stay in the reader. |
+  | Detector occurrences, certificates, notes, reasons and retained text | The absorber checks the combined state, including the reader's own Java, JavaScript, Python and runtime limits. |
+  | Contents, links and image paths and documents | The absorber checks their combined limits. Archive identities and link names are kept until the artifact can be resolved. |
+  | Images, platforms, layer descriptions, whiteout lookups and links followed | The original limits apply when the walk resolves the whole artifact. |
+
+  If a shared limit is exhausted, or a reader's state cannot be absorbed exactly,
+  the walker discards the first attempt and joins its workers before starting one
+  serial read. That read stays serial in nested images too. Java and Python names
+  are renumbered when their states are combined. Cross-layer JavaScript source maps,
+  checkout-level C# or Java source state and deferred Android reading can require
+  the serial walk.
+
+  `scan --kept FOLDER` can replay a layer's detector, contents, links and image
+  state. The scanner hashes the packed bytes before checking the entry. The key also
+  includes the reader and detector versions, scan limits and context, entry format,
+  tool version and a digest of the writing program. The entry's digest covers the
+  whole key and the state. Stored locations are relative to the layer.
+
+  Share a cache only with people and jobs whose results you trust. The entry digest
+  detects damage, mix-ups and old entries. The cache assumes its writers are trusted.
+  On Unix the scanner checks ownership and write permissions on the folder and opens
+  plain entry files without following links. On Windows, keep the folder in your own
+  profile. A report that reuses layers gives their count and on Windows says that
+  ownership was unchecked. The scanner writes a temporary entry beside its final name
+  and renames it once complete. It touches entries on reuse. The caller cleans them up.
+  An entry of more than 96 MB isn't written, so such a layer is read every time.
+  Use a separate folder for each customer, and keep untrusted build jobs from writing
+  to those folders.
+
 ![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
 
 A Rust program with its names says which function asks for what: `crypto/rust/program.rs`
@@ -490,6 +547,66 @@ spells it, with the name of the crate from `Cargo.toml`. All code counts, also w
 feature turns off. What another file hands on is not followed: the line that hands it
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
+
+### BEAM modules
+
+![A release or package goes through the archive walker. Each BEAM module goes from its tables and code to findings and unread calls.](beam.svg)
+
+The reader walks format 0 `Code` through its final instruction. Its generic
+opcode arities and operand layouts were checked against `genop.tab`,
+`beam_asm.erl`, `beam_disasm.erl` and the VM loader in OTP 21.3, 22.3, 23.3,
+24.3, 25.3.2.8, 26.2, 27.3 and 28.5.0.11. `label/1` defines a label with an
+unsigned operand. A local call's destination uses the label reference tag.
+
+`Atom` and `AtU8` give names, including the compact lengths in OTP 28 `AtU8`.
+`ImpT` identifies imported calls and `FunT` identifies local closures. `LitT`
+is zlib-compressed in the OTP 21 through 27 assemblers. OTP 28 also writes
+it plain. `Line` version 0 locates calls and `Type` versions 1 through 3 index
+typed registers. The reader leaves `StrT` bytes and type annotations out of
+value tracking. An unknown opcode, operand or table version, broken table,
+incomplete code stream, or exhausted limit leaves the module unread in part.
+
+The reader resolves direct external calls and their tail forms (`call_ext`,
+`call_ext_last`, `call_ext_only`), imported BIF calls, `apply` and `apply_last`,
+and the Erlang `apply/2` and `apply/3` functions. It follows `call_fun` and
+`call_fun2` through known local closures and external captures, including
+`erlang:make_fun/3` and literal exports. It also reads the local call and tail
+call instructions, and recognizes the MFA and fun forms of `spawn` and its
+variants and `hibernate`. The bodies of local calls and closures are read where
+they are defined. An ordinary call through a fun parameter, field or list does
+not add a gap by itself. A literal external capture can name its algorithm at
+the capture site. The reader follows it to a call when it can. A cryptographic
+capture that escapes through data can still leave an unread reason.
+
+A variable module with a known function and arity adds a gap when that method
+matches an algorithm or transport in the call table. Explicit `apply` with an
+unresolved target or list and a call through a variable function name still
+leave a gap. Loading modules at runtime and dispatch through unmodeled library
+callbacks cannot be followed.
+
+`move` and simple tuple and list construction carry atoms, closures and literal
+arguments within a block. Register facts do not travel from a caller into a
+callee or join across incoming branches. If a cryptography call takes an
+algorithm that is not known there, the reader says it is chosen at runtime.
+OTP calls are matched by module, function and arity. The legacy and current
+`crypto` operations and the short list of queries and continuations that need
+no finding are in `crypto/beam/calls/otp.rs`. Those lists use `crypto.erl`
+from OTP 21.3, 23.3, 25.3.2.8 and 28.5.0.11, with older wrappers checked against
+OTP 17.5. Other `crypto` calls and unclassified calls to known JOSE modules
+leave an unread reason.
+
+For `ssl:connect`, `ssl:listen`, `ssl:handshake` and the older `ssl_accept`,
+the TLS options can give the version, cipher suite and certificate check.
+`httpc:request` uses the URL in a string or request tuple. For HTTPS, its HTTP
+options can supply a nested `ssl` list. `verify_none` reports the check off.
+Runtime options, custom verification functions and cipher structures without a
+known suite name are reported as open. `gen_tcp` alone gives no TLS finding.
+
+Native files in a release go to the native reader. A text `.app` or `.rel`
+with an application or release term is recognised as metadata. A `.boot`
+with the external-term `script` header is identified and reported as unread.
+Unrelated files with those suffixes follow the ordinary readers. Release settings
+and upgrade metadata still leave an unread reason.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in

@@ -18,7 +18,7 @@
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},
     {"name": "Ruby", "forms": "Gems, apps", "artifact": "Ruby", "source": true},
     {"name": "Dart, Flutter", "forms": "Compiled apps, snapshots", "artifact": "Flutter", "source": true},
-    {"name": "Elixir, Erlang", "forms": "BEAM files, releases, Hex packages", "artifact": null, "source": true},
+    {"name": "Elixir, Erlang", "forms": "BEAM files, releases, Hex packages", "artifact": "Elixir and Erlang", "source": true},
     {"name": "Haskell, OCaml, Nim, Crystal, D, Ada", "forms": "Native programs", "artifact": null, "source": true},
     {"name": "Perl", "forms": "CPAN packages", "artifact": "Perl", "source": "Perl"},
     {"name": "Lua", "forms": "Rocks, OpenResty apps", "artifact": "Lua", "source": "Lua"},
@@ -45,6 +45,7 @@
   ],
   "Settings and keys": [
     {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity", "artifact": "Certificates and keys", "source": false},
+    {"name": "Chrome P-256 plan", "forms": "X.509 certificates and issuer keys", "artifact": "Chrome P-256 plan", "source": false},
     {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": "Helm and Kubernetes", "source": "Helm and Kubernetes"},
     {"name": "Terraform, OpenTofu", "forms": "Plans, modules", "artifact": "Terraform", "source": "Terraform"},
     {"name": "CloudFormation", "forms": "Templates", "artifact": "CloudFormation", "source": "CloudFormation"},

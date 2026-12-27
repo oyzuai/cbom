@@ -14,7 +14,7 @@ pub(super) const EC: &[u8] = b"\x2a\x86\x48\xce\x3d\x02\x01";
 pub(super) const ED25519: &[u8] = b"\x2b\x65\x70";
 
 /// A digest can only be made here, after encoding public key fields as SPKI.
-#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Fingerprint(String);
 
 impl Fingerprint {

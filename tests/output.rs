@@ -425,3 +425,58 @@ fn a_joined_report_shows_source_places_not_found_in_the_jar() {
     );
     assert!(!missing.contains("SHA-384"), "{source}");
 }
+
+#[test]
+fn a_text_report_keeps_distinct_unread_reasons() {
+    let demo = Demo::new("coverage-parts");
+    let inputs = demo.0.join("inputs");
+    fs::create_dir(&inputs).unwrap();
+    for i in 0..9 {
+        let label = format!("AAA{i}");
+        let body = format!("-----BEGIN {label}-----\nYWJj\n-----END {label}-----\n");
+        fs::write(inputs.join(format!("part{i}.pem")), body).unwrap();
+    }
+    let mut disk = vec![0; 1 << 17];
+    disk[..6].copy_from_slice(b"LUKS\xba\xbe");
+    fs::write(inputs.join("disk.img"), disk).unwrap();
+    let output = stdout(demo.scan(&["--format", "text", "inputs"]).output().unwrap());
+    assert!(output.starts_with("inputs: not read"));
+    assert!(output.contains("is encrypted with LUKS"), "{output}");
+    for i in 0..9 {
+        assert!(
+            output.contains(&format!("has a block of \"AAA{i}\"")),
+            "{output}"
+        );
+    }
+    assert_eq!(output.matches("  Not read: ").count(), 10);
+    assert!(output.lines().all(|line| line.len() <= 80));
+}
+
+#[test]
+fn a_text_report_keeps_runtime_notes_separate() {
+    let demo = Demo::new("coverage-notes");
+    let inputs = demo.0.join("inputs");
+    fs::create_dir(&inputs).unwrap();
+    let jar = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/checks.jar");
+    fs::copy(jar, inputs.join("checks.jar")).unwrap();
+    for i in 1..=14 {
+        let folder = inputs.join(format!("j{i}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join("release"),
+            format!("JAVA_VERSION=\"5.0.{i}\"\n"),
+        )
+        .unwrap();
+    }
+    let output = stdout(demo.scan(&["--format", "text", "inputs"]).output().unwrap());
+    let flat = output.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("uses TLS, and what Java"), "{output}");
+    for i in 1..=14 {
+        assert!(
+            flat.contains(&format!("is Java 5.0.{i}, and that line isn't checked")),
+            "{output}"
+        );
+    }
+    assert!(output.matches("  Note: ").count() >= 15);
+    assert!(output.lines().all(|line| line.len() <= 80));
+}

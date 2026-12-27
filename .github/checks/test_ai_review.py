@@ -517,6 +517,25 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(slot["reservations"], {"Claude": estimate["Claude"]})
         self.assertTrue(all(amount <= review.MONTHLY_BUDGET // 31 for amount in estimate.values()))
 
+    def test_the_log_counts_what_was_not_reviewed_and_names_nothing(self):
+        target = review.identity(PULL)
+        env = {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
+               "GITHUB_REPOSITORY": "test/repo", "PRIVATE_RESULT": "success"}
+        elsewhere = FINDINGS["findings"][0] | {"file": "secret.rs"}
+        payload = self.payload() | {"omitted": [{"file": "secret.der", "reason": "binary"}], "omitted_count": 1}
+        for public, said in (
+                (review.classify(payload, [elsewhere, elsewhere])[0], "Left out: 1. Dropped as outside the change: 2.\n"),
+                (review.classify(self.payload(), [])[0], "Left out: 0. Dropped as outside the change: 0.\n"),
+                (review.empty_report(review.UNDELIVERED), ""), (review.not_reviewed("no answer"), "")):
+            with self.subTest(said=said), TemporaryDirectory() as folder, redirect_stdout(StringIO()) as log:
+                api = Mock()
+                api.pages.return_value = []
+                api.run_artifact.return_value = {"target": target, "public": public, "sealed": "sealed details"}
+                with (patch.dict(os.environ, env | {"GITHUB_STEP_SUMMARY": str(Path(folder) / "s.md")}, clear=True),
+                      patch.object(review, "matched_target", return_value=target)):
+                    review.publish(api, Path(folder))
+                self.assertEqual(log.getvalue(), said)
+
     def test_reports_undelivered_private_findings_at_every_severity(self):
         target = review.identity(PULL)
         env = {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
@@ -712,6 +731,22 @@ class Pipeline(unittest.TestCase):
         with patch.object(api, "opener", Mock(open=Mock(side_effect=refused))), self.assertRaises(review.Problem) as caught:
             api.patch("code-scanning/alerts/1", {})
         self.assertEqual(str(caught.exception), "GitHub did not accept the review result (HTTP 403).")
+
+    def test_a_refused_dismissal_repeats_only_a_plain_reason_of_github(self):
+        api = review.GitHub("https://api.github.com", "oyzuai/cbom", "test token")
+        start = "GitHub did not accept the review result (HTTP 400)."
+        for method, answer, said in (
+                ("patch", b'{"message": "Alert is closed."}', f"{start} It says: Alert is closed."),
+                ("post", b'{"message": "Alert is closed."}', start),
+                ("patch", b'{"message": "::add-mask::x\\n<b>"}', start),
+                ("patch", json.dumps({"message": "a" * 201}).encode(), start),
+                ("patch", b'{"message": 7}', start), ("patch", b"[]", start), ("patch", b"\xff", start)):
+            with self.subTest(method=method, answer=answer):
+                refused = HTTPError("https://api.github.com/private", 400, "private text", {}, BytesIO(answer))
+                with patch.object(api, "opener", Mock(open=Mock(side_effect=refused))), \
+                        self.assertRaises(review.Problem) as caught:
+                    getattr(api, method)("code-scanning/alerts/1", {})
+                self.assertEqual(str(caught.exception), said)
 
     def test_settlement_refuses_wrong_dispatch_or_invalid_input(self):
         for changes in ({"GITHUB_REF": "refs/heads/topic"}, {"GITHUB_EVENT_NAME": "pull_request"},
