@@ -54,7 +54,98 @@ pub struct File<'a> {
 /// a slow machine and on a fast one.
 pub struct Budget {
     file: Cell<u64>,
-    scan: Cell<u64>,
+    scan: Remaining,
+}
+
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
+
+/// A limit counted locally in the serial walker or by all readers of one artifact.
+pub(crate) struct Remaining {
+    local: Cell<u64>,
+    shared: Option<Arc<SharedRemaining>>,
+    spent: Cell<u64>,
+}
+
+struct SharedRemaining {
+    left: AtomicU64,
+    stop: Arc<AtomicBool>,
+}
+
+impl Remaining {
+    pub(crate) fn new(left: u64, stop: Option<Arc<AtomicBool>>) -> Self {
+        Self {
+            local: Cell::new(left),
+            shared: stop.map(|stop| {
+                Arc::new(SharedRemaining {
+                    left: AtomicU64::new(left),
+                    stop,
+                })
+            }),
+            spent: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            local: Cell::new(self.get()),
+            shared: self.shared.clone(),
+            spent: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn get(&self) -> u64 {
+        self.shared.as_ref().map_or_else(
+            || self.local.get(),
+            |shared| {
+                if shared.stop.load(Ordering::Relaxed) {
+                    0
+                } else {
+                    shared.left.load(Ordering::Relaxed)
+                }
+            },
+        )
+    }
+
+    pub(crate) fn allow(&self, amount: u64) {
+        if let Some(shared) = &self.shared {
+            shared.left.fetch_add(amount, Ordering::Relaxed);
+        } else {
+            self.local.set(self.local.get().saturating_add(amount));
+        }
+    }
+
+    pub(crate) fn take(&self, amount: u64) -> Option<u64> {
+        let before = if let Some(shared) = &self.shared {
+            if shared.stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            shared
+                .left
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    Some(left.saturating_sub(amount))
+                })
+                .ok()?
+        } else {
+            let before = self.local.get();
+            self.local.set(before.saturating_sub(amount));
+            before
+        };
+        self.spent
+            .set(self.spent.get().saturating_add(amount.min(before)));
+        if before <= amount {
+            if let Some(shared) = &self.shared {
+                shared.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        before.checked_sub(amount)
+    }
+
+    pub(crate) fn spent(&self) -> u64 {
+        self.spent.get()
+    }
 }
 
 /// Each file may take this much for each of its bytes, and a little to start.
@@ -67,7 +158,21 @@ impl Budget {
     fn new(scan: u64) -> Self {
         Self {
             file: Cell::new(0),
-            scan: Cell::new(scan),
+            scan: Remaining::new(scan, None),
+        }
+    }
+
+    fn parallel(scan: u64, stop: Arc<AtomicBool>) -> Self {
+        Self {
+            file: Cell::new(0),
+            scan: Remaining::new(scan, Some(stop)),
+        }
+    }
+
+    fn fork(&self) -> Self {
+        Self {
+            file: Cell::new(0),
+            scan: self.scan.fork(),
         }
     }
 
@@ -75,7 +180,7 @@ impl Budget {
     fn of(work: usize) -> Self {
         Self {
             file: Cell::new(work as u64),
-            scan: Cell::new(work as u64),
+            scan: Remaining::new(work as u64, None),
         }
     }
 
@@ -86,7 +191,7 @@ impl Budget {
 
     /// More of the artifact was opened.
     fn allow(&self, work: u64) {
-        self.scan.set(self.scan.get().saturating_add(work));
+        self.scan.allow(work);
     }
 
     /// What the whole artifact may still ask for.
@@ -96,28 +201,33 @@ impl Budget {
 
     /// What the file may still ask for.
     pub(crate) fn of_file(&self) -> usize {
-        usize::try_from(self.file.get().min(self.scan.get())).unwrap_or(usize::MAX)
+        let scan = self.scan.get();
+        let file = self.file.get();
+        if scan < file {
+            if let Some(shared) = &self.scan.shared {
+                shared.stop.store(true, Ordering::Relaxed);
+            }
+        }
+        usize::try_from(file.min(scan)).unwrap_or(usize::MAX)
     }
 
     /// `None` once there is nothing left, and from then on.
     pub fn spend(&self, work: usize) -> Option<()> {
         let work = work as u64;
-        for left in [&self.file, &self.scan] {
-            let Some(rest) = left.get().checked_sub(work) else {
-                left.set(0);
-                return None;
-            };
-            left.set(rest);
-        }
+        let before = self.file.get();
+        self.file.set(before.saturating_sub(work));
+        before.checked_sub(work)?;
+        self.scan.take(work)?;
         (!self.is_spent()).then_some(())
     }
 
     /// The same for what is done before there is a file to show, which counts for
     /// the scan alone.
     pub(crate) fn unpack(&self, work: usize) -> Option<()> {
-        let rest = self.scan.get().checked_sub(work as u64);
-        self.scan.set(rest.unwrap_or(0));
-        rest.filter(|rest| *rest > 0).map(|_| ())
+        self.scan
+            .take(work as u64)
+            .filter(|rest| *rest > 0)
+            .map(|_| ())
     }
 
     pub(crate) fn is_over(&self) -> bool {

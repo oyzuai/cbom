@@ -429,6 +429,30 @@ processors can share a layer, so where a find is told for each of them, if they 
 Text of an image goes into a report only as far as it can't carry a secret or act on
 a terminal: the name of an instruction, and of a command the program.
 
+  ![Layer members are read separately and combined in archive order. A scan that reaches a shared limit restarts with the serial walker.](image-layers.svg)
+
+  Each layer has a fresh detector. Tar layers can be read on workers, up to the number
+  of available cores. The walk absorbs the results in archive-member order, which
+  preserves the first location of each diagnostic. Only after that does it follow
+  links, finish the detector and use manifest order to resolve whiteouts and
+  replacements. Archives inside workers use the serial reader.
+
+  | Scope | How the layer walk applies the limit |
+  | --- | --- |
+  | Unpacked bytes, file count, work, and unread material checked by chance | The workers and the enclosing walk spend the same artifact counters. |
+  | Memory held by the walker | Buffers and decoders reserve space from one pool for the artifact. A packed layer waits for room before a worker starts. Layers too large to queue are streamed. |
+  | One file's size, work and nesting depth | Each layer uses the original per-file limits and starts at its actual depth. Path and link length limits also stay in the reader. |
+  | Detector occurrences, certificates, notes, reasons and retained text | The absorber checks the combined state, including the reader's own Java, JavaScript, Python and runtime limits. |
+  | Contents, links and image paths and documents | The absorber checks their combined limits. Archive identities and link names are kept until the artifact can be resolved. |
+  | Images, platforms, layer descriptions, whiteout lookups and links followed | The original limits apply when the walk resolves the whole artifact. |
+
+  If a shared limit is exhausted, or a reader's state cannot be absorbed exactly,
+  the walker discards the first attempt and joins its workers before starting one
+  serial read. That read stays serial in nested images too. Java and Python names
+  are renumbered when their states are combined. Cross-layer JavaScript source maps,
+  checkout-level C# or Java source state and deferred Android reading can require
+  the serial walk.
+
 ![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
 
 A Rust program with its names says which function asks for what: `crypto/rust/program.rs`

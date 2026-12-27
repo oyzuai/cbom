@@ -97,7 +97,7 @@ fn number(field: &[u8]) -> Option<u64> {
 
 /// What there is by a name.
 pub enum Entry<'a> {
-    File(&'a mut dyn Read),
+    File(&'a mut dyn Read, u64),
     /// Why it can't be read.
     Missed(&'static str),
     /// A folder, or something else that has no contents.
@@ -199,7 +199,7 @@ pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
                 b'1' | b'2' => {}
                 // An empty file has nothing to read, but it is there.
                 b'0' | 0 | b'7' if !name.ends_with('/') => {
-                    each(&name, Entry::File(&mut io::empty()));
+                    each(&name, Entry::File(&mut io::empty(), 0));
                 }
                 _ => each(&name, Entry::Empty),
             }
@@ -228,7 +228,7 @@ pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
         let mut content = (&mut *input).take(size);
         match holes || kind == b'S' {
             true => each(&name, Entry::Missed(HOLES)),
-            false => each(&name, Entry::File(&mut content)),
+            false => each(&name, Entry::File(&mut content, size)),
         }
         let rest = content.limit();
         skip(input, rest)?;

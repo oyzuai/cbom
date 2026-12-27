@@ -5,7 +5,7 @@
 use std::{
     collections::{hash_map::RandomState, BTreeMap, HashMap, HashSet},
     hash::BuildHasher,
-    rc::Rc,
+    sync::Arc,
 };
 
 /// How many paths and how much text of links are kept. Links that can't be told
@@ -46,13 +46,13 @@ pub struct Links {
     /// The layers of an image can have several of one name.
     links: HashMap<u64, Vec<Link>>,
     /// Those that there was no room for, by archive.
-    lost: BTreeMap<Rc<str>, usize>,
+    lost: BTreeMap<Arc<str>, usize>,
     text: usize,
-    archive: Option<Rc<str>>,
+    archive: Option<Arc<str>>,
 }
 
 struct Link {
-    archive: Rc<str>,
+    archive: Arc<str>,
     name: Box<str>,
     to: Box<str>,
 }
@@ -175,7 +175,7 @@ impl Links {
 
     /// How many links of each archive lead to nothing that is known. `pay` says
     /// whether that much more may be done.
-    pub fn leading_out(&self, mut pay: impl FnMut(usize) -> bool) -> BTreeMap<Rc<str>, usize> {
+    pub fn leading_out(&self, mut pay: impl FnMut(usize) -> bool) -> BTreeMap<Arc<str>, usize> {
         let mut out = self.lost.clone();
         for link in self.links.values().flatten() {
             if !self.is_there(link, &mut pay) {
