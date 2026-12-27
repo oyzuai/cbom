@@ -548,8 +548,9 @@ impl<'a> Source<'a> {
         file: &File,
     ) -> Option<(Option<&'a str>, Option<&'a str>)> {
         let (mut kind, mut name) = (None, None);
-        let (mut depth, mut start) = (0_usize, open + 1);
-        for at in start..self.tokens.len().min(start + 128) {
+        let first = open + 1;
+        let (mut depth, mut start) = (0_usize, first);
+        for at in first..self.tokens.len().min(first + 128) {
             file.budget.spend(4)?;
             match self.tokens[at].what {
                 What::Sign(b'(' | b'[' | b'{') => depth += 1,
