@@ -164,6 +164,15 @@ the lists under the table say what is known to go wrong.
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
+| Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| Compiled ahead | GraalVM ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| Compiled ahead | GraalVM PE layout model with a heap section | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| Compiled ahead | Native AOT ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – |
+| Compiled ahead | .NET 10.0.1 Native AOT, Linux x86-64 | In part, and it says so | – | 4 of 4 | – | – | – | – | – | – |
+| Compiled ahead | Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
+| Compiled ahead | GraalVM 25.0.1 Native Image with SBOM, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – |
 
 ## Not found
 
@@ -277,7 +286,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
 | Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
-| .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
+| .NET and Java compiled ahead (Native AOT, GraalVM) | Linux ELF programs, Windows PE layout models | **Started** | – |
 | JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
