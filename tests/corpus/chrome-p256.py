@@ -41,7 +41,6 @@ extendedKeyUsage = emailProtection
 authorityKeyIdentifier = keyid:always
 [empty-identifier]
 basicConstraints = critical,CA:FALSE
-2.5.29.35 = DER:30:00
 [rsa-inventory]
 basicConstraints = critical,CA:FALSE
 2.5.29.35 = DER:30:03:80:7F:01
@@ -97,7 +96,49 @@ def generate(work):
                 "-keyfile", f"{issuer}.key", "-in", f"{request}.csr", "-out", f"{name}.pem",
                 "-extensions", usage, "-startdate", "20260101000000Z",
                 "-enddate", "20300101000000Z")
-        openssl("x509", "-in", f"{name}.pem", "-outform", "DER", "-out", str(OUT / f"{name}.der"))
+        output = OUT / f"{name}.der"
+        openssl("x509", "-in", f"{name}.pem", "-outform", "DER", "-out", str(output))
+        if name == "empty-identifier":
+            empty_identifier(output, work, openssl)
+
+
+def empty_identifier(output, work, openssl):
+    # OpenSSL's certificate commands omit an empty AKI. Add it and sign the
+    # certificate body again with the issuer's temporary key.
+    def take(data):
+        size = data[1]
+        start = 2
+        if size >= 128:
+            start += size & 127
+            size = int.from_bytes(data[2:start], "big")
+        end = start + size
+        return data[:end], data[start:end], data[end:]
+
+    def item(tag, data):
+        size = len(data)
+        width = (size.bit_length() + 7) // 8
+        length = bytes([size]) if size < 128 else bytes([128 + width]) + size.to_bytes(width, "big")
+        return bytes([tag]) + length + data
+
+    _, body, _ = take(output.read_bytes())
+    _, fields, rest = take(body)
+    algorithm, _, _ = take(rest)
+    tail = fields
+    while tail[0] != 0xa3:
+        _, _, tail = take(tail)
+    _, wrapper, extra = take(tail)
+    assert not extra
+    _, extensions, extra = take(wrapper)
+    assert not extra
+    aki = bytes.fromhex("30090603551d2304023000")
+    extensions = item(0xa3, item(0x30, extensions + aki))
+    tbs = item(0x30, fields[:len(fields) - len(tail)] + extensions)
+    (work / "tbs.der").write_bytes(tbs)
+    openssl("dgst", "-sha256", "-sign", "parent.key", "-out", "signature.der", "tbs.der")
+    signature = (work / "signature.der").read_bytes()
+    output.write_bytes(item(0x30, tbs + algorithm + item(0x03, b"\0" + signature)))
+    openssl("pkey", "-in", "parent.key", "-pubout", "-out", "issuer.pub")
+    openssl("dgst", "-sha256", "-verify", "issuer.pub", "-signature", "signature.der", "tbs.der")
 
 
 if __name__ == "__main__":
