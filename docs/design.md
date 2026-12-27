@@ -362,6 +362,31 @@ do without its list of sections, and then `native/loaded.rs` reads what the one 
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
 
+*Go source* (`crypto/go/source.rs`) uses the imports to name library calls. For
+HMAC, HKDF and PBKDF2, it follows the argument where that API takes its hash factory.
+
+![A Go library call leads through parameters and local aliases to each known digest or to a report that the digest is chosen at runtime](go-wrappers.svg)
+
+An imported hash constructor and the `New` method value of a known `crypto.Hash`
+constant identify a digest. A simple constant, local alias, parenthesised value,
+function-type conversion or function literal that returns a constructor's call can
+supply a factory. The reader also follows `id.New()` when a declaration gives `id`
+type `crypto.Hash`. Go declarations are read by block. A local declaration applies
+from the end of its statement to the end of its block. Direct calls in the same file
+can pass a value through several functions. Each known digest is reported at the
+library call. The reader keeps the plain findings and gives digest following its own
+share of the file's work budget.
+
+Exports, package variables, calls through function values, methods used as
+wrappers, fields, results of other calls, reassigned local variables and expressions
+without a known value can leave an argument open. An open argument, a call cycle or
+a chain that goes too deep produces one reason for the file. If the digest budget
+runs out, the answer says that the reader could not follow every digest argument.
+
+**Known limits.** When the reader follows a wrapper parameter in a package with
+several files, it reports the possibility of other callers in that package. The
+reader does not check which of those files names the wrapper.
+
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and

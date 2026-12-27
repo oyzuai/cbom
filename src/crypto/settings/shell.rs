@@ -1525,7 +1525,12 @@ fn openssl(reader: &mut Reader, call: &Call) {
                         for group in value.split(':') {
                             match names::group(group) {
                                 Some(group) => {
-                                    call.tls(reader).set_groups.insert(group);
+                                    reader.named_group(
+                                        group,
+                                        &call.shown,
+                                        call.line,
+                                        Evidence::OwnCall,
+                                    );
                                 }
                                 None => call.missed(reader, UNKNOWN),
                             }
@@ -1977,7 +1982,7 @@ fn download(reader: &mut Reader, call: &Call) {
     {
         match names::group(group) {
             Some(group) => {
-                call.tls(reader).set_groups.insert(group);
+                reader.named_group(group, &call.shown, call.line, Evidence::OwnCall);
             }
             None => call.missed(reader, if is_open(group) { CHOSEN } else { UNKNOWN }),
         }

@@ -1772,8 +1772,7 @@ impl Call {
                 let curve = curve.unwrap_or_default();
                 match names::group(curve) {
                     Some(group) => {
-                        let found = reader.found(tls(), None, &self.shown, line, Evidence::Config);
-                        found.set_groups.insert(group);
+                        reader.named_group(group, &self.shown, line, Evidence::Config);
                     }
                     None => self.missed(reader, if is_open(curve) { CHOSEN } else { UNKNOWN }),
                 }
