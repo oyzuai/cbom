@@ -54,7 +54,7 @@ AFTERWARDS, CHOOSING, LAST = 2_700, 1_200, 60
 # One hole can bring tens of thousands of files in a night. So many are kept of each kind,
 # name and size, where a size is all up to twice as large: another hole may only show in a
 # larger file. All of them may have so many bytes.
-OF_EACH, OF_ALL = 3, 4_000_000_000
+OF_EACH, OF_ALL = 10, 4_000_000_000
 KINDS = {"crash": "breaks the tool", "timeout": "takes too long", "oom": "takes too much memory"}
 
 
@@ -162,6 +162,12 @@ class Find:
         """Whether it does so once more, or None if nobody looked."""
         return self.read.returncode != 0 if "read" in vars(self) or self.is_time else None
 
+    @property
+    def how(self):
+        """The kind that it was when it was read once more. A slow file can break it too."""
+        said = re.search(rb"ERROR: libFuzzer: (timeout|out-of-memory)", self.read.stdout)
+        return {b"timeout": "timeout", b"out-of-memory": "oom"}[said[1]] if said else "crash"
+
     @cached_property
     def packed(self):
         # It's put into a text.
@@ -186,19 +192,21 @@ def smallest(target, folder):
 
 def shrink(target, find):
     """The same find with a smaller file, if there is one that an alert can hold."""
-    # What comes out has to be read once more.
-    seconds = min(SHRINKING, int(find.until - time.monotonic()) - 2 * SECONDS_AGAIN)
+    # What comes out has to be read once more, maybe in two forms.
+    seconds = min(SHRINKING, int(find.until - time.monotonic()) - 4 * SECONDS_AGAIN)
     if seconds < 1:
         return find
     smaller = find.path.with_name(f"{find.path.name}.smaller")
     # It sets the largest size itself, and takes the time anew for each step.
     into = ["-max_len=0", f"-max_total_time={seconds}", f"-exact_artifact_path={smaller}"]
     again(target, "-minimize_crash=1", *into, find.path, limit=["timeout", "--kill-after=5", str(seconds)])
-    if smaller.is_file() and smaller.stat().st_size:
-        # The first byte chooses what the file is called, and with that the reader.
-        smaller.write_bytes(find.path.read_bytes()[:1] + smaller.read_bytes()[1:])
+    made = smaller.read_bytes() if smaller.is_file() else b""
+    # The first byte chooses what the file is called, and with that the reader. Putting it
+    # back helps, unless what breaks the tool began there.
+    for content in dict.fromkeys([find.path.read_bytes()[:1] + made[1:], made]) if made else ():
+        smaller.write_bytes(content)
         other = Find(target, smaller, find.until)
-        if other.happens and other.name == find.name:
+        if other.happens and other.name == find.name and other.how == find.kind:
             return other
     return find
 

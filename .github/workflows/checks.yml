@@ -60,6 +60,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scoreboard/test_scoreboard.py
+      - run: python3 fuzz/test_run.py
       - run: python3 .github/checks/test_contribution.py
       - run: python3 .github/checks/test_guard.py
       - run: python3 .github/checks/test_ai_review.py Providers Pipeline PrivateTransport
