@@ -66,7 +66,7 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>> {
         let from = line;
         let rest = &bytes[at..];
         let what = match byte {
-            b'\n' => {
+            byte if is_line_end(*byte, rest.get(1)) => {
                 line += 1;
                 at += 1;
                 continue;
@@ -76,7 +76,10 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>> {
                 continue;
             }
             b'/' if rest.starts_with(b"//") => {
-                at += rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+                at += rest
+                    .iter()
+                    .position(|b| matches!(b, b'\n' | b'\r'))
+                    .unwrap_or(rest.len());
                 continue;
             }
             b'/' if rest.starts_with(b"/*") => {
@@ -103,7 +106,7 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>> {
                 loop {
                     match bytes.get(at).ok_or(NOT_JAVA)? {
                         b'\\' => at += 2,
-                        b'\n' => return Err(NOT_JAVA),
+                        b'\n' | b'\r' => return Err(NOT_JAVA),
                         end if end == byte => break,
                         _ => at += 1,
                     }
@@ -143,8 +146,16 @@ fn is_name(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
 }
 
-fn count_lines(bytes: &[u8]) -> u32 {
-    u32::try_from(bytes.iter().filter(|byte| **byte == b'\n').count()).unwrap_or(u32::MAX)
+/// A line ends with `\n`, `\r\n` or `\r`, and what is behind that is no comment.
+pub(super) fn is_line_end(byte: u8, next: Option<&u8>) -> bool {
+    byte == b'\n' || byte == b'\r' && next != Some(&b'\n')
+}
+
+pub(super) fn count_lines(bytes: &[u8]) -> u32 {
+    let behind = bytes.iter().skip(1).map(Some).chain([None]);
+    let ends = bytes.iter().zip(behind);
+    let count = ends.filter(|(byte, next)| is_line_end(**byte, *next));
+    u32::try_from(count.count()).unwrap_or(u32::MAX)
 }
 
 fn number(bytes: &[u8]) -> usize {
@@ -270,6 +281,8 @@ pub(super) enum Node {
     /// A field, or the first part of a type's or package's name.
     Name(Name),
     Field(Id, Name),
+    /// `Cipher.class`
+    Class(Id),
     This,
     Call(u32),
     /// Any of these.
@@ -298,6 +311,8 @@ pub(super) struct Call {
     pub name: Name,
     pub arguments: Ids,
     pub line: u32,
+    /// What it can be on without saying so: `cipher.apply { init(mode, key) }`.
+    pub receiver: Option<Id>,
 }
 
 pub(super) struct Variable {
@@ -323,6 +338,39 @@ pub(super) struct Method {
     pub is_made_up: bool,
     pub has_code: bool,
     pub takes_more: bool,
+    /// What the parameters are called, for calls that say it.
+    pub names: Vec<Name>,
+    /// How many of them have a value if a call gives none.
+    pub optional: usize,
+    /// The first parameter is what stands before the name in a call.
+    pub is_extension: bool,
+}
+
+impl Method {
+    pub(super) fn new(class: u32, name: Name, returns: Type) -> Self {
+        Self {
+            class,
+            name,
+            parameters: Vec::new(),
+            returns,
+            returned: Vec::new(),
+            is_static: false,
+            is_open: false,
+            is_made_up: false,
+            has_code: true,
+            takes_more: false,
+            names: Vec::new(),
+            optional: 0,
+            is_extension: false,
+        }
+    }
+
+    /// Whether a call can give it this many.
+    pub(super) fn fits(&self, given: usize) -> bool {
+        let count = self.parameters.len();
+        given <= count && given + self.optional >= count
+            || self.takes_more && given + 1 + self.optional >= count
+    }
 }
 
 pub(super) struct Field {
@@ -335,6 +383,13 @@ pub(super) struct Field {
     /// Where it is set.
     pub method: u32,
     pub line: u32,
+    /// The methods that give and set it for code in Java.
+    pub getter: Option<u32>,
+    pub setter: Option<u32>,
+    /// Only the method knows its value, which a class below can change.
+    pub is_asked: bool,
+    /// It has no value here: a method gives it, or classes below do.
+    pub is_empty: bool,
 }
 
 pub(super) struct Class {
@@ -343,6 +398,10 @@ pub(super) struct Class {
     pub simple: Name,
     pub outer: Option<u32>,
     pub above: Vec<Type>,
+    /// The object whose parts are used as if the class had them.
+    pub companion: Option<Name>,
+    /// It has what a file declares outside of all classes.
+    pub is_file: bool,
 }
 
 pub(super) struct Import {
@@ -351,6 +410,8 @@ pub(super) struct Import {
     pub is_static: bool,
     /// All that is below.
     pub is_all: bool,
+    /// What the file calls it.
+    pub alias: Option<Name>,
 }
 
 /// A value that is put into a field, or an array that is not a variable.
@@ -374,6 +435,10 @@ pub(super) fn is_named(written: &str, class: &str) -> bool {
 pub(super) struct Handle {
     pub on: Id,
     pub name: Name,
+    /// The function that this is.
+    pub at: Id,
+    /// `::make` in Kotlin, which can be of what the file imports.
+    pub is_alone: bool,
     pub method: u32,
     pub line: u32,
 }
@@ -393,20 +458,30 @@ pub(super) struct Unit {
     /// Where the check of certificates is turned off, or may be: the method, the
     /// line, what says so, and whether it is certain.
     pub unchecked: Vec<(u32, u32, Asked, bool)>,
+    /// The same for `Name { a, b -> true }` and `verify(a: String, b: Name)` in
+    /// Kotlin, where another file says what type the name is.
+    pub unnamed: Vec<(u32, u32, Name, bool)>,
     /// What may be a constant, and the method and line it is in.
     pub constants: Vec<(Id, u32, u32)>,
     /// The same for what follows `case`.
     pub cases: Vec<(Name, u32, u32)>,
     /// Names of algorithms, and the class and line they are in.
     pub names: Vec<(Name, u32, u32)>,
+    pub is_kotlin: bool,
+    /// Other names for types.
+    pub aliases: HashMap<Name, Type>,
+    /// What parameters have if a call gives nothing, with their variables.
+    pub defaults: Vec<(u32, Id, u32)>,
+    /// Arguments that say which parameter they are for.
+    pub named: HashMap<Id, Name>,
     /// Algorithms by the numbers that they need, and the class and line they are in.
     pub marks: Vec<(&'static str, u32, u32)>,
     /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
     pub made_of: Vec<(Name, u32)>,
     /// The class that the values from each number on are in.
-    spans: Vec<(Id, u32)>,
-    nodes: Vec<Node>,
-    lists: Vec<Id>,
+    pub(super) spans: Vec<(Id, u32)>,
+    pub(super) nodes: Vec<Node>,
+    pub(super) lists: Vec<Id>,
 }
 
 impl Unit {
@@ -445,9 +520,12 @@ impl Unit {
             + size_of_val(self.marks.as_slice())
             + size_of_val(self.constants.as_slice())
             + size_of_val(self.unchecked.as_slice())
+            + size_of_val(self.unnamed.as_slice())
             + size_of_val(self.spans.as_slice())
             + (size_of::<Variable>() + 8) * self.variables.len()
             + (size_of::<Method>() + 32) * self.methods.len()
+            + size_of_val(self.defaults.as_slice())
+            + 32 * (self.aliases.len() + self.named.len())
             + size_of_val(self.fields.as_slice())
             + (size_of::<Class>() + 32) * self.classes.len()
     }
@@ -805,6 +883,7 @@ impl<'a> Parser<'a, '_> {
                         path,
                         is_static,
                         is_all,
+                        alias: None,
                     });
                 }
                 // `module-info.java` only says which packages there are.
@@ -834,6 +913,7 @@ impl<'a> Parser<'a, '_> {
                 path,
                 is_static: false,
                 is_all: true,
+                alias: None,
             });
         }
     }
@@ -1058,6 +1138,8 @@ impl<'a> Parser<'a, '_> {
             simple,
             outer: self.class,
             above,
+            companion: None,
+            is_file: false,
         });
         let before = (self.class, self.method, self.lambdas, self.members);
         let nothing = Type {
@@ -1068,16 +1150,8 @@ impl<'a> Parser<'a, '_> {
         for name in ["<init>", "<clinit>"] {
             let name = self.number_of(name);
             self.unit.methods.push(Method {
-                class,
-                name,
-                parameters: Vec::new(),
-                returns: nothing,
-                returned: Vec::new(),
-                is_static: false,
-                is_open: false,
                 is_made_up: true,
-                has_code: true,
-                takes_more: false,
+                ..Method::new(class, name, nothing)
             });
         }
         (self.class, self.lambdas, self.members) = (Some(class), 0, self.scopes.len() + 1);
@@ -1138,18 +1212,7 @@ impl<'a> Parser<'a, '_> {
         let made = self.unit.methods.len() as u32;
         let init = self.number_of("<init>");
         let returns = self.unit.methods[first as usize].returns;
-        self.unit.methods.push(Method {
-            class,
-            name: init,
-            parameters: Vec::new(),
-            returns,
-            returned: Vec::new(),
-            is_static: false,
-            is_open: false,
-            is_made_up: false,
-            has_code: true,
-            takes_more: false,
-        });
+        self.unit.methods.push(Method::new(class, init, returns));
         self.parameters(made)?;
         self.at = end;
         let names: Vec<_> = self.scopes.pop().unwrap_or_default().into_iter().collect();
@@ -1165,19 +1228,15 @@ impl<'a> Parser<'a, '_> {
                 is_constant: false,
                 method: made,
                 line,
+                getter: None,
+                setter: None,
+                is_asked: false,
+                is_empty: false,
             });
             let given = self.node(Node::Name(name));
             self.unit.methods.push(Method {
-                class,
-                name,
-                parameters: Vec::new(),
-                returns: kind,
                 returned: vec![(given, line)],
-                is_static: false,
-                is_open: false,
-                is_made_up: false,
-                has_code: true,
-                takes_more: false,
+                ..Method::new(class, name, kind)
             });
         }
         Ok(())
@@ -1215,6 +1274,10 @@ impl<'a> Parser<'a, '_> {
                 is_constant: false,
                 method,
                 line,
+                getter: None,
+                setter: None,
+                is_asked: false,
+                is_empty: false,
             });
             if !self.takes(b',')? && !self.is(b';') && !self.is(b'}') {
                 return Err(NOT_JAVA);
@@ -1238,17 +1301,12 @@ impl<'a> Parser<'a, '_> {
             return Err(NOT_JAVA);
         }
         self.annotations()?;
+        let init = self.number_of("<init>");
+        let returns = self.unit.methods[first as usize].returns;
         let method = Method {
-            class,
-            name: self.number_of("<init>"),
-            parameters: Vec::new(),
-            returns: self.unit.methods[first as usize].returns,
-            returned: Vec::new(),
             is_static: modifiers.is_static,
             is_open: !(modifiers.is_static || modifiers.is_final || modifiers.is_private),
-            is_made_up: false,
-            has_code: true,
-            takes_more: false,
+            ..Method::new(class, init, returns)
         };
         if self.is_word(own) && matches!(self.ahead(1), What::Sign(b'(' | b'{')) {
             self.next()?;
@@ -1292,6 +1350,10 @@ impl<'a> Parser<'a, '_> {
                 is_constant: modifiers.is_final || is_interface,
                 method: self.method,
                 line,
+                getter: None,
+                setter: None,
+                is_asked: false,
+                is_empty: false,
             });
             if !self.takes(b',')? {
                 return self.wants(b';');
@@ -2199,6 +2261,7 @@ impl<'a> Parser<'a, '_> {
             name,
             arguments,
             line,
+            receiver: None,
         });
         let number = self.unit.calls.len() as u32 - 1;
         self.node(Node::Call(number))
@@ -2260,7 +2323,7 @@ impl<'a> Parser<'a, '_> {
                     let word = self.word()?;
                     value = match word {
                         "new" => self.creation(line)?,
-                        "class" => self.node(Node::Unknown),
+                        "class" => self.node(Node::Class(value)),
                         "this" | "super" if !self.is(b'(') => self.node(Node::This),
                         _ if self.is(b'(') => {
                             let arguments = self.arguments()?;
@@ -2297,6 +2360,7 @@ impl<'a> Parser<'a, '_> {
                     value = self.node(Node::Unknown);
                 }
                 What::Sign(HANDLE) => {
+                    let line = self.line();
                     self.next()?;
                     if self.is(b'<') && !self.type_arguments()? {
                         return Err(NOT_JAVA);
@@ -2306,14 +2370,17 @@ impl<'a> Parser<'a, '_> {
                         name => name,
                     };
                     let name = self.number_of(name);
-                    let (method, line) = (self.method, self.line());
+                    let at = self.node(Node::Function);
+                    let method = self.method;
                     self.unit.handles.push(Handle {
                         on: value,
                         name,
+                        at,
+                        is_alone: false,
                         method,
                         line,
                     });
-                    value = self.node(Node::Function);
+                    value = at;
                 }
                 _ => return Ok(value),
             }
@@ -2335,7 +2402,7 @@ fn wide(number: &str) -> Option<u64> {
 }
 
 /// Whether this may be a constant that a library has for an algorithm.
-fn is_constant(word: &str) -> bool {
+pub(super) fn is_constant(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_uppercase())
         && (word.contains(|c: char| c.is_ascii_digit())
             || matches!(word, "ECDH_ES" | "EdDSA" | "RSA_OAEP"))

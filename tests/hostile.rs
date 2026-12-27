@@ -1999,6 +1999,762 @@ fn what_connects_is_known_by_an_import_of_its_whole_package() {
     }
 }
 
+/// The answer for one file of Kotlin in a checkout.
+fn kotlin_source(text: &str) -> Value {
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::bytes(text.as_bytes(), "A.kt", detectors, Limits::default())
+}
+
+/// A checkout with two files.
+fn two_sources(name: &str, own: &str, other: &str) -> Value {
+    let root = folder(name);
+    for (name, text) in [("a", own), ("z", other)] {
+        fs::write(root.join(name).with_extension("kt"), text).unwrap();
+    }
+    let mut detector = Cryptography::of_source([]);
+    let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
+    walk::artifact(&root, "a", detectors, Limits::default())
+}
+
+#[test]
+fn kotlin_source_is_read_as_kotlin_reads_it() {
+    let program = |members: &str| {
+        let imports = "import java.security.*\nimport javax.crypto.*";
+        let answer = kotlin_source(&format!("package a\n{imports}\n{members}\n"));
+        (used(&answer), state(&answer).to_owned())
+    };
+    let get = |name: &str| format!("fun f() = MessageDigest.getInstance({name})\n");
+    let is = |name: &str| (vec![name.to_owned()], "covered".to_owned());
+    for (name, others, found) in [
+        (r#""MD5""#, "", "MD5"),
+        (r#""""MD5""""#, "", "MD5"),
+        (r#""\u004dD5""#, "", "MD5"),
+        (r#""SHA-${128 * 2}""#, "", "SHA-256"),
+        (r#""${"SHA"}-$n""#, "const val n = 1", "SHA-1"),
+        (r#"("SHA-" + 256) as String"#, "", "SHA-256"),
+        ("A.N", r#"object A { const val N = "MD5" }"#, "MD5"),
+        (
+            "A.N",
+            r#"class A { companion object { val N = "MD5" } }"#,
+            "MD5",
+        ),
+        ("`a name`", r#"val `a name` = "MD5""#, "MD5"),
+        ("n", r#"val n get() = "MD5""#, "MD5"),
+        ("n", r#"val n: String by lazy { "MD5" }"#, "MD5"),
+        (
+            "A().n",
+            r#"class A { val n: String; init { n = "MD5" } }"#,
+            "MD5",
+        ),
+        ("n()", r#"fun n(a: String = "MD5") = a"#, "MD5"),
+        (
+            r#"n(b = "MD5", a = "x")"#,
+            "fun n(a: String, b: String) = b",
+            "MD5",
+        ),
+        ("1.n", r#"val Int.n: String get() = "MD5""#, "MD5"),
+        (r#""256".n()"#, r#"fun String.n() = "SHA-$this""#, "SHA-256"),
+        (
+            "A.B.n",
+            r#"enum class A(val n: String) { B("MD5") }"#,
+            "MD5",
+        ),
+        (
+            "a.n",
+            "val a: A = B()\ninterface A { val n: String }\n\
+             class B : A { override val n = \"MD5\" }",
+            "MD5",
+        ),
+        (r#"listOf("MD5").first()"#, "", "MD5"),
+        (r#""md5".let { it.uppercase() }"#, "", "MD5"),
+        (r#"if (a) "MD5" else return"#, "val a = 1 < 2", "MD5"),
+        (
+            "when (a) {\n is Int -> \"MD5\"\n else -> throw E() }",
+            "val a = 1",
+            "MD5",
+        ),
+        (r#"try { "MD5" } finally { }"#, "", "MD5"),
+        (r#"null ?: "MD5""#, "", "MD5"),
+    ] {
+        let members = get(name) + others;
+        assert_eq!(program(&members), is(found), "{members}");
+    }
+    for members in [
+        "typealias Sum = MessageDigest\nval a = Sum.getInstance(\"MD5\")",
+        // The end of a line ends what is on it, but not in brackets.
+        "fun f() {\n val a = 1\n -a\n (a\n + 1)\n MessageDigest\n .getInstance(\"MD5\") }",
+        "fun f(a: List<Map<Int, Int>>, b: Int) =\n if (b < 1 && b > 0) a else\n \
+         MessageDigest.getInstance(\"MD5\")",
+        "class A : B by b { fun f() = MessageDigest.getInstance(\"MD5\") }",
+        "val a = MessageDigest::class\nval b = run { MessageDigest.getInstance(\"MD5\") }",
+        // The object has a name of its own.
+        "fun f(n: String) = object { val n = \"MD5\"\n fun g() = MessageDigest.getInstance(n) }",
+    ] {
+        assert_eq!(program(members), is("MD5"), "{members}");
+    }
+    // None of these calls it.
+    for members in [
+        r#"// MessageDigest.getInstance("MD5")"#,
+        r#"/* /* */ MessageDigest.getInstance("MD5") */"#,
+        r#"val a = "MessageDigest.getInstance(\"MD5\")""#,
+        r#"object MessageDigest { fun getInstance(n: String) = n }
+            fun f() = MessageDigest.getInstance("MD5")"#,
+    ] {
+        assert!(program(members).0.is_empty(), "{members}");
+    }
+    // What can't be told is said.
+    for name in [
+        r#"System.getenv("N")"#,
+        "n",
+        r#"names.get("MD5")"#,
+        "n.filter { it > 'a' }",
+        r#""SHA-%d".format(1)"#,
+    ] {
+        let members = get(name) + "lateinit var n: String\nval names = other()";
+        assert_eq!(program(&members).1, "partial", "{members}");
+    }
+    // It is handed on, with a name or without.
+    for (members, found) in [
+        (r#"val a = "MD5".let(MessageDigest::getInstance)"#, "MD5"),
+        (
+            r#"val a = cache.getOrPut("MD5", MessageDigest::getInstance)"#,
+            "MD5",
+        ),
+    ] {
+        let found = (vec![found.to_owned()], "partial".to_owned());
+        assert_eq!(program(members), found, "{members}");
+    }
+    let keys = "const val BITS = 1024 * 3\nfun f() = \
+        KeyPairGenerator.getInstance(\"RSA\").apply { initialize(BITS) }";
+    assert_eq!(program(keys), is("RSA-3072"));
+}
+
+/// What Kotlin adds to Java's ways to connect.
+#[test]
+fn an_https_address_in_kotlin_is_tls() {
+    let imports = "import io.ktor.client.*\nimport io.ktor.client.request.*\n\
+                   import io.ktor.client.plugins.*\nimport io.ktor.client.plugins.websocket.*\n\
+                   import okhttp3.*\nimport okhttp3.HttpUrl.Companion.toHttpUrl\n\
+                   import retrofit2.Retrofit\nimport java.net.URL\n\
+                   const val BASE = \"https://example.com\"";
+    let program = |code: &str| {
+        let answer = kotlin_source(&format!(
+            "package a\n{imports}\nclass A(private val client: HttpClient) {{\n\
+             suspend fun f(u: String, id: Int) = {code} }}"
+        ));
+        let state = state(&answer).to_owned();
+        (used(&answer).contains(&"TLS".to_owned()), state)
+    };
+    for code in [
+        r#"client.get("https://example.com/a")"#,
+        r#"client.get("$BASE/a/$id") { header("a", "b") }"#,
+        r#"client.post(urlString = "https://example.com") { setBody("x") }"#,
+        r#"client.get { url("https://example.com") }"#,
+        r#"client.prepareGet("https://example.com").execute { }"#,
+        r#"client.webSocket("wss://example.com") { }"#,
+        r#"client.wss(host = "example.com") { }"#,
+        r#"client.config { defaultRequest { url("https://example.com") } }"#,
+        r#"HttpClient().use { it.get("https://example.com") }"#,
+        r#"Request.Builder().url("https://example.com".toHttpUrl()).build()"#,
+        r#"Request.Builder().url(BASE.toHttpUrl().newBuilder().addPathSegment("a").build())"#,
+        r#"Retrofit.Builder().baseUrl(BASE.toHttpUrl()).build()"#,
+        r#"URL("https://example.com").readText()"#,
+        r#"URL("https://example.com").readBytes()"#,
+    ] {
+        assert_eq!(program(code), (true, "covered".into()), "{code}");
+    }
+    for code in [
+        r#"client.get("http://example.com/a")"#,
+        r#"client.webSocket("ws://example.com") { }"#,
+        r#"client.get { url("http://example.com") }"#,
+        r#"URL("http://example.com").readText()"#,
+        r#"client.get("http://example.com").headers.get("Accept")"#,
+        r#"listOf(1).get(0)"#,
+    ] {
+        assert_eq!(program(code), (false, "covered".into()), "{code}");
+    }
+    for code in [
+        "client.get(u)",
+        r#"client.get(System.getenv("A"))"#,
+        "client.get { host = u }",
+        "client.webSocket(host = u) { }",
+        "client.get { url(u) }",
+        "URL(u).readText()",
+    ] {
+        assert_eq!(program(code), (false, "partial".into()), "{code}");
+    }
+    // Without the import it is somebody else's.
+    let other = kotlin_source("package a\nfun f(c: Cache) = c.get(\"https://example.com\")");
+    assert_eq!((used(&other).len(), state(&other)), (0, "covered"));
+}
+
+/// What a file declares for another type, or by the same name, says nothing of a
+/// class of the platform.
+#[test]
+fn extensions_hide_no_call_in_kotlin() {
+    let imports = "import java.security.*\nimport javax.crypto.*\n\
+                   import org.apache.commons.codec.digest.DigestUtils\n";
+    let get = "fun f() = MessageDigest.getInstance(\"MD5\")";
+    for (own, call, found) in [
+        ("fun String.getInstance(n: String) = n", get, "MD5"),
+        ("fun Int.getInstance(n: String) = n", get, "MD5"),
+        ("fun Any.getInstance(n: String) = n", get, "MD5"),
+        ("fun <T> T.getInstance(n: String) = n", get, "MD5"),
+        ("fun MessageDigest.getInstance(n: String) = n", get, "MD5"),
+        ("class Pool\nfun Pool.getInstance(n: String) = n", get, "MD5"),
+        ("class Pool { companion object }\nfun Pool.Companion.getInstance(n: String) = n", get, "MD5"),
+        ("fun getInstance(n: String) = n", "fun f() = MessageDigest.run { getInstance(\"MD5\") }", "MD5"),
+        ("fun ByteArray.md5Hex(b: ByteArray) = \"\"", "fun f(b: ByteArray) = DigestUtils.md5Hex(b)", "MD5"),
+        ("fun DigestUtils(n: Int) = 1", "fun f() = DigestUtils(\"MD5\")", "MD5"),
+        (
+            "fun String.initialize(n: Int) = n\nfun initialize(n: Int) = n",
+            "fun f() = KeyPairGenerator.getInstance(\"RSA\").apply { initialize(1024) }",
+            "RSA-1024",
+        ),
+        // These are what is called.
+        (
+            "object Pool\nfun Pool.getInstance(n: String) = MessageDigest.getInstance(n)",
+            "fun f() = Pool.getInstance(\"MD5\")",
+            "MD5",
+        ),
+        (
+            "open class Base\nclass Pool : Base()\nfun Base.of(n: String) = MessageDigest.getInstance(n)",
+            "fun f() = Pool().of(\"MD5\")",
+            "MD5",
+        ),
+        (
+            "class Pool { companion object }\nfun Pool.Companion.of(n: String) = MessageDigest.getInstance(n)",
+            "fun f() = Pool.of(\"MD5\")",
+            "MD5",
+        ),
+        (
+            "fun String.of() = MessageDigest.getInstance(this)",
+            "fun f() = \"MD5\".of()",
+            "MD5",
+        ),
+    ] {
+        let text = format!("package a\n{imports}{call}\n");
+        let answer = kotlin_source(&format!("{text}{own}\n"));
+        assert_eq!(used(&answer), [found], "{own}\n{call}: {answer}");
+        let other = format!("package z\n{imports}{own}\n");
+        let text = text.replacen("package a\n", "package a\nimport z.*\n", 1);
+        let answer = two_sources("extensions", &text, &other);
+        assert_eq!(used(&answer), [found], "{own}\n{call} in two files: {answer}");
+    }
+}
+
+#[test]
+fn an_import_by_its_name_goes_first_in_kotlin() {
+    let own = "fun getInstance(n: String) = n\nfun md(n: String) = n\n";
+    for (import, code, found) in [
+        (
+            "java.security.MessageDigest.getInstance",
+            "fun f() = getInstance(\"MD5\")",
+            &["MD5"][..],
+        ),
+        (
+            "java.security.MessageDigest.getInstance as md",
+            "fun f() = md(\"MD5\")",
+            &["MD5"],
+        ),
+        // What a class has itself goes before it, and what the package has before
+        // all that something else has.
+        (
+            "java.security.MessageDigest.getInstance",
+            "class A { fun getInstance(n: String) = n\nfun f() = getInstance(\"MD5\") }",
+            &[],
+        ),
+        (
+            "java.security.MessageDigest.*",
+            "fun f() = getInstance(\"MD5\")",
+            &[],
+        ),
+    ] {
+        let text = format!("package a\nimport {import}\n{code}\n");
+        let answer = kotlin_source(&format!("{text}{own}"));
+        assert_eq!(used(&answer), found, "{import}\n{code}: {answer}");
+        let answer = two_sources("imports", &text, &format!("package a\n{own}"));
+        assert_eq!(
+            used(&answer),
+            found,
+            "{import}\n{code} in two files: {answer}"
+        );
+    }
+    // One that doesn't take what is given isn't the one that is called.
+    let digest = "import java.security.MessageDigest.getInstance";
+    let two = "fun getInstance(n: String, m: Int) = n";
+    let call = "fun f() = getInstance(\"MD5\")";
+    let handed = "fun f() = listOf(\"MD5\").map(::getInstance)";
+    let one = "fun getInstance(n: String) = n";
+    for (code, other) in [
+        (format!("{call}\n{two}"), ""),
+        (call.to_owned(), two),
+        (format!("class A {{ {two}\n{call} }}"), ""),
+        (format!("fun f() = java.security.MessageDigest::class.run {{ getInstance(\"MD5\") }}\n{two}"), ""),
+        // Without a call.
+        (handed.to_owned(), ""),
+        (handed.to_owned(), one),
+        (format!("{handed}\n{one}"), ""),
+        ("fun f() = listOf(\"MD5\").map(::md)".to_owned(), "fun md(n: String) = n"),
+    ] {
+        let import = if code.contains("::md") { format!("{digest} as md") } else { digest.to_owned() };
+        let text = format!("package a\n{import}\n{code}\n");
+        let answer = two_sources("overloads", &text, &format!("package a\n{other}\n"));
+        assert_eq!(used(&answer), ["MD5"], "{text}{other}: {answer}");
+    }
+    // Of several with the name, any can be meant.
+    let (calendar, digest) = (
+        "import java.util.Calendar.getInstance",
+        "import java.security.MessageDigest.getInstance",
+    );
+    for (imports, name) in [
+        (format!("{calendar}\n{digest}"), "getInstance"),
+        (format!("{digest}\n{calendar}"), "getInstance"),
+        (format!("{calendar} as gi\n{digest} as gi"), "gi"),
+        (
+            "import java.security.MessageDigest.*".to_owned(),
+            "getInstance",
+        ),
+        (
+            format!("import java.util.*\nimport javax.crypto.Cipher.getInstance\n{digest}"),
+            "getInstance",
+        ),
+    ] {
+        let answer = kotlin_source(&format!(
+            "{imports}\nfun f() = listOf(\"MD5\").map(::{name})\n"
+        ));
+        assert_eq!(used(&answer), ["MD5"], "{imports}: {answer}");
+    }
+    // What makes an object is a function too.
+    for (import, name) in [
+        ("DigestUtils", "DigestUtils"),
+        ("DigestUtils as D", "D"),
+        ("*", "DigestUtils"),
+    ] {
+        let answer = kotlin_source(&format!(
+            "import org.apache.commons.codec.digest.{import}\nfun f() = listOf(\"MD5\").map(::{name})\n"
+        ));
+        assert_eq!(used(&answer), ["MD5"], "{import}: {answer}");
+    }
+}
+
+/// What is looked up in a file for another one is looked up again for the file itself,
+/// if there was no more budget for all of it.
+#[test]
+fn each_kotlin_file_has_all_that_it_imports() {
+    let imports: String = (0..10_000)
+        .map(|at| format!("import z{at}.W{at}\n"))
+        .collect();
+    let long = "q".repeat(100);
+    let own: String = (0..3_000)
+        .map(|at| format!("import p{at}.{long}.Z{at}\n"))
+        .collect();
+    let own = format!(
+        "package a\n{own}import javax.crypto.Cipher.getInstance\n\
+         typealias T = Zzz\nfun g() = getInstance(\"DES\")\n"
+    );
+    for count in (600..=1_000).step_by(50) {
+        let classes: String = (0..count)
+            .map(|at| format!("open class C{at} : U{at}()\n"))
+            .collect();
+        let other = format!("package a\n{imports}{classes}class K : T()\n");
+        let answer = two_sources("budgets", &other, &own);
+        assert_eq!(used(&answer), ["DES-ECB"], "{count}");
+    }
+}
+
+#[test]
+fn another_file_can_name_the_type_of_a_function_in_kotlin() {
+    let long: String = (1..40)
+        .map(|at| format!("typealias A{} = A{at}\n", at + 1))
+        .collect();
+    let long =
+        format!("package z\nimport javax.net.ssl.*\ntypealias A1 = HostnameVerifier\n{long}");
+    for (other, code, is_off) in [
+        (
+            "package z\ntypealias Hv = javax.net.ssl.HostnameVerifier",
+            "Hv { _, _ -> true }",
+            true,
+        ),
+        (
+            "package z\nimport javax.net.ssl.*\ntypealias Hv = HostnameVerifier",
+            "Hv { _, _ -> true }",
+            true,
+        ),
+        (
+            "package z\nimport javax.net.ssl.*\ntypealias Hv = HostnameVerifier",
+            "Hv { a, _ -> a == b }",
+            false,
+        ),
+        (
+            "package z\ntypealias Hv = java.util.function.BiPredicate<Int, Int>",
+            "Hv { _, _ -> true }",
+            false,
+        ),
+        (
+            "package z\nfun Hv(a: (Int, Int) -> Boolean) = a",
+            "Hv { _, _ -> true }",
+            false,
+        ),
+        (&long, "A40 { _, _ -> true }", true),
+        (
+            "package z\ntypealias Hv = javax.net.ssl.HostnameVerifier",
+            "Hv({ _, _ -> true })",
+            true,
+        ),
+        (
+            "package z\ntypealias Hv = javax.net.ssl.SSLSession",
+            "object : A() { override fun verify(a: String, b: Hv) = true }",
+            true,
+        ),
+        (
+            "package z\ntypealias Hv = javax.net.ssl.SSLSession",
+            "object : A() { override fun verify(a: String, b: Hv) = a == b.peerHost }",
+            false,
+        ),
+        (
+            "package z\nclass Hv",
+            "object : A() { override fun verify(a: String, b: Hv) = true }",
+            false,
+        ),
+    ] {
+        let answer = two_sources(
+            "named",
+            &format!("package a\nimport z.*\nfun f(b: String) = {code}\n"),
+            other,
+        );
+        let expected: &[&str] = if is_off { &["TLS"] } else { &[] };
+        assert_eq!(used(&answer), expected, "{other}\n{code}: {answer}");
+        assert_eq!(
+            answer
+                .to_string()
+                .contains("\"certificate_check\":\"hostname-off\""),
+            is_off,
+            "{answer}"
+        );
+    }
+}
+
+/// A line can end with a `\r` alone, and a comment with it.
+#[test]
+fn a_comment_hides_no_code_behind_the_end_of_its_line() {
+    for end in ["\n", "\r\n", "\r"] {
+        let kotlin = format!(
+            "// a{end}fun f() =\n // b{end} java.security.MessageDigest.getInstance(\"MD5\")"
+        );
+        let java = format!(
+            "// a{end}class A {{ Object f() {{ // b{end} \n\
+             return java.security.MessageDigest.getInstance(\"MD5\"); }} }}"
+        );
+        for answer in [kotlin_source(&kotlin), java_source(&java)] {
+            assert_eq!(used(&answer), ["MD5"], "{end:?}");
+            let place = &answer["findings"]["cryptography"][0]["occurrences"][0];
+            assert_eq!(place["line"], 4, "{end:?}");
+        }
+    }
+}
+
+/// Letters that nobody sees can hide a text in a name.
+#[test]
+fn what_nobody_sees_in_a_name_is_told() {
+    let name = "f\u{200b}\u{2060}\u{ad}\u{180e}\u{e0041}\u{3164}\u{fe00}\u{34f}\u{2800}i";
+    let kotlin = format!("fun `{name}`() = java.security.MessageDigest.getInstance(\"MD5\")");
+    let java = format!(
+        "class A {{ Object {name}() {{ return java.security.MessageDigest.getInstance(\"MD5\"); }} }}"
+    );
+    for answer in [kotlin_source(&kotlin), java_source(&java)] {
+        let place = &answer["findings"]["cryptography"][0]["occurrences"][0];
+        let caller = place["caller"].as_str().unwrap();
+        assert!(caller.is_ascii() && caller.contains("u{e0041}"), "{caller}");
+    }
+}
+
+/// What a library that isn't in the checkout does, as in `Known.java`.
+#[test]
+fn known_libraries_are_known_in_kotlin_too() {
+    let digest = "org.apache.commons.codec.digest";
+    for (import, value, found) in [
+        ("*", "DigestUtils.md5Hex(b)", "MD5"),
+        ("DigestUtils as D", "D.md5Hex(b)", "MD5"),
+        ("DigestUtils.md5Hex", "md5Hex(b)", "MD5"),
+        ("DigestUtils.md5Hex as m", "m(b)", "MD5"),
+        ("DigestUtils", "DigestUtils(\"SHA3-512\")", "SHA3-512"),
+        ("DigestUtils", "b.let(DigestUtils::md5Hex)", "MD5"),
+        ("DigestUtils.md5Hex as m", "b.let(::m)", "MD5"),
+        ("*", "HmacUtils(HmacAlgorithms.HMAC_MD5, b)", "HMAC-MD5"),
+        ("HmacAlgorithms", "HmacAlgorithms.HMAC_MD5", "HMAC-MD5"),
+        ("HmacAlgorithms.HMAC_MD5", "HMAC_MD5", "HMAC-MD5"),
+        ("HmacAlgorithms.HMAC_MD5 as mac", "mac", "HMAC-MD5"),
+        (
+            "HmacAlgorithms",
+            "when (b) { HmacAlgorithms.HMAC_MD5 -> 1; else -> 0 }",
+            "HMAC-MD5",
+        ),
+    ] {
+        let text = format!("import {digest}.{import}\nfun f(b: Any) = {value}\n");
+        let answer = kotlin_source(&text);
+        assert_eq!(used(&answer), [found], "{text}");
+        // All of a package can have more in it than is known.
+        let whole = if import == "*" { "partial" } else { "covered" };
+        assert_eq!(state(&answer), whole, "{text}: {answer}");
+        // One's own has only the same name.
+        let own = kotlin_source(&text.replace(digest, "org.shop"));
+        assert!(used(&own).is_empty(), "{own}");
+    }
+    let text = "import java.security.MessageDigest.getInstance as get\nfun f() = get(\"MD5\")";
+    assert_eq!(used(&kotlin_source(text)), ["MD5"]);
+    let text = format!(
+        "import {digest}.*\nclass A : DigestUtils(\"MD5\")\nfun f(b: Any) = Md5Crypt.md5Crypt(b)"
+    );
+    assert_eq!(state(&kotlin_source(&text)), "partial");
+}
+
+#[test]
+fn a_method_that_source_looks_up_in_any_way_is_not_silent() {
+    let (chosen, looked) = ("an algorithm is chosen", "looks up a method by a name");
+    for (java, kotlin, says) in [
+        (
+            r#"Class.forName("javax.crypto." + n).getMethod(n, String.class)"#,
+            r#"Class.forName("javax.crypto.$n").getMethod(n, String::class.java)"#,
+            chosen,
+        ),
+        (
+            "Cipher.class.getMethods()",
+            "Cipher::class.java.methods",
+            chosen,
+        ),
+        (
+            r#"Class.forName("javax.crypto.Cipher").getDeclaredMethods()"#,
+            r#"Class.forName("javax.crypto.Cipher").declaredMethods"#,
+            chosen,
+        ),
+        (
+            r#"Class.forName(n).getMethod("getInstance", String.class)"#,
+            r#"Class.forName(n).getMethod("getInstance", String::class.java)"#,
+            chosen,
+        ),
+        (
+            "Class.forName(n).getMethod(n, String.class)",
+            "Class.forName(n).getMethod(n, String::class.java)",
+            looked,
+        ),
+        ("getClass().getMethods()", "javaClass.getMethods()", looked),
+        // These can't be one.
+        (
+            r#"Class.forName(n).getMethod("toString", String.class)"#,
+            r#"Class.forName(n).getMethod("toString", String::class.java)"#,
+            "null",
+        ),
+        (
+            "A.class.getMethod(n, String.class)",
+            "A::class.java.methods",
+            "null",
+        ),
+        ("other.getMethods()", "other.methods", "null"),
+        ("request.getMethod()", "request.getMethod()", "null"),
+        (
+            "Class.forName(n).getMethod(n)",
+            "Class.forName(n).getMethod(n)",
+            "null",
+        ),
+    ] {
+        let java = format!(
+            "package a; import javax.crypto.*;\nclass A {{ Object f(String n) \
+             throws Exception {{ return {java}; }} }}"
+        );
+        let kotlin =
+            format!("package a\nimport javax.crypto.*\nclass A {{ fun f(n: String) = {kotlin} }}");
+        for (answer, text) in [(java_source(&java), java), (kotlin_source(&kotlin), kotlin)] {
+            let said = unread(&answer);
+            assert!(said.contains(says), "{text}: {said}");
+        }
+    }
+}
+
+#[test]
+fn keys_in_androids_store_are_told_in_source() {
+    let answer = |kind: &str, set: &str| {
+        let answer = kotlin_source(&format!(
+            "import android.security.keystore.*\n\
+             import android.security.keystore.KeyProperties.BLOCK_MODE_ECB\n\
+             import javax.crypto.KeyGenerator\n\
+             import java.security.KeyPairGenerator\n\
+             fun f() {{\n\
+             val spec = KeyGenParameterSpec.Builder(\"a\", 3){set}.build()\n\
+             val keys = {kind}, \"AndroidKeyStore\")\n\
+             keys.init(spec) }}"
+        ));
+        (used(&answer), state(&answer).to_owned())
+    };
+    let aes = "KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES";
+    let modes = ".setBlockModes(KeyProperties.BLOCK_MODE_GCM).setKeySize(256)";
+    let is = |names: &[&str]| {
+        let names = names.iter().map(|name| (*name).to_owned()).collect();
+        (names, "covered".to_owned())
+    };
+    assert_eq!(answer(aes, modes), is(&["AES-256", "AES-GCM-256"]));
+    // It goes to each generator that gets it, and `make` says nothing of its own.
+    let ecb = ".setBlockModes(BLOCK_MODE_ECB)";
+    let both = "1\nval pair = KeyPairGenerator.getInstance(\"RSA\")\n\
+                pair.initialize(spec)\nval keys = KeyGenerator.getInstance(\"AES\"";
+    assert_eq!(answer(both, ecb), is(&["AES", "AES-ECB", "RSA"]));
+    let (names, state) = answer("other.make(\"AES\"", ecb);
+    assert_eq!((names, &*state), (Vec::new(), "partial"));
+    // The mode of a pair of keys says nothing.
+    let pair = "KeyPairGenerator.getInstance(\"RSA\"";
+    let modes = ".setBlockModes(BLOCK_MODE_ECB).setKeySize(2048)";
+    let said = answer(&pair.replace("keys.init", "keys.initialize"), modes);
+    assert_eq!(said, is(&["RSA-2048"]));
+}
+
+#[test]
+fn broken_kotlin_source_is_not_said_to_be_read() {
+    for text in [
+        "class A { /*",
+        "/* /* */",
+        "val a = \"",
+        "val a = \"${\"",
+        "val a = \"\"\"",
+        "fun f() { a( } }",
+        "fun f() { val }",
+        "class A { } }",
+        "val `a = 1",
+    ] {
+        let answer = kotlin_source(text);
+        assert_eq!(state(&answer), "not-covered", "{text}");
+    }
+    // Nothing breaks it, wherever the file ends.
+    let whole = include_str!("corpus/src/joined/kotlin/src/main/kotlin/com/example/shop/Auth.kt");
+    for end in (0..whole.len()).step_by(5) {
+        let said = unread(&kotlin_source(&whole[..end]));
+        assert!(!said.contains("broke this tool"), "{end}: {said}");
+    }
+}
+
+#[test]
+fn kotlin_syntax_that_never_ends_does() {
+    let body = |body: &str| format!("fun f() {{\n{body}\n}}\n");
+    let pairs = |open: &str, close: &str| open.repeat(100_000) + &close.repeat(100_000);
+    for (name, text) in [
+        ("signs.kt", ";".repeat(40 << 20)),
+        ("comments.kt", "/*".repeat(20 << 20)),
+        ("deep.kt", body(&"(".repeat(1 << 20))),
+        ("calls.kt", body(&pairs("a(", ")"))),
+        ("with.kt", body(&pairs("with(", ") { }"))),
+        ("blocks.kt", body(&pairs("run { ", "}"))),
+        ("classes.kt", pairs("class A { ", "}")),
+        ("texts.kt", body(&pairs("\"${", "}\""))),
+        ("chain.kt", body(&format!("a{}", ".a()".repeat(500_000)))),
+        ("path.kt", body(&format!("A{}()", ".A".repeat(500_000)))),
+        ("less.kt", body(&format!("a{}", " < a".repeat(500_000)))),
+        ("types.kt", format!("val a: a{}", "<a".repeat(500_000))),
+        (
+            "arrays.kt",
+            format!("val a: {}a{}", "Array<".repeat(90), ">".repeat(90)),
+        ),
+        ("on.kt", format!("fun a{}() = 1", ".a".repeat(500_000))),
+        ("ons.kt", "fun a<b<c<d>>>.e() = 1\n".repeat(200_000)),
+        ("else.kt", body(&"if (a) b else ".repeat(200_000))),
+        ("names.kt", body(&"{ a, ".repeat(200_000))),
+        ("lambdas.kt", body(&"{ a -> ".repeat(100_000))),
+        ("infix.kt", body(&"a b ".repeat(500_000))),
+        ("sum.kt", format!("val k = 1{}", " + 1".repeat(1 << 20))),
+        ("marks.kt", "@a(1) ".repeat(500_000)),
+        ("setters.kt", "val a = 1\nprivate ".repeat(200_000)),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
+#[test]
+fn kotlin_names_that_lead_everywhere_end_somewhere() {
+    let many =
+        |count: usize, one: &dyn Fn(usize) -> String| -> String { (0..count).map(one).collect() };
+    let get = |name: &str| format!("java.security.MessageDigest.getInstance({name})\n");
+    let next = |start: &str, value: &dyn Fn(usize) -> String| {
+        many(20_000, &|index| {
+            format!("{start}{} = {}\n", index + 1, value(index))
+        })
+    };
+    let first = "val a0 = \"MD5\"\n";
+    let calls = "fun f() {\n".to_owned() + &get("a20000").repeat(2_000) + "}\n";
+    for (name, text) in [
+        // Types that are only known from what is before.
+        (
+            "values.kt",
+            first.to_owned() + &next("val a", &|index| format!("a{index}")) + &calls,
+        ),
+        (
+            "sums.kt",
+            first.to_owned() + &next("val a", &|index| format!("\"$a{index}$a{index}\"")) + &calls,
+        ),
+        (
+            "getters.kt",
+            first.to_owned()
+                + &many(20_000, &|index| {
+                    format!("val a{} get() = a{index}\n", index + 1)
+                })
+                + &calls,
+        ),
+        (
+            "aliases.kt",
+            many(20_000, &|index| {
+                format!("typealias A{index} = A{}\n", index + 1)
+            }) + "typealias A20000 = A0\n"
+                + &many(20_000, &|index| format!("val a{index}: A{index} = b\n")),
+        ),
+        (
+            "companions.kt",
+            many(20_000, &|index| {
+                format!(
+                    "class A{index} : A{}() {{ companion object : A{index}() }}\n",
+                    index + 1
+                )
+            }) + &many(5_000, &|index| format!("val b{index} = A{index}.b\n")),
+        ),
+        (
+            "extensions.kt",
+            many(20_000, &|index| {
+                format!("fun A{index}.g(a: String, b: Int) = a\n")
+            }) + "fun f() {\n"
+                + &"x.g(\"MD5\", 1)\n".repeat(20_000)
+                + "}\n",
+        ),
+        (
+            "named.kt",
+            many(20_000, &|index| {
+                format!("class A{index} {{ fun g(a: String, b: Int) = a }}\n")
+            }) + "fun f() {\n"
+                + &"x.y().g(b = 1, a = \"MD5\")\n".repeat(20_000)
+                + "}\n",
+        ),
+        (
+            "handles.kt",
+            format!(
+                "fun f() = a({})",
+                "java.security.MessageDigest::getInstance, ".repeat(20_000)
+            ),
+        ),
+        (
+            "imports.kt",
+            many(20_000, &|index| format!("import p{index}.*\n"))
+                + "fun f() {\n"
+                + &"a = b\n".repeat(20_000)
+                + "}\n",
+        ),
+        (
+            "builders.kt",
+            "import android.security.keystore.KeyGenParameterSpec\nfun f() {\n".to_owned()
+                + "val a = KeyGenParameterSpec.Builder(\"a\", 3)\n"
+                + &"a.setBlockModes(\"GCM\")\n".repeat(20_000)
+                + "}\n",
+        ),
+    ] {
+        is_cheap_source(name, text.as_bytes());
+    }
+}
+
 #[test]
 fn java_source_is_read_as_java_reads_it() {
     let program = |members: &str| {

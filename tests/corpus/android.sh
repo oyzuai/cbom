@@ -7,6 +7,8 @@
 #   APKSIG   com.android.tools.build:apksig
 #   ANDROID  org.robolectric:android-all, Android itself as a jar
 #   BCPROV   Bouncy Castle, which only the Java compiler reads
+#   OKHTTP   okhttp 4.12.0, okio-jvm 3.9.0 and kotlin-stdlib 2.0.21 from Maven Central,
+#            with a colon between them
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/built src=$here/src/android
@@ -81,3 +83,13 @@ r8 R8 --release --min-api 26 --pg-conf "$work/old.pro" --pg-map-output "$work/hi
   --output "$work/old" "$work/old.jar" "$BCPROV" 2>/dev/null
 zip_of "$work/hidden/app.apk" -C "$work/old" classes.dex
 zip_of "$out/android-hidden.zip" -C "$work/hidden" .
+
+# The same with OkHttp, for the servers that an app connects to.
+mkdir "$work/net" "$work/connects"
+javac -g:source,lines --release 17 -cp "$OKHTTP" -d "$work/net" "$src"/net/ex/net/*.java
+zip_of "$work/net.jar" -C "$work/net" .
+printf -- '-keep class ex.net.* { static *** *(...); }\n-dontwarn **\n' > "$work/net.pro"
+r8 R8 --release --min-api 26 --pg-conf "$work/net.pro" --pg-map-output "$work/connects/mapping.txt" \
+  --output "$work/net" "$work/net.jar" ${OKHTTP//:/ } 2>/dev/null
+zip_of "$work/connects/app.apk" -C "$work/net" classes.dex
+zip_of "$out/android-connects.zip" -C "$work/connects" .

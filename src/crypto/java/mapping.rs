@@ -2,7 +2,8 @@
 //! ProGuard), to say where something is in the names of the source.
 
 use super::{
-    is_dependency_of_apps, library, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
+    connecting, is_dependency_of_apps, library, opened, Cryptography, Evidence, File, Occurrence,
+    MORE_PLACES,
 };
 use crate::Budget;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -108,12 +109,25 @@ fn class(line: &str) -> Option<(&str, &str)> {
     line.trim_end_matches(':').split_once(" -> ")
 }
 
+/// `com.example` of `com.example.net.App`.
+fn group(class: &str) -> &str {
+    let end = class.match_indices('.').nth(1);
+    end.map_or(class, |(end, _)| &class[..end])
+}
+
+/// `12:14:` of `12:14:void send(java.lang.String):30:32 -> a`.
+fn range(line: &str) -> &str {
+    let end = line.match_indices(':').nth(1);
+    end.map_or("", |(end, _)| &line[..end])
+}
+
 fn is_class(line: &str) -> bool {
     !line.starts_with([' ', '\t']) && !line.starts_with('#')
 }
 
-/// What the cryptography libraries in an app were called, of all that a mapping
-/// says. It is needed before the classes of the app can be understood.
+/// What the libraries for cryptography in an app were called, and those that connect
+/// to somewhere, of all that a mapping says. It is needed before the classes of the
+/// app can be understood.
 #[derive(Default)]
 pub(super) struct Libraries<'a> {
     /// The number that the shrinker gave to this list.
@@ -125,6 +139,11 @@ pub(super) struct Libraries<'a> {
     methods: HashMap<(&'a str, &'a str), Option<&'a str>>,
     /// The classes whose code was put into each class.
     within: HashMap<&'a str, BTreeSet<&'a str>>,
+    /// The classes that code was put into that opens an address.
+    connects: HashSet<&'a str>,
+    /// What opens an address and is a method of another class now, by that class and
+    /// what it is called there.
+    moved: HashMap<(&'a str, &'a str), (&'a str, &'a str)>,
 }
 
 /// About what one entry of these takes.
@@ -136,13 +155,20 @@ impl<'a> Libraries<'a> {
         let mut known = Self::default();
         // The class that the lines are about, and whether it is of a library.
         let mut now = None;
-        for line in text.lines() {
+        let connecting: HashSet<String> = connecting().map(|name| name.replace('/', ".")).collect();
+        let is_request = |name: &str| {
+            name.starts_with("org.apache.") && opened(&name.replace('.', "/"), "<init>").is_some()
+        };
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
             if let Some(id) = line.strip_prefix("# pg_map_id: ") {
                 known.id = Some(id.trim());
             }
             if is_class(line) {
                 now = class(line).filter(|_| line.len() < MAX_LINE);
-                let named = now.filter(|(name, _)| library(name).is_some());
+                let named = now.filter(|(name, _)| {
+                    library(name).is_some() || connecting.contains(*name) || is_request(name)
+                });
                 if let Some((name, called)) = named {
                     into.keep(ENTRY).then_some(())?;
                     known.classes.insert(called, name);
@@ -162,6 +188,25 @@ impl<'a> Libraries<'a> {
                 None => (before, false),
             };
             let of = before.rsplit([' ', ':']).next()?;
+            let whole = of.rsplit_once('.').filter(|_| is_method);
+            let opener = whole.filter(|(class, method)| {
+                (connecting.contains(*class) || is_request(class))
+                    && opened(&class.replace('.', "/"), method).is_some()
+            });
+            if let Some((class, method)) = opener {
+                // Of a method that was put into another, the other one is next.
+                let within = lines.peek().is_some_and(|next| {
+                    let next = next.trim();
+                    next.ends_with(&format!(" -> {member}")) && range(next) == range(line.trim())
+                });
+                if !within && method != "<init>" {
+                    into.keep(ENTRY).then_some(())?;
+                    known.moved.insert((called, member), (class, method));
+                } else if within && !name.is_empty() && group(class) != group(name) {
+                    into.keep(ENTRY).then_some(())?;
+                    known.connects.insert(called);
+                }
+            }
             if name.is_empty() {
                 into.keep(ENTRY).then_some(())?;
                 let members = match is_method {
@@ -199,6 +244,21 @@ impl<'a> Libraries<'a> {
 
     pub(super) fn method(&self, class: &str, called: &str) -> Option<&'a str> {
         *self.methods.get(&(&*class.replace('/', "."), called))?
+    }
+
+    /// What opens an address, by the class that has it now.
+    pub(super) fn moved(&self, class: &str, called: &str) -> Option<(String, &'a str)> {
+        if self.moved.is_empty() {
+            return None;
+        }
+        let now = class.replace('/', ".");
+        let (class, name) = self.moved.get(&(&*now, called))?;
+        Some((class.replace('.', "/"), name))
+    }
+
+    /// Whether code of a library that opens an address is in a class now.
+    pub(super) fn connects(&self, class: &str) -> bool {
+        !self.connects.is_empty() && self.connects.contains(&*class.replace('/', "."))
     }
 
     /// The classes of libraries whose code is in a class now.
