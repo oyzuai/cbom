@@ -4614,7 +4614,6 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs",
-        "pyproject.toml",
         "needs the cryptography library Crypto, which",
         "needs the cryptography library argon2, which",
         "needs the cryptography library bcrypt, which",

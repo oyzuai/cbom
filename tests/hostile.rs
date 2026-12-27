@@ -47,6 +47,92 @@ fn unread(answer: &Value) -> String {
 }
 
 #[test]
+fn dotenv_and_ini_keep_settings_found_by_the_original_line_reader() {
+    let original = [
+        (
+            "DATABASE_URL=postgres://db.example/app?sslmode=verify-full\n",
+            "TLS",
+        ),
+        ("CACHE_URL=rediss://cache.example/0\n", "TLS"),
+        ("JAVA_OPTS=-Dhttps.protocols=TLSv1.1\n", "TLS"),
+        ("cipher = AES-\\\n256-GCM\n", "AES-GCM-256"),
+        ("retries 2\ncipher = AES-256-GCM\n", "AES-GCM-256"),
+    ];
+    let synthetic = format!("{}CbomSample", "x".repeat(43));
+    let login = format!("ADMIN=name:$2y$10${synthetic}\n");
+    let extra = [
+        (login.as_str(), "bcrypt"),
+        ("cipher: AES-256-GCM\n", "AES-GCM-256"),
+        ("[tls]\nmin_version: 1.2\n", "TLS"),
+    ];
+    for (file, cases) in [
+        ("a.cnf", &original[..]),
+        ("a.ini", &original[..]),
+        (".env", &original[..]),
+        ("a.ini", &extra[..]),
+        (".env", &extra[..]),
+    ] {
+        for (index, (text, expected)) in cases.iter().enumerate() {
+            let answer = scan(file, text.as_bytes(), Limits::default());
+            let findings = answer["findings"]["cryptography"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            assert!(
+                findings.iter().any(|finding| finding["name"] == *expected),
+                "{file}, case {index}: missing {expected}"
+            );
+            let artifact = [Artifact {
+                name: file,
+                sha256: None,
+                is_source: false,
+                answer: &answer,
+            }];
+            for output in [
+                answer.to_string(),
+                cyclonedx::bill(&artifact).to_string(),
+                sarif::log(&artifact).to_string(),
+            ] {
+                assert!(!output.contains("CbomSample"));
+            }
+            if text.starts_with("JAVA_OPTS=") {
+                assert!(findings.iter().any(|finding| finding["versions"]
+                    .as_array()
+                    .is_some_and(|versions| versions.contains(&json!("1.1")))));
+            }
+        }
+    }
+}
+
+#[test]
+fn dotenv_export_is_an_assignment_and_words_cannot_wrap_assignments() {
+    for file in [".env", ".env.local", "service.env"] {
+        let text = b"export CIPHER=AES-256-GCM\nexport HASH=SHA-256\n";
+        let answer = scan(file, text, Limits::default());
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        for expected in ["AES-GCM-256", "SHA-256"] {
+            assert!(
+                findings.iter().any(|finding| finding["name"] == expected),
+                "{file}: missing {expected}"
+            );
+        }
+        assert_eq!(state(&answer), "covered");
+    }
+    for file in ["a.conf", "a.cfg", "a.ini", ".env"] {
+        for text in [
+            "set cipher=AES-256-GCM\n",
+            "option tls: on\n",
+            "option tls:on\n",
+        ] {
+            let answer = scan(file, text.as_bytes(), Limits::default());
+            assert!(unread(&answer).contains("not read yet"), "{file}: {text}");
+            assert!(answer["findings"]["cryptography"]
+                .as_array()
+                .is_none_or(Vec::is_empty));
+        }
+    }
+}
+
+#[test]
 fn generic_settings_report_limits_before_emitting_any_settings() {
     for tail in [
         format!("deep = {}0{}\n", "[".repeat(80), "]".repeat(80)),
@@ -1083,7 +1169,9 @@ fn text_that_names_cryptography_in_any_way_says_so() {
         "-----BEGIN KEY-----\nalgorithm: SHA-256\n",
         "{\"ca\":\"-----BEGIN A-----\\nAAAA\\n-----END A-----\", \"cipher\":\"aes\"}",
     ] {
-        is_reported("a.conf", text.as_bytes(), "names cryptography");
+        is_reported("a.txt", text.as_bytes(), "names cryptography");
+        let blocked = format!("application {{\n{text}\n}}\n");
+        is_reported("a.conf", blocked.as_bytes(), "not read yet");
     }
     for (name, text) in [
         ("tool", "#!/usr/bin/env tclsh\npackage require sha256\n"),
