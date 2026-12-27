@@ -108,6 +108,25 @@ fn credential_settings_keep_algorithm_names_without_reporting_values() {
 }
 
 #[test]
+fn plain_files_say_which_checks_they_skip_and_what_they_join() {
+    for (file, text) in [
+        ("a.conf", "port = 1\nskip_tls_verify = true\n"),
+        ("a.toml", "[a]\ninsecure_skip_verify = true\n"),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        let found = answer["findings"].to_string();
+        assert!(
+            found.contains(r#""certificate_check":"off""#),
+            "{file}: {answer}"
+        );
+    }
+    // Names of algorithms that are joined aren't taken apart, and not left out either.
+    let text = "conn = a\nike = aes256-sha2_256-modp2048\nimage = web-1.2-tls\n";
+    let reason = "v.conf:2 (ike): names cryptography in a way that is not known";
+    setting_result("v.conf", text, &[], &[reason.to_owned()]);
+}
+
+#[test]
 fn plain_files_keep_assignments_and_only_report_unread_cryptography() {
     let service = "workers 4\ncipher = AES-256-GCM\nmac = HMAC-SHA256\nkdf pbkdf2-sha512\ntls_min_version = 1.2\n[signing]\nsignature_algorithm = Ed25519\nhash: SHA-384\n";
     let algorithms = &["AES-GCM-256", "HMAC-SHA-256", "TLS", "Ed25519", "SHA-384"];

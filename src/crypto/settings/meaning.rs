@@ -148,6 +148,21 @@ fn specific_name(value: &str) -> bool {
         )
 }
 
+/// Whether a value can be algorithms that are joined, as in IPsec's
+/// `aes256-sha256-modp2048`, and not the name of a file, a host or a version.
+fn is_joined(value: &str) -> bool {
+    let mut parts = value
+        .split(['-', '_', ',', '!'])
+        .filter(|it| !it.is_empty());
+    let has_two = parts.clone().count() > 1;
+    value.len() <= 128
+        && has_two
+        && parts.all(|part| {
+            let is_plain = part.bytes().all(|byte| byte.is_ascii_alphanumeric());
+            is_plain && part.bytes().any(|byte| byte.is_ascii_digit())
+        })
+}
+
 pub(super) fn is_secret(low: &str) -> bool {
     matches!(low, "credentials" | "secrets")
         || ["password", "passwd", "passphrase", "secret", "token", "key"]
@@ -330,7 +345,8 @@ impl Reader<'_, '_> {
         list: bool,
     ) {
         let leaf = low(name);
-        if ignored(name, &leaf) {
+        // `skip_tls_verify` skips a check, and not a word in a list.
+        if ignored(name, &leaf) && !checks::is_setting(&leaf) {
             return;
         }
         if is_secret(&leaf) {
@@ -370,7 +386,8 @@ impl Reader<'_, '_> {
                 || !specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
-            if !list && matches!(leaf.as_str(), "run" | "command") && names_any(value) {
+            let is_told = matches!(leaf.as_str(), "run" | "command") || is_joined(value);
+            if !list && is_told && names_any(value) {
                 self.missed(name, line, UNKNOWN);
             }
             return;
