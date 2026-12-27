@@ -2371,6 +2371,15 @@ fn malformed_toml_never_commits_settings() {
 }
 
 #[test]
+fn toml_requires_utf8() {
+    let mut detector = Cryptography::new([]);
+    let text = b"cipher = 'AES-256-GCM'\ninvalid = '\xff\xff\xff\xff\xff\xff\xff\xff'\n";
+    let answer = walk::bytes(text, "a.toml", &mut [&mut detector], Limits::default());
+    assert!(names(&answer).is_empty());
+    assert!(unread(&answer).contains("not written correctly"));
+}
+
+#[test]
 fn what_jetty_wildfly_and_liberty_have_is_read() {
     let jetty =
         |text: &str| format!("<Configure class='a.b.SslContextFactory$Server'>{text}</Configure>");

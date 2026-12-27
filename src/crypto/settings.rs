@@ -28,6 +28,7 @@ mod suites;
 mod template;
 mod terraform;
 mod tomcat;
+mod toml;
 mod tree;
 mod web;
 mod wildfly;
@@ -38,7 +39,7 @@ use super::{algorithms::size, material, Cryptography, Evidence, File, Occurrence
 use crate::Budget;
 use aho_corasick::AhoCorasick;
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
-use meaning::{Reader, BROKEN, TOO_MUCH, UNKNOWN};
+use meaning::{Reader, BROKEN, NOT_READ, OTHER_SETTINGS, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
 
 /// The languages that settings and scripts are written in.
@@ -53,6 +54,8 @@ pub(super) enum Format {
     Haproxy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
+    Plain,
+    Toml,
     Ssh,
     /// `name:hash` in lines.
     Passwords,
@@ -164,7 +167,7 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     {
         return Some(Format::Ssh);
     }
-    if name.starts_with(".env") || name.starts_with("openssl.c") {
+    if name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
     if dotnet::is_config(name, bytes) {
@@ -199,7 +202,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
             wildfly::is_script(&text).then_some(Format::WildflyScript)
         }
         "ini" if jetty::is_start(path, name, bytes) => Some(Format::JettyStart),
-        "cnf" | "ini" | "env" => Some(Format::Lines),
+        "cnf" => Some(Format::Lines),
+        "ini" | "env" => Some(Format::Plain),
+        "toml" => Some(Format::Toml),
         "htaccess" => Some(Format::Apache),
         // Those of servers have no name of their own.
         "conf" | "" | "vhost" | "nginx" | "inc" | "cfg" => {
@@ -216,10 +221,15 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
                 Some(Format::Nginx)
             } else if extension != "cfg" && apache::is_apache(&text, is_apache) {
                 Some(Format::Apache)
+            } else if haproxy::is_haproxy(&text) {
+                Some(Format::Haproxy)
+            } else if matches!(extension, "conf" | "cfg") {
+                Some(Format::Plain)
             } else {
-                haproxy::is_haproxy(&text).then_some(Format::Haproxy)
+                None
             }
         }
+        _ if name.starts_with(".env.") => Some(Format::Plain),
         _ => None,
     }
 }
@@ -305,7 +315,8 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
 
 /// A file in a language that is known.
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
-    if marks.ssh {
+    let generic = matches!(format, Format::Plain | Format::Toml);
+    if marks.ssh && !generic {
         for line in file.bytes.split(|byte| *byte == b'\n') {
             public_key(into, file, line);
         }
@@ -313,9 +324,17 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     if file.bytes.len() > MAX_TEXT {
         return into.missed(file.path, TOO_MUCH);
     }
-    let text = match wide(file.bytes) {
-        Some(text) => Cow::Owned(text),
-        None => String::from_utf8_lossy(file.bytes),
+    let text = if generic {
+        match std::str::from_utf8(file.bytes) {
+            Ok(text) => Cow::Borrowed(text),
+            Err(_) if format == Format::Toml => return into.missed(file.path, BROKEN),
+            Err(_) => return into.missed(file.path, OTHER_SETTINGS),
+        }
+    } else {
+        match wide(file.bytes) {
+            Some(text) => Cow::Owned(text),
+            None => String::from_utf8_lossy(file.bytes),
+        }
     };
     let mut reader = Reader {
         into,
@@ -501,6 +520,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
+        Format::Plain => lines::plain(reader, &text),
+        Format::Toml => toml::read(reader, &text),
         Format::Passwords => lines::passwords(reader, &text),
         Format::Ssh => lines::ssh_settings(reader, &text),
         Format::Shell => shell::read(reader, &text),
@@ -881,10 +902,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
         }
     }
     if named.is_some() || is_wireguard(file.bytes) {
-        into.missed(
-            file.path,
-            "is text that names cryptography, and what it sets is not read yet",
-        );
+        into.missed(file.path, NOT_READ);
     }
 }
 

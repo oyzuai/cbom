@@ -51,6 +51,7 @@ fn generic_settings_report_limits_before_emitting_any_settings() {
     for tail in [
         format!("deep = {}0{}\n", "[".repeat(80), "]".repeat(80)),
         (0..70_000).map(|i| format!("key{i} = 0\n")).collect(),
+        format!("\"{}\" = 0\n", "k".repeat(1_025)),
         format!("text = '''{}'''\n", "x".repeat(5 << 20)),
     ] {
         let text = format!("cipher = 'AES-256-GCM'\n{tail}");

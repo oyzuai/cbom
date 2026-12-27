@@ -26,6 +26,9 @@ pub(in crate::crypto) const OPEN_NAMED: char = '\u{1}';
 pub(super) const CHOSEN: &str =
     "names cryptography, and a variable or template chooses which when it is used";
 pub(super) const UNKNOWN: &str = "names cryptography in a way that is not known";
+pub(super) const NOT_READ: &str =
+    "is text that names cryptography, and what it sets is not read yet";
+pub(super) const OTHER_SETTINGS: &str = "uses a settings format that is not read yet";
 pub(super) const LEFT: &str =
     "names cryptography only as a group, and the program that reads it decides what is in it";
 pub(super) const RUNS: &str = "runs a command that is only known when it runs";
@@ -83,6 +86,32 @@ pub(super) struct Setting<'a> {
 
 pub(super) fn alone<'a>(_: &[&str]) -> Option<&'a str> {
     None
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct SettingPath<'a> {
+    parents: [&'a str; 2],
+    tls: bool,
+    named: bool,
+    hidden: bool,
+}
+
+impl<'a> SettingPath<'a> {
+    pub(super) fn inside(self, name: &'a str) -> Self {
+        Self {
+            parents: [self.parents[1], name],
+            tls: self.tls || is_tls(name),
+            named: self.named || is_crypto(name),
+            hidden: self.hidden || is_secret(&low(name)),
+        }
+    }
+}
+
+fn is_secret(low: &str) -> bool {
+    matches!(low, "credentials" | "secrets")
+        || ["password", "passwd", "passphrase", "secret", "token", "key"]
+            .iter()
+            .any(|end| low.ends_with(end))
 }
 
 /// Writes down what one text says.
@@ -187,7 +216,83 @@ impl Reader<'_, '_> {
 
     /// What a setting asks for. Whatever it is, it was read after this.
     pub(super) fn setting(&mut self, setting: &Setting) {
-        let value = setting.value.trim().trim_matches(['"', '\'']).trim();
+        self.interpret(setting, false);
+    }
+
+    /// A file of an unknown program has no program-specific defaults, and its
+    /// values do not become commands, addresses or paths to other files.
+    pub(super) fn generic(&mut self, path: SettingPath<'_>, name: &str, value: &str, line: u32) {
+        let leaf = low(name);
+        // A scanner's list of words to ignore can contain complete algorithm names.
+        if path.hidden
+            || is_secret(&leaf)
+            || is_name(&leaf)
+            || is_prose(&leaf)
+            || leaf == "stopwords"
+        {
+            return;
+        }
+        let value = value.trim();
+        let choice = matches!(leaf.as_str(), "hash" | "digest" | "signature" | "kem");
+        let purpose = choice
+            || is_crypto(name)
+            || chooses(name)
+            || checks::is_setting(&leaf)
+            || path.tls
+                && matches!(
+                    leaf.as_str(),
+                    "minversion"
+                        | "maxversion"
+                        | "protocol"
+                        | "protocols"
+                        | "version"
+                        | "versions"
+                        | "enabled"
+                        | "groups"
+                        | "curves"
+                )
+            || path.named && CHOICES.contains(&leaf.as_str());
+        let proven = || {
+            names_any(value)
+                && (names::algorithms(value).is_some()
+                    || value.len() <= 128 && names::suite(value).is_some())
+        };
+        if !purpose && !proven() {
+            return;
+        }
+        let shown = path
+            .parents
+            .into_iter()
+            .chain([name])
+            .filter(|name| !name.is_empty());
+        let shown = shown.map(super::tree::cut).collect::<Vec<_>>().join(".");
+        let shown = super::super::name(&shown);
+        let name = match leaf.as_str() {
+            "signature" | "kem" => "algorithm",
+            _ => name,
+        };
+        self.interpret(
+            &Setting {
+                name,
+                shown: &shown,
+                value,
+                line,
+                tls: path.tls,
+                named: path.named,
+                kind: "",
+                beside: &alone,
+            },
+            true,
+        );
+    }
+
+    fn interpret(&mut self, setting: &Setting, generic: bool) {
+        let value = setting.value.trim();
+        let value = if generic {
+            value
+        } else {
+            value.trim_matches(['"', '\'']).trim()
+        };
         let low = low(setting.name);
         if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
             return;
@@ -204,7 +309,7 @@ impl Reader<'_, '_> {
         // Names are looked up in tables, which takes more than reading them.
         let work = value.len().saturating_mul(16);
         if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
-            if names_any(setting.name) || names_any(value) {
+            if generic || names_any(setting.name) || names_any(value) {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
             }
             return;
@@ -215,11 +320,17 @@ impl Reader<'_, '_> {
         if is_http || low.starts_with("enabledfor") {
             return;
         }
-        let value = &*self.options(setting, value);
-        self.address(setting, value);
-        if java::setting(self, setting, &path(setting.shown), value) {
-            return;
-        }
+        let value = if generic {
+            Cow::Borrowed(value)
+        } else {
+            let value = self.options(setting, value);
+            self.address(setting, &value);
+            if java::setting(self, setting, &path(setting.shown), &value) {
+                return;
+            }
+            value
+        };
+        let value = &*value;
         // Names of protocols for HTTP, which come with TLS.
         if low.contains("alpn") {
             return;
@@ -248,14 +359,16 @@ impl Reader<'_, '_> {
             self.tls(setting.shown, setting.line).suites.insert(suite);
             return;
         }
-        if value.starts_with("$y$") {
-            return self.missed(setting.shown, setting.line, UNKNOWN);
-        }
-        // `name:$2y$...`, as Apache writes them.
-        let after = value.split_once(':').map_or("", |(_, after)| after);
-        if let Some(name) = kept(value).or_else(|| kept(after)) {
-            let algorithms = names::algorithms(name).unwrap_or_default();
-            return self.set(&algorithms, setting.shown, setting.line);
+        if !generic {
+            if value.starts_with("$y$") {
+                return self.missed(setting.shown, setting.line, UNKNOWN);
+            }
+            // `name:$2y$...`, as Apache writes them.
+            let after = value.split_once(':').map_or("", |(_, after)| after);
+            if let Some(name) = kept(value).or_else(|| kept(after)) {
+                let algorithms = names::algorithms(name).unwrap_or_default();
+                return self.set(&algorithms, setting.shown, setting.line);
+            }
         }
         if !is_name(&low) && word(value.as_bytes()).is_some() {
             if let Some(algorithms) = names::algorithms(value) {

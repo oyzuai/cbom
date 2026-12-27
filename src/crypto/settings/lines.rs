@@ -3,10 +3,144 @@
 use super::{
     super::{algorithms::ssh, Evidence},
     meaning::{
-        alone, is_crypto, low, names_any, ssh_list, Reader, Setting, OPEN, OPEN_NAMED, UNKNOWN,
+        alone, is_crypto, low, names_any, ssh_list, Reader, Setting, SettingPath, OPEN, OPEN_NAMED,
+        OTHER_SETTINGS, TOO_MUCH, UNKNOWN,
     },
 };
 use std::{borrow::Cow, collections::HashSet};
+
+/// The fallback has no rules for any one program. Check the whole file before
+/// giving the table of meanings any settings.
+pub(super) fn plain(reader: &mut Reader, text: &str) {
+    if reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    if super::is_wireguard(text.as_bytes()) {
+        return reader.missed("", 1, OTHER_SETTINGS);
+    }
+    let mut section = "";
+    let mut rows = Vec::new();
+    let mut signed = None;
+    for (line, row) in (1..).zip(text.trim_start_matches('\u{feff}').lines()) {
+        let Some(row) = plain_text(row.trim()) else {
+            return reader.missed("", line, OTHER_SETTINGS);
+        };
+        if row.is_empty() {
+            continue;
+        }
+        if let Some(heading) = row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
+            let heading = heading.trim();
+            if !plain_name(heading) {
+                return reader.missed("", line, OTHER_SETTINGS);
+            }
+            section = heading;
+            continue;
+        }
+        let at = row.find(['=', ':', ' ', '\t']).unwrap_or(row.len());
+        let (name, rest) = row.split_at(at);
+        let rest = rest.trim_start();
+        let with_sign = rest.strip_prefix(['=', ':']);
+        let value = with_sign.unwrap_or(rest).trim();
+        if !plain_name(name)
+            || with_sign.is_none() && !one_value(value)
+            || signed.is_some_and(|signed| signed != with_sign.is_some())
+            || matches!(
+                name.to_ascii_lowercase().as_str(),
+                "include" | "includedir" | "include_dir" | "include_if_exists" | "include-toplevel"
+            )
+            || value.starts_with('[')
+        {
+            return reader.missed("", line, OTHER_SETTINGS);
+        }
+        if rows.len() == 1 << 16 || reader.file.budget.spend(64).is_none() {
+            return reader.missed("", line, TOO_MUCH);
+        }
+        signed = Some(with_sign.is_some());
+        rows.push((section, name, value, line));
+    }
+    for (section, name, value, line) in rows {
+        if reader
+            .file
+            .budget
+            .spend(2 * (section.len() + name.len()))
+            .is_none()
+        {
+            return reader.missed("", line, TOO_MUCH);
+        }
+        let (prefix, name) = name.rsplit_once('.').unwrap_or(("", name));
+        let parents = section.split('.').chain(prefix.split('.'));
+        let path = parents
+            .filter(|part| !part.is_empty())
+            .fold(SettingPath::default(), SettingPath::inside);
+        let literal = enclosed(value, '\'');
+        let value = literal.or_else(|| enclosed(value, '"')).unwrap_or(value);
+        let value = if literal.is_none() && value.contains('$') {
+            Cow::Owned(variables(value))
+        } else {
+            Cow::Borrowed(value)
+        };
+        reader.generic(path, name, &value, line);
+    }
+}
+
+fn plain_name(name: &str) -> bool {
+    name.len() <= super::super::MAX_NAME
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
+}
+
+fn enclosed(value: &str, quote: char) -> Option<&str> {
+    value.strip_prefix(quote)?.strip_suffix(quote)
+}
+
+fn one_value(value: &str) -> bool {
+    !value.is_empty()
+        && (!value.contains([' ', '\t'])
+            || matches!(value.as_bytes(), [b'\'', .., b'\''] | [b'"', .., b'"']))
+}
+
+/// Comment marks start a line or follow whitespace outside a quoted value.
+/// A brace outside a quote is only allowed in a simple variable reference.
+fn plain_text(text: &str) -> Option<&str> {
+    let mut bytes = text.bytes().enumerate().peekable();
+    let mut quote = None;
+    let mut before = b' ';
+    while let Some((at, byte)) = bytes.next() {
+        match quote {
+            Some(b'"') if byte == b'\\' => {
+                bytes.next()?;
+            }
+            Some(end) if byte == end => quote = None,
+            Some(_) => {}
+            None if before.is_ascii_whitespace()
+                && (matches!(byte, b'#' | b';')
+                    || byte == b'/' && text[at..].starts_with("//")) =>
+            {
+                return Some(text[..at].trim_end());
+            }
+            None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
+            None if byte == b'{' && before == b'$' => {
+                while bytes
+                    .peek()
+                    .is_some_and(|(_, b)| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    bytes.next();
+                }
+                if !matches!(bytes.next(), Some((_, b'}'))) {
+                    return None;
+                }
+            }
+            None if matches!(byte, b'{' | b'}' | b';' | b'\\' | b'`') => return None,
+            None => {}
+        }
+        before = byte;
+    }
+    quote.is_none().then_some(text)
+}
 
 /// The names that OpenSSL's own commands have in its settings.
 const COMMANDS: &[&str] = &[
