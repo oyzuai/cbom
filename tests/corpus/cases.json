@@ -2,6 +2,7 @@
   "planted": {
     "real-jvm-des": [{"name": "DES-ECB", "kind": "cipher"}],
     "real-jvm-p192": [{"name": "EC-P-192", "kind": "signature"}],
+    "possible-jvm-sha512": [{"name": "SHA-512", "kind": "digest", "evidence": "library-name"}],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -3836,7 +3837,7 @@
       "stack": "Groovy",
       "shape": "Handwritten Groovy 4 named call on an unknown receiver (compiler output unverified)",
       "handwritten": true,
-      "planted": [],
+      "planted": ["possible-jvm-sha512"],
       "coverage": "partial",
       "unread": ["an algorithm is chosen when it runs"]
     },
@@ -4196,11 +4197,13 @@
     {
       "artifact": "clojure112-cgetd.jar",
       "stack": "Clojure",
-      "shape": "Clojure 1.12.0 JCA factory with argument from a function",
+      "shape": "Clojure 1.12.0 JCA factory reached through a Var",
       "planted": [
         "real-jvm-des"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["an algorithm is chosen when it runs"],
+      "misses": {"DES-ECB": "The compiler invokes the current value of a Clojure Var"}
     },
     {
       "artifact": "clojure112-cnewd.jar",
