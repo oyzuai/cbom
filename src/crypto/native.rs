@@ -362,7 +362,8 @@ impl Names {
                 if library.is_empty() {
                     continue;
                 }
-                let Some(name) = import.name().name() else {
+                let imported = import.name();
+                let Some(name) = imported.name() else {
                     continue;
                 };
                 file.budget
