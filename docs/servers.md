@@ -212,13 +212,17 @@ unsafe, or a limit has expired, close the TCP socket at once.
 
 ### SSH identification and algorithm lists
 
-After connecting, send the ASCII line `SSH-2.0-oyzu-cbom_<version>` followed by
-`0d 0a`. The version is the build's package version. Read up to 8 pre-banner
-lines, each at most 255 bytes including its line ending. Discard their contents.
+After connecting, send the ASCII line `SSH-2.0-oyzu_cbom_<version> oyzu-cbom`
+followed by `0d 0a`. Use the build's package version with any hyphens replaced
+by underscores in the version field. The comment carries the product name.
+Read up to 8 pre-banner lines, each at most 255 bytes including its line ending.
+Discard their contents.
 The identification line also has a 255-byte limit. Accept `SSH-2.0-` with CRLF
-and `SSH-1.99-` in SSH 2 compatibility mode, which may use LF. SSH 1-only
-identification gives `couldn't tell (SSH 2 required)`. Reject a NUL in the
-identification. The report names only the recognized protocol version.
+and `SSH-1.99-` in SSH 2 compatibility mode, which may use LF. Require a
+nonempty software version of printable ASCII bytes without spaces or hyphens.
+A space can start optional comments. Reject a NUL anywhere in the identification.
+SSH 1-only identification gives `couldn't tell (SSH 2 required)`. The report
+names only the recognized protocol version.
 [RFC 4253, §§4.2, 5][ssh].
 
 Send one `SSH_MSG_KEXINIT` after the SSH 2 identification. The packet is a
@@ -348,8 +352,8 @@ must fail if that limit is removed.
   | Candidate | Source size | Licence and native code |
   | --- | ---: | --- |
   | rustls 0.23.49 | 1.8 MB | Apache-2.0, MIT, or ISC. The TLS implementation is Rust. The provider determines the native code. [rustls][rustls]. |
-  | rustls with `ring` 0.17.14 | 7.8 MB for `ring` | ISC and other notices for included code. It builds C and assembly. [ring][ring]. |
-  | rustls with default `aws-lc-rs` | 66.7 MB for `aws-lc-sys` 0.48.0 alone | The Rust wrapper offers Apache-2.0 or ISC. AWS-LC includes C and assembly and carries bundled notices. [aws-lc-rs][awslcrs], [aws-lc-sys][awslcsys]. |
+  | rustls with `ring` 0.17.14 | 7.8 MB for `ring` | Apache-2.0 and ISC. It builds C and assembly. [ring][ring], [crate licence][ringlicense]. |
+  | rustls with default `aws-lc-rs` 1.20.0 | 66.7 MB for `aws-lc-sys` 0.48.0 alone | The Rust crate declares `ISC AND (Apache-2.0 OR ISC)`. The native crate adds Apache-2.0, MIT and BSD-3-Clause terms and other licence choices for bundled code. It builds C and assembly. [aws-lc-rs][awslcrs], [aws-lc-sys][awslcsys], [wrapper licence][awslcrslicense], [native licence][awslcsyslicense]. |
   | rustls with `rustls-rustcrypto` 0.1.0-pre.0 | 125.2 kB for the provider alone | Apache-2.0 or MIT. The provider is written in Rust. It is experimental and its transitive dependencies still need review. [Provider documentation][rustcrypto]. |
 
   If certificate collection becomes necessary, review rustls with the smallest
@@ -396,6 +400,9 @@ must fail if that limit is removed.
 [ianassh]: https://www.iana.org/assignments/ssh-parameters/
 [rustls]: https://docs.rs/crate/rustls/latest
 [ring]: https://docs.rs/crate/ring/0.17.14
+[ringlicense]: https://crates.io/api/v1/crates/ring/0.17.14
 [awslcrs]: https://docs.rs/crate/aws-lc-rs/1.20.0
 [awslcsys]: https://docs.rs/crate/aws-lc-sys/0.48.0
+[awslcrslicense]: https://crates.io/api/v1/crates/aws-lc-rs/1.20.0
+[awslcsyslicense]: https://crates.io/api/v1/crates/aws-lc-sys/0.48.0
 [rustcrypto]: https://docs.rs/crate/rustls-rustcrypto/0.1.0-pre.0
