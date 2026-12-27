@@ -11,7 +11,7 @@ mod flow;
 mod kotlin;
 mod libraries;
 mod mapping;
-mod names;
+pub(super) mod names;
 mod numbers;
 mod parse;
 mod program;

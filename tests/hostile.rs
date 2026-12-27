@@ -8375,6 +8375,30 @@ fn dotnet_library_calls_read_literals_at_the_call() {
             &["3DES-CBC"],
         ),
         (
+            r#"Org.BouncyCastle.Security.CipherUtilities.GetCipher("AES/GCM/NoPadding")"#,
+            &["AES-GCM"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.MacUtilities.GetMac("HMACSHA1")"#,
+            &["HMAC-SHA-1"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.MacUtilities.GetMac("HMAC-SHA256")"#,
+            &["HMAC-SHA-256"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.SignerUtilities.GetSigner("SHA1withRSA")"#,
+            &["RSASSA-PKCS1", "SHA-1"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.SignerUtilities.GetSigner("SHA-256withECDSA")"#,
+            &["ECDSA", "SHA-256"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.GeneratorUtilities.GetKeyPairGenerator("EC")"#,
+            &["EC"],
+        ),
+        (
             r#"new Microsoft.IdentityModel.Tokens.SigningCredentials(null, "RS256")"#,
             &["RSASSA-PKCS1", "SHA-256"],
         ),
@@ -8387,10 +8411,17 @@ fn dotnet_library_calls_read_literals_at_the_call() {
         assert_eq!(used(&answer), expected, "{expr}\n{answer}");
         assert_eq!(state(&answer), "covered", "{expr}\n{answer}");
     }
-    let answer = csharp_source(
-        r#"class A { object F() => Org.BouncyCastle.Security.DigestUtilities.GetDigest("unlisted"); }"#,
-    );
-    assert_eq!(state(&answer), "partial", "{answer}");
+    for unlisted in [
+        r#"DigestUtilities.GetDigest("unlisted")"#,
+        r#"CipherUtilities.GetCipher("unlisted/CBC/NoPadding")"#,
+        r#"SignerUtilities.GetSigner("SHA1withUNLISTED")"#,
+        r#"SignerUtilities.GetSigner("UNLISTEDwithRSA")"#,
+        r#"MacUtilities.GetMac("HMAC-UNLISTED")"#,
+    ] {
+        let text = format!("class A {{ object F() => Org.BouncyCastle.Security.{unlisted}; }}");
+        let answer = csharp_source(&text);
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
 
     for (api, literal, expected) in [
         (

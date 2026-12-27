@@ -121,7 +121,7 @@ pub(super) fn says_enough(part: &str) -> bool {
 }
 
 /// What a name means to the class that is asked for it. A signature names two.
-pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
+pub(in crate::crypto) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
     let upper = name.to_ascii_uppercase();
     let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
     match on {

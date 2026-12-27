@@ -1,6 +1,7 @@
 //! Versioned third-party .NET APIs shared by the source and assembly readers.
 use super::super::{
-    algorithms::{hash, named, token, Algorithm},
+    algorithms::{hash, token, Algorithm},
+    java::names,
     library_meanings::{matches, reveal, Class, Meaning, Rule},
     Cryptography,
 };
@@ -470,9 +471,19 @@ const CLASSES: &[Class] = &[
         names![
             b"Org.BouncyCastle.Security.CipherUtilities",
             b"Org.BouncyCastle.Security.DigestUtilities",
+            b"Org.BouncyCastle.Security.GeneratorUtilities",
+            b"Org.BouncyCastle.Security.MacUtilities",
             b"Org.BouncyCastle.Security.SignerUtilities"
         ],
-        &[rule!(?; b"GetCipher", b"GetDigest", b"GetSigner"),]
+        &[rule!(
+            ?;
+            b"GetCipher",
+            b"GetDigest",
+            b"GetKeyGenerator",
+            b"GetKeyPairGenerator",
+            b"GetMac",
+            b"GetSigner"
+        ),]
     ),
     class!(
         names![b"Org.BouncyCastle.Math.EC.ECFieldElement"],
@@ -796,38 +807,44 @@ pub(super) fn by_text(
                 _ => None,
             }
         }
-        kind if matches(names![b"CipherUtilities"], kind)
-            && matches(names![b"GetCipher"], member) =>
-        {
-            Some(vec![block_cipher(text)?])
+        // Bouncy Castle takes the same names in Java and here.
+        kind => {
+            let on = ASKED
+                .iter()
+                .find(|(owner, name, _)| matches(owner, kind) && matches(name, member))?
+                .2;
+            let algorithms = names::meaning(on, text);
+            // A signature names a hash as well, and that has to be known too.
+            let upper = text.to_ascii_uppercase();
+            let is_part = on == "Signature"
+                && algorithms.len() < 2
+                && upper.contains("WITH")
+                && !upper.starts_with("NONEWITH");
+            (!algorithms.is_empty() && !is_part).then_some(algorithms)
         }
-        _ => None,
     }
 }
 
-fn block_cipher(text: &str) -> Option<Algorithm> {
-    let text = text.to_ascii_uppercase();
-    let mut parts = text.split('/');
-    let name = match parts.next()? {
-        "AES" => "AES",
-        "DES" => "DES",
-        "DESEDE" => "3DES",
-        _ => return None,
-    };
-    let mode = match parts.next()? {
-        "CBC" => "cbc",
-        "ECB" => "ecb",
-        "CFB" => "cfb",
-        "OFB" => "ofb",
-        _ => return None,
-    };
-    match (parts.next(), parts.next()) {
-        (None | Some("NOPADDING" | "PKCS5PADDING" | "PKCS7PADDING"), None) => {
-            Some(named(name)?.in_mode(mode))
-        }
-        _ => None,
-    }
-}
+/// What is asked for by its name, and what the same is called in Java.
+type Asked = (
+    &'static [&'static [u8]],
+    &'static [&'static [u8]],
+    &'static str,
+);
+const ASKED: &[Asked] = &[
+    (names![b"CipherUtilities"], names![b"GetCipher"], "Cipher"),
+    (names![b"MacUtilities"], names![b"GetMac"], "Mac"),
+    (
+        names![b"SignerUtilities"],
+        names![b"GetSigner"],
+        "Signature",
+    ),
+    (
+        names![b"GeneratorUtilities"],
+        names![b"GetKeyPairGenerator", b"GetKeyGenerator"],
+        "KeyGenerator",
+    ),
+];
 
 pub(super) fn is_telling(name: &str) -> bool {
     TELLING.contains(name) || keyword(name)
