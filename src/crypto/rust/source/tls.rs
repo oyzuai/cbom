@@ -449,7 +449,10 @@ fn literal<'a>(source: &Source<'a>, mut at: usize, depth: usize) -> Result<&'a [
             b"http::Uri::try_from",
             b"hyper::Uri::from_static",
             b"hyper::Uri::from_str",
-            b"hyper::Uri::try_from"
+            b"hyper::Uri::try_from",
+            b"tonic::transport::Uri::from_static",
+            b"tonic::transport::Uri::from_str",
+            b"tonic::transport::Uri::try_from"
         ) && source.kind(open) == Some(Kind::Sign(b'('))
         {
             let close = source.close(open).ok_or(ADDRESS)?;
@@ -569,7 +572,21 @@ impl Libraries {
     }
 }
 
-type Scope<'a> = (usize, types::Names<'a>);
+struct Scope<'a> {
+    end: usize,
+    names: types::Names<'a>,
+    initializers: HashMap<&'a str, usize>,
+}
+
+impl<'a> Scope<'a> {
+    fn new(end: usize, names: types::Names<'a>) -> Self {
+        Self {
+            end,
+            names,
+            initializers: HashMap::new(),
+        }
+    }
+}
 
 fn binding<'a>(
     source: &Source,
@@ -580,9 +597,40 @@ fn binding<'a>(
     Ok(scopes
         .iter()
         .rev()
-        .find_map(|(_, names)| names.get(word))
+        .find_map(|scope| scope.names.get(word))
         .copied()
         .flatten())
+}
+
+fn converted_address<'a>(
+    source: &Source<'a>,
+    scopes: &[Scope<'a>],
+    start: usize,
+) -> Result<&'a [u8], &'static str> {
+    if let (Some(Kind::Word(word)), Some(Kind::Sign(b'.')), Some(Kind::Word(method))) =
+        source.next(start)
+    {
+        if is!(method.as_bytes(), b"into")
+            && matches!(
+                source.next(start + 3),
+                (
+                    Some(Kind::Sign(b'(')),
+                    Some(Kind::Sign(b')')),
+                    Some(Kind::Sign(b';'))
+                )
+            )
+        {
+            source.budget.spend(scopes.len()).ok_or(SPENT)?;
+            let origin = scopes
+                .iter()
+                .rev()
+                .find(|scope| scope.names.contains_key(word))
+                .and_then(|scope| scope.initializers.get(word))
+                .ok_or(ADDRESS)?;
+            return literal(source, *origin, 0);
+        }
+    }
+    literal(source, start, 0)
 }
 
 fn receiver<'a>(
@@ -685,13 +733,13 @@ pub(super) fn read(
         }
         Ok(())
     };
-    let mut scopes = vec![(source.tokens.len(), types::Names::new())];
+    let mut scopes = vec![Scope::new(source.tokens.len(), types::Names::new())];
     let mut local_types = Vec::new();
     let mut chains = HashMap::new();
     let mut at = 0;
     while let Some(kind) = source.kind(at) {
         file.budget.spend(1).ok_or(SPENT)?;
-        while scopes.len() > 1 && scopes.last().is_some_and(|(end, _)| *end <= at) {
+        while scopes.len() > 1 && scopes.last().is_some_and(|scope| scope.end <= at) {
             scopes.pop();
         }
         while local_types.last().is_some_and(|&(end, _)| end <= at) {
@@ -701,7 +749,7 @@ pub(super) fn read(
         let after = source.kind(at + 1);
         match kind {
             Kind::Sign(b'{') => {
-                scopes.push((
+                scopes.push(Scope::new(
                     types.braces[at],
                     types.bodies.remove(&at).unwrap_or_default(),
                 ));
@@ -717,7 +765,7 @@ pub(super) fn read(
                     let names = types.names(source, at + 1, close)?;
                     if !names.is_empty() {
                         let end = types::closure_end(source, &types.braces, close + 1);
-                        scopes.push((end, names));
+                        scopes.push(Scope::new(end, names));
                     }
                 }
             }
@@ -751,7 +799,7 @@ pub(super) fn read(
                     prev,
                     Some(Kind::Word("struct" | "enum" | "trait" | "type" | "union"))
                 ) {
-                    let end = scopes.last().expect("file scope").0;
+                    let end = scopes.last().expect("file scope").end;
                     local_types.push((end, word));
                     at += 1;
                     continue;
@@ -768,15 +816,16 @@ pub(super) fn read(
                         equal =
                             source.until(at + 2, |kind| matches!(kind, Kind::Sign(b'=' | b';')));
                     }
-                    if source.kind(equal) == Some(Kind::Sign(b'=')) {
-                        let start = equal + 1;
+                    let initializer =
+                        (source.kind(equal) == Some(Kind::Sign(b'='))).then_some(equal + 1);
+                    if let Some(start) = initializer {
                         if ty == Some(Ty::Library(Target::Tonic))
                             && types.initializer(source, start)?.is_none()
                         {
                             report(
                                 start,
                                 "Endpoint",
-                                literal(source, start, 0)
+                                converted_address(source, &scopes, start)
                                     .and_then(|text| address(Target::Tonic, text)),
                             )?;
                         }
@@ -787,17 +836,26 @@ pub(super) fn read(
                             }
                         }
                     }
-                    scopes.last_mut().expect("file scope").1.insert(word, ty);
+                    let scope = scopes.last_mut().expect("file scope");
+                    scope.names.insert(word, ty);
+                    scope.initializers.remove(word);
+                    if let Some(start) = initializer.filter(|_| prev == Some(Kind::Word("let"))) {
+                        file.budget.spend(size_of::<(&str, usize)>()).ok_or(SPENT)?;
+                        scope.initializers.insert(word, start);
+                    }
                 } else if after == Some(Kind::Sign(b'='))
                     && source.kind(at + 2) != Some(Kind::Sign(b'='))
                 {
                     file.budget.spend(scopes.len()).ok_or(SPENT)?;
-                    if let Some(ty @ None) = scopes
+                    if let Some(scope) = scopes
                         .iter_mut()
                         .rev()
-                        .find_map(|(_, names)| names.get_mut(word))
+                        .find(|scope| scope.names.contains_key(word))
                     {
-                        *ty = types.initializer(source, at + 2)?;
+                        scope.initializers.remove(word);
+                        if let Some(ty @ None) = scope.names.get_mut(word) {
+                            *ty = types.initializer(source, at + 2)?;
+                        }
                     }
                 }
 
@@ -862,7 +920,7 @@ pub(super) fn read(
                                 && scopes
                                     .iter()
                                     .rev()
-                                    .any(|(_, names)| names.contains_key(word)));
+                                    .any(|scope| scope.names.contains_key(word)));
                     if !shadowed {
                         if let Some((path, end)) = library_path(source, at)? {
                             let call = target(&path).or_else(|| {

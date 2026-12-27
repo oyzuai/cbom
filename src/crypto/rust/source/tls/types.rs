@@ -24,7 +24,10 @@ pub(super) struct Types<'a> {
 /// Rust items may be used anywhere in their enclosing block.
 impl<'a> Types<'a> {
     pub(super) fn new(source: &Source<'a>) -> Result<Self, &'static str> {
-        source.budget.spend(source.tokens.len() * 3).ok_or(SPENT)?;
+        source
+            .budget
+            .spend(source.tokens.len() * (size_of::<usize>() + 3))
+            .ok_or(SPENT)?;
         let mut types = Self {
             braces: source.pairs(),
             bodies: HashMap::new(),
@@ -113,24 +116,25 @@ impl<'a> Types<'a> {
                     let owner = owners.last().filter(|&&(_, body, _)| body < at);
                     if owner.is_some() {
                         types.methods.insert(word);
-                    }
-                    let returns = if matches!(
-                        source.next(first),
-                        (Some(Kind::Sign(b'-')), Some(Kind::Sign(b'>')), _)
-                    ) {
-                        types.ty(source, first + 2)?
                     } else {
-                        None
-                    };
-                    types
-                        .returns
-                        .entry(word)
-                        .and_modify(|ty| {
-                            if *ty != returns {
-                                *ty = None;
-                            }
-                        })
-                        .or_insert(returns);
+                        let returns = if matches!(
+                            source.next(first),
+                            (Some(Kind::Sign(b'-')), Some(Kind::Sign(b'>')), _)
+                        ) {
+                            types.ty(source, first + 2)?
+                        } else {
+                            None
+                        };
+                        types
+                            .returns
+                            .entry(word)
+                            .and_modify(|ty| {
+                                if *ty != returns {
+                                    *ty = None;
+                                }
+                            })
+                            .or_insert(returns);
+                    }
                     let body = body(source, first);
                     if source.kind(body) == Some(Kind::Sign(b'{')) {
                         let mut names = types.names(source, open + 1, close)?;

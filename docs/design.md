@@ -473,9 +473,10 @@ the call depends on them. Function items passed around, qualified trait calls, t
 aliases, wildcard imports, macro-selected names and cross-file re-exports are
 reported where the reader can identify the library.
 
-**Known limits.** Type information comes from the file being read. The reader
-reports uncertainty when it recognizes a library client call or setting whose
-address or value depends on another file.
+**Known limits.** Type information comes from the file being read. A builder
+supplied by another file has an unknown type here. The reader reports uncertainty
+when it recognizes a library client call or setting whose address or value depends
+on another file.
 
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
