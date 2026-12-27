@@ -68,7 +68,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
 
 // A name can corroborate damaged input. Only the records identify a readable zone.
 fn zone_name(name: &str) -> bool {
-    let mark = crate::mark(&crate::turned(b".zone"));
+    let mark = crate::mark(const { &crate::turned(b".zone") });
     name.as_bytes()
         .last_chunk::<5>()
         .is_some_and(|end| end.eq_ignore_ascii_case(&mark))
@@ -169,7 +169,7 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
             has_ttl = true;
         } else if !has_class
             && (word!(field, b"IN", b"CH", b"HS", b"CS")
-                || numeric(field, &crate::turned(b"CLASS")).is_some())
+                || numeric(field, const { &crate::turned(b"CLASS") }).is_some())
         {
             has_class = true;
         } else {
@@ -180,7 +180,7 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
     let Some((&kind, data)) = fields.split_first().filter(|(_, data)| !data.is_empty()) else {
         return Row::Bad;
     };
-    if data.first() == Some(&r"\#") || numeric(kind, &crate::turned(b"TYPE")).is_some() {
+    if data.first() == Some(&r"\#") || numeric(kind, const { &crate::turned(b"TYPE") }).is_some() {
         return match data {
             [r"\#", length, body @ ..]
                 if number::<u16>(length).is_some_and(|len| {
@@ -294,7 +294,7 @@ fn domain(value: &str) -> bool {
     while let Some(byte) = bytes.next() {
         match byte {
             b'.' if label > 0 => {
-                if bytes.as_slice().is_empty() {
+                if bytes.len() == 0 {
                     return true;
                 }
                 length += label + 1;

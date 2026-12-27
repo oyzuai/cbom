@@ -4,7 +4,7 @@ use super::{algorithms::Algorithm, name, Cryptography, Evidence, File, Occurrenc
 
 macro_rules! word {
     ($text:expr, $($wanted:literal),+ $(,)?) => {
-        $( $text.as_bytes().eq_ignore_ascii_case(&crate::mark(&crate::turned($wanted))) )||+
+        $( $text.as_bytes().eq_ignore_ascii_case(&crate::mark(const { &crate::turned($wanted) })) )||+
     };
 }
 
