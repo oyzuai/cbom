@@ -296,7 +296,10 @@ system asks with (`challenge`) or from a constant of the function: a property ca
 another one each time. If the program sets by which certificates or rules servers are checked
 (`SecTrustSetAnchorCertificates`, `SecTrustSetPolicies`), it is only said that it may, since
 these aren't followed. What a module outside of the checkout
-declares isn't known: it could have such a function too.
+declares isn't known: it could have such a function too. For this only the Swift files of a
+checkout are read. C, C++ and Objective-C beside them (an `.m` file, a bridging header, a C
+target of a package) can also set how servers are checked, and that isn't seen until
+Objective-C source is read. Nor is Swift that a script writes while the app is built.
 
 What is found in Dart can't be placed in the built app, because Dart's compiler keeps no
 names of callers. Such source `ships` as `unknown`, also when the app has the algorithm.

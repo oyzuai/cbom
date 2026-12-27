@@ -601,17 +601,37 @@ const HARMLESS: &[&str] = &[
 ];
 /// With these, a name can mean something else than what the code says.
 const REPLACES: &[&str] = &[
+    // What these write into the program isn't in its source.
+    "BuildToolPlugin",
+    "XcodeBuildToolPlugin",
+    "#externalMacro",
+    "CFBundleGetDataPointerForName",
+    "CFBundleGetDataPointersForNames",
     "CFBundleGetFunctionPointerForName",
     "CFBundleGetFunctionPointersForNames",
+    "NSAddressOfSymbol",
+    "_dynamicReplacement",
     "_extern",
     "_silgen_name",
     "class_addMethod",
+    "class_addMethodsBulk",
     "class_replaceMethod",
+    "class_replaceMethodsBulk",
     "class_replaceProperty",
     "dlsym",
     "method_exchangeImplementations",
     "method_setImplementation",
     "object_setClass",
+    "rebind_symbols",
+    "rebind_symbols_image",
+];
+/// What a method in Objective-C is called that leads to the server, or that makes a
+/// credential for one.
+const SELECTORS: &[&str] = &[
+    "credentialForTrust",
+    "initWithTrust",
+    "protectionSpace",
+    "serverTrust",
 ];
 
 /// Types that an answer of the system has.
@@ -629,7 +649,7 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
         if is_set || REPLACES.contains(&word) || outline.text(at).is_some_and(is_answer) {
             return Some(true);
         }
-        if gives_server(outline, at)? {
+        if is_shadowed(outline, at) || gives_server(outline, at)? {
             return Some(true);
         }
         let is_type = matches!(
@@ -702,19 +722,57 @@ fn is_answer(text: &str) -> bool {
     is_answer && name.bytes().all(|byte| byte.is_ascii_alphanumeric()) && !HARMLESS.contains(&name)
 }
 
+/// Whether a name of the system is used here in a way that can give it another meaning.
+fn is_shadowed(outline: &Outline, at: u32) -> bool {
+    let word = outline.word(at);
+    if outline.kind(at) != Some(Kind::Word) {
+        return false;
+    }
+    let before = outline.word(at - 1);
+    // `let (SecTrustEvaluateWithError, other) = …`, `import func Own.SecTrustEvaluate`. The
+    // one of the system is only called.
+    if word.starts_with("SecTrustEvaluate") && !outline.is(at + 1, "(") {
+        return !(before == "." && outline.is(at.saturating_sub(2), "Security"));
+    }
+    if !super::ASKS_WITH.iter().any(|(name, _)| *name == word) {
+        return false;
+    }
+    // `func check<URLProtectionSpace: Own>`, also with `where` or `==`. These aren't:
+    // `[URLProtectionSpace: Int]`, `extension URLProtectionSpace: Has`, `case is …:`.
+    let is_limited =
+        outline.is(at + 1, ":") && !matches!(before, "[" | "." | "extension" | "is" | "as");
+    is_limited || before == "associatedtype" || before == "==" || outline.is(at + 1, "==")
+}
+
 /// Whether what begins here gives the types of the system another `serverTrust`:
-/// `extension NSObject { var serverTrust … }`, or `override var serverTrust`.
+/// `extension NSObject { var serverTrust … }`, `override var serverTrust`, or
+/// `@objc(serverTrust)` for a member with another name.
 fn gives_server(outline: &Outline, at: u32) -> Option<bool> {
+    if outline.is(at, "objc") && outline.is(at - 1, "@") && outline.is(at + 1, "(") {
+        for name in at + 2..outline.other(at + 1) {
+            outline.budget.spend(1)?;
+            if SELECTORS.contains(&outline.word(name)) {
+                return Some(true);
+            }
+        }
+    }
     let is_member = |at: u32| {
         matches!(outline.keyword(at - 1), "func" | "let" | "var")
             && super::LEADS_TO.contains(&outline.word(at))
     };
     if is_member(at) {
-        for before in (at.saturating_sub(8)..at).rev() {
+        // `override @available(iOS 13, *) public internal(set) var`
+        let mut before = at - 1;
+        while before > 0 {
             outline.budget.spend(1)?;
+            before -= 1;
             match outline.word(before) {
                 "override" => return Some(true),
                 "{" | "}" | ";" => break,
+                _ if matches!(outline.keyword(before), "func" | "let" | "var") => break,
+                _ if outline.kind(before) == Some(Kind::Close) => {
+                    before = outline.other(before).min(before);
+                }
                 _ => {}
             }
         }

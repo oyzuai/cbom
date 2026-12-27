@@ -402,6 +402,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
   Python function hands on with `**options`.
+- How an app in Swift checks servers is told from its Swift files. What C, C++ or
+  Objective-C in the same checkout sets for that is not read yet.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
