@@ -8635,3 +8635,153 @@ fn a_long_name_around_a_check_of_boost_takes_no_long_time() {
         assert!(!said.contains("too much work"), "{count}: {said}");
     }
 }
+
+#[test]
+fn headers_without_an_end_take_no_long_time() {
+    for part in [
+        "__has_include<",
+        "__has_include(((((((((",
+        "__has_embed /* */ <",
+    ] {
+        for end in ["\n", ">\n", "*/\n"] {
+            let source = part.repeat(limit::size(4_000_000) / part.len()) + end;
+            let said = is_cheap_as("a.c", source.as_bytes(), false);
+            assert!(!said.contains("too much work"), "{part}: {said}");
+        }
+    }
+}
+
+/// Compilers see a call here, and it is found or the file isn't read completely. What is
+/// fine for all of them stays read completely.
+#[test]
+fn quotes_that_start_elsewhere_hide_nothing() {
+    let call = "const void *m = EVP_md5();";
+    let text = "const char *t = \")\";";
+    let unbuilt = |start: &str| format!("#if 0\n{start}\n#endif\n{call}\n#if 0\n*/\n#endif");
+    for (name, source, expected) in [
+        ("a.c", format!("DROP(1'+') {call} DROP(')')"), "found"),
+        ("a.h", format!("DROP(1'+') {call} DROP(')')"), "found"),
+        ("a.cpp", format!("DROP(1'+') {call} DROP(')')"), "found"),
+        ("a.cpp", format!("DROP(0x1'-') {call} DROP(')')"), "found"),
+        ("a.c", format!("DROP(1'a') {call} DROP('b')"), "part"),
+        ("a.cpp", format!("DROP(1'a') {call} DROP('b')"), "part"),
+        ("a.cpp", format!("DROP(1e+R\"(\") {call} {text}"), "found"),
+        (
+            "a.cpp",
+            format!("DROP(0x1p-u8R\"(\") {call} {text}"),
+            "found",
+        ),
+        (
+            "a.cpp",
+            format!("DROP(0x1p+R\"(\")\") {call} char c = '\"'; //'"),
+            "part",
+        ),
+        (
+            "a.h",
+            format!("const char *s = R\"(\"; {call} {text}"),
+            "part",
+        ),
+        (
+            "a.h",
+            format!("const char *s = R\"(\\\"(\"; {call} {text}"),
+            "part",
+        ),
+        ("a.cpp", format!("DROP('a'R\"(\") {call} {text}"), "part"),
+        ("a.cpp", format!("DROP(\"a\"R\"(\") {call} {text}"), "part"),
+        (
+            "a.cpp",
+            format!("DROP(R\"(a)\"R\"(\") {call} {text}"),
+            "part",
+        ),
+        ("a.cpp", format!("#include <a/*b>\n{call} /**/"), "part"),
+        ("a.c", format!("#include /**/ <a/*b>\n{call} /**/"), "part"),
+        (
+            "a.c",
+            format!("#if __has_include(<a/*b>)\n{call} /**/\n#endif"),
+            "part",
+        ),
+        (
+            "a.cpp",
+            "int a = 1'000'000;\nint b = 5'000;\nint c = 'x';".into(),
+            "all",
+        ),
+        (
+            "a.h",
+            "int a = 1'000; double b = 1e+5, c = 0x1p-3;".into(),
+            "all",
+        ),
+        (
+            "a.h",
+            "const char *s = R\"(a)\", *t = R\"(\n\"a\")\";".into(),
+            "all",
+        ),
+        // What older compilers of C skip or drop goes on in the next line.
+        (
+            "a.h",
+            format!("#if 0\nR\"(\n#endif\n{call}\n#if 0\n)\"\n#endif"),
+            "part",
+        ),
+        (
+            "a.h",
+            format!("DROP(R\"(\n) {call} DROP((\n)\")\n)"),
+            "part",
+        ),
+        ("a.h", format!("DROP(R\"(\n)\" \") {call} \");"), "part"),
+        (
+            "a.h",
+            "const char *s = R\"(\nvoid main() { it's = \"x; }\n/* a */ )\";".into(),
+            "all",
+        ),
+        (
+            "a.h",
+            format!("{call}\nconst char *s = R\"(\nvoid main() {{ color = 1.0; }}\n)\";"),
+            "found",
+        ),
+        (
+            "a.c",
+            "#include <a/b.h> /* <a/*b> */\nchar c = 'a';".into(),
+            "all",
+        ),
+        (
+            "a.cpp",
+            format!("DROP(1'e+R\"(\")\") {call} // \""),
+            "found",
+        ),
+        ("a.cpp", unbuilt("1'e+'a /*"), "found"),
+        ("a.c", unbuilt("0x1'p-'a /*"), "found"),
+        ("a.c", unbuilt("1'a /*"), "part"),
+        ("a.cpp", unbuilt("1'a /*"), "part"),
+        ("a.c", unbuilt("0x1'p-1 /*"), "part"),
+        ("a.cpp", unbuilt("1'$ /*"), "found"),
+        ("a.cpp", unbuilt("1'\u{e9} /*"), "found"),
+        ("a.c", format!("#warning 1'a /*\n{call}\n// */"), "part"),
+        (
+            "a.h",
+            format!(
+                "#define R\n#if 1\nconst char *s = R\"(\";\n#endif\n{call}\n#if 0\n1'a /* )\";\n#endif"
+            ),
+            "part",
+        ),
+        (
+            "a.cpp",
+            format!("#define R\nconst char *s = R\"(\"; {call} {text}"),
+            "part",
+        ),
+        (
+            "a.cpp",
+            "auto a = b ^ 0x8000'0000u + 0x8000'0000u;".into(),
+            "all",
+        ),
+    ] {
+        let source = format!("#define DROP(...)\n{source}\n");
+        let answer = scan(name, source.as_bytes(), Limits::default());
+        let said = if answer.to_string().contains("MD5") {
+            "found"
+        } else if state(&answer) != "covered" {
+            "part"
+        } else {
+            "all"
+        };
+        assert_eq!(said, expected, "{name}: {source}: {answer}");
+    }
+}

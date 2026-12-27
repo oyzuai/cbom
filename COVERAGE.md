@@ -433,6 +433,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   with TLS without being listed.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- The source of C is read as C99 or later, where `//` starts a comment.
 - The source of C and C++ is read without the headers of others and without
   knowing how it is built: both sides of an `#ifdef` count, and a constant or
   macro is followed only within its own file. A call outside of any function
