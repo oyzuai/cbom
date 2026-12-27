@@ -1,0 +1,9 @@
+# For `oyzu build`, which works without this file too. Cargo doesn't read it.
+[tools]
+rust = "1.99.1"
+lockPlatforms = ["linux/amd64/gnu", "darwin/amd64/native", "windows/amd64/msvc"]
+
+# Counting lines makes the tests several times slower, and nobody looks at the number.
+# oyzu 0.4.0 still counts them.
+[checks]
+coverage = "off"

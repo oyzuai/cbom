@@ -1,6 +1,8 @@
 //! Whether a program checks the certificates of its connections. It is only said
 //! to be off where that is written, and one that can't be told is never left out.
 
+mod limit;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -8,7 +10,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn scan(name: &str, text: &str) -> Value {
     // These are only read as part of a checkout.
@@ -1060,7 +1062,7 @@ fn many_settings_take_no_long_time() {
         let start = Instant::now();
         scan(name, &text);
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{name} took {took:?}");
+        assert!(took < limit::seconds(20), "{name} took {took:?}");
     }
 }
 

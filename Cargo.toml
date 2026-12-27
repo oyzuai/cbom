@@ -9,6 +9,10 @@ description = "Finds the cryptography inside built software and writes it as a C
 license = "Apache-2.0"
 publish = false
 
+# No example in the comments is a test, and looking for them builds all of it again.
+[lib]
+doctest = false
+
 [profile.release]
 # A parser that goes past the end must stop, not carry on with a wrong number.
 overflow-checks = true

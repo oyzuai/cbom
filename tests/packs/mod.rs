@@ -1,5 +1,8 @@
 //! What the tests of packages and images have in common.
 
+#[path = "../limit/mod.rs"]
+mod limit;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
@@ -12,7 +15,7 @@ use std::{
     path::Path,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub fn scan(name: &str, bytes: &[u8]) -> Value {
@@ -102,7 +105,7 @@ pub fn survives(name: &str, whole: &[u8], rounds: usize) {
         let start = Instant::now();
         let answer = scan(name, &bytes);
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(20), "{name} {round}: {took:?}");
+        assert!(took < limit::seconds(20), "{name} {round}: {took:?}");
         // Between two archives there can be zeros, and one cut there is whole.
         let is_whole = round % 4 != 0 || bytes.ends_with(&[0]) && whole[bytes.len()] == 0;
         assert!(
@@ -138,7 +141,7 @@ pub fn is_cheap(name: &str, bytes: &[u8]) -> String {
     let said = String::from_utf8(ran.stderr).unwrap();
     eprintln!("{name}: {} bytes, {took:?}", bytes.len());
     assert!(ran.status.success(), "{name}: {said}");
-    assert!(took < Duration::from_secs(30), "{name}: {took:?}");
+    assert!(took < limit::seconds(30), "{name}: {took:?}");
     assert!(ran.stdout.len() < 4 << 20, "{name}: a long answer");
     fs::remove_dir_all(folder).unwrap();
     said
