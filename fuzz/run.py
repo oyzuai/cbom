@@ -39,9 +39,9 @@ CORPUS = HERE / "corpus"
 SECONDS, MEMORY = 25, 2048
 # The largest file that is made. One program of Go is not far below.
 LARGEST = 3_200_000
-# The most letters of a file in an alert, and how many seconds each larger one gets to be
-# made smaller.
-FITS, SHRINKING = 60_000, 600
+# The most letters of a file in an alert, and how many seconds each larger one and all of
+# them get to be made smaller.
+FITS, SHRINKING, SHRINKING_ALL = 60_000, 600, 2_700
 KINDS = {"crash": "breaks the tool", "timeout": "takes too long", "oom": "takes too much memory"}
 
 
@@ -135,10 +135,10 @@ class Find:
         return self.read.returncode != 0
 
 
-def shrink(target, find):
+def shrink(target, find, seconds):
     """The same find with a smaller file, if there is one that an alert can hold."""
     smaller = find.path.with_name(f"{find.path.name}.smaller")
-    quietly(target, "-minimize_crash=1", f"-max_total_time={SHRINKING}", f"-exact_artifact_path={smaller}", find.path)
+    quietly(target, "-minimize_crash=1", f"-max_total_time={seconds}", f"-exact_artifact_path={smaller}", find.path)
     if smaller.is_file():
         other = Find(target, smaller)
         if other.happens and other.name == find.name:
@@ -197,11 +197,14 @@ def report(target, found, alerts, folder, commit):
             }
         )
 
+    left = SHRINKING_ALL
     for name, finds in places.items():
         finds.sort(key=lambda find: len(find.packed))
         find = next((find for find in finds[:3] if find.happens), finds[0])
-        if len(find.packed) > FITS:
-            find = shrink(target, find)
+        if len(find.packed) > FITS and left > 0:
+            began = time.monotonic()
+            find = shrink(target, find, min(SHRINKING, int(left) + 1))
+            left -= time.monotonic() - began
         how = f"base64 -d <<<'{find.packed}' | gunzip > found\nfuzz/run.py show {target} found"
         if len(find.packed) > FITS:
             size = find.path.stat().st_size
