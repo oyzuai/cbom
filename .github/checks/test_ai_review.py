@@ -179,8 +179,94 @@ class Providers(unittest.TestCase):
         self.assertEqual(result.findings[0]["severity"], "high")
         self.assertNotIn("/responses", [path for path, _, _ in self.server.seen])
 
+    def test_review_accepts_up_to_twenty_findings(self):
+        findings = FINDINGS["findings"] * 20
+        self.assertEqual(providers.check_findings({"findings": findings}), findings)
+        with self.assertRaises(ValueError):
+            providers.check_findings({"findings": findings + findings[:1]})
+        self.assertEqual(providers.SCHEMA["properties"]["findings"]["maxItems"], 20)
+        self.assertIn("20 findings", review.review_instructions())
+
 
 class Pipeline(unittest.TestCase):
+    def test_admission_reads_the_latest_reservation(self):
+        now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        source = {"head_repository_id": 1, "head_branch": "main"}
+        items = [{"id": i, "name": "cbom-ai-review-slot", "expired": False,
+                  "created_at": "2026-11-30T13:00:00Z", "workflow_run": source | {"id": i}}
+                 for i in range(40, 0, -1)]
+        foreign = [item | {"workflow_run": item["workflow_run"] | {"head_repository_id": 2}} for item in items]
+        markers = [item | {"name": "cbom-ai-review-reservation"} for item in items]
+        api = Mock()
+        run = {"path": review.WORKFLOW, "head_branch": "main", "event": "workflow_run",
+               "head_repository": {"id": 1}, "status": "completed"}
+        latest = {"head": BASE, "pull": 8, "base": BASE, "providers": ["Claude"],
+                  "history": {"month": "2026-11", "totals": {"Claude": review.MONTHLY_BUDGET, "OpenAI": 0},
+                              "entries": [[8, BASE, BASE, 40, "2026-11-30T13:00:00+00:00"]]}}
+        api.get.side_effect = lambda path, **_: (PULL if path == "pulls/7" else
+                                                 {"tree": [], "truncated": False} if path.startswith("git/trees/") else run)
+        api.artifact_json.return_value = latest
+        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {
+            "GITHUB_RETENTION_DAYS": "90", "GITHUB_REPOSITORY_ID": "1", "GITHUB_RUN_ID": "99"}
+        for listed, expected, downloads in [(items, {"send": "true"}, 1),
+                                            (items[1:], {"reason": "reservation history unavailable"}, 0),
+                                            ([], {"send": "true"}, 0)]:
+            api.reset_mock()
+
+            def pages(path, *, name=None):
+                if path.startswith("commits/"):
+                    return []
+                if name == "cbom-ai-review-reservation":
+                    return [{"artifacts": markers if listed else []}]
+                return [{"artifacts": foreign + listed}]
+
+            api.pages.side_effect = pages
+            with (TemporaryDirectory() as folder, patch.dict(os.environ, env, clear=True),
+                  patch.object(review, "datetime", wraps=datetime) as clock,
+                  patch.object(review, "resolve", return_value=PULL),
+                  patch.object(review, "get_changes", return_value=guard.Changes([], [], {}, {}, [])),
+                  patch.object(review, "output") as output):
+                clock.now.return_value = now
+                review.prepare(api, Path(folder))
+            self.assertEqual(output.call_args.kwargs, expected)
+            self.assertEqual(api.pages.call_args_list[0].args, (f"commits/{HEAD}/statuses",))
+            self.assertEqual(api.artifact_json.call_count, downloads)
+            self.assertLessEqual(api.get.call_count, 4)
+
+    def test_review_follows_a_pull_request_onto_main(self):
+        api = Mock()
+        api.pages.return_value = []
+        other = PULL | {"base": PULL["base"] | {"ref": "next"}}
+        env = {name: "test-id" for name in providers.CLAUDE.variables.values()} | {
+            "GITHUB_RETENTION_DAYS": "90", "GITHUB_REPOSITORY_ID": "1", "GITHUB_RUN_ID": "99",
+            "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "test/repo"}
+        with (TemporaryDirectory() as folder, patch.dict(os.environ, env, clear=True),
+              patch.object(review, "resolve", return_value=other) as resolve,
+              patch.object(review, "get_changes", return_value=guard.Changes([], [], {}, {}, [])),
+              patch.object(review, "output") as output):
+            api.get.return_value = other
+            review.prepare(api, Path(folder))
+            self.assertEqual(output.call_args.kwargs, {"reason": "not for main"})
+            self.assertFalse((Path(folder) / "slot.json").exists())
+            with (patch.dict(os.environ, {"READ_REASON": "not for main", "EXPECTED_HEAD": HEAD, "EXPECTED_PULL": "7",
+                                         "GITHUB_STEP_SUMMARY": str(Path(folder) / "summary.md")}),
+                  patch.object(review, "matched_target", return_value=review.identity(other))):
+                api.run_artifact.return_value = None
+                review.publish(api, Path(folder))
+            _, status = api.post.call_args.args
+            self.assertEqual((status["state"], status["description"]), ("pending", "Not reviewed: not for main"))
+            api.pages.side_effect = lambda path, **_: [[status]] if path.startswith("commits/") else []
+            api.get.side_effect = [{"truncated": False, "tree": []}, PULL]
+            resolve.return_value = PULL
+            review.prepare(api, Path(folder))
+            self.assertEqual(output.call_args.kwargs, {"send": "true"})
+
+    def test_admission_jobs_wait_in_the_queue(self):
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/ai-review.yml").read_text(encoding="utf-8")
+        read = workflow.split("\n  read:\n")[1].split("\n  ask:\n")[0]
+        self.assertIn("      group: fork-ai-review-admission\n      queue: max\n", read)
+        self.assertNotIn("cancel-in-progress: true", read)
+
     def test_reserved_reviews_finish_and_manual_tries_use_quota(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/ai-review.yml").read_text(encoding="utf-8")
         self.assertIn("\n  cancel-in-progress: false\n", workflow.split("\njobs:\n")[0])
