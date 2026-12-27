@@ -517,6 +517,25 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(slot["reservations"], {"Claude": estimate["Claude"]})
         self.assertTrue(all(amount <= review.MONTHLY_BUDGET // 31 for amount in estimate.values()))
 
+    def test_the_log_counts_what_was_not_reviewed_and_names_nothing(self):
+        target = review.identity(PULL)
+        env = {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
+               "GITHUB_REPOSITORY": "test/repo", "PRIVATE_RESULT": "success"}
+        elsewhere = FINDINGS["findings"][0] | {"file": "secret.rs"}
+        payload = self.payload() | {"omitted": [{"file": "secret.der", "reason": "binary"}], "omitted_count": 1}
+        for public, said in (
+                (review.classify(payload, [elsewhere, elsewhere])[0], "Left out: 1. Dropped as outside the change: 2.\n"),
+                (review.classify(self.payload(), [])[0], "Left out: 0. Dropped as outside the change: 0.\n"),
+                (review.empty_report(review.UNDELIVERED), ""), (review.not_reviewed("no answer"), "")):
+            with self.subTest(said=said), TemporaryDirectory() as folder, redirect_stdout(StringIO()) as log:
+                api = Mock()
+                api.pages.return_value = []
+                api.run_artifact.return_value = {"target": target, "public": public, "sealed": "sealed details"}
+                with (patch.dict(os.environ, env | {"GITHUB_STEP_SUMMARY": str(Path(folder) / "s.md")}, clear=True),
+                      patch.object(review, "matched_target", return_value=target)):
+                    review.publish(api, Path(folder))
+                self.assertEqual(log.getvalue(), said)
+
     def test_reports_undelivered_private_findings_at_every_severity(self):
         target = review.identity(PULL)
         env = {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SERVER_URL": "https://github.com",
