@@ -8442,6 +8442,7 @@ fn headers_without_an_end_take_no_long_time() {
 fn quotes_that_start_elsewhere_hide_nothing() {
     let call = "const void *m = EVP_md5();";
     let text = "const char *t = \")\";";
+    let unbuilt = |start: &str| format!("#if 0\n{start}\n#endif\n{call}\n#if 0\n*/\n#endif");
     for (name, source, expected) in [
         ("a.c", format!("DROP(1'+') {call} DROP(')')"), "found"),
         ("a.h", format!("DROP(1'+') {call} DROP(')')"), "found"),
@@ -8513,7 +8514,7 @@ fn quotes_that_start_elsewhere_hide_nothing() {
         ("a.h", format!("DROP(R\"(\n)\" \") {call} \");"), "part"),
         (
             "a.h",
-            "const char *s = R\"(\nvoid main() { it's = \"x; }\n/* )\";".into(),
+            "const char *s = R\"(\nvoid main() { it's = \"x; }\n/* a */ )\";".into(),
             "all",
         ),
         (
@@ -8524,6 +8525,36 @@ fn quotes_that_start_elsewhere_hide_nothing() {
         (
             "a.c",
             "#include <a/b.h> /* <a/*b> */\nchar c = 'a';".into(),
+            "all",
+        ),
+        (
+            "a.cpp",
+            format!("DROP(1'e+R\"(\")\") {call} // \""),
+            "found",
+        ),
+        ("a.cpp", unbuilt("1'e+'a /*"), "found"),
+        ("a.c", unbuilt("0x1'p-'a /*"), "found"),
+        ("a.c", unbuilt("1'a /*"), "part"),
+        ("a.cpp", unbuilt("1'a /*"), "part"),
+        ("a.c", unbuilt("0x1'p-1 /*"), "part"),
+        ("a.cpp", unbuilt("1'$ /*"), "found"),
+        ("a.cpp", unbuilt("1'\u{e9} /*"), "found"),
+        ("a.c", format!("#warning 1'a /*\n{call}\n// */"), "part"),
+        (
+            "a.h",
+            format!(
+                "#define R\n#if 1\nconst char *s = R\"(\";\n#endif\n{call}\n#if 0\n1'a /* )\";\n#endif"
+            ),
+            "part",
+        ),
+        (
+            "a.cpp",
+            format!("#define R\nconst char *s = R\"(\"; {call} {text}"),
+            "part",
+        ),
+        (
+            "a.cpp",
+            "auto a = b ^ 0x8000'0000u + 0x8000'0000u;".into(),
             "all",
         ),
     ] {
