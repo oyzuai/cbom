@@ -3636,7 +3636,7 @@
     },
     {
       "artifact": "dotnet-library-calls.dll",
-      "stack": ".NET",
+      "stack": "Third-party .NET cryptography calls",
       "shape": "Compiler-built assembly calling the BCrypt package",
       "planted": ["dotnet-library-calls"],
       "coverage": "covered"
