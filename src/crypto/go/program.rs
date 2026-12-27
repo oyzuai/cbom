@@ -796,7 +796,7 @@ impl<'a> Program<'a> {
                 None
             }
         };
-        let mut store = |at, base, displacement, zero, pair| {
+        let mut store = |at, base, displacement: u32, zero, pair: Option<bool>| {
             let first = write(at, base, displacement, zero);
             let second = pair
                 .zip(displacement.checked_add(8))

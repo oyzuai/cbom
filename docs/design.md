@@ -497,55 +497,62 @@ front, which is the extension both standards provide.
 
 ## Key exchanges a library offers
 
-![An artifact identifies a library and version. Configuration takes precedence before an exact release is looked up.](library-defaults.svg)
+![An artifact identifies a library and version. The finding names the upstream offer and choices the reader can see.](library-defaults.svg)
 
 The [defaults table](../knowledge/key-exchange-defaults.json) records what the
 makers ship. A range lists every checked tag, with its first and last tag
 included. The listed files have the same Git blob IDs at every tag in that
-range. The source links point to the tag read for the row. The reader requires
-an exact version match, so a missing or later tag does not inherit a list.
+range. The source links point to the tag read for the row. For an unchecked
+release, the reader looks backward in the same release line and names the
+checked release it used. A new line or a release before its first checked
+version has no list. SunJSSE lines are major versions. Other lines use the
+major and minor versions.
 Distribution patches, policies on the machine, and choices made at runtime can
 change what a program offers. A library offers groups to its peer, which also
 has to agree on a group.
 
-The Go reader uses the toolchain and module versions in Go build information.
-It leaves out a default for a replaced module and for a version with no row.
-For `x/crypto/ssh`, the module version is evidence in the finding. The reader
-leaves out a default while it cannot follow the program's `Config.KeyExchanges`.
-Recognized build-time GODEBUG settings filter the verified list. The finding names
-the build settings and the groups they leave enabled. Unknown choices give no
-group list. The Go 1.20 and 1.21 rows include the server's TLS 1.0 and 1.1
-defaults. Their clients start at TLS 1.2. In amd64 and arm64
-programs the reader looks for a write to all three words of the
-`CurvePreferences` slice through the same register in a function that uses the
-`tls.Config` type. It says “set by the program, not followed” and leaves
-the default out. It does not follow a settings object through calls, reflection,
-or other code at runtime. If type information or a potential write leaves the
-choice uncertain, the finding still names the upstream offer and says that a
-program choice could not be ruled out.
+The Go reader follows build information with either inline text or the string
+pointers used by older linkers. If the named section is missing it looks for
+the header in mapped program data. A Go TLS program with no readable version
+gets the earlier Go groups with that qualification. The module version
+identifies `x/crypto/ssh`, and the Go toolchain version controls the hybrid
+group in the releases that gate it at build time. Replaced modules have no
+upstream list. The SSH finding qualifies the list because it cannot follow the
+program's `Config.KeyExchanges`.
+
+Recognized GODEBUG settings filter the Go TLS list. In amd64 and arm64 code
+the reader looks for individual stores or paired stores to the three words
+of `CurvePreferences`. It checks the type in the function or a direct caller,
+and skips a slice whose length it can see is zero. It names possible choices
+alongside the default and in the unread-parts report. An unread function,
+unsupported processor or partial store in a function that uses the type can
+leave the choice uncertain. The reader cannot trace the object across
+indirect calls, reflection, or arbitrary runtime code.
 
 For ELF programs that name `libssl.so.3`, the native reader looks for the
-library in the same directory. A library can identify its release in its own
-version text or in the control record of the Debian package it came in.
+library in the same directory. The version text can come from the library
+itself or from one sibling `libcrypto.so.3`. A Debian package's control
+record is another source for the version.
 When no `libssl.so.3` was read, the program uses that of the machine it runs
 on. The reader recognizes the group setter macros when the control code is
 known. It leaves the default out if a program passes an unread group choice.
 
-Java classes identify the Java API they use. A single bundled JDK's `release`
-file identifies the SunJSSE release used for the lookup. An external JDK or
-multiple possible runtimes give no default. A class that calls
+Java classes identify the Java API they use. Every bundled JDK's `release`
+file identifies its own SunJSSE list. With several JDKs, the finding says
+that it cannot tell which one runs the classes. A class that calls
 `SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
 property takes precedence. The reader also recognizes that property in
 `jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
 reader or reports that the program's choice was not followed.
 
-For rustls, a crate path in the program gives the crate version. A call to the
-implicit client or server builder can use a single identifiable built-in
-provider. The reader also follows a named ring or AWS-LC default-provider
-constructor to a builder in the same function. Named group mutations, provider
-installs and unmatched constructors leave the choice open. Direct field writes
-without names are outside this check. Stripped code and ambiguous providers
-give no default.
+For rustls, a crate path in the program gives the crate version, and linked
+crate evidence can identify ring or AWS-LC. The reader follows an implicit
+builder or a named built-in provider constructor passed to a builder in the
+same function. When names are missing, or a provider mutation or install
+leaves the choice open, a single identifiable provider still gets its
+upstream list with that qualification. The AWS-LC entries whose order depends
+on `prefer-post-quantum` describe both orders. An unknown version or an
+ambiguous provider gives no list.
 
 The OpenSSH reader uses the portable release banner in `ssh`, `sshd` or
 `sshd-session`. It uses the client or server list from that release and

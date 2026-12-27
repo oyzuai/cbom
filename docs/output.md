@@ -162,10 +162,15 @@ links to the maker's release documentation or source. When the table
 distinguishes them, `provider` or `role` identifies which list applies.
 The TLS record says whether that offer includes `X25519MLKEM768`.
 
-The `oyzu-cbom:key-exchange-default` property explains an absent group list.
-For example, the version may be outside the table, a program may set groups in
-a way that the reader cannot follow, or the library may be that of the machine
-it runs on. These properties describe a library's offer. The peer and any
+For an unchecked patch, `checked-release` identifies the older release of
+the same line that supplies the list. `program-choices` names Go functions
+that may set their own groups for some connections. Wide Go struct copies
+can carry a group list into a `tls.Config` without a recognizable slice write.
+OpenSSH settings such as `KexAlgorithms` in `/etc/ssh/ssh_config` can change its offer.
+
+The `oyzu-cbom:key-exchange-default` property covers other cases, including
+unknown releases, feature-dependent orders and libraries supplied by the
+machine. These properties describe a library's offer. The peer and any
 distribution or runtime policy determine what gets used.
 
 ## What wasn't read

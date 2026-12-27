@@ -116,7 +116,17 @@ def unverified_default(library, known):
         versions = [version.lower().replace("_p", "p").replace("_", ".")
                     for version in versions]
     latest = max(versions, key=lambda version: key(version.removeprefix("v")), default=None)
-    return None if latest in known else latest
+    return None if default_checked(known, latest) else latest
+
+
+def default_checked(known, version, java=False):
+    if version is None:
+        return False
+    if java:
+        version = version.split("+", 1)[0]
+    if isinstance(known, list):
+        return any(version in row["versions"] for row in known)
+    return version in known
 
 
 def listed(library, settings):

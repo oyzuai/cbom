@@ -184,15 +184,16 @@ def write(libraries):
 
 
 def show(libraries):
-    defaults_to_check()
+    versions = {library: releases.listed(library, settings) for library, settings in libraries.items()}
+    defaults_to_check(versions)
     for library, settings in libraries.items():
-        for version in releases.listed(library, settings):
+        for version in versions[library]:
             before = read(state(library, version, settings))
             word = "never measured" if not before else "measured" if before["version"] == version else f"last measured {before['version']}"
             print(f"{settings['title']} {version}: {word}")
 
 
-def defaults_to_check():
+def defaults_to_check(versions_by_library=None):
     table = read(KNOWLEDGE / "key-exchange-defaults.json")
     for library in releases.DEFAULT_SOURCES:
         try:
@@ -202,6 +203,10 @@ def defaults_to_check():
             continue
         if version:
             print(f"{library} {version}: no verified key exchange default")
+    for stack, library in (("go", "crypto/tls"), ("java", "SunJSSE"), ("openssl", "OpenSSL")):
+        for version in (versions_by_library or {}).get(stack, ()):
+            if not releases.default_checked(table[library], version, java=stack == "java"):
+                print(f"{library} {version}: no verified key exchange default")
 
 
 def main():

@@ -12,10 +12,12 @@ use std::collections::BTreeMap;
 
 const MOST: usize = 100;
 const SSL: &str = "libssl.so.3";
+const CRYPTO: &str = "libcrypto.so.3";
 
 #[derive(Default)]
 pub(in crate::crypto) struct Inventory {
     libraries: BTreeMap<String, String>,
+    crypto: BTreeMap<String, String>,
     packages: BTreeMap<String, (String, String)>,
     users: BTreeMap<String, Option<&'static str>>,
 }
@@ -100,7 +102,14 @@ pub(super) fn read(into: &mut Cryptography, file: &File, names: &Names, control:
         .any(|symbol| set.contains(*symbol))
     };
     let inventory = &mut into.native.openssl;
-    if names.itself.as_deref() == Some(SSL) && uses_tls(&names.offers) {
+    if names.itself.as_deref() == Some(CRYPTO) {
+        if inventory.crypto.len() == MOST {
+            into.missed(file.path, WORK);
+        } else {
+            let version = banner(file).unwrap_or_default();
+            inventory.crypto.insert(shown(file.path), shown(version));
+        }
+    } else if names.itself.as_deref() == Some(SSL) && uses_tls(&names.offers) {
         if inventory.libraries.len() == MOST {
             into.missed(file.path, WORK);
         } else {
@@ -142,6 +151,16 @@ impl Inventory {
         let version = |path: &str, banner: &str| {
             if !banner.is_empty() {
                 return Some((banner.to_owned(), path.to_owned(), "OpenSSL version text"));
+            }
+            let mut siblings = self
+                .crypto
+                .iter()
+                .filter(|(file, _)| parent(file) == parent(path));
+            if let Some((file, version)) = siblings
+                .next()
+                .filter(|(_, version)| !version.is_empty() && siblings.next().is_none())
+            {
+                return Some((version.clone(), file.clone(), "OpenSSL version text"));
             }
             let (package, member) = path.rsplit_once(".deb!/")?;
             let (version, from) = self.packages.get(package)?;
