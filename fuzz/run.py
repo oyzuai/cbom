@@ -98,7 +98,7 @@ def quick():
 def place(target, content, text):
     """The line of ours that it broke at, and what it said there."""
     of = TARGETS[target]
-    names = of["names"] + ([] if of.get("pairs") else of["source"])
+    names = of["names"] + ([] if "pairs" in of else of.get("source", []))
     read_as = f"Read as {names[content[0] % len(names)]}." if content else ""
     at = re.search(r"panicked at (\S+?):(\d+):\d+:\n(.*)", text)
     if not at:
