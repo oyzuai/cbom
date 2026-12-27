@@ -340,7 +340,7 @@ class Workflows(unittest.TestCase):
 
     def test_every_action_is_a_commit(self):
         for name, text in self.files.items():
-            for used in re.findall(r"uses: (\S+)", text):
+            for used in re.findall(r"\buses: (\S+)", text):
                 if used.startswith("./"):  # Our own, at the commit that the workflow is from.
                     continue
                 self.assertRegex(used, r"^(actions/[a-z-]+|github/codeql-action/[a-z-]+|ossf/scorecard-action)@[0-9a-f]{40}$", name)
