@@ -8,7 +8,7 @@
 use super::{
     super::{
         algorithms::{curve, named, size, tls},
-        marks, Cryptography, Evidence, File, Occurrence,
+        ended, marks, Cryptography, Evidence, File, Occurrence,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
@@ -394,7 +394,8 @@ impl Sides {
 type Values<'a> = HashMap<&'a str, Vec<&'a [Token<'a>]>>;
 
 pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
-    let (source, breaks) = joined(String::from_utf8_lossy(file.bytes));
+    let bytes = ended(file.bytes);
+    let (source, breaks) = joined(String::from_utf8_lossy(&bytes));
     let name = file.name().to_ascii_lowercase();
     let is_c = name.ends_with(".c") || name.ends_with(".m");
     let mut reasons = BTreeSet::new();

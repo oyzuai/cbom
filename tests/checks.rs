@@ -931,3 +931,20 @@ fn many_settings_take_no_long_time() {
         assert!(took < Duration::from_secs(20), "{name} took {took:?}");
     }
 }
+
+#[test]
+fn nginx_in_front_of_another_server() {
+    check(
+        "nginx.conf",
+        &[
+            ("location / {\n proxy_pass https://b.example;\n}\n", "tls"),
+            (
+                "location / {\n proxy_pass https://b.example;\n proxy_ssl_verify off;\n}\n",
+                "off tls",
+            ),
+            ("location / {\n proxy_pass https://b.example;\n proxy_ssl_verify on;\n}\n", "tls"),
+            ("location / {\n grpc_pass grpcs://b.example;\n}\n", "tls"),
+            ("location / {\n proxy_pass http://b.example;\n}\n", "none"),
+        ],
+    );
+}
