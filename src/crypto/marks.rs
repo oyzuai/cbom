@@ -666,6 +666,44 @@ mod tests {
     const ROUNDS: [u32; 4] = [0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5];
 
     #[test]
+    fn shared_stream_constants_are_ambiguous() {
+        for bytes in [b"expand 32-byte k", b"expand 16-byte k"] {
+            assert_eq!(names(bytes), ["ChaCha20 or Salsa20"]);
+        }
+        let split = [
+            0x6578_7061, 0x6e64_2031, 0x362d_6279, 0x7465_206b,
+        ];
+        let bytes: Vec<_> = split
+            .iter()
+            .flat_map(|&word: &u32| word.to_le_bytes().into_iter().chain([0xff]))
+            .collect();
+        assert_eq!(names(&bytes), ["ChaCha20 or Salsa20"]);
+    }
+
+    #[test]
+    fn blake_needs_its_own_evidence_beside_sha2() {
+        let sigma = [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3];
+        let mut bytes = words(&[0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a]);
+        bytes.extend(words(&ROUNDS));
+        assert_eq!(names(&bytes), ["SHA-256"]);
+        bytes.extend(sigma);
+        assert_eq!(names(&bytes), ["BLAKE2s", "SHA-256"]);
+
+        let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
+        let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert!(names(&bytes).is_empty());
+        bytes.extend(sigma);
+        assert_eq!(names(&bytes), ["BLAKE2b"]);
+    }
+
+    #[test]
+    fn scrypt_requires_text() {
+        assert_eq!(names(b"\0$7$\0"), ["scrypt"]);
+        assert_eq!(names(b"$scrypt$ln=12,r=8,p=1"), ["scrypt"]);
+        assert!(names(b"costs $7$10").is_empty());
+    }
+
+    #[test]
     fn a_table_is_found_in_either_order() {
         assert_eq!(names(&words(&ROUNDS)), ["SHA-256"]);
         let turned: Vec<_> = ROUNDS.iter().rev().copied().collect();

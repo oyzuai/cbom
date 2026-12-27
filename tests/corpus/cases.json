@@ -1,5 +1,11 @@
 {
   "planted": {
+    "cipher-marks": [
+      {"name": "ChaCha20", "kind": "cipher", "evidence": "linked"},
+      {"name": "Salsa20", "kind": "cipher", "evidence": "linked"},
+      {"name": "BLAKE2s", "kind": "digest", "evidence": "linked"},
+      {"name": "scrypt", "kind": "password", "evidence": "linked"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -4464,6 +4470,21 @@
       }
     },
     {
+      "artifact": "cipher-marks-planted.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified cipher signatures",
+      "planted": ["cipher-marks"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cipher-marks-clean.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified integer operations",
+      "planted": [],
+      "coverage": "covered",
+      "nameless": true
+    },
+    {
       "artifact": "web.min.js",
       "stack": "Node.js",
       "shape": "Bundle for browsers, minified",
@@ -5419,8 +5440,8 @@
           "Only that it is there, and not in which size or mode, since no names are left"
         ],
         "ChaCha20-Poly1305": [
-          "ChaCha",
-          "Only that it is there, and not in which size or mode, since no names are left"
+          "ChaCha20 or Salsa20",
+          "The shared constants do not distinguish the stream ciphers"
         ],
         "3DES-CBC": [
           "DES",

@@ -5830,6 +5830,28 @@ fn numbers_show_an_algorithm_without_its_name() {
 }
 
 #[test]
+fn cipher_marks_stay_linked_when_code_uses_indirect_calls() {
+    let source = "let t=[1634760805,857760878,2036477234,1797285236];(function(f){f()})(()=>t);";
+    let answer = scan("indirect.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "ChaCha20 or Salsa20");
+    assert_eq!(found[0]["occurrences"][0]["evidence"], "linked");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("which is not told"), "{answer}");
+}
+
+#[test]
+fn repeated_cipher_marks_take_bounded_work() {
+    let source = "x=[1634760805,857760878,2036477234,1797285236];".repeat(15_000);
+    let started = Instant::now();
+    let answer = scan("constants.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.len() <= 1, "{answer}");
+    assert!(started.elapsed() < limit::seconds(20));
+}
+
+#[test]
 fn scripts_that_ask_for_much_work_end_soon() {
     let twice = |n: usize| {
         let names = (1..n).map(|i| format!("let a{i}=a{0}+a{0};", i - 1));
