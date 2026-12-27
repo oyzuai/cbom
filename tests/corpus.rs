@@ -1995,7 +1995,7 @@ fn chrome_p256_sarif_describes_possible_server_certificates() {
         .find(|result| result["ruleId"] == "chrome-p256-plan")
         .unwrap();
     assert!(text(&note["message"]["text"])
-        .contains("certificates with P-256 keys that may be a server's"));
+        .contains("certificates that may be a server's and have P-256 keys"));
 }
 
 #[test]

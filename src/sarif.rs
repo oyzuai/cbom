@@ -35,47 +35,6 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
     for (artifact, path) in artifacts {
         let location = |place: &str| location(&from_here(place, artifact.name, *path));
         let layers = Layers::of(artifact.answer);
-        for (place, counts) in chrome_counts(artifact.answer) {
-            if results.len() == MAX_RESULTS {
-                left_out += 1;
-                continue;
-            }
-            rules.entry(chrome::RULE.to_owned()).or_insert_with(|| {
-                json!({"id": chrome::RULE, "name": "Chrome P-256 plan",
-                    "shortDescription": {"text": "Chrome P-256 certificate plan"},
-                    "helpUri": chrome::SOURCE, "help": {"text": chrome::PLAN},
-                    "defaultConfiguration": {"level": "note"}})
-            });
-            let summary = [
-                (chrome::AUTHORITY, "P-256 CA keys"),
-                (chrome::ISSUED, "certificates with matched P-256 CA issuers"),
-                (
-                    chrome::MAY_BE_ISSUED,
-                    "certificates that may have P-256 CA issuers",
-                ),
-                (
-                    chrome::SERVER,
-                    "server certificates with P-256 keys for migration advice",
-                ),
-            ]
-            .into_iter()
-            .filter_map(|(role, description)| {
-                counts
-                    .get(role)
-                    .map(|count| format!("{description} ({count})"))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-            let mut at = location(place);
-            at["physicalLocation"]["region"] = json!({"startLine": 1});
-            let print = fingerprint(chrome::RULE, &json!({"location": place}), &mut prints);
-            let mut properties = json!(counts);
-            properties["date"] = json!(chrome::DATE);
-            properties["sourceRead"] = json!(chrome::READ);
-            results.push(json!({"ruleId": chrome::RULE, "level": "note",
-                "message": {"text": format!("{summary}. {}", chrome::PLAN)}, "locations": [at],
-                "partialFingerprints": {"primaryLocationLineHash": print}, "properties": properties}));
-        }
         for finding in findings(artifact.answer) {
             let name = finding["name"].as_str().unwrap_or("?");
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
@@ -151,6 +110,49 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                 &format!("Not read: {part}"),
                 location(artifact.name),
             ));
+        }
+    }
+    for (artifact, path) in artifacts {
+        for (place, counts) in chrome_counts(artifact.answer) {
+            if results.len() == MAX_RESULTS {
+                left_out += 1;
+                continue;
+            }
+            rules.entry(chrome::RULE.to_owned()).or_insert_with(|| {
+                json!({"id": chrome::RULE, "name": "Chrome P-256 plan",
+                    "shortDescription": {"text": "Chrome P-256 certificate plan"},
+                    "helpUri": chrome::SOURCE, "help": {"text": chrome::PLAN},
+                    "defaultConfiguration": {"level": "note"}})
+            });
+            let summary = [
+                (chrome::AUTHORITY, "P-256 CA keys"),
+                (chrome::ISSUED, "certificates with matched P-256 CA issuers"),
+                (
+                    chrome::MAY_BE_ISSUED,
+                    "certificates that may have P-256 CA issuers",
+                ),
+                (
+                    chrome::SERVER,
+                    "certificates that may be a server's and have P-256 keys",
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(role, description)| {
+                counts
+                    .get(role)
+                    .map(|count| format!("{description} ({count})"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+            let mut at = location(&from_here(place, artifact.name, *path));
+            at["physicalLocation"]["region"] = json!({"startLine": 1});
+            let print = fingerprint(chrome::RULE, &json!({"location": place}), &mut prints);
+            let mut properties = json!(counts);
+            properties["date"] = json!(chrome::DATE);
+            properties["sourceRead"] = json!(chrome::READ);
+            results.push(json!({"ruleId": chrome::RULE, "level": "note",
+                "message": {"text": format!("{summary}. {}", chrome::PLAN)}, "locations": [at],
+                "partialFingerprints": {"primaryLocationLineHash": print}, "properties": properties}));
         }
     }
     if left_out > 0 {

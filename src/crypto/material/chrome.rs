@@ -1,6 +1,6 @@
 //! The certificate fields used to describe Google's Chrome P-256 plan.
 
-use super::{Der, INTEGER, MAX_DEPTH, OCTETS, OID, SEQUENCE};
+use super::{Der, BITS, INTEGER, MAX_DEPTH, OCTETS, OID, SEQUENCE};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -23,7 +23,7 @@ pub(in crate::crypto) struct Details {
     subject: DigestBytes,
     key: DigestBytes,
     extensions: Extensions,
-    p256: bool,
+    curve: Option<&'static str>,
     /// The longest unsigned integer in an ECDSA signature, in bytes.
     ecdsa_width: Option<usize>,
 }
@@ -34,7 +34,7 @@ impl Details {
         issuer: &[u8],
         subject: &[u8],
         key: &[u8],
-        p256: bool,
+        curve: Option<&'static str>,
         ecdsa_signature: Option<&[u8]>,
     ) -> Option<Self> {
         let extensions = Extensions::read(fields)?;
@@ -47,7 +47,7 @@ impl Details {
             subject: digest(subject),
             key: digest(key),
             extensions,
-            p256,
+            curve,
             ecdsa_width,
         })
     }
@@ -58,7 +58,8 @@ impl Details {
         if !fields.for_tls {
             return roles;
         }
-        if self.p256 && fields.ca {
+        let p256 = self.curve == Some("P-256");
+        if p256 && fields.ca {
             roles.push(AUTHORITY);
         }
         if let Some(width) = self.ecdsa_width {
@@ -66,17 +67,17 @@ impl Details {
             let self_issued = self.issuer == self.subject
                 && !matches!((fields.aki, fields.ski), (Some(aki), Some(ski)) if aki != ski);
             match issuer {
-                Some(Some(key))
-                    if key.p256_for_tls
-                        && (self.issuer != self.subject || key.digest != self.key) =>
-                {
-                    roles.push(ISSUED);
+                Some(Some(key)) if key.p256_for_tls && width <= 32 => {
+                    if self.issuer != self.subject || key.digest != self.key {
+                        roles.push(ISSUED);
+                    }
                 }
-                None | Some(None) if width == 32 && !self_issued => roles.push(MAY_BE_ISSUED),
+                Some(Some(key)) if key.other_256 && width == 32 => {}
+                _ if width == 32 && !self_issued => roles.push(MAY_BE_ISSUED),
                 _ => {}
             }
         }
-        if self.p256 && !fields.ca {
+        if p256 && !fields.ca {
             roles.push(SERVER);
         }
         roles
@@ -91,6 +92,7 @@ impl Details {
 pub(in crate::crypto) struct IssuerKey {
     digest: DigestBytes,
     p256_for_tls: bool,
+    other_256: bool,
 }
 
 type IssuerNameAndKeyId = (DigestBytes, DigestBytes);
@@ -104,7 +106,11 @@ pub(in crate::crypto) fn issuers<'a>(certs: impl Iterator<Item = &'a Details>) -
         };
         let key = IssuerKey {
             digest: cert.key,
-            p256_for_tls: cert.p256 && cert.extensions.for_tls,
+            p256_for_tls: cert.curve == Some("P-256") && cert.extensions.for_tls,
+            other_256: matches!(
+                cert.curve,
+                Some("secp256k1" | "brainpoolP256r1" | "brainpoolP256t1")
+            ),
         };
         issuers
             .entry((cert.subject, ski))
@@ -120,6 +126,50 @@ pub(in crate::crypto) fn issuers<'a>(certs: impl Iterator<Item = &'a Details>) -
 
 fn digest(bytes: &[u8]) -> DigestBytes {
     Sha256::digest(bytes).into()
+}
+
+/// P-256 domain parameters (SEC 2, secp256r1).
+pub(super) fn p256_parameters(mut domain: Der) -> Option<()> {
+    const PRIME_FIELD: &[u8] = b"\x2a\x86\x48\xce\x3d\x01\x01";
+    const P: &[u8] = b"\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff";
+    const A: &[u8] = b"\xff\xff\xff\xff\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xfc";
+    const B: &[u8] = b"\x5a\xc6\x35\xd8\xaa\x3a\x93\xe7\xb3\xeb\xbd\x55\x76\x98\x86\xbc\
+        \x65\x1d\x06\xb0\xcc\x53\xb0\xf6\x3b\xce\x3c\x3e\x27\xd2\x60\x4b";
+    const X: &[u8] = b"\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\
+        \x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96";
+    const Y: &[u8] = b"\x4f\xe3\x42\xe2\xfe\x1a\x7f\x9b\x8e\xe7\xeb\x4a\x7c\x0f\x9e\x16\
+        \x2b\xce\x33\x57\x6b\x31\x5e\xce\xcb\xb6\x40\x68\x37\xbf\x51\xf5";
+    const ORDER: &[u8] = b"\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\xff\xff\
+        \xbc\xe6\xfa\xad\xa7\x17\x9e\x84\xf3\xb9\xca\xc2\xfc\x63\x25\x51";
+    if domain.of(INTEGER)? != [1] {
+        return None;
+    }
+    let mut field = domain.sequence()?;
+    if field.of(OID)? != PRIME_FIELD || unsigned(field.only(INTEGER)?)? != P {
+        return None;
+    }
+    let mut coefficients = domain.sequence()?;
+    if coefficients.of(OCTETS)? != A || coefficients.of(OCTETS)? != B {
+        return None;
+    }
+    if !coefficients.0.is_empty() {
+        coefficients.only(BITS)?;
+    }
+    let base = domain.of(OCTETS)?;
+    let base_matches = match base.split_first()? {
+        (&0x03, x) => x == X,
+        (&0x04, point) => point.split_at_checked(X.len()) == Some((X, Y)),
+        _ => false,
+    };
+    if !base_matches || unsigned(domain.of(INTEGER)?)? != ORDER {
+        return None;
+    }
+    if !domain.0.is_empty() && domain.only(INTEGER)? != [1] {
+        return None;
+    }
+    Some(())
 }
 
 struct Extensions {
@@ -224,7 +274,7 @@ fn authority_key_id(value: &[u8]) -> Option<Option<DigestBytes>> {
         key = Some(key_id(value.of(0x80)?)?);
     }
     if value.0.is_empty() {
-        return key.map(Some);
+        return Some(key);
     }
     // Some AKIs also identify an issuing certificate. Only the key ID is matched.
     let mut names = Der(value.of(0xa1)?);

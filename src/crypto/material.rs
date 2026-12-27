@@ -267,6 +267,26 @@ fn public_key(mut key: Der) -> Option<Result<Algorithm, String>> {
     }))
 }
 
+fn certificate_key(mut spki: Der) -> Option<Result<Algorithm, String>> {
+    let mut key = public_key(spki)?;
+    if let Some(algorithm) = key
+        .as_mut()
+        .ok()
+        .filter(|algorithm| algorithm.name == "EC" && algorithm.parameter.is_none())
+    {
+        let mut identifier = spki.sequence()?;
+        identifier.of(OID)?;
+        if identifier
+            .only(SEQUENCE)
+            .and_then(|domain| chrome::p256_parameters(Der(domain)))
+            .is_some()
+        {
+            algorithm.parameter = Some("P-256");
+        }
+    }
+    Some(key)
+}
+
 pub(super) struct Certificate {
     subject: String,
     issuer: String,
@@ -276,6 +296,7 @@ pub(super) struct Certificate {
     key: Result<Algorithm, String>,
     signature: Result<Vec<Algorithm>, String>,
     pub(super) chrome: Option<chrome::Details>,
+    chrome_unread: bool,
 }
 
 impl Certificate {
@@ -296,14 +317,12 @@ impl Certificate {
         if budget.spend(der.len()).is_none() {
             return Some(Err(crate::SPENT));
         }
-        let key = public_key(spki)?;
+        let key = certificate_key(spki)?;
         let signature = signature(&oid(outer_id)?);
         let ecdsa = signature
             .as_ref()
             .is_ok_and(|algorithms| algorithms.iter().any(|algorithm| algorithm.name == "ECDSA"));
-        let p256 = key
-            .as_ref()
-            .is_ok_and(|algorithm| algorithm.name == "EC" && algorithm.parameter == Some("P-256"));
+        let curve = key.as_ref().ok().filter(|algorithm| algorithm.name == "EC");
         let chrome = if certificate.0.is_empty()
             && chrome::valid_oid(outer_id)
             && (!ecdsa || (inner.only(OID) == Some(outer_id) && outer.0.is_empty()))
@@ -313,12 +332,16 @@ impl Certificate {
                 issuer.0,
                 subject.0,
                 spki.0,
-                p256,
+                curve.and_then(|algorithm| algorithm.parameter),
                 ecdsa.then_some(signed),
             )
         } else {
             None
         };
+        let chrome_unread = chrome.is_none()
+            && (ecdsa
+                || curve
+                    .is_some_and(|algorithm| matches!(algorithm.parameter, None | Some("P-256"))));
         let serial = serial
             .strip_prefix(&[0])
             .filter(|rest| !rest.is_empty())
@@ -332,6 +355,7 @@ impl Certificate {
             key,
             signature,
             chrome,
+            chrome_unread,
         }))
     }
 
@@ -587,7 +611,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
             return true;
         }
     };
-    if certificate.chrome.is_none() {
+    if certificate.chrome_unread {
         into.missed(
             file.path,
             "has a certificate with extensions or a signature that could not be read",
@@ -603,6 +627,12 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
     match &certificate.key {
         Ok(algorithm) => {
             into.found(*algorithm, None, at.clone());
+            if algorithm.name == "EC" && algorithm.parameter.is_none() {
+                into.missed(
+                    file.path,
+                    "has a certificate with an elliptic curve that is not known",
+                );
+            }
         }
         Err(id) => unknown(into, file, id),
     }
