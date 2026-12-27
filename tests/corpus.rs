@@ -1689,6 +1689,8 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
+         \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\

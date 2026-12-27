@@ -7,6 +7,7 @@ mod checks;
 mod class;
 mod commands;
 pub(super) mod dex;
+mod dispatch;
 mod flow;
 mod kotlin;
 mod libraries;
@@ -131,12 +132,7 @@ const TEXT: &str = "Ljava/lang/String;";
 /// What a call asks for that opens an address: how it gets there.
 const CONNECTION: &str = "Address";
 const TEXTS: &str = "[Ljava/lang/String;";
-const GROOVY_BOOTSTRAP: (&str, &str, &str) = (
-    "org/codehaus/groovy/vmplugin/v8/IndyInterface",
-    "bootstrap",
-    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;I)Ljava/lang/invoke/CallSite;",
-);
-const REFLECTOR: &str = "clojure/lang/Reflector";
+const GROOVY_ENCODING: &str = "org/codehaus/groovy/runtime/EncodingGroovyMethods";
 const FACTORY_KIND: &str = "(Ljava/lang/String;)V";
 
 /// Everything that has to wait until all classes are known.
@@ -221,9 +217,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     reader.declare(&mut into.java.program);
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
-        reader.method = method.name;
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
             Some(flow) => {
+                let calls = dispatch::Calls::read(into, file, &class, method, &flow).ok_or(SPENT)?;
+                let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
+                let mut reader = Reading::new(file, &class, evidence, None);
+                reader.method = method.name;
                 let ways = |stops: &[u32]| ways_past(stops, code, file.budget);
                 reader.unchecked(into, method, code, &flow, ways);
                 reader.method(into, method, code, &flow).ok_or(SPENT)?;
@@ -534,8 +533,108 @@ fn gives_factory(kind: &str) -> bool {
     given.is_some_and(|given| asks(given, "getInstance", FACTORY_KIND, 1).is_some())
 }
 
+// Others that take a name, by class and method.
+const OTHERS: &[(&str, &str, &str, &str)] = &[
+    (
+        "org/apache/commons/codec/digest/DigestUtils",
+        "<init>",
+        "MessageDigest",
+        "DigestUtils",
+    ),
+    (
+        "org/apache/commons/codec/digest/DigestUtils",
+        "getDigest",
+        "MessageDigest",
+        "DigestUtils.getDigest",
+    ),
+    (
+        "org/apache/commons/codec/digest/HmacUtils",
+        "<init>",
+        "Mac",
+        "HmacUtils",
+    ),
+    (
+        "org/apache/commons/codec/digest/HmacUtils",
+        "getInitializedMac",
+        "Mac",
+        "HmacUtils.getInitializedMac",
+    ),
+    (
+        "java/security/spec/ECGenParameterSpec",
+        "<init>",
+        CURVE,
+        "ECGenParameterSpec",
+    ),
+    (
+        "java/security/spec/NamedParameterSpec",
+        "<init>",
+        CURVE,
+        "NamedParameterSpec",
+    ),
+    (
+        "org/bouncycastle/operator/jcajce/JcaContentSignerBuilder",
+        "<init>",
+        "Signature",
+        "JcaContentSignerBuilder",
+    ),
+    (
+        "javax/net/ssl/SSLSocket",
+        "setEnabledProtocols",
+        "SSLContext",
+        "SSLSocket.setEnabledProtocols",
+    ),
+    (
+        "javax/net/ssl/SSLServerSocket",
+        "setEnabledProtocols",
+        "SSLContext",
+        "SSLServerSocket.setEnabledProtocols",
+    ),
+    (
+        "javax/net/ssl/SSLEngine",
+        "setEnabledProtocols",
+        "SSLContext",
+        "SSLEngine.setEnabledProtocols",
+    ),
+    (
+        "javax/net/ssl/SSLParameters",
+        "setProtocols",
+        "SSLContext",
+        "SSLParameters.setProtocols",
+    ),
+    (
+        "com/google/crypto/tink/KeyTemplates",
+        "get",
+        "Tink",
+        "KeyTemplates.get",
+    ),
+];
+// What a key in Android's own store may be used for.
+const KEYS: &[(&str, &str, &str)] = &[
+    ("setBlockModes", UNTOLD, "KeyGenParameterSpec.setBlockModes"),
+    ("setDigests", "Digest", "KeyGenParameterSpec.setDigests"),
+    (
+        "setEncryptionPaddings",
+        "EncryptionPadding",
+        "KeyGenParameterSpec.setEncryptionPaddings",
+    ),
+    (
+        "setSignaturePaddings",
+        "SignaturePadding",
+        "KeyGenParameterSpec.setSignaturePaddings",
+    ),
+];
+
 /// Whether a call is given the name of an algorithm.
 fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
+    if (owner, name) == (GROOVY_ENCODING, "digest") {
+        let (types, _) = types(kind)?;
+        return matches!(types.as_slice(), ["[B" | "Ljava/lang/CharSequence;" | TEXT, TEXT])
+            .then_some(Asked {
+                on: "MessageDigest",
+                argument: 1,
+                symbol: "EncodingGroovyMethods.digest",
+            });
+    }
     const FACTORIES: &[(&str, &str, &str)] = &[
         ("javax/crypto/Cipher", "Cipher", "Cipher.getInstance"),
         ("javax/crypto/KDF", "KDF", "KDF.getInstance"),
@@ -597,96 +696,6 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "Signature.getInstance",
         ),
     ];
-    // Others that take a name, by class and method.
-    const OTHERS: &[(&str, &str, &str, &str)] = &[
-        (
-            "org/apache/commons/codec/digest/DigestUtils",
-            "<init>",
-            "MessageDigest",
-            "DigestUtils",
-        ),
-        (
-            "org/apache/commons/codec/digest/DigestUtils",
-            "getDigest",
-            "MessageDigest",
-            "DigestUtils.getDigest",
-        ),
-        (
-            "org/apache/commons/codec/digest/HmacUtils",
-            "<init>",
-            "Mac",
-            "HmacUtils",
-        ),
-        (
-            "org/apache/commons/codec/digest/HmacUtils",
-            "getInitializedMac",
-            "Mac",
-            "HmacUtils.getInitializedMac",
-        ),
-        (
-            "java/security/spec/ECGenParameterSpec",
-            "<init>",
-            CURVE,
-            "ECGenParameterSpec",
-        ),
-        (
-            "java/security/spec/NamedParameterSpec",
-            "<init>",
-            CURVE,
-            "NamedParameterSpec",
-        ),
-        (
-            "org/bouncycastle/operator/jcajce/JcaContentSignerBuilder",
-            "<init>",
-            "Signature",
-            "JcaContentSignerBuilder",
-        ),
-        (
-            "javax/net/ssl/SSLSocket",
-            "setEnabledProtocols",
-            "SSLContext",
-            "SSLSocket.setEnabledProtocols",
-        ),
-        (
-            "javax/net/ssl/SSLServerSocket",
-            "setEnabledProtocols",
-            "SSLContext",
-            "SSLServerSocket.setEnabledProtocols",
-        ),
-        (
-            "javax/net/ssl/SSLEngine",
-            "setEnabledProtocols",
-            "SSLContext",
-            "SSLEngine.setEnabledProtocols",
-        ),
-        (
-            "javax/net/ssl/SSLParameters",
-            "setProtocols",
-            "SSLContext",
-            "SSLParameters.setProtocols",
-        ),
-        (
-            "com/google/crypto/tink/KeyTemplates",
-            "get",
-            "Tink",
-            "KeyTemplates.get",
-        ),
-    ];
-    // What a key in Android's own store may be used for.
-    const KEYS: &[(&str, &str, &str)] = &[
-        ("setBlockModes", UNTOLD, "KeyGenParameterSpec.setBlockModes"),
-        ("setDigests", "Digest", "KeyGenParameterSpec.setDigests"),
-        (
-            "setEncryptionPaddings",
-            "EncryptionPadding",
-            "KeyGenParameterSpec.setEncryptionPaddings",
-        ),
-        (
-            "setSignaturePaddings",
-            "SignaturePadding",
-            "KeyGenParameterSpec.setSignaturePaddings",
-        ),
-    ];
     if name == "getInstance" && kind.starts_with("(Ljava/lang/String;") {
         let factory = FACTORIES.iter().find(|(class, ..)| *class == owner);
         return factory.map(|(_, on, symbol)| Asked {
@@ -709,7 +718,7 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
     first.then_some(Asked {
         on,
         // Behind the object itself, if there is one.
-        argument: arguments - types(kind)?.0.len(),
+        argument: arguments.checked_sub(types(kind)?.0.len())?,
         symbol,
     })
 }
@@ -1935,129 +1944,6 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
-    /// Whether this is a Groovy method call, whose real name is a bootstrap argument.
-    fn groovy_factory(
-        &self,
-        into: &mut Cryptography,
-        method: &Followed<'a, '_>,
-        call: &Call<'a>,
-        spot: Spot,
-    ) -> Option<bool> {
-        if call.name != "invoke" || self.class.bootstrap(call.index) != Some(GROOVY_BOOTSTRAP) {
-            return Some(false);
-        }
-        let target = self.class.binding(call.index).and_then(|given| {
-            let [target, flags] = given else {
-                return None;
-            };
-            let Constant::String(target) = self.class.get(*target) else {
-                return None;
-            };
-            Some((self.class.text(target)?, *flags))
-        });
-        let Some((target, flags)) = target else {
-            into.missed(
-                self.file.path,
-                "has a Groovy call whose method could not be read",
-            );
-            return Some(true);
-        };
-        if target != "getInstance" {
-            return Some(true);
-        }
-        let owner = match call.arguments.first() {
-            Some(Value::One(Source::Class(owner))) => Some(*owner),
-            _ => None,
-        };
-        // A spread call passes an array in place of the ordinary arguments.
-        let value = match self.class.get(flags) {
-            Constant::Int(flags) if flags & 16 == 0 => call.arguments.get(1),
-            _ => None,
-        };
-        self.dispatched_factory(into, method, owner, value, spot)?;
-        Some(true)
-    }
-
-    fn clojure_factory(
-        &self,
-        into: &mut Cryptography,
-        method: &Followed<'a, '_>,
-        call: &Call<'a>,
-        spot: Spot,
-    ) -> Option<()> {
-        let [owner, selector, arguments] = call.arguments.as_slice() else {
-            return None;
-        };
-        let owner = match owner {
-            Value::One(Source::Class(owner) | Source::Text(owner)) => Some(*owner),
-            Value::One(Source::Made(at)) => method.flow.calls.get(at).and_then(|load| {
-                match (load.owner, load.name, load.arguments.as_slice()) {
-                    ("clojure/lang/RT", "classForName", [Value::One(Source::Text(owner))]) => {
-                        Some(*owner)
-                    }
-                    _ => None,
-                }
-            }),
-            _ => None,
-        };
-        if *selector != Value::One(Source::Text("getInstance")) {
-            self.file.budget.spend(selector.sources().count())?;
-            let other = |source| matches!(source, Source::Text(name) if name != "getInstance");
-            if selector.sources().all(other) {
-                return Some(());
-            }
-            return self.dispatched_factory(into, method, owner, None, spot);
-        }
-        // Reflector receives a carrier array. Its first item is the name, and
-        // a later item can be a provider. Only follow a position we can tell apart.
-        let value = match arguments {
-            Value::One(Source::Made(at))
-                if !method.flow.scattered.contains(at)
-                    && !method.loose.contains(at)
-                    && !method.given.contains_key(at) =>
-            {
-                method.flow.placed.get(&(*at, 0))
-            }
-            _ => None,
-        };
-        self.dispatched_factory(into, method, owner, value, spot)
-    }
-
-    fn dispatched_factory(
-        &self,
-        into: &mut Cryptography,
-        method: &Followed<'a, '_>,
-        owner: Option<&str>,
-        value: Option<&Value<'a>>,
-        spot: Spot,
-    ) -> Option<()> {
-        let Some(owner) = owner else {
-            chosen(into, self.file.path);
-            return Some(());
-        };
-        self.file.budget.spend(1 + owner.len())?;
-        let owner = name(owner).replace('.', "/");
-        let Some(asked) = asks(&owner, "getInstance", FACTORY_KIND, 1) else {
-            return Some(());
-        };
-        let Some(value) = value else {
-            chosen(into, self.file.path);
-            return Some(());
-        };
-        let from = self.from(into, method, value, spot);
-        let texts: Vec<_> = from.texts.into_iter().collect();
-        let places = from.places.into_iter().map(|(place, _)| place).collect();
-        let at = self.seen(asked.symbol, spot.line);
-        ask(
-            into,
-            &asked,
-            (&texts, places, from.open),
-            BTreeSet::new(),
-            &at,
-        );
-        Some(())
-    }
-
     /// `None` when it is too much work.
     fn method(
         &self,
@@ -2086,12 +1972,8 @@ impl<'a, 'b> Reading<'a, 'b> {
                 break;
             }
             budget.spend(self.cost())?;
-            let spot = Spot::of(line(*at));
             if call.owner.is_empty() {
-                if self.groovy_factory(into, &method, call, spot)? {
-                    continue;
-                }
-                self.binds(into, &method, call, spot)?;
+                self.binds(into, &method, call, Spot::of(line(*at)))?;
                 // It makes an object for an interface, with one method.
                 let made = call.kind.rsplit_once(")L").map(|(_, made)| made);
                 if let Some(made) = made.and_then(|made| made.strip_suffix(';')) {
@@ -2099,10 +1981,6 @@ impl<'a, 'b> Reading<'a, 'b> {
                     let (class, name) = (program.number(made), program.number(call.name));
                     program.made_later(class, name);
                 }
-                continue;
-            }
-            if is_clojure_static_call(call) {
-                self.clojure_factory(into, &method, call, spot)?;
                 continue;
             }
             let owner = self.original(call.owner);
@@ -2147,6 +2025,12 @@ impl<'a, 'b> Reading<'a, 'b> {
                 let (owner, name) = self.libraries?.moved(call.owner, call.name)?;
                 opens(&owner, name)
             });
+            if asked.is_none()
+                && flow.dispatched.contains(at)
+                && (&*owner, called) == (GROOVY_ENCODING, "digest")
+            {
+                chosen(into, self.file.path);
+            }
             if let Some(mut asked) = asked {
                 let mut others = Vec::new();
                 if asked.on == UNTOLD {
@@ -2156,10 +2040,17 @@ impl<'a, 'b> Reading<'a, 'b> {
                         asked.on = on;
                     }
                 }
-                let value = &call.arguments[asked.argument];
+                let Some(value) = call.arguments.get(asked.argument) else {
+                    chosen(into, self.file.path);
+                    continue;
+                };
                 let from = self.from(into, &method, value, Spot::of(line(*at)));
                 // One that is written here is told with what it is for.
-                if asked.on == CURVE && from.places.is_empty() && !from.open {
+                if asked.on == CURVE
+                    && !flow.dispatched.contains(at)
+                    && from.places.is_empty()
+                    && !from.open
+                {
                     let is_curve = |text: &&str| curve(text).is_some();
                     if from.texts.iter().all(is_curve) {
                         continue;
@@ -2569,7 +2460,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         );
         let views = self.views(flow)?;
         for (at, call) in &flow.calls {
-            if call.owner.is_empty() || is_clojure_static_call(call) || program.is_full() {
+            if call.owner.is_empty() || program.is_full() {
                 continue;
             }
             let is_start = commands::starts(call.owner, call.name).is_some();
@@ -3169,18 +3060,6 @@ fn is_platform(class: &str) -> bool {
     ["java/", "javax/", "kotlin/", "scala/"]
         .iter()
         .any(|platform| class.starts_with(platform))
-}
-
-fn is_clojure_static_call(call: &Call) -> bool {
-    matches!(
-        (call.owner, call.name, call.kind),
-        (
-            REFLECTOR,
-            "invokeStaticMethod",
-            "(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
-                | "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
-        )
-    )
 }
 
 /// The line of the source that a place in the code is from.

@@ -157,14 +157,15 @@ with all its meanings, and the class is reported as one where it is chosen.
 
   The class reader also follows Scala objects, fields and captured lambda
   arguments. String builders and `StringConcatFactory` can join known pieces of
-  a name. Groovy's `IndyInterface` method calls can name a JCA factory through a
-  class literal and a bootstrap argument. Clojure's `Reflector.invokeStaticMethod`
-  can name one through a class and method argument. The first item of its
-  argument array holds the algorithm, while later items can name a provider.
-  A factory with an unknown target or algorithm is reported as chosen at run
-  time. A name that still depends on a `StringContext` library call or a Clojure
-  var can remain open. Scala, Groovy and Clojure source files are reported as
-  unread, including Clojure source shipped in a jar on its own.
+  a name. Groovy's `IndyInterface` supplies the names of methods and constructors.
+  Clojure's `Reflector` supplies the class, method and argument array. The reader
+  resolves both to ordinary JVM calls when it can tell the target and arguments.
+  A constructor's result can also identify the receiver of a later call. Groovy
+  digest extensions on known text or byte arrays go through the same reader.
+  Calls with a name the reader looks for can leave an open result when the target
+  or algorithm is unknown. A name that depends on a `StringContext` library call
+  or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
+  reported as unread, including Clojure source shipped in a jar on its own.
 
 Java opens an address with TLS if it starts with `https:`, and names nothing of
 cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java

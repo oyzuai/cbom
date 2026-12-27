@@ -8,7 +8,7 @@
   </style>
   <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:#475569;stroke:none;marker-end:none"/></marker></defs>
   <rect class="back" width="880" height="250"/>
-  <text class="small" x="20" y="25">JCA factories are named directly, through a Groovy bootstrap or through Clojure reflection.</text>
+  <text class="small" x="20" y="25">Groovy bootstrap and Clojure reflection resolve to the same call reader as direct JVM calls.</text>
   <rect x="20" y="40" width="170" height="70" rx="6"/>
   <text x="105" y="70" text-anchor="middle">"HmacSHA384"</text>
   <text class="small" x="105" y="92" text-anchor="middle">Settings.java, line 4</text>

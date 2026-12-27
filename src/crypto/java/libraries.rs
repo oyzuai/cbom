@@ -127,6 +127,19 @@ pub(super) fn has_methods(class: &str) -> bool {
     METHODS.iter().any(|(known, _)| *known == class)
 }
 
+/// Methods whose names can identify a use even when dispatch has no owner.
+pub(super) fn has_call_name(method: &str) -> bool {
+    [
+        "org/apache/commons/codec/digest/DigestUtils",
+        "org/apache/commons/codec/digest/HmacUtils",
+        "com/google/common/hash/Hashing",
+        "org/springframework/util/DigestUtils",
+        super::GROOVY_ENCODING,
+    ]
+    .iter()
+    .any(|class| by_call(class, method).is_some_and(|algorithms| !algorithms.is_empty()))
+}
+
 /// Whether this is a method of a known class that nobody has looked at.
 pub(super) fn is_left(class: &str, method: &str) -> bool {
     let known = METHODS.iter().find(|(known, _)| *known == class);
@@ -186,6 +199,11 @@ pub(super) fn by_call(class: &str, method: &str) -> Option<Vec<Algorithm>> {
         },
         "org/springframework/util/DigestUtils" => match method {
             "md5Digest" | "md5DigestAsHex" | "appendMd5DigestAsHex" => all(&["MD5"]),
+            _ => None,
+        },
+        super::GROOVY_ENCODING => match method {
+            "md5" => all(&["MD5"]),
+            "sha256" => all(&["SHA-256"]),
             _ => None,
         },
         "org/springframework/security/crypto/argon2/Argon2PasswordEncoder" => all(&["Argon2"]),
