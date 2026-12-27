@@ -1,0 +1,4 @@
+# Only a nightly compiler can tell a fuzzer which code it reached.
+[toolchain]
+channel = "nightly-2026-12-20"
+profile = "minimal"

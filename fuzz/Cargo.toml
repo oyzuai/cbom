@@ -1,0 +1,31 @@
+[package]
+name = "oyzu-cbom-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own, so that nothing of this reaches the tool.
+[workspace]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oyzu-cbom = { path = ".." , version = "0.1.0" }
+serde_json = "1"
+
+[[bin]]
+name = "read"
+path = "fuzz_targets/read.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+overflow-checks = true
+debug = "line-tables-only"
