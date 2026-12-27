@@ -232,6 +232,9 @@ impl<'a> Module<'a> {
         if last_opcode >= ARITIES.len() {
             return Err("uses an unsupported BEAM opcode range");
         }
+        if labels > MAX_ROWS || functions > MAX_ROWS {
+            return Err("has too many BEAM functions or labels to read");
+        }
         let imports = read_rows(imports.ok_or(BAD)?, 12, budget, |row| {
             let (module, function, arity) = (row.word()?, row.word()?, row.word()?);
             (module != 0

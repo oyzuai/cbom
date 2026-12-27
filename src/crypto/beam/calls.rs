@@ -358,7 +358,7 @@ impl Site<'_, '_, '_> {
         let place = self.place(target);
         match call {
             Call::Hash(at) => {
-                self.algorithm(args(at).atom().and_then(algorithms::hash), "hash", &place)
+                self.algorithm(args(at).atom().and_then(algorithms::hash), "digest", &place)
             }
             Call::Mac => {
                 let subtype = args(1).atom();
@@ -379,18 +379,22 @@ impl Site<'_, '_, '_> {
                 };
                 self.algorithm(algorithm, "tag", &place);
             }
-            Call::Cipher => self.algorithm(
-                args(0).atom().and_then(cipher),
-                if args(target.arity - 1)
-                    .atom()
-                    .is_some_and(|flag| at!(flag, b"false"))
-                {
-                    "decrypt"
+            Call::Cipher => {
+                if let Some(algorithm) = args(0).atom().and_then(cipher) {
+                    let flags = args(target.arity - 1);
+                    let flag = flags.atom().or_else(|| {
+                        option(flags, keys!(b"encrypt"), terms, self.file).and_then(Value::atom)
+                    });
+                    let operation = match flag {
+                        Some(flag) if at!(flag, b"false") => Some("decrypt"),
+                        Some(flag) if at!(flag, b"true") => Some("encrypt"),
+                        _ => None,
+                    };
+                    self.into.found(algorithm, operation, place);
                 } else {
-                    "encrypt"
-                },
-                &place,
-            ),
+                    self.missed(CHOSEN);
+                }
+            }
             Call::Sign(operation) => {
                 let extended = if operation == "sign" { 5 } else { 6 };
                 let options = if target.arity == extended {
@@ -404,7 +408,7 @@ impl Site<'_, '_, '_> {
                 self.algorithm(scheme, operation, &place);
                 let digest = args(1).atom();
                 if !digest.is_some_and(|digest| at!(digest, b"none")) {
-                    self.algorithm(digest.and_then(algorithms::hash), "hash", &place);
+                    self.algorithm(digest.and_then(algorithms::hash), "digest", &place);
                 }
             }
             Call::Key(parameter) => {
@@ -503,7 +507,7 @@ impl Site<'_, '_, '_> {
         } = target;
         if at!(function, b"sign", b"verify") {
             if !args(1).atom().is_some_and(|digest| at!(digest, b"none")) {
-                self.algorithm(args(1).atom().and_then(algorithms::hash), "hash", place);
+                self.algorithm(args(1).atom().and_then(algorithms::hash), "digest", place);
             }
             self.missed(CHOSEN); // The type of the key selects the signature.
         } else if at!(
@@ -665,7 +669,7 @@ fn option<'a>(
     file: &File<'_>,
 ) -> Option<Value<'a>> {
     if let Some(items) = terms.map(options) {
-        for pair in items.chunks_exact(2) {
+        for pair in items.as_chunks::<2>().0 {
             file.budget.spend(1)?;
             if pair[0].atom().is_some_and(|key| among(key, keys)) {
                 return Some(pair[1]);

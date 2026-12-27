@@ -97,14 +97,14 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 if arguments.iter().any(|&value| terms.external(value)) {
                     site.missed(ESCAPED);
                 }
-                registers.after_call(instruction.opcode != 4);
+                registers.after_call(instruction.opcode != 4, file)?;
             }
             7 | 8 | 78 => {
                 let arity = arity(a)?;
                 let target = module.import(b, arity).ok_or(CALL)?;
                 let args = registers.arguments(arity, file)?;
                 let result = invoke(&mut site, target, &args, &terms, 0)?;
-                registers.after_call(instruction.opcode != 7);
+                registers.after_call(instruction.opcode != 7, file)?;
                 if instruction.opcode == 7 {
                     registers.set_x(0, result);
                 } else if terms.external(result) {
@@ -142,11 +142,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 };
                 registers.live_x(live.as_unsigned().ok_or(OPERAND)?, file)?;
                 if instruction.opcode != 16 {
-                    registers.only_bank(3);
+                    registers.only_bank(3, file)?;
                 }
             }
             17 => registers.set(a, Value::Nil)?,
-            18 | 136 => registers.only_bank(3),
+            18 | 136 => registers.only_bank(3, file)?,
             19 => {
                 if terms.external(registers.x(0)) {
                     site.missed(ESCAPED);
@@ -192,7 +192,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 };
                 let args = registers.arguments(arity, file)?;
                 let result = invoke_fun(&mut site, fun, &args, &terms, 0)?;
-                registers.after_call(false);
+                registers.after_call(false, file)?;
                 registers.set_x(0, result);
             }
             76 | 103 | 171 => {
@@ -235,7 +235,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                     &terms,
                     0,
                 )?;
-                registers.after_call(instruction.opcode == 113);
+                registers.after_call(instruction.opcode == 113, file)?;
                 if instruction.opcode == 112 {
                     registers.set_x(0, result);
                 } else if terms.external(result) {
@@ -279,7 +279,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
                 registers.set(a, right)?;
                 registers.set(b, left)?;
             }
-            172 => registers.only_bank(3),
+            172 => registers.only_bank(3, file)?,
             149 | 179 => {} // on_load marks a local function and nif_start marks its stub.
             _ => {
                 // Known instructions in the rest of the table cannot invoke
@@ -342,15 +342,18 @@ impl<'a> Registers<'a> {
         self.0.clear();
     }
 
-    fn only_bank(&mut self, bank: u8) {
+    fn only_bank(&mut self, bank: u8, file: &File<'_>) -> Result<(), &'static str> {
+        file.budget.spend(self.0.len()).ok_or(SPENT)?;
         self.0.retain(|&(tag, _), _| tag == bank);
+        Ok(())
     }
 
-    fn after_call(&mut self, tail: bool) {
+    fn after_call(&mut self, tail: bool, file: &File<'_>) -> Result<(), &'static str> {
         if tail {
             self.clear();
+            Ok(())
         } else {
-            self.only_bank(4);
+            self.only_bank(4, file)
         }
     }
 

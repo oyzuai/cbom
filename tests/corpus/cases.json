@@ -4,6 +4,10 @@
       {"name": "SHA-256", "kind": "digest"},
       {"name": "TLS", "kind": "protocol"}
     ],
+    "beam-indirect": [
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-512", "kind": "digest"}
+    ],
     "package": [
       {
         "name": "CN=rsa.example",
@@ -5924,6 +5928,13 @@
       "stack": "Elixir and Erlang",
       "shape": "BEAM module",
       "planted": ["beam"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "Elixir.CbomIndirect.beam",
+      "stack": "Elixir and Erlang",
+      "shape": "BEAM module with apply and an external capture",
+      "planted": ["beam-indirect"],
       "coverage": "covered"
     },
     {

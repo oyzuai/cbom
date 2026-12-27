@@ -145,6 +145,37 @@ fn beam_counts_cannot_request_unbounded_memory() {
 }
 
 #[test]
+fn beam_unresolved_apply_is_named_and_the_rest_is_read() {
+    let mut bytes = built("Elixir.CbomIndirect.beam");
+    let set_module = bytes
+        .windows(4)
+        .position(|code| code == [64, 0x42, 0x03, 64])
+        .unwrap();
+    bytes[set_module + 1] = 0x43;
+    let answer = scan("module.beam", &bytes, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("target is chosen when it runs"));
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["name"], "SHA-512");
+}
+
+#[test]
+fn beam_literal_options_are_attached_to_the_tls_call() {
+    let bytes = built("cbom_planted.beam");
+    let answer = scan("module.beam", &bytes, Limits::default());
+    let tls = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["versions"], json!(["1.2"]));
+    assert_eq!(tls["certificate_check"], "off");
+    assert_eq!(tls["occurrences"][0]["symbol"], "ssl:connect/2");
+}
+
+#[test]
 fn damaged_assemblies() {
     survives("Planted.dll", 3000);
     survives("own.dll", 3000);

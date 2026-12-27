@@ -18,7 +18,7 @@ only called supported once planted artifacts show it.
 | 8 | Scala, Groovy and Clojure | Their source is named as not read | Their jars in review, #135 |
 | 9 | Visual Basic and F# source, and ASP.NET pages | Older programs in companies. What they build is read | Open |
 | 10 | .NET and Java compiled ahead (Native AOT, GraalVM) | New services and command line tools. The answer says that they are read in part | Open |
-| 11 | Elixir and Erlang | Named as not read | Open |
+| 11 | Elixir and Erlang | BEAM in releases, `.ez` archives and Hex packages. Source is unread. | Source open |
 | 12 | Files made to hide something: #80, #81, #83, #95, #111, #114, #115 | Those who look for bad intent, and not those who look over their own project | Open |
 | 13 | Checksums that packages keep of their files (#32), attributes in a tar (#49), lzip (#33), a large 7z inside another archive (#103) | Few | Open |
 | 14 | Files that say how to build, such as those of CI | Not read as such yet | Open |

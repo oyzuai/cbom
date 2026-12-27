@@ -23,7 +23,7 @@
     "runs": 2000,
     "reads": ["crypto/beam"],
     "names": ["a.beam", "a.ez", "a.tar", "a"],
-    "seeds": ["tests/corpus/built/cbom_*.beam", "tests/corpus/built/cbom_planted.ez",
+    "seeds": ["tests/corpus/built/*.beam", "tests/corpus/built/cbom_planted.ez",
       "tests/corpus/built/cbom_planted-hex.tar"],
     "words": ["FOR1", "BEAM", "AtU8", "Atom", "Code", "ImpT", "LitT", "FunT", "Line", "Type"]
   },
