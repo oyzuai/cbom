@@ -12,7 +12,7 @@
     {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, source ZIPs, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
     {"name": "Python", "forms": "Wheels, sdists, zipapps, source ZIPs, PyInstaller programs", "artifact": "Python", "source": "Python"},
     {"name": "Rust", "forms": "Programs, libraries, crates", "artifact": "Rust", "source": true},
-    {"name": "C, C++", "forms": "Programs, libraries, archives", "artifact": "C and C++", "source": true},
+    {"name": "C, C++", "forms": "Programs, libraries, archives, source ZIPs", "artifact": "C and C++", "source": true},
     {"name": "Swift, Objective-C", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": true},
     {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},

@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C and C++ | Source calling OpenSSL PBKDF2 | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – |
+| C and C++ | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – |
 | Go | Source with PBKDF2, scrypt, Argon2 and bcrypt arguments | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – |
 | Go | Source with an unrelated number | Yes | – | – | – | – | – | – | – | – |
 | C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – |
@@ -302,7 +304,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
-| C, C++ | Programs, libraries, archives | **Started** | **Started** |
+| C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |

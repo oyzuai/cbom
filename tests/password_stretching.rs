@@ -223,3 +223,24 @@ fn go_reads_work_from_resolved_package_calls() {
     );
     assert_eq!(work("bcrypt", 0), json!({"cost": 10}));
 }
+
+#[test]
+fn openssl_reads_the_iteration_argument() {
+    let answer = scan(
+        include_bytes!("corpus/built/stretch-c-source.zip"),
+        "stretch-c-source.zip",
+    );
+    let values: Vec<_> = occurrences(&answer, "PBKDF2")
+        .iter()
+        .filter_map(|place| place.get("password_stretching"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        values,
+        [
+            json!({"iterations": 10000}),
+            json!({"iterations": 65536}),
+            json!({"iterations": "chosen when it runs"}),
+        ]
+    );
+}

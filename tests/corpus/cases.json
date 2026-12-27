@@ -20,6 +20,10 @@
       {"name": "Argon2", "kind": "password", "evidence": "source"},
       {"name": "bcrypt", "kind": "password", "evidence": "source"}
     ],
+    "stretch-c-source": [
+      {"name": "PBKDF2", "kind": "password", "evidence": "source"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "source"}
+    ],
     "stretch-python": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3480,6 +3484,22 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-c-source.zip",
+      "stack": "C and C++",
+      "shape": "Source calling OpenSSL PBKDF2",
+      "planted": ["stretch-c-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-c-clean-source.zip",
+      "stack": "C and C++",
+      "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
     {
       "artifact": "stretch-go-source.zip",
       "stack": "Go",

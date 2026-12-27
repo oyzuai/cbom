@@ -134,6 +134,10 @@ it is, and has a reader for each:
   reader for shell scripts.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
+  In C source that includes OpenSSL's EVP header, the reader takes PBKDF2
+  and scrypt work factors from direct calls. It follows single-valued
+  assignments and macros within the same file. Calls through pointers and
+  imported values held elsewhere have no static work factor.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
   into a script. They are read like native programs, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often

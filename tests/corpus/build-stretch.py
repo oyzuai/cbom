@@ -111,3 +111,17 @@ func keys(word, material []byte, configured int) {
 """
 archive("stretch-go-source", {"main.go": GO})
 archive("stretch-go-clean-source", {"main.go": "package main\nfunc main() { _ = 10_000 }\n"})
+
+C_SOURCE = """\
+#include <openssl/evp.h>
+
+static const int written = 0x2710;
+
+void keys(const char *word, const unsigned char *material, unsigned char *out, int configured) {
+    PKCS5_PBKDF2_HMAC(word, -1, material, 16, written, EVP_sha256(), 32, out);
+    PKCS5_PBKDF2_HMAC(word, -1, material, 16, (1 << 16), EVP_sha256(), 32, out);
+    PKCS5_PBKDF2_HMAC(word, -1, material, 16, configured, EVP_sha256(), 32, out);
+}
+"""
+archive("stretch-c-source", {"derive.c": C_SOURCE})
+archive("stretch-c-clean-source", {"derive.c": "int count(void) { return 10000; }\n"})
