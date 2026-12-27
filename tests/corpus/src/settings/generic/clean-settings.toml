@@ -1,0 +1,3 @@
+[[workers]]
+jobs = 2
+labels = { name = "des", mode = "gcm" }

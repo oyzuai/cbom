@@ -46,6 +46,24 @@ fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
 
+#[test]
+fn generic_settings_report_limits_before_emitting_any_settings() {
+    for tail in [
+        format!("deep = {}0{}\n", "[".repeat(80), "]".repeat(80)),
+        (0..70_000).map(|i| format!("key{i} = 0\n")).collect(),
+        format!("text = '''{}'''\n", "x".repeat(5 << 20)),
+    ] {
+        let text = format!("cipher = 'AES-256-GCM'\n{tail}");
+        let answer = scan("a.toml", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains("more settings than are read"));
+        assert!(!answer.to_string().contains("AES-GCM-256"));
+    }
+    let text = format!("cipher = AES-256-GCM\n{}\n", "x=1\n".repeat(70_000));
+    let answer = scan("a.cfg", text.as_bytes(), Limits::default());
+    assert!(unread(&answer).contains("more settings than are read"));
+    assert!(!answer.to_string().contains("AES-GCM-256"));
+}
+
 fn built(name: &str) -> Vec<u8> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
     let bytes = fs::read(folder.join(name)).unwrap();
