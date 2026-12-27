@@ -4,7 +4,7 @@
 
 use crate::{
     crypto::{
-        algorithms::{hash, hmac, named, token, Algorithm},
+        algorithms::{hash, hmac, named, size, token, Algorithm},
         library_meanings::{
             matches, reveal, Class,
             Meaning::{Algorithms, Token, Unknown},
@@ -220,13 +220,15 @@ const CLASSES: &[Class] = &[
         constants: &[
             Rule::new(symbols!(b"AES128_GCM"), Token("A128GCM")),
             Rule::new(symbols!(b"AES256_GCM"), Token("A256GCM")),
+            Rule::new(symbols!(b"AES128_EAX"), Algorithms(&["AES-EAX-128"])),
+            Rule::new(symbols!(b"AES256_EAX"), Algorithms(&["AES-EAX-256"])),
             Rule::new(
-                symbols!(b"AES128_EAX", b"AES256_EAX"),
-                Algorithms(&["AES-EAX"]),
+                symbols!(b"AES128_CTR_HMAC_SHA256"),
+                Algorithms(&["AES-CTR-128", "HMAC-SHA-256"]),
             ),
             Rule::new(
-                symbols!(b"AES128_CTR_HMAC_SHA256", b"AES256_CTR_HMAC_SHA256"),
-                Algorithms(&["AES-CTR", "HMAC-SHA-256"]),
+                symbols!(b"AES256_CTR_HMAC_SHA256"),
+                Algorithms(&["AES-CTR-256", "HMAC-SHA-256"]),
             ),
             Rule::new(
                 symbols!(b"CHACHA20_POLY1305"),
@@ -328,6 +330,24 @@ pub(super) fn returns(class: &str, method: &str) -> Option<String> {
 
 pub(super) fn is_accounted(class: &str) -> bool {
     class_info(class).is_some()
+}
+
+/// Bouncy Castle's shared data structures and provider registration are not a
+/// use of a cryptographic implementation on their own.
+pub(super) fn is_bouncy_support(class: &str) -> bool {
+    let package = class.split('/').nth(2).unwrap_or_default();
+    let name = class.rsplit('/').next().unwrap_or_default();
+    let outer = name.split('$').next().unwrap_or(name);
+    matches(symbols!(b"asn1", b"util", b"math"), package)
+        || matches(
+            symbols!(
+                b"BouncyCastleProvider",
+                b"BouncyCastleFipsProvider",
+                b"BouncyCastleJsseProvider",
+                b"BouncyCastlePQCProvider"
+            ),
+            outer,
+        )
 }
 
 /// An external import is worth reporting if one whole word names cryptography.
@@ -647,12 +667,27 @@ fn mac(name: &str) -> Option<Algorithm> {
 /// What a constant stands for.
 pub(super) fn by_constant(class: &str, name: &str) -> Vec<Algorithm> {
     if let Some(info) = class_info(class) {
-        return info
+        let Some(rule) = info
             .constants
             .iter()
             .find(|rule| matches(rule.symbols, name))
-            .and_then(|rule| rule.uses.algorithms())
-            .unwrap_or_default();
+        else {
+            return Vec::new();
+        };
+        let Algorithms(names) = rule.uses else {
+            return rule.uses.algorithms().unwrap_or_default();
+        };
+        return names
+            .iter()
+            .map(|&name| {
+                named(name)
+                    .or_else(|| {
+                        let (algorithm, bits) = name.rsplit_once('-')?;
+                        Some(named(algorithm)?.with(Some(size(bits.parse().ok()?)?)))
+                    })
+                    .expect("library table has known algorithms and sizes")
+            })
+            .collect();
     }
     if name.len() > 64 || !has_constants(class) {
         return Vec::new();

@@ -6,5 +6,5 @@ import org.bouncycastle.openssl.PEMParser;
 final class Parameters {
     Object eax = PredefinedAeadParameters.AES256_EAX;
     Object ctr = PredefinedAeadParameters.AES128_CTR_HMAC_SHA256;
-    PEMParser parser;
+    Class<?> parser = PEMParser.class;
 }

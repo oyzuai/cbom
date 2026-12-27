@@ -1,5 +1,17 @@
 #!/usr/bin/env python3
-"""Pack the Java and Kotlin source fixtures. `build.sh` also compiles them."""
+"""Pack the Java and Kotlin source fixtures. `build.sh` compiles the Calls fixtures.
+
+To inspect compiler-generated Parameters bytecode, use JDK 21.0.9 from the
+repository root in a POSIX shell:
+
+    corpus=tests/corpus
+    classes=$corpus/.java-parameters-classes
+    mkdir -p "$classes"
+    javac -proc:none -g:source,lines --release 17 -implicit:none \\
+        -sourcepath "$corpus/src/java/libraries" -d "$classes" \\
+        "$corpus/src/java/library-meanings/Parameters.java"
+    jar --create --date=2026-01-01T00:00:00Z --file "$classes/parameters.jar" -C "$classes" fixture
+"""
 
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
