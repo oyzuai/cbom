@@ -6,6 +6,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Finds the cryptography inside built software and writes it as a CycloneDX CBOM"
+license = "Apache-2.0"
 publish = false
 
 [profile.release]
