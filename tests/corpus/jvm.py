@@ -96,39 +96,6 @@ def factory(c, clean):
     return c.ref(0xb8, owner, method, f"({STRING})L{owner};")
 
 
-def scala2(clean):
-    owner = "samples/ScalaTwo$"
-    c = Class(owner, 52)
-    c.field("MODULE$", f"L{owner};", 0x0019)
-    c.field("algorithm", STRING, 0x0002)
-    module = c.ref(0xb2, owner, "MODULE$", f"L{owner};")
-    field = c.ref(0xb4, owner, "algorithm", STRING)
-    put = c.ref(0xb5, owner, "algorithm", STRING)
-    c.method("<init>", "()V", b"\x2a" + c.ref(0xb7, "java/lang/Object", "<init>", "()V")
-             + b"\xb1", locals=1, flags=0x0001)
-    c.method("<clinit>", "()V", b"\xbb" + shorts(c.type(owner)) + b"\x59"
-             + c.ref(0xb7, owner, "<init>", "()V")
-             + c.ref(0xb3, owner, "MODULE$", f"L{owner};") + b"\xb1")
-    literal = c.load(c.string("UTF-8" if clean else "MD5"))
-    c.method("algorithm$lzycompute", f"(){STRING}", b"\x2a" + literal + put
-             + b"\x2a" + field + b"\xb0", locals=1, flags=0x0022)
-    c.method("algorithm", f"(){STRING}", b"\x2a"
-             + c.ref(0xb7, owner, "algorithm$lzycompute", f"(){STRING}") + b"\xb0",
-             locals=1, flags=0x0001)
-    body = f"({STRING}){OBJECT}"
-    c.method("$anonfun$make$1", body, b"\x2a" + factory(c, clean) + b"\xb0",
-             locals=1, flags=0x1009)
-    meta = "Ljava/lang/invoke/MethodType;"
-    bootstrap = c.handle("java/lang/invoke/LambdaMetafactory", "metafactory",
-                         BOOT + meta + "Ljava/lang/invoke/MethodHandle;" + meta + ")" + SITE)
-    no_args = c.constant(16, shorts(c.utf(f"(){OBJECT}")))
-    indy = c.indy("apply", f"({STRING})Lscala/Function0;", bootstrap,
-                  no_args, c.handle(owner, "$anonfun$make$1", body), no_args)
-    c.method("make", "()Lscala/Function0;", module
-             + c.ref(0xb6, owner, "algorithm", f"(){STRING}") + indy + b"\xb0")
-    return owner, c.build()
-
-
 def scala3(clean):
     owner = "samples/ScalaThree$"
     c = Class(owner, 61)
@@ -162,29 +129,6 @@ def groovy(clean, open_call=False):
     indy = c.indy("invoke", desc, decoy, method, flags)
     c.method("unrelated", f"(){OBJECT}", c.load(c.type(DIGEST))
              + c.load(c.string("SHA-1")) + indy + b"\xb0")
-    return owner, c.build()
-
-
-def clojure(clean):
-    owner = "samples/clojure_call$digest"
-    c = Class(owner, 52)
-    c.field("const__0", OBJECT, 0x0019)
-    c.field("const__1", "Lclojure/lang/Var;", 0x0019)
-    init = c.load(c.string("UTF-8" if clean else "SHA-512"))
-    init += c.ref(0xb3, owner, "const__0", OBJECT)
-    init += c.load(c.string("samples.clojure-call")) + c.load(c.string("algorithm"))
-    var = "Lclojure/lang/Var;"
-    init += c.ref(0xb8, "clojure/lang/RT", "var", f"({STRING}{STRING}){var}")
-    c.method("<clinit>", "()V", init + c.ref(0xb3, owner, "const__1", var) + b"\xb1")
-    target = c.load(c.string("java.nio.charset.Charset" if clean else "java.security.MessageDigest"))
-    target += c.ref(0xb8, "clojure/lang/RT", "classForName", f"({STRING}){CLASS}")
-    method = c.load(c.string("forName" if clean else "getInstance"))
-    args = b"\x05\xbd" + shorts(c.type("java/lang/Object"))
-    args += b"\x59\x03" + c.ref(0xb2, owner, "const__0", OBJECT) + b"\x53"
-    args += b"\x59\x04" + c.load(c.string("SUN")) + b"\x53"
-    invoke = c.ref(0xb8, "clojure/lang/Reflector", "invokeStaticMethod",
-                   f"({CLASS}{STRING}[{OBJECT}){OBJECT}")
-    c.method("invokeStatic", f"(){OBJECT}", target + method + args + invoke + b"\xb0")
     return owner, c.build()
 
 
@@ -247,8 +191,8 @@ def clojure_constructor(clean):
 
 def main():
     corpus = Path(__file__).parent
-    for name, build in [("scala2", scala2), ("scala3", scala3), ("groovy4", groovy),
-                        ("clojure12", clojure), ("groovy4-dispatch", groovy_calls),
+    for name, build in [("scala3", scala3), ("groovy4", groovy),
+                        ("groovy4-dispatch", groovy_calls),
                         ("clojure12-constructor", clojure_constructor)]:
         for suffix in ["planted", "clean"]:
             owner, data = build(suffix == "clean")

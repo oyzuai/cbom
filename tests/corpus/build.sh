@@ -12,6 +12,7 @@
 # and kotlin-reflect, kotlinx-coroutines-core-jvm and annotations.
 # android.sh says what it needs for the Android apps.
 # dart.sh needs the Dart SDK, whose folder is in DART.
+# jvm-real.sh uses the pinned Groovy, Clojure and Scala compilers listed in src/jvm/README.md.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -52,6 +53,7 @@ java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d
 for project in planted library arrays clean; do java_classes $project; done
 jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
 python3 "$here/jvm.py"
+bash "$here/jvm-real.sh"
 javac -g:source,lines --release 17 -d "$work/java/joined" \
   "$here"/src/joined/java/src/main/java/com/example/shop/*.java
 jar_of "$out/joined.jar" -C "$work/java/joined" .

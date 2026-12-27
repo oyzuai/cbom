@@ -104,6 +104,28 @@ fn a_named_groovy_method_with_no_known_receiver_is_reported() {
     );
 }
 
+#[test]
+fn compiled_dynamic_calls_and_ordinary_groovy_are_told_apart() {
+    for name in ["groovy25-get.jar", "groovy30-get.jar"] {
+        let answer = scan(name, &built(name), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("Groovy call-site arrays"), "{answer}");
+    }
+    let name = "groovy40-noise.zip";
+    let answer = scan(name, &built(name), Limits::default());
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+    let parts = unread(&answer);
+    assert!(parts.contains("n_getInstance.jar"), "{parts}");
+    assert!(!parts.contains("times, such as"), "{parts}");
+
+    let name = "groovy4-dispatch-planted.jar";
+    let answer = scan(name, &built(name), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(answer["detectors"][0]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("uses the TLS of the Java that runs it")));
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 

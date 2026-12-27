@@ -1,17 +1,26 @@
 # JVM reader fixtures
 
-`python3 tests/corpus/jvm.py` writes the planted and clean jars. The class files
-are made directly from JVM instructions, so fixture generation needs no Scala,
-Groovy or Clojure installation. The source-only jar contains `clojure_call.clj`.
+`bash tests/corpus/jvm-real.sh` builds the compiler fixtures. Select the
+compilers below before running it. The fixtures contain only classes from these
+small sources, which are distributed under the repository license. The script
+uses Python 3 to put the classes into ZIP archives in a fixed order.
 
-With the indicated compilers already available, run these commands from the
-repository root to make separate jars for comparing real compiler output. The
-two `scalac` commands use Scala 2.13 and Scala 3 respectively. The other commands
-use Groovy 4 and Clojure 1.12.
+| Fixture prefix | Compiler | Executable selected by | Options |
+| --- | --- | --- | --- |
+| `groovy25-` | Groovy 2.5.23 | `GROOVY25_GROOVYC` | Default call sites |
+| `groovy30-` | Groovy 3.0.22 | `GROOVY30_GROOVYC` | Default call sites, with `--indy` for `groovy30-indy-get.jar` |
+| `groovy40-` | Groovy 4.0.24 | `GROOVY40_GROOVYC` | Default `invokedynamic` |
+| `clojure112-` | Clojure 1.12.0 | `clojure` on `PATH` | Ahead-of-time `compile` |
+| `scala213-` | Scala 2.13.15 | `SCALA213_SCALAC` | Default JVM target |
+
+`python3 tests/corpus/jvm.py` writes the remaining handwritten class fixtures
+and the source-only jar containing `samples/clojure_call.clj`. The handwritten
+fixtures exercise Scala 3 and deliberately mixed bytecode patterns. Commands
+for building the separate comparison sources with Scala 3, Groovy 4 and Clojure
+1.12 are below.
 
 ```sh
 mkdir -p .scratch-jvm/groovy .scratch-jvm/clojure
-scalac -d .scratch-jvm/scala2-compiled.jar tests/corpus/src/jvm/ScalaTwo.scala
 scalac -release:17 -d .scratch-jvm/scala3-compiled.jar tests/corpus/src/jvm/ScalaThree.scala
 groovyc -d .scratch-jvm/groovy tests/corpus/src/jvm/GroovyCall.groovy
 jar --create --file .scratch-jvm/groovy4-compiled.jar -C .scratch-jvm/groovy .

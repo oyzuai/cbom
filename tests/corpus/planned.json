@@ -4,7 +4,7 @@
     {"name": "Java", "forms": "Classes, jar, war, ear", "artifact": "Java", "source": true},
     {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": true},
     {"name": "Scala", "forms": "Jars with JVM classes", "artifact": "Scala", "source": true},
-    {"name": "Groovy", "forms": "Jars with JVM classes", "artifact": "Groovy", "source": true},
+    {"name": "Groovy", "forms": "Jars with JVM classes, including the two call-site formats", "artifact": "Groovy", "source": true},
     {"name": "Clojure", "forms": "Jars with ahead-of-time JVM classes", "artifact": "Clojure", "source": true},
     {"name": "C#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "C#"},
     {"name": "F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "F#"},
