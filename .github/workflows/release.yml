@@ -96,6 +96,8 @@ jobs:
           [ "$ALGORITHMS" -gt 0 ] && [ -s cbom.cdx.json ] && [ -s cbom.sarif ]
         env:
           ALGORITHMS: ${{ steps.action.outputs.algorithms }}
+      # Without the input program it is fetched, which only a release can show in full.
+      - run: action/fetch.sh tried/programs tests/corpus/built/planted.jar
 
   draft:
     needs: try
