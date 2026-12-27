@@ -954,6 +954,7 @@ const LICENCES: &[&str] = &[
 
 /// Documentation and lists, among files that are text to their end.
 fn is_prose(bytes: &[u8], path: &str, name: &str, extension: &str) -> bool {
+    static MANIFEST_START: [u8; 18] = crate::turned(b"Manifest-Version: ");
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
     const NAMES: &[&str] = &[
         "manifest.mf",
@@ -973,7 +974,7 @@ fn is_prose(bytes: &[u8], path: &str, name: &str, extension: &str) -> bool {
         || NAMES.contains(&name)
         || name == "cose.manifest"
             && path.rsplit('/').nth(1).is_some_and(|parent| parent.eq_ignore_ascii_case("META-INF"))
-            && bytes.starts_with(&crate::mark(&crate::turned(b"Manifest-Version: ")))
+            && bytes.starts_with(&crate::mark(&MANIFEST_START))
         || LICENCES.contains(&name) && licence::is_one(bytes)
         || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
