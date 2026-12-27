@@ -437,6 +437,8 @@ pub(super) struct Handle {
     pub name: Name,
     /// The function that this is.
     pub at: Id,
+    /// `::make` in Kotlin, which can be of what the file imports.
+    pub is_alone: bool,
     pub method: u32,
     pub line: u32,
 }
@@ -2374,6 +2376,7 @@ impl<'a> Parser<'a, '_> {
                         on: value,
                         name,
                         at,
+                        is_alone: false,
                         method,
                         line,
                     });

@@ -2303,6 +2303,29 @@ fn an_import_by_its_name_goes_first_in_kotlin() {
         let answer = two_sources("overloads", &text, &format!("package a\n{other}\n"));
         assert_eq!(used(&answer), ["MD5"], "{text}{other}: {answer}");
     }
+    // Of several with the name, any can be meant.
+    let (calendar, digest) = (
+        "import java.util.Calendar.getInstance",
+        "import java.security.MessageDigest.getInstance",
+    );
+    for (imports, name) in [
+        (format!("{calendar}\n{digest}"), "getInstance"),
+        (format!("{digest}\n{calendar}"), "getInstance"),
+        (format!("{calendar} as gi\n{digest} as gi"), "gi"),
+        (
+            "import java.security.MessageDigest.*".to_owned(),
+            "getInstance",
+        ),
+        (
+            format!("import java.util.*\nimport javax.crypto.Cipher.getInstance\n{digest}"),
+            "getInstance",
+        ),
+    ] {
+        let answer = kotlin_source(&format!(
+            "{imports}\nfun f() = listOf(\"MD5\").map(::{name})\n"
+        ));
+        assert_eq!(used(&answer), ["MD5"], "{imports}: {answer}");
+    }
     // What makes an object is a function too.
     for (import, name) in [
         ("DigestUtils", "DigestUtils"),

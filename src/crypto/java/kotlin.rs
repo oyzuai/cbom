@@ -2830,10 +2830,6 @@ impl<'a> Parser<'a, '_> {
             return Ok(self.node(on.map_or(Node::Unknown, Node::Class)));
         }
         let is_alone = on.is_none();
-        let imported = match on {
-            None => self.imported(word)?,
-            Some(_) => None,
-        };
         // `::DigestUtils` makes one, like `DigestUtils::new` in Java.
         let made = (is_alone && word.starts_with(char::is_uppercase)).then(|| {
             let class = self.number_of(word);
@@ -2842,46 +2838,17 @@ impl<'a> Parser<'a, '_> {
         let on = on.unwrap_or_else(|| self.node(Node::This));
         let own = (on, self.number_of(word));
         let at = self.node(Node::Function);
-        for (on, name) in [Some(own), imported, made].into_iter().flatten() {
+        for (on, name) in [Some(own), made].into_iter().flatten() {
             self.unit.handles.push(Handle {
                 on,
                 name,
                 at,
+                is_alone,
                 method: self.method,
                 line,
             });
         }
         Ok(at)
-    }
-
-    /// The class, and the name in it, that an import gives this name:
-    /// `java.security.MessageDigest` and `getInstance`.
-    fn imported(&mut self, word: &str) -> Result<Option<(Id, Name)>> {
-        let imports = self.unit.imports.iter();
-        self.budget.spend(4 * imports.len()).ok_or(SPENT)?;
-        let mut paths = imports
-            .filter(|import| !import.is_all)
-            .filter_map(|import| {
-                let path = self.program.name(import.path);
-                let (class, own) = path.rsplit_once('.')?;
-                let called = import.alias.map_or(own, |alias| self.program.name(alias));
-                (called == word).then(|| (class.to_owned(), own.to_owned()))
-            });
-        let Some((class, own)) = paths.next() else {
-            return Ok(None);
-        };
-        drop(paths);
-        self.budget.spend(8 * class.len()).ok_or(SPENT)?;
-        let mut on = None;
-        for part in class.split('.') {
-            let part = self.number_of(part);
-            on = Some(self.node(match on {
-                Some(on) => Node::Field(on, part),
-                None => Node::Name(part),
-            }));
-        }
-        let own = self.number_of(&own);
-        Ok(on.map(|on| (on, own)))
     }
 
     /// All that is done with a value: `.name`, `.call()`, `[1]`, `::name`, `!!`.

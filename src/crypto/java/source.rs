@@ -34,6 +34,26 @@ use std::{
     rc::Rc,
 };
 
+/// What a file imports.
+#[derive(Default)]
+struct Imports {
+    /// By what it is called there, and whether it can be something that a class or
+    /// package has.
+    named: HashMap<Name, Vec<(Imported, bool)>>,
+    /// All of a class or package: `java.util.*`.
+    whole: Vec<Imported>,
+}
+
+struct Imported {
+    /// Its place among them.
+    at: usize,
+    class: Name,
+    /// The same as a package, for Kotlin.
+    package: Option<Name>,
+    /// What it is called where it is from.
+    own: Option<Name>,
+}
+
 /// What is asked of everything of an unknown type is asked of this.
 const ANYTHING: &str = "?";
 /// More classes above each other than this are not looked through.
@@ -141,6 +161,7 @@ struct Follower<'a> {
     known: Vec<Known>,
     budget: Budget,
     types: RefCell<HashMap<(usize, u32, Name), Option<Name>>>,
+    imports: RefCell<HashMap<usize, Rc<Imports>>>,
     lines: RefCell<HashMap<Name, Rc<Vec<Name>>>>,
     /// The types of each method's parameters and what it gives back, as the
     /// program has them.
@@ -671,6 +692,7 @@ pub(super) fn follow(into: &mut Cryptography) {
         known: Vec::new(),
         budget: Budget::new(work),
         types: RefCell::default(),
+        imports: RefCell::default(),
         lines: RefCell::default(),
         signatures: Vec::new(),
         anything: BTreeSet::new(),
@@ -833,14 +855,14 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        for import in unit.imports.iter().filter(|import| !import.is_all) {
-            let path = program.name(import.path);
-            let called = import.alias.map(|alias| program.name(alias));
-            if called.or(path.rsplit('.').next()) == Some(first) {
-                let path = path.to_owned();
-                let found = self.full(program, &path);
-                return Some(below(program, found));
-            }
+        let imports = self.imports(program, at.0);
+        let named = program
+            .find(first)
+            .and_then(|name| imports.named.get(&name));
+        if let Some((one, _)) = named.and_then(|all| all.first()) {
+            let path = program.name(unit.imports[one.at].path).to_owned();
+            let found = self.full(program, &path);
+            return Some(below(program, found));
         }
         if let Some(found) = is_known(program, &format!("{}{first}", unit.package)) {
             return Some(below(program, found));
@@ -1352,35 +1374,66 @@ impl<'a> Follower<'a> {
         None
     }
 
+    /// What a file imports, by the names that it has there.
+    fn imports(&self, program: &mut Program, file: usize) -> Rc<Imports> {
+        if let Some(known) = self.imports.borrow().get(&file) {
+            return known.clone();
+        }
+        let unit = self.unit(file);
+        let mut all = Imports::default();
+        for (at, import) in unit.imports.iter().enumerate() {
+            let path = program.name(import.path).to_owned();
+            if self.budget.spend(32 + 2 * path.len()).is_none() {
+                break;
+            }
+            let (class, own) = match path.rsplit_once('.') {
+                _ if import.is_all => (&*path, None),
+                Some((class, last)) => (class, Some(program.number(last))),
+                None => ("", Some(import.path)),
+            };
+            let package = unit
+                .is_kotlin
+                .then(|| program.number(&format!("{}/", class.replace('.', "/"))));
+            let one = Imported {
+                at,
+                class: self.full(program, class),
+                package,
+                own,
+            };
+            // In Java, only a static one is of something that a class has.
+            let is_named = !class.is_empty() && (import.is_static || unit.is_kotlin);
+            match own.map(|own| import.alias.unwrap_or(own)) {
+                Some(called) => all.named.entry(called).or_default().push((one, is_named)),
+                None if is_named => all.whole.push(one),
+                None => {}
+            }
+        }
+        let all = Rc::new(all);
+        self.imports.borrow_mut().insert(file, all.clone());
+        all
+    }
+
     /// The classes that a name can be from by itself, and what they call it.
     fn imported(&self, program: &mut Program, file: usize, name: Name) -> Vec<(Name, Name)> {
         let mut out = Vec::new();
         let unit = self.unit(file);
-        if self.budget.spend(unit.imports.len() + 1).is_none() {
+        let imports = self.imports(program, file);
+        let named = imports.named.get(&name).map_or(&[][..], Vec::as_slice);
+        let count = named.len() + imports.whole.len();
+        if self.budget.spend(4 + 8 * count).is_none() {
             return out;
         }
         if unit.is_kotlin {
             let package = program.number(&unit.package);
             out.extend(self.tops(package, name));
         }
-        let imports = unit.imports.iter();
-        for import in imports.filter(|import| import.is_static || unit.is_kotlin) {
-            let path = program.name(import.path).to_owned();
-            let called = match import.alias {
-                Some(alias) => alias == name,
-                None => path.rsplit('.').next() == Some(program.name(name)),
-            };
-            let (class, own) = match (import.is_all, path.rsplit_once('.')) {
-                (true, _) => (&*path, name),
-                (false, Some((class, last))) if called => (class, program.number(last)),
-                _ => continue,
-            };
-            self.budget.spend(path.len());
-            if unit.is_kotlin {
-                let package = program.number(&format!("{}/", class.replace('.', "/")));
-                out.extend(self.tops(package, own));
-            }
-            out.push((self.full(program, class), own));
+        let named = named.iter().filter(|(_, is_named)| *is_named);
+        let mut all: Vec<_> = named.map(|(one, _)| one).chain(&imports.whole).collect();
+        all.sort_by_key(|one| one.at);
+        for one in all {
+            let own = one.own.unwrap_or(name);
+            out.extend(one.package.into_iter().flat_map(|it| self.tops(it, own)));
+            out.push((one.class, own));
         }
         out
     }
@@ -1449,16 +1502,9 @@ impl<'a> Follower<'a> {
             return None;
         }
         // An import by its name comes before what a file or package declares.
-        let is_imported = |import: &parse::Import| {
-            let last = || program.name(import.path).rsplit('.').next();
-            let is = match import.alias {
-                Some(alias) => alias == about.name,
-                None => last() == Some(program.name(about.name)),
-            };
-            is && !import.is_all
-        };
-        self.budget.spend(4 * unit.imports.len())?;
-        if about.made.is_none() && about.on.is_none() && unit.imports.iter().any(is_imported) {
+        let imports = self.imports(program, file);
+        let is_imported = imports.named.contains_key(&about.name);
+        if about.made.is_none() && about.on.is_none() && is_imported {
             let is_file = |at: &At| {
                 let about = self.all.method(*at);
                 self.unit(at.0).classes[about.class as usize].is_file
@@ -2379,17 +2425,13 @@ impl<'a> Follower<'a> {
                 self.looks_up(into, file, class, None);
             }
         }
-        for handle in &unit.handles {
-            let class = match self.known[file].kinds[handle.on as usize] {
-                Kind::Of(class, _) | Kind::Class(class) => Some(class),
-                _ => None,
-            };
-            let methods = class.map(|class| self.methods(class, handle.name));
-            let methods = methods.unwrap_or_default();
-            if let (true, Some(class)) = (methods.is_empty(), class) {
+        for (number, class, name) in self.handled(&mut into.java.program, file) {
+            let handle = &unit.handles[number];
+            let methods = self.methods(class, name);
+            if methods.is_empty() {
                 let spot = spot(handle.method, Some(handle.line), None);
-                self.hands_on(into, class, handle.name, spot);
-                let factory = self.factory(&into.java.program, class, handle.name);
+                self.hands_on(into, class, name, spot);
+                let factory = self.factory(&into.java.program, class, name);
                 if factory.is_some() {
                     chosen(into, &self.all.files[file].path);
                 }
@@ -2414,20 +2456,51 @@ impl<'a> Follower<'a> {
         self.derives(into, file);
     }
 
+    /// The classes that each `Digests::make` can be of, with its name there: the one
+    /// before it, and for `::make` in Kotlin all that the file imports it from.
+    fn handled(&self, program: &mut Program, file: usize) -> Vec<(usize, Name, Name)> {
+        let unit = self.unit(file);
+        let mut out = Vec::new();
+        let mut imported: HashMap<Name, Vec<(Name, Name)>> = HashMap::new();
+        for (number, handle) in unit.handles.iter().enumerate() {
+            if self.budget.spend(4).is_none() {
+                break;
+            }
+            let kind = &self.known[file].kinds[handle.on as usize];
+            if let Kind::Of(class, _) | Kind::Class(class) = kind {
+                out.push((number, *class, handle.name));
+            }
+            if handle.is_alone {
+                let all = imported
+                    .entry(handle.name)
+                    .or_insert_with(|| self.imported(program, file, handle.name));
+                if self.budget.spend(8 * all.len()).is_none() {
+                    break;
+                }
+                let all = all.iter().map(|(class, own)| (number, *class, *own));
+                out.extend(all);
+            }
+        }
+        out
+    }
+
     /// `digests.get("MD5", MessageDigest::getInstance)`: who asks for a name is
     /// not told, and it can be any that is given beside the function.
     fn handed_on(&mut self, into: &mut Cryptography, file: usize) {
         let unit = self.unit(file);
-        let mut asked = HashMap::new();
-        for handle in &unit.handles {
+        let mut asked: HashMap<Id, Vec<_>> = HashMap::new();
+        for (number, class, name) in self.handled(&mut into.java.program, file) {
+            let handle = &unit.handles[number];
             self.budget.spend(4);
-            let program = &into.java.program;
-            let Kind::Class(class) = self.known[file].kinds[handle.on as usize] else {
+            let is_object = matches!(self.known[file].kinds[handle.on as usize], Kind::Of(..));
+            if is_object && !handle.is_alone {
                 continue;
-            };
-            let name = program.name(handle.name);
-            if let Some(ask) = asks(program.name(class), name, "(Ljava/lang/String;)V", 1) {
-                asked.insert(handle.at, (ask, handle, BTreeSet::new()));
+            }
+            let program = &into.java.program;
+            let (class, name) = (program.name(class), program.name(name));
+            if let Some(ask) = asks(class, name, "(Ljava/lang/String;)V", 1) {
+                let all = asked.entry(handle.at).or_default();
+                all.push((ask, handle, BTreeSet::new()));
             }
         }
         if asked.is_empty() {
@@ -2443,7 +2516,10 @@ impl<'a> Follower<'a> {
                 if self.budget.is_spent() {
                     return;
                 }
-                if let Some((_, _, beside)) = asked.get_mut(function) {
+                for (_, _, beside) in asked.get_mut(function).into_iter().flatten() {
+                    if self.budget.spend(names.len()).is_none() {
+                        return;
+                    }
                     beside.extend(names.iter().copied());
                     beside.extend(call.on);
                 }
@@ -2451,7 +2527,7 @@ impl<'a> Follower<'a> {
         }
         let mut asked: Vec<_> = asked.into_iter().collect();
         asked.sort_by_key(|(at, _)| *at);
-        for (_, (ask, handle, beside)) in asked {
+        for (ask, handle, beside) in asked.into_iter().flat_map(|(_, all)| all) {
             let spot = Spot {
                 file,
                 method: handle.method,
