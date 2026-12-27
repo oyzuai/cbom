@@ -439,7 +439,8 @@ struct Reader<'a> {
     /// Whether the program lists everything it was built from.
     listed: bool,
     default_builder: bool,
-    explicit_provider: bool,
+    named_provider: Option<&'static str>,
+    provider_unfollowed: bool,
     /// The bytes of the texts in what was found.
     kept: usize,
     out: BTreeMap<Algorithm, Vec<(Option<&'static str>, Occurrence)>>,
@@ -474,7 +475,8 @@ impl<'a> Reader<'a> {
             sources,
             listed: listed.is_some(),
             default_builder: false,
-            explicit_provider: false,
+            named_provider: None,
+            provider_unfollowed: false,
             kept: 0,
             out: BTreeMap::new(),
         }
@@ -642,6 +644,7 @@ impl<'a> Reader<'a> {
             }
         }
         let mut names: HashMap<usize, (String, Whose)> = HashMap::new();
+        let mut providers = BTreeMap::new();
         for used in uses {
             if self.file.budget.is_spent() {
                 break;
@@ -660,9 +663,21 @@ impl<'a> Reader<'a> {
                 }
                 _ => continue,
             };
-            match provider_choice(&thing.symbol) {
-                Some(true) => self.explicit_provider = true,
-                Some(false) => self.default_builder = true,
+            let choice = (crate_of(caller) != "rustls")
+                .then(|| provider_choice(&thing.symbol))
+                .flatten();
+            match choice {
+                Some(ProviderCall::Factory(provider)) => {
+                    providers.insert(used.function, provider);
+                }
+                Some(ProviderCall::ExplicitBuilder) => match providers.remove(&used.function) {
+                    Some(provider) if self.named_provider.is_none_or(|known| known == provider) => {
+                        self.named_provider = Some(provider);
+                    }
+                    _ => self.provider_unfollowed = true,
+                },
+                Some(ProviderCall::DefaultBuilder) => self.default_builder = true,
+                Some(ProviderCall::Custom) => self.provider_unfollowed = true,
                 None => {}
             }
             for (algorithm, function) in &thing.found {
@@ -883,9 +898,15 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        let status = if self.explicit_provider {
+        let status = if self.provider_unfollowed {
             Some(PROGRAM)
-        } else if !self.default_builder || provider.is_none() || versions.is_empty() {
+        } else if provider.is_none()
+            || !(self.default_builder || self.named_provider == provider)
+            || self
+                .named_provider
+                .is_some_and(|named| Some(named) != provider)
+            || versions.is_empty()
+        {
             Some("program's key exchange provider could not be checked")
         } else {
             None
@@ -913,17 +934,53 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// True when the caller supplies a provider. The implicit builder uses the
-/// process default, which must also have only one built-in provider.
-fn provider_choice(name: &str) -> Option<bool> {
+enum ProviderCall {
+    Factory(&'static str),
+    DefaultBuilder,
+    ExplicitBuilder,
+    Custom,
+}
+
+/// Positive evidence requires a built-in factory and an explicit builder in
+/// the same caller, or the implicit builder. Named mutations defeat that match.
+fn provider_choice(name: &str) -> Option<ProviderCall> {
+    if name.contains("rustls::crypto::SupportedKxGroup") {
+        if [
+            "::push",
+            "::insert",
+            "::retain",
+            "::truncate",
+            "::clear",
+            "::extend",
+            "::append",
+        ]
+        .iter()
+        .any(|operation| name.contains(operation))
+        {
+            return Some(ProviderCall::Custom);
+        }
+        return None;
+    }
+    match name {
+        "rustls::crypto::ring::default_provider" => return Some(ProviderCall::Factory("ring")),
+        "rustls::crypto::aws_lc_rs::default_provider" => {
+            return Some(ProviderCall::Factory("aws-lc-rs"))
+        }
+        _ => {}
+    }
     if crate_of(name) != "rustls" {
         return None;
     }
     let (owner, method) = name.rsplit_once("::")?;
     match (owner.trim_end_matches('>').rsplit("::").next()?, method) {
-        ("ClientConfig" | "ServerConfig", "builder") => Some(false),
-        ("ClientConfig" | "ServerConfig", "builder_with_provider" | "builder_with_details")
-        | ("CryptoProvider", "install_default") => Some(true),
+        ("ClientConfig" | "ServerConfig", "builder") => Some(ProviderCall::DefaultBuilder),
+        ("ClientConfig" | "ServerConfig", "builder_with_provider" | "builder_with_details") => {
+            Some(ProviderCall::ExplicitBuilder)
+        }
+        ("CryptoProvider", "install_default")
+        | ("kx_group" | "kx" | "pq", "X25519" | "SECP256R1" | "SECP384R1" | "X25519MLKEM768") => {
+            Some(ProviderCall::Custom)
+        }
         _ => None,
     }
 }

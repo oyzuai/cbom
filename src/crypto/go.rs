@@ -667,7 +667,9 @@ impl<'b> Seen<'_, 'b> {
                         into.missed(self.file.path, "sets Go TLS groups that are not followed");
                         Some(key_exchange::PROGRAM)
                     }
-                    None => Some("program's TLS groups could not be checked"),
+                    None if settings.is_empty() => Some(key_exchange::UNCONFIRMED),
+                    None if adjusted.is_some() => Some(key_exchange::BUILD),
+                    None => Some(key_exchange::PROGRAM),
                 }
             } else {
                 None

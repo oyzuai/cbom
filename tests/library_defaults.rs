@@ -153,16 +153,17 @@ fn openssl_import_without_a_library_names_the_machine() {
 }
 
 #[test]
-fn rustls_records_the_version_but_leaves_an_explicit_provider_unfollowed() {
+fn rustls_recognizes_a_named_default_provider_passed_to_the_builder() {
     let answer = scan(include_bytes!("corpus/built/rust-tls.zst"), "rust-tls.zst");
     let finding = tls(&answer);
     let offered = &finding["key_exchange_defaults"][0];
     assert_eq!(offered["library"], "rustls", "{answer}");
     assert_eq!(offered["version"], "0.23.49", "{offered}");
     assert_eq!(offered["version-source"], "Rust crate source path");
+    assert_eq!(offered["status"], "offers by default", "{offered}");
+    assert_eq!(offered["provider"], "ring", "{offered}");
     assert_eq!(
-        offered["status"], "set by the program, not followed",
-        "{offered}"
+        offered["groups"],
+        serde_json::json!(["P-384", "X25519", "P-256"])
     );
-    assert!(offered["groups"].is_null(), "{offered}");
 }

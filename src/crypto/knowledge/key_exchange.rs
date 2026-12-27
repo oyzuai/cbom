@@ -18,6 +18,8 @@ const MOST: usize = 100;
 const UNKNOWN: &str = "default isn't known";
 pub(in crate::crypto) const PROGRAM: &str = "set by the program, not followed";
 pub(in crate::crypto) const DEFAULT: &str = "offers by default";
+pub(in crate::crypto) const UNCONFIRMED: &str =
+    "offers by default (a program choice couldn't be ruled out)";
 pub(in crate::crypto) const BUILD: &str = "offers with build settings";
 pub(in crate::crypto) const MACHINE: &str = "that of the machine it runs on";
 
@@ -99,7 +101,7 @@ impl Library<'_> {
         }
         let groups: Option<Vec<_>> = match (status, row, build) {
             (BUILD, Some(_), Some(build)) => build.groups.map(<[_]>::to_vec),
-            (DEFAULT, Some(row), _) => {
+            (DEFAULT | UNCONFIRMED, Some(row), _) => {
                 let groups = if self.role == Some("server") && row["server-groups"].is_array() {
                     &row["server-groups"]
                 } else {

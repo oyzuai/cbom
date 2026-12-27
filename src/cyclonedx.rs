@@ -316,7 +316,10 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                     .flatten()
             }) {
                 let key = match entry["status"].as_str() {
-                    Some("offers by default") => "offers-by-default",
+                    Some(
+                        "offers by default"
+                        | "offers by default (a program choice couldn't be ruled out)",
+                    ) => "offers-by-default",
                     Some("offers with build settings") => "offers-with-build-settings",
                     _ => "key-exchange-default",
                 };

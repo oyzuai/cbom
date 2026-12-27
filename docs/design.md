@@ -494,8 +494,9 @@ defaults. Their clients start at TLS 1.2. In amd64 and arm64
 programs the reader can recognize a write to `CurvePreferences` near a local
 `tls.Config` allocation. It says “set by the program, not followed” and leaves
 the default out. It does not follow a settings object through calls, reflection,
-or other code at runtime. A program without usable type information does not
-get a Go TLS default.
+or other code at runtime. If type information or a potential write leaves the
+choice uncertain, the finding still names the upstream offer and says that a
+program choice could not be ruled out.
 
 For ELF programs that name `libssl.so.3`, the native reader looks for the
 library in the same directory. A library can identify its release in its own
@@ -514,10 +515,11 @@ reader or reports that the program's choice was not followed.
 
 For rustls, a crate path in the program gives the crate version. A call to the
 implicit client or server builder can use a single identifiable built-in
-provider. The release table has separate entries for ring and AWS-LC. When
-the program supplies its own provider or installs one globally, the reader
-records that choice without following its group list. Stripped code and
-ambiguous providers give no default.
+provider. The reader also follows a named ring or AWS-LC default-provider
+constructor to a builder in the same function. Named group mutations, provider
+installs and unmatched constructors leave the choice open. Direct field writes
+without names are outside this check. Stripped code and ambiguous providers
+give no default.
 
 The OpenSSH reader uses the portable release banner in `ssh`, `sshd` or
 `sshd-session`. It uses the client or server list from that release and

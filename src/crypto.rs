@@ -300,6 +300,7 @@ impl Finding {
                         || (entry["role"] == "server" && server_kex);
                     if configured
                         && (entry["status"] == knowledge::key_exchange::DEFAULT
+                            || entry["status"] == knowledge::key_exchange::UNCONFIRMED
                             || entry["status"] == knowledge::key_exchange::BUILD)
                     {
                         let fields = entry.as_object_mut().expect("a default entry");
