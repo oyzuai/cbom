@@ -1113,4 +1113,38 @@ mod tests {
             assert_eq!(component["properties"][0]["value"], text);
         }
     }
+
+    #[test]
+    fn cargo_dependency_subtables_retain_their_requirement() {
+        let mut into = Cryptography::default();
+        let budget = Budget::of(1 << 20);
+        read(
+            &mut into,
+            &File {
+                path: "project/Cargo.toml",
+                bytes: b"[dependencies.sha2]\nversion = '0.10'\n",
+                budget: &budget,
+            },
+        );
+        let claim = into
+            .libraries
+            .by_scope
+            .values()
+            .flatten()
+            .find(|one| one.package == "sha2");
+        assert_eq!(claim.map(|one| one.version.as_str()), Some("0.10"));
+    }
+
+    #[test]
+    fn poetry_alternatives_retain_the_written_versions() {
+        let mut into = Cryptography::default();
+        let budget = Budget::of(1 << 20);
+        read(&mut into, &File {
+            path: "project/pyproject.toml",
+            bytes: b"[tool.poetry.dependencies]\ncryptography = [\n{ version = '^43' },\n{ version = '^44' },\n]\n",
+            budget: &budget,
+        });
+        let version = &into.libraries.by_scope["project"].first().unwrap().version;
+        assert!(version.contains("^43") && version.contains("^44"));
+    }
 }
