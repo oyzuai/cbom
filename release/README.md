@@ -16,6 +16,7 @@ them into a draft. Nothing is published until an owner publishes the draft.
 
    ```
    release/build.sh /tmp/release
+   release/bills.py /tmp/release
    { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1; cat /tmp/release/SHA256SUMS; } > action/release.txt
    ```
 
@@ -30,10 +31,11 @@ them into a draft. Nothing is published until an owner publishes the draft.
 
 ## What a release has
 
-- The six programs, and `SHA256SUMS` with their digests.
+- The six programs.
 - For each program `….sbom.cdx.json`, the libraries that it was built from, and
   `….cbom.cdx.json`, the cryptography that it finds in itself. Both are CycloneDX 1.7.
-- `oyzu-cbom-VERSION.sigstore.json`, the signature on all of these files. It says from which
+- `SHA256SUMS`, with the digests of all of these.
+- `oyzu-cbom-VERSION.sigstore.json`, the signature on each of these files. It says from which
   commit they were built, by which workflow and on whose machine (SLSA provenance v1).
 
 There is no key that could be stolen. Sigstore gives the workflow a certificate for a few

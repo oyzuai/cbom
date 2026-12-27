@@ -3,7 +3,8 @@
 
 Writes what is in each program that `release/build.sh` put into FOLDER, beside it: the
 libraries that it was built from (NAME.sbom.cdx.json), and the cryptography that our own
-tool finds in it (NAME.cbom.cdx.json). The same commit gives the same files.
+tool finds in it (NAME.cbom.cdx.json). Their digests go into SHA256SUMS too. The same
+commit gives the same files.
 """
 
 import hashlib
@@ -103,6 +104,7 @@ def sbom(archive, digest, target, date):
 def main():
     folder = Path(sys.argv[1])
     programs = [line.split() for line in (folder / "SHA256SUMS").read_text().splitlines()]
+    programs = [(digest, name) for digest, name in programs if not name.endswith(".json")]
     # The time that `build.sh` gives the programs.
     last = ("git", "log", "-1", "--format=%ct", "--", ".", ":!action/release.txt")
     seconds = os.environ.get("SOURCE_DATE_EPOCH") or output(*last)
@@ -111,6 +113,7 @@ def main():
     ours = next(name for _, name in programs if name.endswith("-x86_64-linux.tar.gz"))
     subprocess.run(["tar", "-xzf", ours], check=True, cwd=folder)
     tool = folder.resolve() / ours.removesuffix(".tar.gz") / "oyzu-cbom"
+    sums = list(programs)
     for digest, name in programs:
         if hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest:
             sys.exit(f"{name} isn't what SHA256SUMS says")
@@ -119,6 +122,9 @@ def main():
         bill = sbom(name, digest, f"{chip}-{TARGETS[system]}", date)
         (folder / f"{plain}.sbom.cdx.json").write_text(json.dumps(bill, indent=2) + "\n")
         subprocess.run([tool, "scan", "--output", f"{plain}.cbom.cdx.json", name], check=True, cwd=folder)
+        for of in (f"{plain}.sbom.cdx.json", f"{plain}.cbom.cdx.json"):
+            sums.append((hashlib.sha256((folder / of).read_bytes()).hexdigest(), of))
+    (folder / "SHA256SUMS").write_text("".join(f"{digest}  {name}\n" for digest, name in sums))
     subprocess.run(["rm", "-r", tool.parent], check=True)
 
 

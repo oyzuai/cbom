@@ -120,12 +120,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bills
-          path: programs/*.cdx.json
+          path: |
+            programs/*.cdx.json
+            programs/SHA256SUMS
           if-no-files-found: error
 
   # Signs without a key of ours: Sigstore gives a certificate for a few minutes to this
   # very workflow, and what it signed is in a public log. Nothing that was built runs in a
-  # job that may do so. The programs have to be the ones that were reviewed.
+  # job that may do so. Everything has to be what was reviewed, byte for byte.
   sign:
     needs: [try, bills]
     if: inputs.draft && github.ref == 'refs/heads/main' && github.event.repository.private != true
@@ -155,7 +157,7 @@ jobs:
       - id: built
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: files/oyzu-cbom-*
+          subject-path: files/*
       - run: cp "$BUNDLE" oyzu-cbom.sigstore.json
         env:
           BUNDLE: ${{ steps.built.outputs.bundle-path }}
@@ -193,7 +195,14 @@ jobs:
         with:
           name: bills
           path: files
-      - run: release/check.sh files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signature
+      # They were fetched anew, so they have to be what was signed.
+      - run: release/check.sh files oyzu-cbom.sigstore.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       - id: names
         env:
           SYSTEM: ${{ matrix.system }}
@@ -238,7 +247,6 @@ jobs:
         with:
           name: bills
           path: files
-      - run: release/check.sh files
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signature
@@ -246,11 +254,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for file in files/oyzu-cbom-*; do
-            gh attestation verify "$file" --bundle oyzu-cbom.sigstore.json --repo "$GH_REPO" \
-              --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref refs/heads/main \
-              --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
-          done
+          release/check.sh files oyzu-cbom.sigstore.json
           version=$(head -n 1 action/release.txt)
           mv oyzu-cbom.sigstore.json "files/oyzu-cbom-$version.sigstore.json"
           text="What it reads and what it doesn't yet is in [COVERAGE.md](https://github.com/$GH_REPO/blob/v$version/COVERAGE.md).
