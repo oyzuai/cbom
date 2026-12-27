@@ -294,7 +294,8 @@ fn tokens<'a>(
                 }
                 let word = &source[at..at + end];
                 at += end;
-                if word.ends_with('R') && word.len() < 4 && bytes.get(at) == Some(&b'"') {
+                let is_raw = matches!(word, "R" | "LR" | "uR" | "UR" | "u8R");
+                if is_raw && bytes.get(at) == Some(&b'"') {
                     // R"mark(text)mark"
                     if is_c {
                         reasons.insert(RAW);
@@ -1351,7 +1352,10 @@ impl<'a> Reader<'a, '_> {
             [Token {
                 kind: Word(name), ..
             }] => known.variables.contains(name),
-            _ => !known.is_own && comparison(given, self.file.budget)? == Some(given.len()),
+            _ => {
+                !known.is_own
+                    && comparison(given, &known.defined, self.file.budget)? == Some(given.len())
+            }
         })
     }
 
@@ -1495,10 +1499,15 @@ fn is_around(tokens: &[Token]) -> bool {
     is_sign(1) && is_sign(2) && matches!(tokens[0].kind, Word(_))
 }
 
+/// The setter of Boost that takes a function which decides on certificates.
+const SETS: &str = "set_verify_callback";
+
 /// What a file does with the function of Boost that compares the name of the server.
 struct Comparisons<'a> {
     /// Whether it has a function of its own with that name.
     is_own: bool,
+    /// The names that are macros, which can stand for anything.
+    defined: HashSet<&'a str>,
     /// The variables that are given this function and that nothing else happens to.
     variables: HashSet<&'a str>,
 }
@@ -1508,12 +1517,15 @@ fn is_comparison(word: &str) -> bool {
 }
 
 /// Behind the call of that function which these begin with, if they do.
-fn comparison(tokens: &[Token], budget: &Budget) -> Option<Option<usize>> {
+fn comparison(tokens: &[Token], defined: &HashSet<&str>, budget: &Budget) -> Option<Option<usize>> {
     let mut at = 0;
     let mut scope = "ssl";
     while is_around(&tokens[at..]) {
         budget.spend(1)?;
         if let Word(word) = tokens[at].kind {
+            if defined.contains(word) {
+                return Some(None);
+            }
             scope = word;
         }
         at += 3;
@@ -1529,71 +1541,111 @@ fn comparison(tokens: &[Token], budget: &Budget) -> Option<Option<usize>> {
     Some(Some(end))
 }
 
-/// All in two passes, however many callbacks a file sets.
+/// All in a few passes, however many callbacks a file sets. What isn't sure isn't one.
 fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<'a>> {
-    const SETS: &str = "set_verify_callback";
     let kind = |at: usize| all.get(at).map(|token| &token.kind);
+    let before = |at: usize| at.checked_sub(1).and_then(kind);
+    // Whether it is the `>` of `->`.
+    let is_arrow = |at: usize| kind(at) == Some(&Sign(b'>')) && before(at) == Some(&Sign(b'-'));
     let is_set = |at: usize| {
         at >= 2
             && kind(at - 2) == Some(&Word(SETS))
             && kind(at - 1) == Some(&Sign(b'('))
             && matches!(kind(at + 1), Some(Sign(b')' | b',')))
     };
-    budget.spend(2 * all.len())?;
+    budget.spend(3 * all.len())?;
+    let mut defined = HashSet::new();
+    for (at, token) in all.iter().enumerate() {
+        if let (Directive("define"), Some(Word(name))) = (&token.kind, kind(at + 1)) {
+            defined.insert(*name);
+        }
+    }
+    // Whether a word can be the type in front of a name.
+    let is_type = |word: &str| {
+        let is_sign = matches!(
+            word,
+            "and_eq" | "bitand" | "bitor" | "compl" | "not_eq" | "or_eq" | "xor" | "xor_eq"
+        );
+        !is_sign && !STATEMENTS.contains(&word) && !defined.contains(word)
+    };
     let mut is_own = false;
-    let mut is_pasted = false;
+    let mut is_hidden = false;
+    // Where the names with `::` between them start that this word is the last of.
+    let mut start = 0;
     // Whether each is declared here, and whether it is given the function.
     let mut variables: HashMap<&str, (bool, bool)> = HashMap::new();
     for (at, token) in all.iter().enumerate() {
-        match token.kind {
-            // `c##b` is a name that isn't seen.
-            Sign(b'#') => is_pasted |= kind(at + 1) == Some(&Sign(b'#')),
-            Word(word) if is_comparison(word) => {
-                let mut start = at;
-                while start >= 3 && is_around(&all[start - 3..]) {
-                    budget.spend(1)?;
-                    start -= 3;
+        let Word(word) = token.kind else {
+            // `c##b` and `c\u00e9` are names that aren't seen.
+            is_hidden |= match token.kind {
+                Sign(b'#') => kind(at + 1) == Some(&Sign(b'#')),
+                Sign(b'\\') => {
+                    matches!(kind(at + 1), Some(Word(word)) if word.starts_with(['u', 'U']))
                 }
-                is_own |= kind(at + 1) == Some(&Sign(b'='))
-                    || match start.checked_sub(1).and_then(kind) {
-                        Some(Word("using")) => false,
-                        Some(Word(word)) => !STATEMENTS.contains(word) && !STORAGE.contains(word),
-                        before => {
-                            matches!(before, Some(Directive(_) | Sign(b'>' | b'*' | b'&')))
-                        }
-                    };
-            }
-            Word(word) if is_set(at) => drop(variables.entry(word).or_default()),
-            _ => {}
+                _ => false,
+            };
+            continue;
+        };
+        if at < 3 || !is_around(&all[at - 3..]) {
+            start = at;
+        }
+        if is_comparison(word) {
+            is_own |= match (before(start), kind(at + 1)) {
+                (_, Some(Sign(b'='))) => true,
+                // `auto (name)(int)` is a function too.
+                (Some(Sign(b'(')), Some(Sign(b')'))) => true,
+                (Some(Word("using")), _) => false,
+                (Some(Word(word)), _) => !STATEMENTS.contains(word) && !STORAGE.contains(word),
+                (before, _) => {
+                    matches!(before, Some(Directive(_) | Sign(b'>' | b'*' | b'&')))
+                }
+            };
+        } else if word == SETS {
+            // One of its own can change what it is given.
+            is_hidden |= before(at) != Some(&Sign(b'.')) && !(at > 0 && is_arrow(at - 1));
+        } else if is_set(at) {
+            variables.entry(word).or_default();
         }
     }
-    if is_own || is_pasted {
+    if is_own || is_hidden {
         variables.clear();
     }
+    let mut is_directive = false;
     for (at, token) in all.iter().enumerate() {
-        let Word(word) = token.kind else { continue };
+        let word = match token.kind {
+            Directive(_) | End => {
+                is_directive = token.kind != End;
+                continue;
+            }
+            Word(word) => word,
+            _ => continue,
+        };
         let Some((is_declared, is_given)) = variables.get_mut(word) else {
             continue;
         };
-        if is_set(at) {
+        if is_set(at) && !is_directive {
             continue;
         }
-        let is_declaration = match at.checked_sub(1).and_then(kind) {
-            Some(Word(word)) => !STATEMENTS.contains(word),
-            before => before == Some(&Sign(b'>')),
-        };
+        let is_template = before(at) == Some(&Sign(b'>')) && !is_arrow(at - 1);
+        let is_declaration = is_template || matches!(before(at), Some(Word(word)) if is_type(word));
         *is_declared |= is_declaration;
         let is_fine = match kind(at + 1) {
+            // Not `F &other = cb = …;`, by which it can be changed.
             Some(Sign(b'=')) => {
-                let end = comparison(&all[at + 2..], budget)?;
+                let is_start = matches!(
+                    before(at),
+                    Some(Sign(b';' | b'{' | b'}' | b')') | Word("else" | "do")) | None
+                );
+                let end = comparison(&all[at + 2..], &defined, budget)?;
                 *is_given = true;
-                end.is_some_and(|end| kind(at + 2 + end) == Some(&Sign(b';')))
+                (is_start || is_declaration)
+                    && end.is_some_and(|end| kind(at + 2 + end) == Some(&Sign(b';')))
             }
-            // Not `p = &cb;`, which can change it.
-            Some(Sign(b';')) => is_declaration,
+            // Not `p = &cb;`, nor `p = AND cb;`.
+            Some(Sign(b';')) => is_template,
             _ => false,
         };
-        if !is_fine {
+        if is_directive || !is_fine {
             variables.remove(word);
         }
     }
@@ -1601,6 +1653,7 @@ fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<
     Some(Comparisons {
         is_own,
         variables: variables.into_keys().collect(),
+        defined,
     })
 }
 
@@ -1627,7 +1680,7 @@ fn streams<'a>(all: &[Token<'a>]) -> HashSet<&'a str> {
             [.., Word(name)] if !is_using => name,
             _ => continue,
         };
-        if matches!(of, Some(Word(of)) if of.ends_with("stream")) {
+        if matches!(of, Some(Word("stream" | "ssl_stream"))) {
             names.insert(*name);
         }
     }
@@ -1650,7 +1703,7 @@ fn unchecked(word: &str) -> Option<(usize, Checks)> {
         | "wolfSSL_CTX_set_verify"
         | "wolfSSL_set_verify"
         | "mbedtls_ssl_conf_authmode" => (1, Checks::Off),
-        "set_verify_callback" => (0, Checks::Off),
+        SETS => (0, Checks::Off),
         word if takes_function(word) => (1, Checks::Off),
         // Boost and Asio, Qt, cpr, cpp-httplib.
         "set_verify_mode"
@@ -1675,7 +1728,7 @@ fn takes_function(word: &str) -> bool {
     )
 }
 
-fn is_client(word: &str, _: &str) -> bool {
+fn is_client(word: &str, scope: &str) -> bool {
     const ENDS: &[&str] = &["_client_method", "_client", "SSL_connect", "_IS_CLIENT"];
     const WORDS: &[&str] = &[
         "BIO_new_ssl_connect",
@@ -1684,7 +1737,17 @@ fn is_client(word: &str, _: &str) -> bool {
         "connectToHostEncrypted",
         "startClientEncryption",
     ];
-    ENDS.iter().any(|end| word.ends_with(end)) || WORDS.contains(&word)
+    ENDS.iter().any(|end| word.ends_with(end))
+        || WORDS.contains(&word)
+        || word == "client" && is_side(scope)
+}
+
+/// Whether `client` and `server` in it are those of Boost.
+fn is_side(scope: &str) -> bool {
+    matches!(
+        scope,
+        "stream" | "ssl_stream" | "stream_base" | "handshake_type"
+    )
 }
 
 /// Only by the words of the libraries: `upstream_server` can be whom a client talks to.
@@ -1700,10 +1763,7 @@ fn is_server(word: &str, scope: &str) -> bool {
     ENDS.iter().any(|end| word.ends_with(end))
         || WORDS.contains(&word)
         || word.ends_with("_server_method") && (word.contains("TLS") || word.contains("SSL"))
-        || word == "server"
-            && (scope.starts_with("stream")
-                || scope.ends_with("_stream")
-                || scope == "handshake_type")
+        || word == "server" && is_side(scope)
         || !scope.is_empty()
             && word.ends_with("_server")
             && (word.starts_with("tls") || word.starts_with("ssl"))

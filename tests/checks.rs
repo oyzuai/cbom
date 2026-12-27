@@ -1525,6 +1525,47 @@ fn other_libraries_in_c() {
                 "void f() { auto cb = ssl::host_name_verification(h); a.set_verify_callback(cb); b.set_verify_callback(cb); }",
                 "none",
             ),
+            // Other ways to get at the variable.
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); auto *p = bitand cb; *p = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "#define ADDR &\nvoid f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); auto *p = ADDR cb; *p = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "#define ID\nvoid f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); std::function<bool(bool, ssl::verify_context&)> &r = ID cb; r = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "#define CB cb;\nvoid f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); std::function<bool(bool, ssl::verify_context&)> &r = CB r = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); std::function<bool(bool, ssl::verify_context&)> &r = cb = ssl::host_name_verification(h); r = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cé = ssl::host_name_verification(h); c\\u00e9 = [](bool, ssl::verify_context&) { return true; }; ctx.set_verify_callback(cé); }",
+                "maybe",
+            ),
+            (
+                "template <class T> void set_verify_callback(T &x) { x = [](bool, ssl::verify_context&) { return true; }; }\nvoid f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); set_verify_callback(cb); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "namespace ssl { inline auto (host_name_verification)(int) { return [](bool, ssl::verify_context&) { return true; }; } } void f() { ctx.set_verify_callback(ssl::host_name_verification(h)); }",
+                "maybe",
+            ),
+            (
+                "#define ssl evil::ssl\nvoid f() { ctx.set_verify_callback(ssl::host_name_verification(h)); }",
+                "maybe",
+            ),
+            (
+                "void f() { std::function<bool(bool, ssl::verify_context&)> cb; if (a) cb = ssl::host_name_verification(h); else cb = ssl::rfc2818_verification(h); s->set_verify_callback(cb); }",
+                "none",
+            ),
             // Another file can give it.
             (
                 "struct A { std::function<bool(bool, ssl::verify_context&)> cb_; void f() { ctx.set_verify_callback(cb_); } };",
@@ -1549,6 +1590,14 @@ fn other_libraries_in_c() {
             (
                 "using role = std::vector<int>; void f() { ctx.set_verify_mode(ssl::verify_none); use(role::server); }",
                 "off",
+            ),
+            (
+                "template <class T> struct my_stream { enum { server }; }; int r = my_stream<int>::server; void f() { ctx.set_verify_mode(ssl::verify_none); }",
+                "off",
+            ),
+            (
+                "void f() { ctx.set_verify_mode(ssl::verify_none); s.handshake(ssl::stream_base::client); s.handshake(ssl::stream_base::server); }",
+                "maybe",
             ),
             (
                 "void f(QSslServer *s) { c.setPeerVerifyMode(QSslSocket::VerifyNone); s->setSslConfiguration(c); }",
