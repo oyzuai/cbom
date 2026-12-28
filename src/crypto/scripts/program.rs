@@ -77,20 +77,22 @@ fn php_generator_argument(name: &str) -> Option<usize> {
 pub(super) struct Values {
     pub known: BTreeSet<Value>,
     pub open: bool,
+    /// Only what it has if nothing else was set, as in `@cost ||= 10`.
+    pub usual: bool,
 }
 
 impl Values {
     pub fn open() -> Self {
         Self {
-            known: BTreeSet::new(),
             open: true,
+            ..Self::default()
         }
     }
 
     fn one(value: Value) -> Self {
         Self {
             known: [value].into(),
-            open: false,
+            ..Self::default()
         }
     }
 
@@ -105,6 +107,7 @@ impl Values {
 
     fn add(&mut self, other: Self) {
         self.open |= other.open;
+        self.usual |= other.usual;
         self.known.extend(other.known);
         while self.known.len() > MAX_VALUES {
             self.open = true;
@@ -1231,6 +1234,7 @@ impl<'a> Program<'a> {
                 return Values {
                     known: BTreeSet::new(),
                     open: self.asked.borrow().last() != Some(&name),
+                    usual: false,
                 };
             }
             None => {}
@@ -1296,6 +1300,7 @@ impl<'a> Program<'a> {
                 let mut all = Values {
                     known: BTreeSet::new(),
                     open: of.open,
+                    usual: false,
                 };
                 for value in of.known {
                     match value {
@@ -1313,6 +1318,7 @@ impl<'a> Program<'a> {
                 let mut all = Values {
                     known: BTreeSet::new(),
                     open: of.open || of.known.is_empty(),
+                    usual: false,
                 };
                 for value in of.known {
                     let part = match value {
@@ -1403,6 +1409,7 @@ impl<'a> Program<'a> {
         let mut values = Values {
             known: BTreeSet::new(),
             open: !function.is_private || function.name.is_empty(),
+            usual: false,
         };
         if from < to {
             values.add(self.value(from, to, depth));
@@ -1482,6 +1489,7 @@ impl<'a> Program<'a> {
         let mut values = Values {
             known: BTreeSet::new(),
             open: !function.is_final && self.language == Language::Php,
+            usual: false,
         };
         let mut is_told = false;
         for at in from..to {
@@ -1542,7 +1550,16 @@ impl<'a> Program<'a> {
         values
     }
 
-    fn value_new(&self, mut start: u32, mut end: u32, depth: usize) -> Values {
+    fn value_new(&self, start: u32, end: u32, depth: usize) -> Values {
+        let mut values = self.value_between(start, end, depth);
+        let before = start.wrapping_sub(1);
+        values.usual |= [&b"||="[..], b"??=", b"//="]
+            .iter()
+            .any(|sign| self.is_sign(before, sign));
+        values
+    }
+
+    fn value_between(&self, mut start: u32, mut end: u32, depth: usize) -> Values {
         let Some(depth) = depth.checked_sub(1) else {
             return Values::open();
         };
@@ -1562,6 +1579,21 @@ impl<'a> Program<'a> {
                 || self.is_sign(start, b"\\"))
         {
             start += 1;
+        }
+        if matches!(self.language, Language::Php | Language::Ruby)
+            && end - start == 3
+            && self.is_sign(start + 1, b"<<")
+        {
+            if let Some((left, right)) = self.number(start).zip(self.number(start + 2)) {
+                if let Some(shifted) = u32::try_from(right)
+                    .ok()
+                    .filter(|&bits| bits < 31)
+                    .and_then(|bits| left.checked_mul(1 << bits))
+                    .filter(|value| i32::try_from(*value).is_ok())
+                {
+                    return Values::one(Value::Number(shifted));
+                }
+            }
         }
         let (mut choice, mut either, mut both) = (None, None, None);
         let (mut assigned, mut joins, mut other) = (None, Vec::new(), false);
@@ -2379,6 +2411,7 @@ impl<'a> Program<'a> {
         let mut all = Values {
             known: BTreeSet::new(),
             open: of.open || of.known.is_empty(),
+            usual: false,
         };
         for value in &of.known {
             let Value::List(from, to) = value else {
@@ -2636,6 +2669,7 @@ impl<'a> Program<'a> {
         Some(Values {
             open: texts.open || known.is_empty(),
             known,
+            usual: false,
         })
     }
 
@@ -2757,5 +2791,6 @@ fn joined(parts: Vec<Values>) -> Values {
     Values {
         open: all.is_empty(),
         known: all.into_iter().map(Value::Text).collect(),
+        usual: false,
     }
 }

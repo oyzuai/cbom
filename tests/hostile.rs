@@ -8198,6 +8198,18 @@ fn libraries_that_a_program_loads_itself_are_named() {
         unread(&answer).contains("can load libcrypto.so.3 when it runs"),
         "{answer}"
     );
+    // Rust and Go write texts without an end between them.
+    for (text, found) in [
+        (&b"crypto_sign_open\0"[..], true),
+        (&b"crypto_sign_openis_used_elsewhere\0"[..], false),
+    ] {
+        let answer = scan(
+            "tool",
+            &with_names(&["dlopen", "dlsym"], &[], text),
+            Limits::default(),
+        );
+        assert_eq!(finds(&answer, "Ed25519"), found, "{answer}");
+    }
     // The same texts in one that can't load anything say nothing.
     let answer = scan(
         "tool",
@@ -10111,6 +10123,46 @@ fn quotes_that_start_elsewhere_hide_nothing() {
         };
         assert_eq!(said, expected, "{name}: {source}: {answer}");
     }
+}
+
+#[test]
+fn password_parameters_do_not_expand_repeated_calls() {
+    let mut source = String::from("from hashlib import pbkdf2_hmac as derive\n");
+    source.push_str(&"derive('sha256', b'a', b'b', 1 << 2000000000)\n".repeat(20_000));
+    let answer = scan(
+        "work.py",
+        source.as_bytes(),
+        Limits {
+            work: 80_000,
+            ..Limits::default()
+        },
+    );
+    // The input exhausts the budget before the first file can be parsed.
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains(oyzu_cbom::SPENT));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn password_work_follows_a_resolved_call_and_reports_open_dispatch() {
+    let source = br#"import hashlib
+derive = getattr(hashlib, 'pbkdf2_' + 'hmac')
+derive("sha256", b"word", b"material", 0x2710)
+def pick(name):
+    return getattr(hashlib, name)("sha256", b"word", b"material", 10000)
+"#;
+    let answer = scan("dispatch.py", source, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("chosen when it runs"));
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.iter().any(|finding| {
+        finding["name"] == "PBKDF2"
+            && finding["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|place| place["password_stretching"]["iterations"] == 10000)
+    }));
 }
 
 #[test]
