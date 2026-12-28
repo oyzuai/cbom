@@ -18,7 +18,7 @@ static PUBLIC: [u8; 6] = turned(b"pubkey");
 static IDENTIFIER: [u8; 5] = turned(b"ckaid");
 
 pub(super) fn is_config(name: &str) -> bool {
-    name.as_bytes().eq_ignore_ascii_case(mark(&CONFIG))
+    name.as_bytes().eq_ignore_ascii_case(&mark(&CONFIG))
 }
 
 enum Field {
@@ -31,7 +31,7 @@ enum Field {
 
 fn field(name: &str) -> Option<Field> {
     let name = name.as_bytes();
-    if name.eq_ignore_ascii_case(mark(&AUTH)) {
+    if name.eq_ignore_ascii_case(&mark(&AUTH)) {
         return Some(Field::Auth);
     }
     let suffix = [b"left".as_slice(), b"right"]
