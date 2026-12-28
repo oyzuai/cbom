@@ -886,9 +886,10 @@ impl Report<'_> {
     }
 
     pub(crate) fn undisplayed_breaks(&self) -> impl Iterator<Item = (&str, usize)> {
-        self.rules.iter().filter_map(|row| {
-            (row.broken > row.displayed).then(|| (row.id, row.broken - row.displayed))
-        })
+        self.rules
+            .iter()
+            .filter(|row| row.broken > row.displayed)
+            .map(|row| (row.id, row.broken - row.displayed))
     }
     pub fn status(&self) -> u8 {
         self.status
