@@ -908,6 +908,11 @@ settings retain a fact when every choice is a recognized classical group
 in scope. Defaults, modifications to defaults, mixed lists and unresolved
 entries leave the transition answer open.
 
+When a CBOM carries an aggregate list of allowed TLS groups and separate
+group findings, the gate joins their configuration occurrences by location,
+line, symbol and context. Unresolved or omitted occurrences leave the offer
+open. Known program calls keep their own evidence.
+
 ## Choices
 
 - Built files are read instead of source code, because they are what runs: they

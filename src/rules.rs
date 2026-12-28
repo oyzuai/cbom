@@ -613,11 +613,13 @@ fn functions(list: &Value) -> u16 {
     })
 }
 
-fn hybrid(name: &str) -> bool {
-    matches!(
-        name,
-        "X25519MLKEM768" | "SecP256r1MLKEM768" | "SecP384r1MLKEM1024"
-    )
+fn hybrid(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "X25519MLKEM768" | "X25519 + ML-KEM-768" => "X25519MLKEM768",
+        "SecP256r1MLKEM768" | "secp256r1 + ML-KEM-768" => "SecP256r1MLKEM768",
+        "SecP384r1MLKEM1024" | "secp384r1 + ML-KEM-1024" => "SecP384r1MLKEM1024",
+        _ => return None,
+    })
 }
 
 fn place_versions(value: &Value) -> Option<TlsVersions> {
@@ -740,7 +742,7 @@ impl<'a> Asset<'a> {
             rsa_signature: false,
             protocol: Some(finding["kind"] == "protocol"),
             combined: finding["seen"].as_u64().is_some_and(|seen| seen > 1),
-            hybrid: parameter.is_some_and(hybrid) || finding["name"].as_str().is_some_and(hybrid),
+            hybrid: parameter.and_then(hybrid).is_some() || name.and_then(hybrid).is_some(),
         }
     }
 
@@ -761,15 +763,17 @@ impl<'a> Asset<'a> {
             "tls" | "ssl" | "dtls" => Some("TLS"),
             _ => alias.map(|(name, _)| name).or(reported),
         };
+        let hybrid_name = candidate.and_then(hybrid);
         let item = candidate.and_then(catalog_name);
-        let name = candidate.filter(|_| item.is_some());
+        let name = hybrid_name.or(candidate.filter(|_| item.is_some()));
         let parameter = algorithm["parameterSetIdentifier"].as_str();
         let family = item.and_then(|item| item.family);
-        let family_known = item.is_some()
-            && name != Some("TLS")
-            && algorithm["algorithmFamily"]
-                .as_str()
-                .is_none_or(|reported| Some(reported) == family);
+        let family_known = hybrid_name.is_some()
+            || item.is_some()
+                && name != Some("TLS")
+                && algorithm["algorithmFamily"]
+                    .as_str()
+                    .is_none_or(|reported| Some(reported) == family);
         let bits = item.and_then(|item| saved_size(item, name?, parameter));
         let protocol_type = match crypto["assetType"].as_str() {
             Some("protocol") => Some(true),
@@ -837,7 +841,7 @@ impl<'a> Asset<'a> {
                 || properties(component, "oyzu-cbom:occurrences")
                     .next()
                     .is_some(),
-            hybrid: parameter.is_some_and(hybrid) || name.is_some_and(hybrid),
+            hybrid: parameter.and_then(hybrid).is_some() || hybrid_name.is_some(),
         }
     }
 }
@@ -852,6 +856,7 @@ struct Place<'a> {
     password: bool,
     uses: Option<u16>,
     versions: TlsVersions,
+    offer: Option<TlsOffer>,
 }
 
 impl<'a> Place<'a> {
@@ -865,16 +870,12 @@ impl<'a> Place<'a> {
             password: place["password_stretching"]["scheme"].is_string(),
             uses: place["uses"].as_array().map(|_| functions(&place["uses"])),
             versions: place_versions(&place["versions"]).unwrap_or_default(),
+            offer: None,
         }
     }
 
     fn saved(place: &'a Value, asset_place: &Self, facts: Self) -> Self {
-        let context = place["additionalContext"]
-            .as_str()
-            .and_then(|context| context.split([' ', ',', ';']).next());
-        let evidence = context
-            .filter(|word| EVIDENCE.contains(word))
-            .or(asset_place.evidence);
+        let evidence = saved_evidence(place).or(asset_place.evidence);
         Self {
             path: place["location"].as_str().filter(|path| !path.is_empty()),
             line: place["line"].as_u64(),
@@ -884,8 +885,17 @@ impl<'a> Place<'a> {
             password: facts.password,
             uses: facts.uses.or(asset_place.uses),
             versions: facts.versions,
+            offer: facts.offer,
         }
     }
+}
+
+fn saved_evidence(place: &Value) -> Option<&str> {
+    place["additionalContext"]
+        .as_str()?
+        .split([' ', ',', ';'])
+        .next()
+        .filter(|word| EVIDENCE.contains(word))
 }
 
 fn test<T>(wanted: Option<T>, observed: Option<T>, predicate: impl FnOnce(T, T) -> bool) -> Answer {
@@ -900,6 +910,10 @@ fn equal(wanted: &str, value: &str) -> bool {
 }
 
 impl Rule {
+    fn standalone_exchange(&self) -> bool {
+        self.at_least_level.is_some() && matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
+    }
+
     fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
         let uses = place.uses.unwrap_or(0);
         let hybrid_only = uses & crypto::use_bit("hybrid-component") != 0
@@ -907,6 +921,17 @@ impl Rule {
         if (asset.hybrid || hybrid_only) && matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
         {
             return Answer::Kept;
+        }
+        if let Some(offer) = place.offer {
+            if asset.name == Some("TLS") && self.family.is_some() {
+                return Answer::Kept;
+            }
+            if self.standalone_exchange() && asset.family == self.family.as_deref() {
+                return match offer {
+                    TlsOffer::Classical | TlsOffer::Modern => Answer::Kept,
+                    TlsOffer::Mixed | TlsOffer::Open => Answer::Unknown,
+                };
+            }
         }
         if self.at_least_level.is_some()
             && self.family.as_deref() == Some("FFDH")
@@ -1026,6 +1051,13 @@ impl Rule {
             .check
             .filter(|word| matches!(*word, "on" | "off" | "hostname-off"));
         let groups = self.tls_classical_groups.map(|_| {
+            if let Some(offer) = place.offer {
+                return match offer {
+                    TlsOffer::Classical => Some(true),
+                    TlsOffer::Modern => Some(false),
+                    TlsOffer::Mixed | TlsOffer::Open => None,
+                };
+            }
             (uses & crypto::use_bit("tls-classical-groups") != 0
                 && uses & crypto::use_bit("tls-other-groups") == 0)
                 .then_some(true)
@@ -1259,10 +1291,8 @@ impl<'a> Evaluation<'a> {
             self.rules.rules.len() * (256 + place.path.map_or(0, |path| path.len().min(513))),
         )?;
         for (rule, row) in self.rules.rules.iter().zip(&mut self.report.rules) {
-            let (count, places) = match (
-                rule.ask(asset, place, self.rules.library_unknown),
-                row.active,
-            ) {
+            let answer = rule.ask(asset, place, self.rules.library_unknown);
+            let (count, places) = match (answer, row.active) {
                 (Answer::Kept, _) => {
                     row.kept += 1;
                     continue;
@@ -1277,6 +1307,19 @@ impl<'a> Evaluation<'a> {
                 if let Some(line) = place.line.filter(|line| *line != 0) {
                     use std::fmt::Write;
                     let _ = write!(path, ":{line}");
+                }
+                if answer == Answer::Unknown
+                    && (rule.tls_classical_groups.is_some() || rule.standalone_exchange())
+                {
+                    match place.offer {
+                        Some(TlsOffer::Mixed) => path.push_str(
+                            " (the setting offers both classical and hybrid or ML-KEM groups)",
+                        ),
+                        Some(TlsOffer::Open) => {
+                            path.push_str(" (cannot tell which TLS groups belong to this setting)")
+                        }
+                        _ => {}
+                    }
                 }
                 places.push(path);
             }
@@ -1345,11 +1388,23 @@ impl Rules {
         let mut has_coverage = false;
         let mut named_gaps = BTreeSet::new();
         let components = list(document, "components")?;
+        let metadata = document["metadata"]
+            .get("component")
+            .map_or(&[][..], std::slice::from_ref);
+        let offers = if self
+            .rules
+            .iter()
+            .any(|rule| rule.tls_classical_groups.is_some() || rule.standalone_exchange())
+        {
+            OfferIndex::read(components.iter().chain(metadata), &|n| evaluation.spend(n))?
+        } else {
+            OfferIndex::default()
+        };
         for component in components {
-            evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
+            evaluation.component(component, &offers, &mut has_coverage, &mut named_gaps)?;
         }
         if let Some(component) = document["metadata"].get("component") {
-            evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
+            evaluation.component(component, &offers, &mut has_coverage, &mut named_gaps)?;
         }
         let compositions = list(document, "compositions")?;
         for composition in compositions {
@@ -1381,6 +1436,301 @@ fn list<'a>(document: &'a Value, key: &str) -> Result<&'a [Value], String> {
         None => Ok(&[]),
         Some(Value::Array(values)) => Ok(values),
         _ => Err(format!("CBOM {key} must be an array")),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TlsOffer {
+    Classical,
+    Modern,
+    Mixed,
+    Open,
+}
+
+const OFFER_PLACES: usize = 4096;
+const ALLOWED_GROUP: &str = "oyzu-cbom:group-allowed";
+const MORE_OCCURRENCES: &str = "oyzu-cbom:occurrences";
+const CLASSICAL_GROUPS: &[(&str, &str)] = &[
+    ("X25519", "X25519"),
+    ("X448", "X448"),
+    ("P-224", "ECDH-P-224"),
+    ("P-256", "ECDH-P-256"),
+    ("P-384", "ECDH-P-384"),
+    ("P-521", "ECDH-P-521"),
+    ("ffdhe2048", "DH-ffdhe2048"),
+    ("ffdhe3072", "DH-ffdhe3072"),
+    ("ffdhe4096", "DH-ffdhe4096"),
+    ("ffdhe6144", "DH-ffdhe6144"),
+    ("ffdhe8192", "DH-ffdhe8192"),
+];
+const MODERN_GROUPS: &[(&str, &str)] = &[
+    ("X25519MLKEM768", "X25519MLKEM768"),
+    ("SecP256r1MLKEM768", "SecP256r1MLKEM768"),
+    ("SecP384r1MLKEM1024", "SecP384r1MLKEM1024"),
+    ("MLKEM512", "ML-KEM-512"),
+    ("MLKEM768", "ML-KEM-768"),
+    ("MLKEM1024", "ML-KEM-1024"),
+];
+const CLASSICAL_MASK: u32 = (1 << CLASSICAL_GROUPS.len()) - 1;
+
+fn group_bit(name: &str) -> u32 {
+    let name = hybrid(name).unwrap_or(name);
+    CLASSICAL_GROUPS
+        .iter()
+        .chain(MODERN_GROUPS)
+        .position(|(group, algorithm)| name == *group || name == *algorithm)
+        .map_or(0, |index| 1 << index)
+}
+
+fn tls_component(component: &Value) -> bool {
+    component["type"] == "cryptographic-asset"
+        && component["cryptoProperties"]["protocolProperties"]["type"] == "tls"
+}
+
+fn config_evidence(component: &Value) -> bool {
+    only(properties(component, "oyzu-cbom:evidence")) == Some("config")
+}
+
+fn setting_place(occurrence: &Value) -> Option<&str> {
+    let context = occurrence["additionalContext"].as_str()?;
+    (context.split([' ', ',', ';']).next() == Some("config")).then_some(context)
+}
+
+fn configured(occurrence: &Value, aggregate_config: bool) -> bool {
+    setting_place(occurrence).is_some()
+        || aggregate_config && occurrence["additionalContext"].is_null()
+}
+
+type OfferKey<'a> = (&'a str, u64, &'a str, &'a str);
+type SettingLocation<'a> = (&'a str, u64, &'a str);
+
+fn offer_path(place: &Value) -> Option<&str> {
+    place["location"]
+        .as_str()
+        .filter(|path| !path.is_empty() && path.len() <= 4096)
+}
+
+fn offer_key(place: &Value) -> Option<OfferKey<'_>> {
+    Some((
+        offer_path(place)?,
+        place["line"].as_u64().filter(|line| *line != 0)?,
+        place["symbol"]
+            .as_str()
+            .filter(|name| !name.is_empty() && name.len() <= 512)?,
+        setting_place(place).filter(|context| context.len() <= 4096)?,
+    ))
+}
+
+fn unread_setting(note: &str) -> Option<SettingLocation<'_>> {
+    let note = note
+        .split_once(" times, such as in ")
+        .map_or(note, |(_, rest)| rest);
+    let (location, _) = note.split_once("): ")?;
+    let (place, symbol) = location.rsplit_once(" (")?;
+    let (path, line) = place.rsplit_once(':')?;
+    Some((path, line.parse().ok()?, symbol))
+}
+
+#[derive(Default)]
+struct OfferedSet {
+    allowed: u32,
+    named: u32,
+    open: bool,
+}
+
+#[derive(Default)]
+struct OfferIndex<'a> {
+    sites: BTreeMap<OfferKey<'a>, (usize, u32)>,
+    paths: BTreeSet<&'a str>,
+    sets: Vec<OfferedSet>,
+    allowed: u32,
+    unplaced: u32,
+    path_open: bool,
+    unread: BTreeSet<SettingLocation<'a>>,
+}
+
+fn visit_components<'a>(
+    components: impl IntoIterator<Item = &'a Value>,
+    visit: &mut impl FnMut(&'a Value) -> Result<(), String>,
+) -> Result<(), String> {
+    for component in components {
+        visit(component)?;
+        visit_components(list(component, "components")?, visit)?;
+    }
+    Ok(())
+}
+
+impl<'a> OfferIndex<'a> {
+    fn read(
+        components: impl Iterator<Item = &'a Value> + Clone,
+        spend: &impl Fn(usize) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let mut index = Self::default();
+        visit_components(components.clone(), &mut |component| {
+            spend(16)?;
+            if !tls_component(component) {
+                return Ok(());
+            }
+            let mut allowed = properties(component, ALLOWED_GROUP).peekable();
+            if allowed.peek().is_none() {
+                return Ok(());
+            }
+            let mut set = OfferedSet {
+                open: properties(component, MORE_OCCURRENCES).next().is_some(),
+                ..OfferedSet::default()
+            };
+            for name in allowed {
+                spend(16 + name.len())?;
+                let bit = group_bit(name);
+                set.allowed |= bit;
+                set.open |= bit == 0;
+            }
+            index.allowed |= set.allowed;
+            if index.sets.len() == OFFER_PLACES {
+                index.path_open = true;
+                index.unplaced |= set.allowed;
+                return Ok(());
+            }
+            let id = index.sets.len();
+            let aggregate_config = config_evidence(component);
+            let mut any_place = false;
+            for place in list(&component["evidence"], "occurrences")? {
+                spend(16)?;
+                if !configured(place, aggregate_config) {
+                    continue;
+                }
+                any_place = true;
+                if let Some(path) = offer_path(place).filter(|_| index.paths.len() < OFFER_PLACES) {
+                    spend(path.len())?;
+                    index.paths.insert(path);
+                } else {
+                    index.path_open = true;
+                    set.open = true;
+                }
+                if let Some(key) = offer_key(place).filter(|_| index.sites.len() < OFFER_PLACES) {
+                    spend(key.2.len() + key.3.len())?;
+                    if let Some((previous, _)) = index.sites.insert(key, (id, 0)) {
+                        if previous != id {
+                            index.sets[previous].open = true;
+                        }
+                        set.open = true;
+                    }
+                } else {
+                    set.open = true;
+                }
+            }
+            if !any_place {
+                index.path_open = true;
+                set.open = true;
+            }
+            if set.open {
+                index.unplaced |= set.allowed;
+            }
+            index.sets.push(set);
+            Ok(())
+        })?;
+        if index.sets.is_empty() {
+            return Ok(index);
+        }
+        visit_components(components, &mut |component| {
+            spend(16)?;
+            for note in properties(component, "oyzu-cbom:not-read") {
+                spend(note.len())?;
+                if let Some(at) = unread_setting(note).filter(|&(path, line, symbol)| {
+                    index
+                        .sites
+                        .range((path, line, symbol, "")..)
+                        .next()
+                        .is_some_and(|(&(file, row, name, _), _)| {
+                            (file, row, name) == (path, line, symbol)
+                        })
+                }) {
+                    index.unread.insert(at);
+                }
+            }
+            if component["type"] != "cryptographic-asset" || tls_component(component) {
+                return Ok(());
+            }
+            let bit = component["name"].as_str().map_or(0, group_bit);
+            if bit & index.allowed == 0 {
+                return Ok(());
+            }
+            if properties(component, MORE_OCCURRENCES).next().is_some() {
+                index.unplaced |= bit;
+            }
+            let aggregate_config = config_evidence(component);
+            for place in list(&component["evidence"], "occurrences")? {
+                spend(16)?;
+                if !configured(place, aggregate_config) {
+                    if saved_evidence(place).is_none() && index.may_be_setting(place) {
+                        index.unplaced |= bit;
+                    }
+                    continue;
+                }
+                if let Some(key) = offer_key(place) {
+                    spend(key.0.len() + key.2.len() + key.3.len())?;
+                    if let Some((id, groups)) = index.sites.get_mut(&key) {
+                        let set = &mut index.sets[*id];
+                        set.open |= bit & set.allowed == 0;
+                        set.named |= bit;
+                        *groups |= bit;
+                        continue;
+                    }
+                }
+                if index.may_be_setting(place) {
+                    index.unplaced |= bit;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(index)
+    }
+
+    fn may_be_setting(&self, occurrence: &Value) -> bool {
+        self.path_open || offer_path(occurrence).is_none_or(|path| self.paths.contains(path))
+    }
+
+    fn at(
+        &self,
+        tls_offer: bool,
+        bit: u32,
+        occurrence: &Value,
+        evidence: Option<&str>,
+    ) -> Option<TlsOffer> {
+        if self.sets.is_empty() {
+            return None;
+        }
+        if !tls_offer && bit & self.allowed == 0 {
+            return None;
+        }
+        if evidence != Some("config") {
+            return (evidence.is_none() && self.may_be_setting(occurrence))
+                .then_some(TlsOffer::Open);
+        }
+        if let Some((key, (id, groups))) =
+            offer_key(occurrence).and_then(|key| self.sites.get_key_value(&key))
+        {
+            let set = &self.sets[*id];
+            if set.open
+                || set.named != set.allowed
+                || set.allowed & self.unplaced != 0
+                || *groups == 0
+                || self.unread.contains(&(key.0, key.1, key.2))
+            {
+                return Some(TlsOffer::Open);
+            }
+            if tls_offer || groups & bit != 0 {
+                return Some(
+                    match (groups & CLASSICAL_MASK != 0, groups & !CLASSICAL_MASK != 0) {
+                        (true, false) => TlsOffer::Classical,
+                        (false, true) => TlsOffer::Modern,
+                        (true, true) => TlsOffer::Mixed,
+                        (false, false) => TlsOffer::Open,
+                    },
+                );
+            }
+        }
+        self.may_be_setting(occurrence).then_some(TlsOffer::Open)
     }
 }
 
@@ -1459,6 +1809,7 @@ impl Evaluation<'_> {
     fn component<'a>(
         &mut self,
         component: &'a Value,
+        offers: &OfferIndex<'a>,
         has_coverage: &mut bool,
         named_gaps: &mut BTreeSet<&'a str>,
     ) -> Result<(), String> {
@@ -1499,9 +1850,18 @@ impl Evaluation<'_> {
         {
             self.tls_groups(component)?;
             let asset = Asset::saved(component);
+            let (tls_offer, group) = if offers.sets.is_empty() {
+                (false, 0)
+            } else {
+                (
+                    tls_component(component)
+                        && properties(component, ALLOWED_GROUP).next().is_some(),
+                    component["name"].as_str().map_or(0, group_bit),
+                )
+            };
             let places = list(&component["evidence"], "occurrences")?;
             let check = only(properties(component, "oyzu-cbom:certificate-check"));
-            let asset_place = if asset.combined {
+            let mut asset_place = if asset.combined {
                 Place::default()
             } else {
                 Place {
@@ -1513,6 +1873,7 @@ impl Evaluation<'_> {
                 }
             };
             if places.is_empty() {
+                asset_place.offer = offers.at(tls_offer, group, &Value::Null, asset_place.evidence);
                 self.observe(&asset, &asset_place, fallback)?;
             }
             let facts = self.place_facts(component)?;
@@ -1521,12 +1882,13 @@ impl Evaluation<'_> {
                     return Err("CBOM occurrence must be an object".to_owned());
                 }
                 let facts = facts.get(&(index as u64)).copied().unwrap_or_default();
-                let place = Place::saved(place, &asset_place, facts);
-                self.observe(&asset, &place, fallback)?;
+                let mut observed = Place::saved(place, &asset_place, facts);
+                observed.offer = offers.at(tls_offer, group, place, observed.evidence);
+                self.observe(&asset, &observed, fallback)?;
             }
         }
         for inner in list(component, "components")? {
-            self.component(inner, has_coverage, named_gaps)?;
+            self.component(inner, offers, has_coverage, named_gaps)?;
         }
         Ok(())
     }

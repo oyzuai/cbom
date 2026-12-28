@@ -186,8 +186,17 @@ X25519 or secp256k1 outside its claims.
 | `sha1-generation` | SHA-1 signature generation. | A digest, a stored signature, or an asset-wide operation over several places leaves generation open. The inventory cannot identify protocol-specific exceptions. | [SP 800-131A Rev. 2, March 2019, Table 8](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
 
 A named hybrid such as `X25519MLKEM768` combines X25519 and ML-KEM-768.
-In a TLS list that offers both `X25519` and `X25519MLKEM768`, the report
-lists both, and the choice is unknown. In an SSH list, a standalone
+The gate evaluates TLS offers per setting. A classical-only list breaks
+the TLS transition rule from its disallowance date. A list with only
+recognized hybrids or ML-KEM keeps it. Mixed offers leave the choice
+unknown, even if the CBOM lists each group as a separate finding. When
+those findings cannot be joined to the setting by occurrence, the
+answer explains that the association is unknown. An independent
+program call still gets its own answer.
+
+The three recognized TLS hybrids have equivalent compact and expanded
+spellings, for example `X25519MLKEM768` and `X25519 + ML-KEM-768`.
+In an SSH list, a standalone
 `curve25519-sha256` entry is evaluated separately from the classical
 component of a hybrid on the same line.
 

@@ -567,6 +567,23 @@ fn unlinked_or_omitted_tls_group_places_stay_unknown() {
             );
         }
     }
+    let coverage = json!({"name":"server","type":"application","properties":[
+        {"name":"oyzu-cbom:not-read","value":"nginx.conf:3 (ssl_ecdh_curve): names a group that is not known"}
+    ]});
+    let report = check_offered_tls(
+        &files,
+        &[
+            coverage,
+            offered_tls(&[3, 9], &["X25519"]),
+            offered_x25519(&[3, 9]),
+        ],
+    );
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["broken_at"], json!(["nginx.conf:9"]), "{tls}");
+    assert!(
+        tls["unknown_at"].to_string().contains("nginx.conf:3"),
+        "{tls}"
+    );
 }
 
 #[test]
@@ -601,7 +618,10 @@ fn saved_tls_hybrids_use_exact_aliases() {
         1,
         "{report}"
     );
-    assert_eq!(rule(&report, "ecdh-transition")["kept"], 0, "{report}");
+    let standalone = check_offered_tls(&files, &[offered_modern(fake, 3)]);
+    let ecdh = rule(&standalone, "ecdh-transition");
+    assert_eq!(ecdh["unknown"], 1, "{ecdh}");
+    assert_eq!(ecdh["kept"], 0, "{ecdh}");
 }
 
 #[test]
