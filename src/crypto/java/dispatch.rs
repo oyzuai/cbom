@@ -207,7 +207,7 @@ fn property_selector(name: &str) -> bool {
 fn code_selector(method: &str) -> bool {
     matches!(
         method,
-        "evaluate" | "parse" | "run" | "me" | "x" | "xy" | "xyz" | "parseClass" | "eval" | "load"
+        "evaluate" | "parse" | "run" | "me" | "x" | "xy" | "xyz" | "eval" | "load"
     )
 }
 
@@ -383,6 +383,39 @@ fn forwards_meta(class: &Class, member: &Member, flow: &Flow, call: &Call) -> bo
     })
 }
 
+/// Whether the compiler of Groovy wrote this call, which hands on what a nested class
+/// was asked for to the class around it. Every nested class has it, and what was asked
+/// for stands where it is asked.
+fn forwards_outward(class: &Class, member: &Member, call: &Call) -> bool {
+    let receiver = match (call.owner, call.name) {
+        ("", _) => call.arguments.first(),
+        (ADAPTER, "setProperty" | "setGroovyObjectProperty") => call.arguments.get(2),
+        (ADAPTER, _) => call.arguments.get(1),
+        _ => None,
+    };
+    match (member.name, receiver) {
+        (
+            "$static_methodMissing"
+            | "$static_propertyMissing"
+            | "methodMissing"
+            | "propertyMissing",
+            Some(Value::One(Source::Class(outer))),
+        ) => class
+            .name
+            .strip_prefix(outer)
+            .is_some_and(|inner| inner.starts_with('$')),
+        (name, Some(Value::One(Source::Parameter(0)))) => {
+            !member.is_static()
+                && ["invoke$", "set$", "get$"].iter().any(|kind| {
+                    name.strip_prefix("this$dist$")
+                        .and_then(|name| name.strip_prefix(kind))
+                        .is_some_and(|depth| depth.bytes().all(|byte| byte.is_ascii_digit()))
+                })
+        }
+        _ => false,
+    }
+}
+
 struct Resolved<'a> {
     owner: String,
     name: String,
@@ -533,6 +566,7 @@ impl<'a> Calls<'a> {
                     calls.0.insert(at, call);
                 }
                 Some(Outcome::Open(CHOSEN)) => chosen(into, file.path),
+                Some(Outcome::Open(DYNAMIC)) if forwards_outward(class, member, call) => {}
                 Some(Outcome::Open(reason)) => into.missed(file.path, reason),
                 Some(Outcome::Other) => {}
                 None => into.missed(file.path, DYNAMIC),
@@ -1410,6 +1444,10 @@ fn contextual_reason(
                 "java/lang/Class" | "groovy/lang/MetaClass" | "groovy/lang/MetaClassImpl"
             ) || super::cryptographic_class(owner));
         return Some(runtime_code(owner, selector).or(lookup.then_some(super::LOOKED_UP)));
+    }
+    if selector == "parseClass" {
+        // Only the class loader of Groovy has a method of this name.
+        return Some(Some(CODE));
     }
     if code_selector(selector) {
         let mut reason = None;

@@ -4255,6 +4255,13 @@
       "coverage": "covered"
     },
     {
+      "artifact": "groovy25-nested.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 nested classes, which the compiler gives forwarding methods",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
       "artifact": "groovy25-clean.jar",
       "stack": "Groovy",
       "shape": "Clean Groovy 2.5.23 jar",
@@ -4340,6 +4347,13 @@
       "coverage": "covered"
     },
     {
+      "artifact": "groovy30-nested.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 nested classes, which the compiler gives forwarding methods",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
       "artifact": "groovy30-clean.jar",
       "stack": "Groovy",
       "shape": "Clean Groovy 3.0.22 jar",
@@ -4389,6 +4403,13 @@
       "planted": [
         "tls"
       ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-nested.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 nested classes, which the compiler gives forwarding methods",
+      "planted": [],
       "coverage": "covered"
     },
     {

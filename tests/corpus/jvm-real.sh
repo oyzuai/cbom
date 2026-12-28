@@ -31,7 +31,7 @@ groovy() {
   pack "$classes" "$out/$prefix-$fixture.jar"
 }
 
-for fixture in get new ext gstr prop clean; do
+for fixture in get new ext gstr prop clean nested; do
   groovy "$GROOVY25_GROOVYC" groovy25 "$fixture"
   groovy "$GROOVY30_GROOVYC" groovy30 "$fixture"
   groovy "$GROOVY40_GROOVYC" groovy40 "$fixture"
