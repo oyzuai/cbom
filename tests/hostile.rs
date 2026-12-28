@@ -1375,6 +1375,59 @@ fn dns_reads_algorithm_and_digest_mnemonics() {
 }
 
 #[test]
+fn dns_reads_the_algorithm_names_that_bind_writes() {
+    for (label, wanted) in [
+        ("NSEC3DSA", "DSA"),
+        ("NSEC3RSASHA1", "SHA-1"),
+        ("ECCGOST", "GOST"),
+        ("ECDSA256", "ECDSA-P-256"),
+        ("ECDSA384", "ECDSA-P-384"),
+    ] {
+        let text = format!("$ORIGIN example.\n@ IN DS 1 {label} 2 0102\n");
+        let answer = scan("example.zone", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+        assert!(answer["findings"].to_string().contains(wanted), "{answer}");
+    }
+}
+
+#[test]
+fn dns_tells_of_service_parameters_it_does_not_understand() {
+    for parameter in [
+        r#""ech=AAAA""#,
+        r#""ech"=AAAA"#,
+        r"\101ch=AAAA",
+        "key05=AAAA",
+    ] {
+        let text = format!("$ORIGIN example.\n@ 300 IN HTTPS 1 . alpn=h2 {parameter}\n");
+        let answer = scan("example.zone", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+}
+
+#[test]
+fn a_private_key_leaves_other_rows_to_other_readers() {
+    let text = "Private-key-format: v1.3\nAlgorithm: 13\nPrivateKey: AAAA\n";
+    let answer = scan(
+        "Kexample.private",
+        format!("{text}; hashed with md5\n").as_bytes(),
+        Limits::default(),
+    );
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let answer = scan(
+        "settings.yaml",
+        format!("{text}key: des-ede3-cbc\nssl_ciphers: RC4-MD5\n").as_bytes(),
+        Limits::default(),
+    );
+    assert!(
+        answer["findings"].to_string().contains("RC4")
+            && answer["detectors"]
+                .to_string()
+                .contains("settings.yaml:4 (key)"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn bind_reads_tsig_key_algorithms_by_number() {
     for (number, algorithm) in [
         (157, "HMAC-MD5"),

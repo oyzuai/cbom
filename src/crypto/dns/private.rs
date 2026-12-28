@@ -42,7 +42,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     let mut has_material = false;
     for (index, row) in (2..).zip(rows) {
         let row = row.trim_ascii();
-        if row.is_empty() || row.starts_with(b";") {
+        if row.is_empty() {
             continue;
         }
         let (tag, value) = field(row).unwrap_or(("", &[]));
@@ -79,12 +79,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 repeated |= modulus.is_some();
                 modulus.get_or_insert(value);
             }
-            base64_digits(
-                value
-                    .iter()
-                    .copied()
-                    .filter(|byte| !byte.is_ascii_whitespace()),
-            )
+            base64_value(value)
         } else if word!(tag, b"External") {
             value.is_empty()
         } else {
@@ -124,7 +119,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
             let Some((tag, value)) = field(row) else {
                 continue;
             };
-            if material_tag(tag) {
+            if material_tag(tag) && base64_value(value) {
                 let from = row.len() - value.len();
                 row[from..].fill(b' ');
             }
@@ -138,6 +133,15 @@ fn field(row: &[u8]) -> Option<(&str, &[u8])> {
     let colon = row.iter().position(|&byte| byte == b':')?;
     let tag = std::str::from_utf8(row[..colon].trim_ascii()).ok()?;
     Some((tag, &row[colon + 1..]))
+}
+
+fn base64_value(value: &[u8]) -> bool {
+    base64_digits(
+        value
+            .iter()
+            .copied()
+            .filter(|byte| !byte.is_ascii_whitespace()),
+    )
 }
 
 fn material_tag(tag: &str) -> bool {

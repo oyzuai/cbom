@@ -1,6 +1,10 @@
 //! ECH configuration lists in service binding records (RFC 9848 and RFC 9849).
 
-use super::{character_bytes, found, missed, zone::base64_digits, Cryptography, File};
+use super::{
+    character_bytes, found, missed,
+    zone::{base64_digits, number},
+    Cryptography, File,
+};
 use crate::crypto::{
     algorithms::{named, Algorithm},
     material,
@@ -10,13 +14,26 @@ const UNREAD: &str = "has an ECH configuration that is not read";
 
 pub(super) fn parameter(text: &str) -> Option<(bool, &str)> {
     let (key, value) = text.split_once('=').unwrap_or((text, ""));
-    if word!(key, b"key5") {
+    let code = key
+        .split_at_checked(3)
+        .filter(|(word, _)| word!(word, b"key"))
+        .and_then(|(_, code)| number::<u16>(code));
+    if code == Some(5) {
         Some((true, value))
     } else if word!(key, b"ech", b"echconfig") {
         Some((false, value))
     } else {
         None
     }
+}
+
+/// A key that RFC 9460 does not allow, such as one in quotes or with escapes.
+pub(super) fn malformed(text: &str) -> bool {
+    let key = text.split_once('=').map_or(text, |(key, _)| key);
+    key.is_empty()
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 pub(super) fn read(
@@ -178,8 +195,8 @@ fn kem_algorithms(code: u16) -> Option<(usize, [Option<Algorithm>; 2])> {
         0x0010 => (65, [ec("P-256"), None]),
         0x0011 => (97, [ec("P-384"), None]),
         0x0012 => (133, [ec("P-521"), None]),
-        0x0013 => (33, [ec("P-256"), None]),
-        0x0014 => (49, [ec("P-384"), None]),
+        0x0013 => (32, [ec("P-256"), None]),
+        0x0014 => (48, [ec("P-384"), None]),
         0x0015 => (66, [ec("P-521"), None]),
         0x0016 => (65, [ec("secp256k1"), None]),
         0x0020 | 0x0022 => (32, [named("X25519"), None]),

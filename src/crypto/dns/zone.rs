@@ -254,6 +254,9 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         sshfp(data)
     } else if word!(kind, b"SVCB", b"HTTPS") && ordinary(kind, data) {
         let parameters = &data[2..];
+        if parameters.iter().any(|value| ech::malformed(value)) {
+            return Row::Gap(BAD);
+        }
         if parameters
             .iter()
             .any(|value| ech::parameter(value).is_some())
@@ -346,7 +349,7 @@ fn numeric<const N: usize>(text: &str, prefix: &'static [u8; N]) -> Option<u16> 
     number(text.get(N..)?)
 }
 
-fn number<T: std::str::FromStr>(value: &str) -> Option<T> {
+pub(super) fn number<T: std::str::FromStr>(value: &str) -> Option<T> {
     value
         .bytes()
         .all(|byte| byte.is_ascii_digit())
@@ -366,9 +369,11 @@ macro_rules! mnemonic {
 fn signature_code(text: &str) -> Option<u8> {
     mnemonic!(text,
         0 => [b"DELETE"], 1 => [b"RSAMD5"], 2 => [b"DH"], 3 => [b"DSA"],
-        5 => [b"RSASHA1"], 6 => [b"DSA-NSEC3-SHA1"], 7 => [b"RSASHA1-NSEC3-SHA1"],
-        8 => [b"RSASHA256"], 10 => [b"RSASHA512"], 12 => [b"ECC-GOST"],
-        13 => [b"ECDSAP256SHA256"], 14 => [b"ECDSAP384SHA384"],
+        5 => [b"RSASHA1"], 6 => [b"DSA-NSEC3-SHA1", b"NSEC3DSA"],
+        7 => [b"RSASHA1-NSEC3-SHA1", b"NSEC3RSASHA1"],
+        8 => [b"RSASHA256"], 10 => [b"RSASHA512"], 12 => [b"ECC-GOST", b"ECCGOST"],
+        13 => [b"ECDSAP256SHA256", b"ECDSA256"],
+        14 => [b"ECDSAP384SHA384", b"ECDSA384"],
         15 => [b"ED25519"], 16 => [b"ED448"], 17 => [b"SM2SM3"],
         18 => [b"MLDSA44"], 19 => [b"MTLMLDSA44"], 23 => [b"ECC-GOST12"],
         252 => [b"INDIRECT"], 253 => [b"PRIVATEDNS"], 254 => [b"PRIVATEOID"],
