@@ -700,6 +700,110 @@ pub(super) fn is_basic(path: &str) -> bool {
     )
 }
 
+/// Whether every Python has a module of that name, and it matters here. Where
+/// something is installed, Python's own comes first.
+pub(super) fn is_of_python(path: &str) -> bool {
+    let root = path.split('.').next().unwrap_or(path);
+    is_always_of_python(root)
+        || matches!(
+            root,
+            "_blake2"
+                | "_crypt"
+                | "_hashlib"
+                | "_md5"
+                | "_sha1"
+                | "_sha2"
+                | "_sha256"
+                | "_sha3"
+                | "_sha512"
+                | "_ssl"
+                | "asyncio"
+                | "crypt"
+                | "ftplib"
+                | "functools"
+                | "hashlib"
+                | "hmac"
+                | "http"
+                | "imaplib"
+                | "importlib"
+                | "poplib"
+                | "pty"
+                | "secrets"
+                | "shlex"
+                | "smtplib"
+                | "ssl"
+                | "subprocess"
+                | "urllib"
+                | "uuid"
+                | "xmlrpc"
+        )
+}
+
+/// Whether Python has it before it runs any program, so that no file can take
+/// its place.
+pub(super) fn is_always_of_python(path: &str) -> bool {
+    let root = path.split('.').next().unwrap_or(path);
+    matches!(root, "builtins" | "nt" | "os" | "posix" | "sys")
+}
+
+/// Whether something of a library can have an attribute of that name. What a hash gives
+/// goes into much of a large program, whose own objects would all be followed as if they
+/// were a hash.
+pub(super) fn can_have(path: &str, name: &str) -> bool {
+    let Some((called, _)) = path.split_once("()") else {
+        return true;
+    };
+    let is_hash = matches!(
+        called.split('.').next(),
+        Some("_hashlib" | "hashlib" | "hmac")
+    );
+    !is_hash
+        || matches!(
+            name,
+            "block_size" | "copy" | "digest" | "digest_size" | "hexdigest" | "name" | "update"
+        )
+        // Those of a text and of bytes.
+        || matches!(
+            name,
+            "capitalize"
+                | "casefold"
+                | "center"
+                | "count"
+                | "decode"
+                | "encode"
+                | "endswith"
+                | "expandtabs"
+                | "find"
+                | "format"
+                | "format_map"
+                | "hex"
+                | "index"
+                | "join"
+                | "ljust"
+                | "lower"
+                | "lstrip"
+                | "partition"
+                | "removeprefix"
+                | "removesuffix"
+                | "replace"
+                | "rfind"
+                | "rindex"
+                | "rjust"
+                | "rpartition"
+                | "rsplit"
+                | "rstrip"
+                | "split"
+                | "splitlines"
+                | "startswith"
+                | "strip"
+                | "swapcase"
+                | "title"
+                | "translate"
+                | "upper"
+                | "zfill"
+        )
+}
+
 /// Whether the library is known to have it, and not just to exist.
 pub(super) fn is_listed(path: &str) -> bool {
     look_up(path).is_some_and(|(means, _)| !matches!(means, Quiet)) && path.contains('.')

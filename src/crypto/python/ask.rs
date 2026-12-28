@@ -23,6 +23,9 @@ use super::{
 use crate::Budget;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+#[path = "linux_kernel.rs"]
+mod linux_kernel;
+
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const RUNS: &str = "runs code that it puts together when it runs";
 const COMMANDS: &str = "runs other programs, and which ones can't be told";
@@ -55,6 +58,7 @@ pub(super) struct Asker<'a, 'p> {
     derives: Derives,
     /// For the commands that are read.
     budget: Budget,
+    kernel_sockets: BTreeMap<(u32, u32), bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,6 +90,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         in_library: false,
         derives: Derives::default(),
         budget: Budget::of(MAX_COMMANDS),
+        kernel_sockets: BTreeMap::new(),
     };
     for (number, module) in modules.iter().enumerate() {
         asker.module = number as u32;
@@ -99,7 +104,18 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
             asker.into.missed(&module.path, super::FULL);
         }
     }
+    asker.finish_kernel_sockets();
     asker.derived();
+    for (number, name) in std::mem::take(&mut asker.program.unclear) {
+        let module = &modules[number as usize];
+        if !module.light && !of_library[module.place as usize] {
+            let name = asker.program.names.text(name);
+            let reason = format!(
+                "imports {name}, and whether that is Python's own or the file here can't be told"
+            );
+            asker.into.missed(&module.path, reason);
+        }
+    }
     for ((kind, library), (path, names)) in std::mem::take(&mut asker.unknown) {
         let shown: Vec<_> = names.iter().take(MAX_SHOWN).cloned().collect();
         let more = match names.len().saturating_sub(MAX_SHOWN) {
@@ -690,6 +706,9 @@ impl Asker<'_, '_> {
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
+        if self.kernel_socket(path, from, number) {
+            return;
+        }
         let inputs: &[(usize, &str)] = match path {
             "hmac.new" | "hmac.HMAC" | "hmac.digest" => &[(0, "key")],
             "hashlib.pbkdf2_hmac" => &[(1, "password"), (2, "salt")],
