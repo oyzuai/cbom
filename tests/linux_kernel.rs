@@ -96,6 +96,30 @@ fn ordinary_source_with_unicode_spacing_is_covered() {
 }
 
 #[test]
+fn source_finds_a_hash_after_a_unicode_line_end() {
+    for (path, source) in [
+        (
+            "example.cs",
+            "using\u{a0}System.Security.Cryptography;\nclass Example { object Hash() { // comment\u{85} return SHA256.Create(); } }",
+        ),
+        (
+            "example.js",
+            "const crypto = require('node:crypto'); // comment\u{2028} crypto.createHash('sha256');",
+        ),
+        (
+            "example.ts",
+            "import * as crypto from 'node:crypto'; // comment\u{2029} crypto.createHash('sha256');",
+        ),
+    ] {
+        let answer = scan(path, source);
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{path}: {answer}");
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{path}: {answer}");
+        assert_eq!(findings[0]["name"], "SHA-256", "{path}: {answer}");
+    }
+}
+
+#[test]
 fn linux_kernel_control_arguments() {
     let checksum = scan(
         "checksum.py",

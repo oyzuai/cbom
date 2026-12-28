@@ -106,6 +106,15 @@ fn read_basic(code: &str, state: &str, wanted: &[u64]) {
 }
 
 #[test]
+fn visual_basic_reads_a_balanced_trace_block() {
+    read_basic(
+        "Module M\n#If TRACE Then\nSub F()\nCall Test()\nEnd Sub\n#End If\nEnd Module",
+        "covered",
+        &[],
+    );
+}
+
+#[test]
 fn visual_basic_reads_continued_attributes() {
     read_basic(
         "Imports System.Security.Cryptography\n<Serializable()> _\nPartial Class C\nSub F()\nMD5.Create()\nEnd Sub\nEnd Class",
@@ -369,6 +378,23 @@ End Module"#,
         .map(|place| place["line"].as_u64().unwrap())
         .collect();
     assert_eq!(lines, [5, 7], "{answer}");
+}
+
+#[test]
+fn visual_basic_preserves_array_values_with_a_named_bound() {
+    read_basic(
+        r#"Imports Microsoft.VisualBasic
+Module Sample
+    Sub Read()
+        Const Last As Integer = 1 + 1
+        Dim args As String() = {"openssl", "dgst", "-sha256", "input"}
+        ReDim Preserve args(0 To Last)
+        Shell(String.Join(" ", args))
+    End Sub
+End Module"#,
+        "covered",
+        &[7],
+    );
 }
 
 #[test]
