@@ -27,6 +27,10 @@ pub(crate) fn label<'de, D: Deserializer<'de>>(
     Ok(Option::<Label>::deserialize(deserializer)?.map(|label| label.0))
 }
 
+pub(crate) fn static_label<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Static, D::Error> {
+    Ok(Label::deserialize(deserializer)?.0)
+}
+
 pub(crate) fn labels<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeSet<&'static str>, D::Error> {
@@ -81,13 +85,18 @@ pub(crate) fn within<T>(prefix: &str, operation: impl FnOnce() -> T) -> T {
 pub(crate) struct Relative<'a>(pub(crate) &'a str);
 pub(crate) struct Path(pub(crate) String);
 
+/// The archive itself, its top folder, or something in it.
+fn is_relative(path: &str) -> bool {
+    matches!(path, "" | "!") || path.starts_with("!/") || path.starts_with('/')
+}
+
 impl Serialize for Relative<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         PREFIX.with_borrow(|prefix| {
             let relative = self
                 .0
                 .strip_prefix(prefix)
-                .filter(|path| path.is_empty() || path.starts_with("!/") || path.starts_with('/'))
+                .filter(|path| is_relative(path))
                 .ok_or_else(|| <S::Error as serde::ser::Error>::custom("path outside the layer"))?;
             serializer.serialize_str(relative)
         })
@@ -97,9 +106,7 @@ impl Serialize for Relative<'_> {
 impl<'de> Deserialize<'de> for Path {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let relative = String::deserialize(deserializer)?;
-        if relative.len() > 4096
-            || !(relative.is_empty() || relative.starts_with("!/") || relative.starts_with('/'))
-        {
+        if relative.len() > 4096 || !is_relative(&relative) {
             return Err(D::Error::custom("invalid layer path"));
         }
         Ok(Self(

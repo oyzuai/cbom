@@ -6,6 +6,7 @@
 //! everything that it is ever set to. What can't be told is [`Term::Open`].
 
 use super::{
+    super::algorithms::GeneratorPart,
     changes::{owner, On, Whole},
     connections,
     folders::Folders,
@@ -14,6 +15,7 @@ use super::{
     parser::{Pass, Take},
     Names, Sym,
 };
+use crate::turned;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
@@ -53,6 +55,51 @@ pub(super) enum Term {
 }
 
 pub(super) type Terms = Rc<Vec<Term>>;
+
+pub(super) fn random_call(path: &str) -> bool {
+    use crate::mark;
+    const MODULE: [u8; 7] = turned(b"random.");
+    const INSTANCE: [u8; 16] = turned(b"random.Random().");
+    const METHODS: &[&[u8]] = &[
+        &turned(b"randint"),
+        &turned(b"random"),
+        &turned(b"randrange"),
+        &turned(b"getrandbits"),
+        &turned(b"randbytes"),
+        &turned(b"choice"),
+        &turned(b"choices"),
+        &turned(b"sample"),
+    ];
+    let path = path.as_bytes();
+    let method = path
+        .strip_prefix(&mark(&INSTANCE))
+        .or_else(|| path.strip_prefix(&mark(&MODULE)));
+    method.is_some_and(|name| {
+        std::hint::black_box(METHODS)
+            .iter()
+            .any(|known| known.len() == name.len() && known.iter().zip(name).all(|(a, b)| *a == !b))
+    })
+}
+
+/// Whether it takes something out of what it is given.
+pub(super) fn picks(path: &str) -> bool {
+    ends(
+        path,
+        &[&turned(b"choice"), &turned(b"choices"), &turned(b"sample")],
+    )
+}
+
+/// Whether it gives a number between two others.
+pub(super) fn takes_range(path: &str) -> bool {
+    ends(path, &[&turned(b"randint"), &turned(b"randrange")])
+}
+
+fn ends(path: &str, names: &[&[u8]]) -> bool {
+    let last = path.rsplit('.').next().unwrap_or(path).as_bytes();
+    std::hint::black_box(names)
+        .iter()
+        .any(|known| known.len() == last.len() && known.iter().zip(last).all(|(a, b)| *a == !b))
+}
 
 /// More than one name ever stands for in a real program.
 pub(super) const MAX_TERMS: usize = 64;
@@ -121,6 +168,9 @@ pub(super) struct Program<'p> {
     pub(super) changed: HashSet<(u32, At)>,
     /// Where names are made that can't be told, by file and line.
     pub made: BTreeSet<(u32, u32)>,
+    /// Modules that a file asks for by a name that Python has too, where a file
+    /// here could be meant as well.
+    pub unclear: BTreeSet<(u32, Sym)>,
     pub(super) children: HashMap<(u32, u32), Vec<(u32, u32)>>,
     pub(super) depth: u32,
     pub steps: u64,
@@ -177,6 +227,7 @@ impl<'p> Program<'p> {
             wholes: HashMap::new(),
             changed: HashSet::new(),
             made: BTreeSet::new(),
+            unclear: BTreeSet::new(),
             imported: HashMap::new(),
             known: HashMap::new(),
             open: HashMap::new(),
@@ -631,6 +682,27 @@ impl<'p> Program<'p> {
                 }
             }
             Node::Join(from, count) => self.join(module, here.part(from, count), out),
+            Node::Percent(template, value) => {
+                let terms = self.terms(module, template);
+                if let [Term::Text(text)] = terms.as_slice() {
+                    let text = self.names.text(*text).replace("%%", "");
+                    let fields = text.split('%').skip(1);
+                    if fields.count() == 1
+                        && text.split_once('%').is_some_and(|(_, field)| {
+                            field
+                                .trim_start_matches(|c: char| {
+                                    c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | ' ')
+                                })
+                                .starts_with(['s', 'r', 'd', 'i', 'x', 'X', 'o', 'f', 'e', 'g'])
+                        })
+                    {
+                        if let Some(generator) = self.generator_parts(module, &[value]) {
+                            return out.push(generator);
+                        }
+                    }
+                }
+                out.push(Term::Open);
+            }
             Node::Each(of) => {
                 for term in self.terms(module, of).iter() {
                     match term {
@@ -819,6 +891,13 @@ impl<'p> Program<'p> {
             Term::Library { path, from } => {
                 let text = self.names.text(path).to_owned();
                 let text = text.as_str();
+                if let Some(random) = text
+                    .strip_suffix("().encode")
+                    .filter(|path| random_call(path))
+                {
+                    let path = self.names.of(&format!("{random}()"));
+                    return out.push(Term::Library { path, from });
+                }
                 if let Some(
                     "str" | "list" | "tuple" | "set" | "frozenset" | "sorted" | "reversed" | "iter",
                 ) = text.strip_prefix("builtins.")
@@ -887,9 +966,13 @@ impl<'p> Program<'p> {
                     }
                     return;
                 }
+                let from = if random_call(text) {
+                    Some(call)
+                } else {
+                    from.or(Some(call))
+                };
                 let path = format!("{text}()");
                 let path = self.names.of(&path);
-                let from = from.or(Some(call));
                 out.push(Term::Library { path, from });
             }
             Term::Class(module, class) => out.push(Term::Made(module, class)),
@@ -916,6 +999,15 @@ impl<'p> Program<'p> {
             out.push(match term {
                 Term::Int(number) => Term::Text(self.names.of(&number.to_string())),
                 Term::Text(_) | Term::Many(..) | Term::Values(..) | Term::Pairs(..) => *term,
+                Term::Library { path, .. }
+                    if self
+                        .names
+                        .text(*path)
+                        .strip_suffix("()")
+                        .is_some_and(random_call) =>
+                {
+                    *term
+                }
                 _ => Term::Open,
             });
         }
@@ -925,6 +1017,9 @@ impl<'p> Program<'p> {
     /// says whether the object is one of these and nothing else.
     fn built_in(&mut self, module: u32, of: At, name: Sym, call: u32, out: &mut Vec<Term>) -> bool {
         let name = self.names.text(name);
+        if matches!(name, "join" | "format") {
+            return self.string_generator(module, of, name == "join", call, out);
+        }
         const NAMES: [&str; 8] = [
             "get", "values", "items", "keys", "copy", "lower", "upper", "strip",
         ];
@@ -973,6 +1068,53 @@ impl<'p> Program<'p> {
             }
         }
         true
+    }
+
+    fn string_generator(
+        &mut self,
+        module: u32,
+        of: At,
+        is_join: bool,
+        call: u32,
+        out: &mut Vec<Term>,
+    ) -> bool {
+        let args = &self.modules[module as usize].calls[call as usize].args;
+        let [(Pass::Place, argument)] = args[..] else {
+            return false;
+        };
+        let receiver = self.terms(module, of);
+        let [Term::Text(text)] = receiver.as_slice() else {
+            return false;
+        };
+        let generator = if is_join {
+            let terms = self.terms(module, argument);
+            if let [Term::Many(file, at)] = terms.as_slice() {
+                let here = &self.modules[*file as usize];
+                match here.nodes[*at as usize] {
+                    Node::List(from, count) => self.generator_parts(*file, here.part(from, count)),
+                    _ => None,
+                }
+            } else {
+                self.generator_part(&terms).source()
+            }
+        } else {
+            let text = self.names.text(*text).replace("{{", "");
+            let uses_argument = text
+                .split('{')
+                .skip(1)
+                .filter_map(|part| part.split_once('}'))
+                .any(|(field, _)| matches!(field.split([':', '!']).next(), Some("" | "0")));
+            if uses_argument {
+                self.generator_parts(module, &[argument])
+            } else {
+                None
+            }
+        };
+        if let Some(generator) = generator {
+            out.push(generator);
+            return true;
+        }
+        false
     }
 
     fn values(&mut self, module: u32, at: At, out: &mut Vec<Term>) {
@@ -1195,6 +1337,9 @@ impl<'p> Program<'p> {
 
     /// Texts and numbers put together, as long as all of them are known.
     fn join(&mut self, module: u32, parts: &[At], out: &mut Vec<Term>) {
+        if let Some(generator) = self.generator_parts(module, parts) {
+            return out.push(generator);
+        }
         let mut all = vec![String::new()];
         for part in parts {
             let terms = self.terms(module, *part);
@@ -1232,6 +1377,39 @@ impl<'p> Program<'p> {
         for text in all {
             out.push(Term::Text(self.names.of(&text)));
         }
+    }
+
+    fn generator_part(&self, terms: &[Term]) -> GeneratorPart<Term> {
+        match terms {
+            [Term::Text(_) | Term::Bytes(..) | Term::Int(_) | Term::Bool(_) | Term::Nothing] => {
+                GeneratorPart::Fixed
+            }
+            [term @ Term::Library {
+                path,
+                from: Some(_),
+            }] if self
+                .names
+                .text(*path)
+                .strip_suffix("()")
+                .is_some_and(random_call) =>
+            {
+                GeneratorPart::From(*term)
+            }
+            _ => GeneratorPart::Open,
+        }
+    }
+
+    fn generator_parts(&mut self, module: u32, parts: &[At]) -> Option<Term> {
+        let mut generation = GeneratorPart::Fixed;
+        for part in parts {
+            self.steps = self.steps.checked_sub(1)?;
+            let terms = self.terms(module, *part);
+            generation = generation.with(self.generator_part(&terms));
+            if generation == GeneratorPart::Open {
+                return None;
+            }
+        }
+        generation.source()
     }
 
     fn variable(&mut self, module: u32, start: u32, name: Sym, out: &mut Vec<Term>) {
@@ -1411,7 +1589,8 @@ impl<'p> Program<'p> {
         match of {
             Term::Library { path, from } => {
                 let path = self.names.text(path);
-                if path.len() + self.names.text(name).len() > MAX_PATH {
+                let is_there = libraries::can_have(path, self.names.text(name));
+                if !is_there || path.len() + self.names.text(name).len() > MAX_PATH {
                     return out.push(Term::Open);
                 }
                 let path = format!("{path}.{}", self.names.text(name));
@@ -1640,6 +1819,7 @@ impl<'p> Program<'p> {
     /// name the one that is closest.
     fn find(&mut self, module: u32, path: Sym) -> Option<u32> {
         let path = self.names.text(path).to_owned();
+        let is_of_python = libraries::is_of_python(&path);
         let is_library = libraries::is_known(&path) || libraries::is_basic(&path);
         let parts: Vec<_> = path.split('.').map(|part| self.names.of(part)).collect();
         let candidates = match parts[..] {
@@ -1650,7 +1830,7 @@ impl<'p> Program<'p> {
         let candidates = candidates.cloned()?;
         let here = self.modules[module as usize].place;
         let folders = self.folders;
-        let mut best: Option<(u32, u32)> = None;
+        let mut best: Option<(u32, u32, u32)> = None;
         for number in candidates.iter() {
             let there = &self.modules[*number as usize];
             let mut root = there.place;
@@ -1672,7 +1852,11 @@ impl<'p> Program<'p> {
             if self.steps == 0 {
                 break;
             }
-            if is_library {
+            if is_of_python {
+                if common < folders.depth(root) || !self.comes_first(here, *number, root, first) {
+                    continue;
+                }
+            } else if is_library {
                 // The library itself is what is meant, unless the program has a
                 // file of that name where Python looks first.
                 let is_inside = || {
@@ -1683,11 +1867,64 @@ impl<'p> Program<'p> {
                     continue;
                 }
             }
-            if best.is_none_or(|(known, _)| common > known) {
-                best = Some((common, *number));
+            if best.is_none_or(|(known, ..)| common > known) {
+                best = Some((common, *number, root));
             }
         }
-        best.map(|(_, number)| number)
+        let (_, found, root) = best?;
+        if is_of_python && !self.has_python(root) {
+            self.unclear.insert((module, parts[0]));
+        }
+        Some(found)
+    }
+
+    /// Whether a file could be meant by a name that Python has a module for.
+    /// Python looks in the folder of the program first, then in its own files,
+    /// and last in what was installed.
+    fn comes_first(&mut self, here: u32, number: u32, root: u32, first: u32) -> bool {
+        let folders = self.folders;
+        let name = self.names.text(folders.name(first)).to_owned();
+        let name = name.as_str();
+        // A folder without a file of its own comes last.
+        if libraries::is_always_of_python(name) || self.files[first as usize].is_none() {
+            return false;
+        }
+        if self.has_python(root) {
+            // Of these, Python has a folder, and its files ask for each other.
+            let (common, _) = folders.shared(here, first);
+            return matches!(name, "asyncio" | "http" | "importlib" | "urllib" | "xmlrpc")
+                && common == folders.depth(first);
+        }
+        !self.modules[number as usize].installed && !self.is_in_wheel(root)
+    }
+
+    /// Whether the folder has the files of Python itself. They never come in a
+    /// package.
+    fn has_python(&mut self, root: u32) -> bool {
+        let folder = self.names.text(self.folders.name(root));
+        if matches!(folder, "site-packages" | "dist-packages") || self.is_in_wheel(root) {
+            return false;
+        }
+        ["os", "posixpath"].iter().all(|name| {
+            let name = self.names.of(name);
+            let file = self.folders.inner(root, name);
+            file.is_some_and(|file| self.files[file as usize].is_some())
+        })
+    }
+
+    /// Whether it is installed before it runs: a wheel is only a package.
+    fn is_in_wheel(&mut self, mut folder: u32) -> bool {
+        while folder != 0 {
+            self.steps = self.steps.saturating_sub(1);
+            let name = self.names.text(self.folders.name(folder));
+            // The archive that it is in.
+            if let Some(archive) = name.strip_suffix('!') {
+                let kind = archive.rsplit_once('.').map(|(_, kind)| kind);
+                return kind.is_some_and(|kind| kind.eq_ignore_ascii_case("whl"));
+            }
+            folder = self.folders.around(folder);
+        }
+        false
     }
 }
 

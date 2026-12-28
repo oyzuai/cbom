@@ -89,16 +89,80 @@ class FuzzFind(unittest.TestCase):
             answers = [b'{"head": {"ref": "fix"}}', b'{"workflow_run_id": 7}']
             with (patch.object(fuzz_find, "gh_api", side_effect=answers) as api,
                   patch.object(fuzz_find, "job_log"), patch.object(fuzz_find, "opened", return_value=[])):
-                fuzz_find.ask(1, "1" * 40, Path(folder))
+                fuzz_find.ask_again(1, "1" * 40, Path(folder))
         self.assertEqual(api.call_args.args[1]["ref"], "fix")
 
     def test_what_comes_back_stays_in_the_folder(self):
         with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
             with (patch.object(fuzz_find, "gh_api", return_value=b'{"workflow_run_id": 7}') as api,
                   patch.object(fuzz_find, "job_log"), patch.object(fuzz_find, "opened", return_value=[find("../../x")])):
-                fuzz_find.ask(1, "1" * 40, Path(folder) / "out", "main")
+                fuzz_find.ask_again(1, "1" * 40, Path(folder) / "out", "main")
             self.assertEqual(json.loads(json.dumps(api.call_args.args[1]))["inputs"]["pull"], "1")
             self.assertEqual({path.name for path in (Path(folder) / "out").iterdir()}, {"keys-______x", "keys-______x.txt"})
+
+    def test_a_question_without_an_answer_does_not_lose_the_key(self):
+        answers = [subprocess.CalledProcessError(1, "gh"), b"", b'{"status": "in_progress"}', b'{"status": "completed"}',
+                   b'{"jobs": [{"id": 5, "name": "Show what is open", "conclusion": "success"}]}', b"log"]
+        with patch.object(fuzz_find, "gh_api", side_effect=answers), patch.object(fuzz_find, "sleep") as wait:
+            self.assertEqual(fuzz_find.job_log(7, "Show what is open"), "log")
+        self.assertEqual(wait.call_count, 3)
+
+
+def alert(number, about):
+    return {"number": number, "created_at": "2026-12-27T19:00:00Z", "rule": {"id": "crash/keys/0123", "help": about},
+            "most_recent_instance": {"commit_sha": "1" * 40, "message": {"text": "panicked at secret"},
+                                     "location": {"path": "src/a.rs", "start_line": 3}}}
+
+
+class Open(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.key, self.certificate = recipient(self.folder)
+
+    def shown(self, alerts):
+        """What the job writes, and how long it waits."""
+        env = {"CERTIFICATE": base64.b64encode(self.certificate).decode(), "GITHUB_API_URL": "https://api.example",
+               "GITHUB_REPOSITORY": "a/b", "GITHUB_TOKEN": "token"}
+        api = SimpleNamespace(pages=lambda *_, **query: self.asked.append(query) or iter([alerts[:1], alerts[1:]]),
+                              get=lambda path: next(one for one in alerts if path.endswith(f"/{one['number']}")))
+        self.asked, waits = [], []
+        with (patch.dict(os.environ, env), patch.object(fuzz_find, "GitHub", return_value=api),
+              patch.object(fuzz_find, "sleep", waits.append),
+              redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+            code = fuzz_find.main(["answer-open"])
+        self.assertTrue(all(fuzz_find.WHOLE_OPEN - 30 < wait <= fuzz_find.WHOLE_OPEN for wait in waits))
+        self.assertEqual(len(waits), 1)
+        self.assertNotIn("secret", out.getvalue() + err.getvalue())
+        return code, out.getvalue()
+
+    def test_what_is_open_comes_back_with_its_file(self):
+        packed = find()["file"]
+        code, text = self.shown([alert(3, f"At 1:\n\n```\nbase64 -d <<<'{packed}' | gunzip > found\n```"),
+                                 alert(4, "# 9 bytes are too many to put here.")])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.asked, [{"state": "open", "tool_name": "Fuzzing", "ref": "refs/heads/main"}])
+        with (patch.object(fuzz_find, "gh_api", return_value=b'{"workflow_run_id": 7}') as api,
+              patch.object(fuzz_find, "job_log", return_value=text), patch.object(fuzz_find, "recipient",
+              return_value=(self.key, self.certificate)), redirect_stdout(StringIO())):
+            self.assertEqual(fuzz_find.main(["--open", str(self.folder / "out")]), 0)
+        self.assertEqual((api.call_args.args[0], api.call_args.args[1]["ref"]),
+                         ("actions/workflows/fuzz-open.yml/dispatches", "main"))
+        out = self.folder / "out"
+        self.assertEqual((out / "crash_keys_0123-3").read_bytes(), b"\0secret")
+        self.assertIn("panicked at secret\nsrc/a.rs:3", (out / "crash_keys_0123-3.txt").read_text())
+        self.assertIn("too many", (out / "crash_keys_0123-4.txt").read_text())
+        self.assertFalse((out / "crash_keys_0123-4").exists())
+
+    def test_the_log_is_the_same_length_with_nothing_open_and_says_no_more_when_it_fails(self):
+        self.assertEqual(len(self.shown([])[1]), len(self.shown([alert(3, "secret")])[1]))
+        self.assertEqual(self.shown([{"number": "secret"}]), (1, ""))
+
+    def test_one_of_the_two_is_asked(self):
+        for wrong in (["x"], ["--open", "--pull", "1", "--commit", "1" * 40, "x"], ["--pull", "1", "x"]):
+            with self.subTest(wrong), self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                fuzz_find.main(wrong)
 
 
 if __name__ == "__main__":
