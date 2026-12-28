@@ -926,10 +926,15 @@ impl Detector for Cryptography {
             self.read += 1;
             return Ok(());
         }
-        if matches!(kind, Kind::Text | Kind::Settings(_)) && dns::read(self, file) {
+        if matches!(kind, Kind::Text | Kind::Settings(_)) {
             // The DNS reader knows which parts are settings and which are data.
-            self.read += 1;
-            return Ok(());
+            // Lines that it can't read can be the settings of something else.
+            if let Some(whole) = dns::read(self, file) {
+                self.read += 1;
+                if whole {
+                    return Ok(());
+                }
+            }
         }
         match kind {
             Kind::Go => {

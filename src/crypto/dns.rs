@@ -15,11 +15,12 @@ mod zone;
 
 pub(super) use private::private_key;
 
-pub(super) fn read(into: &mut Cryptography, file: &File) -> bool {
+/// Whether every line was one of DNS, or `None` for a file of something else.
+pub(super) fn read(into: &mut Cryptography, file: &File) -> Option<bool> {
     // Comments and names can be in an older encoding.
     let text = String::from_utf8_lossy(file.bytes);
     let text = text.trim_start_matches('\u{feff}');
-    zone::read(into, file, text) || bind::read(into, file, text)
+    zone::read(into, file, text).or_else(|| bind::read(into, file, text))
 }
 
 fn found(into: &mut Cryptography, file: &File, line: u32, symbol: &str, algorithm: Algorithm) {

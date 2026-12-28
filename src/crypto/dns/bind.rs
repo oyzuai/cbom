@@ -5,32 +5,36 @@ use crate::crypto::algorithms::{named, Algorithm};
 
 const OTHER: &str = "has other BIND statements that are not read";
 
-pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
+pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> Option<bool> {
     let mut lexer = Lexer::new(text, Syntax::Bind);
     let known_name = word!(file.name(), b"named.conf", b"rndc.conf", b"rndc.key");
     if !known_name && !starts_with_block(&mut lexer) {
-        return false;
+        return None;
     }
     let work = 2 * (32 + file.path.len().min(1024));
     if file.budget.spend(2 * text.len()).is_none()
         || statements(file, work, &mut Lexer::new(text, Syntax::Bind), |_, _| {}).is_err()
     {
-        return false;
+        return None;
     }
     // The syntax has been checked and the second pass emits the records.
+    let mut whole = true;
     let result = statements(
         file,
         0,
         &mut Lexer::new(text, Syntax::Bind),
         |line, event| match event {
             Ok(algorithm) => found(into, file, line, "BIND TSIG", algorithm),
-            Err(reason) => missed(into, file, line, reason),
+            Err(reason) => {
+                whole &= reason != OTHER;
+                missed(into, file, line, reason);
+            }
         },
     );
     if result.is_err() {
         into.missed(file.path, crate::SPENT);
     }
-    true
+    Some(whole)
 }
 
 fn starts_with_block(lexer: &mut Lexer<'_>) -> bool {

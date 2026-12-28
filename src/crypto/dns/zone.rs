@@ -10,15 +10,19 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 const BAD: &str = "has a malformed DNS master file record";
 const LARGE: &str = "has a DNS master file record that is too large to read";
 const GENERIC: &str = "has generic DNS record data that is not read";
+const BROKEN: &str = "has DNS records with cryptography beside a line that is not one";
 const OTHER: &str = "has a DNS record type that is not read";
 const MAX_ROW: usize = 128 << 10;
 const MAX_WORDS: usize = 256;
 
-pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
+pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> Option<bool> {
     let mut qualified = false;
     let mut anchored = false;
     let mut report = false;
-    let stopped = rows(file, text, |_, row| {
+    let mut whole = true;
+    let mut broken = None;
+    let mut first = None;
+    let stopped = rows(file, text, |line, row| {
         match row {
             Row::Anchor => {
                 qualified = true;
@@ -31,22 +35,32 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
                 report |= key || text_has_cryptography(data);
             }
             Row::Crypto(..) | Row::Gap(..) => {
+                if matches!(row, Row::Crypto(..)) {
+                    first.get_or_insert(line);
+                }
                 qualified = true;
                 report = true;
             }
-            Row::Unknown if !qualified => return false,
-            Row::Unknown | Row::Large => report = true,
-            Row::Bad if !anchored => return false,
-            Row::Bad => report = true,
+            Row::Bad if !anchored => {
+                broken = first;
+                return false;
+            }
+            Row::Unknown | Row::Large | Row::Bad => {
+                report = true;
+                whole = false;
+            }
         }
         true
     });
-    let Ok(true) = stopped else { return false };
-    if !qualified {
-        return false;
+    if let Some(line) = broken {
+        missed(into, file, line, BROKEN);
+        return Some(false);
+    }
+    if stopped != Ok(true) || !qualified {
+        return None;
     }
     if !report {
-        return true;
+        return Some(true);
     }
     if rows(file, text, |line, row| {
         if file.budget.spend(16 + file.path.len().min(1024)).is_none() {
@@ -74,7 +88,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
     {
         into.missed(file.path, SPENT);
     }
-    true
+    Some(whole)
 }
 
 fn text_has_cryptography(data: &[&str]) -> bool {
@@ -260,7 +274,14 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         b"DOA",
         b"WALLET"
     ) {
-        return if header {
+        // Some of these are words of prose too, which no number follows.
+        let prose = !(has_class && has_ttl)
+            && word!(kind, b"KEY", b"SIG", b"CERT", b"TA", b"HIP", b"NULL", b"SINK", b"WALLET")
+            && !data
+                .iter()
+                .take(2)
+                .any(|word| word.starts_with(|c: char| c.is_ascii_digit()));
+        return if header && !prose {
             Row::Gap(OTHER)
         } else {
             Row::Unknown
@@ -280,7 +301,9 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
             return Row::Text(kind, data, header);
         }
         return if rrtype(kind) {
-            if header {
+            // Other lists have a name, a number and a name too, such as the
+            // libraries of a Debian package, and prose has "in" after a word.
+            if has_class && has_ttl {
                 Row::Gap(OTHER)
             } else {
                 Row::Unknown

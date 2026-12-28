@@ -1159,6 +1159,51 @@ fn bind_lists_a_private_key_by_algorithm() {
 }
 
 #[test]
+fn dns_leaves_lists_of_libraries_and_other_settings_alone() {
+    // A list of libraries in a Debian package.
+    let list = b"libexample 5 libexample5 (>= 1.0)\nlibother 1 libother1t64 (>= 2.3)\n";
+    let answer = scan("shlibs", list, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+
+    for text in [
+        &b"file1 in the example folder\n"[..],
+        b"Look in key files\nand in the notes\n",
+    ] {
+        let answer = scan("notes.txt", text, Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+
+    let text = b"@ IN SOA ns1.example. root.example. 1 2 3 4 5\nssl_protocols TLSv1.2;\n";
+    let answer = scan("example.conf", text, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(answer["findings"].to_string().contains("TLS"), "{answer}");
+}
+
+#[test]
+fn dns_tells_of_records_beside_other_lines() {
+    for text in [
+        &b"example. IN DS 1 8 2 0102\nand a note\n"[..],
+        b"example. NEWTYPE some data\nexample. IN DS 1 8 2 0102\n",
+    ] {
+        let answer = scan("example.zone", text, Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+}
+
+#[test]
+fn bind_tells_of_repeated_fields_in_a_private_key() {
+    let text = b" Private-key-format: v1.3\nAlgorithm: 15 (ED25519)\nAlgorithm: 13\n";
+    let answer = scan("Kexample.+015+00000.private", text, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("repeated"), "{answer}");
+    let findings = answer["findings"].to_string();
+    assert!(
+        findings.contains("Ed25519") && !findings.contains("ECDSA"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn dns_reads_files_with_letters_of_older_encodings() {
     let zone =
         b"; M\xfcller\n@ IN SOA ns1.example. root.example. 1 2 3 4 5\n@ IN NSEC3PARAM 1 0 0 -\n";

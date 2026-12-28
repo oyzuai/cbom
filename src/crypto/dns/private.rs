@@ -8,7 +8,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> bo
     let header = crate::mark(const { &crate::turned(b"Private-key-format:") });
     let Some(version) = rows
         .next()
-        .and_then(|row| row.strip_prefix(header.as_slice()))
+        .and_then(|row| row.trim_ascii_start().strip_prefix(header.as_slice()))
     else {
         return false;
     };
@@ -29,9 +29,14 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> bo
     let mut code = None;
     let mut modulus = None;
     let mut line = 1;
+    let mut repeated = false;
     for (index, row) in (2..).zip(rows) {
         let row = row.trim_ascii();
         if let Some(value) = row.strip_prefix(algorithm_field.as_slice()) {
+            if line != 1 {
+                repeated = true;
+                continue;
+            }
             let number = value
                 .trim_ascii()
                 .split(|byte| byte.is_ascii_whitespace())
@@ -39,8 +44,12 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> bo
             code = number.and_then(|n| std::str::from_utf8(n).ok()?.parse::<u8>().ok());
             line = index;
         } else if let Some(value) = row.strip_prefix(modulus_field.as_slice()) {
-            modulus = Some(value.trim_ascii());
+            repeated |= modulus.is_some();
+            modulus.get_or_insert(value.trim_ascii());
         }
+    }
+    if repeated {
+        missed(into, file, 1, "has repeated fields in a BIND private key");
     }
     let names = code.map(signature_names).unwrap_or_default();
     let mut key = "unknown".to_owned();
