@@ -90,6 +90,18 @@
       "application/vnd.oci.image.manifest.v1+json", "\"annotations\":", "ustar\u0000"]
   },
   {
+    "name": "library-metadata",
+    "runs": 2000,
+    "reads": ["crypto/libraries"],
+    "names": ["project/package.json", "project/composer.json", "project/pom.xml",
+      "project/packages.config"],
+    "source": ["project/requirements.txt", "project/pyproject.toml", "project/Cargo.toml",
+      "project/Cargo.lock", "project/go.mod", "project/go.work", "project/build.gradle.kts",
+      "project/settings.gradle.kts", "project/app.csproj", "project/Gemfile", "project/pubspec.yaml"],
+    "words": ["\"dependencies\"", "\"version\"", "[dependencies]", "require (",
+      "<PackageReference Include=\"", "<dependency>", "gem '", "dependencies:"]
+  },
+  {
     "name": "native",
     "runs": 5000,
     "reads": ["crypto/native", "crypto/marks", "crypto/dart", "crypto/plist"],
@@ -257,6 +269,7 @@
     "names": ["a.pem", "a.crt", "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys",
       "a.gpg", "unknown.bin", "a.pub", "a.ppk"],
     "seeds": ["tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh",
+      "tests/corpus/built/key-identity.zip",
       "tests/corpus/built/chrome-p256/root.der", "tests/corpus/built/chrome-p256/alternate.der"],
     "words": ["-----BEGIN CERTIFICATE-----\n", "-----END CERTIFICATE-----\n",
       "-----BEGIN PRIVATE ", " KEY-----\n", "-----BEGIN ENCRYPTED PRIVATE ",
