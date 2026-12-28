@@ -54,7 +54,9 @@ impl Release {
             return None;
         }
         let version = version.strip_prefix('v').unwrap_or(version);
-        let main = version.split_once('+').map_or(version, |(main, _)| main);
+        // `1.27.5-X:boringcrypto` and `1.27.5 (Red Hat 1.27.5-1.el9)` are 1.27.5.
+        let main = version.split(['+', ' ']).next()?;
+        let main = main.split_once("-X:").map_or(main, |(main, _)| main);
         let end = main.find(|c: char| !(c.is_ascii_digit() || c == '.'));
         let (numbers, suffix) = main.split_at(end.unwrap_or(main.len()));
         let mut release = Self {
@@ -326,6 +328,9 @@ mod tests {
             ("SunJSSE", "26.0.3", "26.0.2.1"),
             ("OpenSSL", "3.5.99", "3.5.10"),
             ("rustls", "0.23.99", "0.23.49"),
+            ("crypto/tls", "1.27.5-X:boringcrypto", "1.27.5"),
+            ("crypto/tls", "1.27.5 (Red Hat 1.27.5-1.el9)", "1.27.5"),
+            ("crypto/tls", "1.26.1 X:nospinbitmutex", "1.26.1"),
         ] {
             assert_eq!(
                 selection(library, version).unwrap().1,
