@@ -911,10 +911,17 @@ impl Detector for Cryptography {
             self.read += 1;
             return Ok(());
         }
-        if dns::private_key(self, file) {
-            self.read += 1;
-            return Ok(());
-        }
+        let redacted = if let Some(key) = dns::private_key(self, file) {
+            if key.whole {
+                self.read += 1;
+                return Ok(());
+            }
+            key.redacted
+        } else {
+            None
+        };
+        let masked = redacted.as_deref().map(|bytes| File { bytes, ..*file });
+        let file = masked.as_ref().unwrap_or(file);
         let extension = material::extension::format(file)
             .map(|signature| material::extension::read(self, file, signature));
         if extension.is_some() {

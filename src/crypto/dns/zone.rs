@@ -546,8 +546,12 @@ fn hex(words: &[&str]) -> bool {
 }
 
 pub(super) fn base64_words(words: &[&str]) -> bool {
+    base64_digits(words.iter().flat_map(|word| word.bytes()))
+}
+
+pub(super) fn base64_digits(bytes: impl Iterator<Item = u8>) -> bool {
     let (mut digits, mut pad) = (0usize, 0);
-    for byte in words.iter().flat_map(|word| word.bytes()) {
+    for byte in bytes {
         match byte {
             b'=' => pad += 1,
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => digits += 1,
