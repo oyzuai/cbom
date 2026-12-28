@@ -635,40 +635,51 @@ fn tls_of_java_goes_by_its_runtime() {
             "{} {} {}",
             record["state"], record["reason"], record["parts"]
         );
-        (tls.unwrap()["groups"].to_string(), said)
+        let tls = tls.unwrap();
+        (
+            tls["groups"].to_string(),
+            said,
+            tls["key_exchange_defaults"][0].clone(),
+        )
     };
     let hybrid = "X25519MLKEM768";
-    let (groups, said) = answer(None);
+    let (groups, said, defaults) = answer(None);
     assert_eq!(groups, "null");
     assert!(said.contains("which isn't in here"), "{said}");
-    let (groups, said) = answer(Some("25.0.5.1"));
+    assert_eq!(defaults["status"], "that of the machine it runs on");
+    let (groups, said, defaults) = answer(Some("25.0.5.1"));
     assert!(
         groups.contains(hybrid) && groups.contains("ffdhe8192"),
         "{groups}"
     );
     assert_eq!(said, "\"covered\" null null");
-    let (groups, _) = answer(Some("25.0.4"));
+    assert_eq!(defaults["version"], "25.0.5.1");
+    assert_eq!(defaults["version-source"], "JDK release file");
+    assert_eq!(defaults["x25519mlkem768"], true);
+    let (groups, _, defaults) = answer(Some("25.0.4"));
     assert!(
         groups.contains("X25519") && !groups.contains(hybrid),
         "{groups}"
     );
-    let (_, said) = answer(Some("27.0.9"));
+    assert_eq!(defaults["x25519mlkem768"], false);
+    let (_, said, _) = answer(Some("27.0.9"));
     assert!(
         said.starts_with("\"covered\"") && said.contains("is Java 27.0.9, and"),
         "{said}"
     );
-    let (_, said) = answer(Some("26.0.5"));
+    let (_, said, _) = answer(Some("26.0.5"));
     assert!(
         said.starts_with("\"covered\"") && said.contains("is Java 26.0.5, and that line"),
         "{said}"
     );
-    let (groups, said) = answer(Some("99"));
-    assert!(groups.contains(hybrid), "{groups}");
+    let (groups, said, defaults) = answer(Some("99"));
+    assert_eq!(groups, "null");
+    assert_eq!(defaults["status"], "default isn't known");
     assert!(
         said.starts_with("\"partial\"") && said.contains("is Java 99, and"),
         "{said}"
     );
-    let (groups, said) = answer(Some("1.8.0_512"));
+    let (groups, said, _) = answer(Some("1.8.0_512"));
     assert_eq!(groups, "null");
     assert!(said.contains("what Java 8 offers isn't known"), "{said}");
 }
