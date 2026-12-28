@@ -204,6 +204,42 @@ it is, and has a reader for each:
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
+### Java and Kotlin library calls
+
+![Source and compiled calls meet at the same library table. Imports and resolved source types also go through the external library check.](java-library-meanings.svg)
+
+The source reader resolves a call's owner before looking up the method or constant.
+It follows qualified calls, static imports, Kotlin import and type aliases, explicit
+and inferred receiver types, constructors and `super`, and callable references.
+It also follows fluent methods whose return types are in the table. The class and
+DEX readers use the same owner and member rules for calls and references.
+
+A cryptography library can offer several algorithms through one call. The reader
+reports a known owner and member as unread when the arguments, provider, negotiated
+settings or later builder steps leave the algorithm open. A builder can still
+give a known result type, so a later call can report a fixed algorithm. The SSH
+clients give protocol evidence at `connect`. Their negotiated algorithms are
+chosen by the peers. Reflection on a known library and unresolved members of
+tracked library types give unread evidence. A callable name alone provides no
+algorithm evidence.
+
+The fallback examines wildcard and alias imports as well as the resolved types
+of source expressions, including fully qualified receivers and constructors.
+An explicit import belongs to the checkout when its type, alias or member is
+declared there. Simple type names can resolve through the current package or a
+wildcard import. Supertypes, type arguments, bounds, and class values in
+annotations use the same type resolver. A known algorithm on a supertype is
+reported at the declaration. Compiled scans track read classes by their full name.
+The fallback skips platform namespaces and checks whole words in unlisted
+package or class names, with boundaries for camel case, acronyms and separators.
+Unexplained types from listed libraries give an unread reason in source and
+compiled files. Bouncy Castle's ASN.1, utility and math packages, its exceptions and
+its provider registration types are excluded from that rule. Unlisted names without a
+recognized word and types that require external classpath resolution remain
+outside the fallback.
+Compiled files can lose constant names through inlining. The bytecode reader
+only uses the names and arguments that remain.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new
@@ -215,6 +251,27 @@ A helper that asks any of Java's classes for the name it is given would mix them
 There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`, not
 of `Cipher`. One that means something to several of them, as `RSA` does, is listed
 with all its meanings, and the class is reported as one where it is chosen.
+
+  The class reader also follows Scala objects, fields and captured lambda
+  arguments. String builders and `StringConcatFactory` can join known pieces of
+  a name. Groovy's `IndyInterface` and runtime adapters supply names of methods,
+  constructors and properties. The reader follows the pieces of a Groovy
+  interpolated string in order. Clojure's `Reflector` supplies a receiver, a
+  member name and sometimes an argument array. Resolved targets go to the
+  ordinary JVM call reader. A constructor or a JCA factory can identify the
+  receiver of a later call. With an unknown receiver, a name such as
+  `setEnabledProtocols` is enough to report a gap. An ordinary name such as
+  `get` needs a clue in its arguments or a class that has the method.
+  For reflection and runtime code loading, the reader uses the receiver type
+  or namespace. When the receiver type is erased, it looks for supporting
+  names and types in the same class.
+  Legacy Groovy call-site arrays with recognizable names are reported as unread.
+  A name that depends on a `StringContext` library call
+  or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
+  reported as unread, including Clojure source shipped in a jar on its own.
+  Scala's `Source.fromURL` and process helpers, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are outside the address and command readers. A Scala
+  structural method lookup with a cryptographic name is reported as open.
 
 Java opens an address with TLS if it starts with `https:`, and names nothing of
 cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java
@@ -434,6 +491,10 @@ at nothing in the artifact is open, as in Java.
   opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
+- A module that Python has too, such as `hashlib`, is looked for as Python does it. In
+  a wheel or an installed package it is Python's. In a program's own folder it depends
+  on how the program is started, so a file of that name is followed and reported as
+  not told.
 - A checkout and a wheel give the same finds: callers are spelled by the name a
   module is imported by, not by its path.
 - Compiled files (`.pyc`) aren't decompiled. One that says it was made from a source
@@ -453,7 +514,11 @@ itself is known by the names of its functions, or by the numbers and tables that
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
 Libraries that a program needs and that aren't in the artifact are named, and so are
-those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+those that it can load while it runs (`dlopen`, `LoadLibrary`). For a
+program for Windows, the reader follows the names that its code hands to `LoadLibrary`
+and `GetProcAddress`, and when it can follow each of them, only those count. When one
+is made while the program runs, every such name among its texts counts, as for the
+other systems. A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
@@ -488,6 +553,31 @@ same tables say what a function means, and constants such as `EVP_PKEY_RSA` stil
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched.
+
+`native/system.rs` adds tables for the following system libraries:
+
+| Library | What is read | What is reported as unread |
+| --- | --- | --- |
+| LibTomCrypt | Native imports, including descriptor objects copied by the ELF loader. Source uses the library's headers to identify calls, descriptor addresses and members, and simple registry choices. | Unresolved registry values, including compiled indices, and operations that take the cipher from a context. |
+| Crypto++ | Qualified types, scoped `using` declarations, known types brought in by `using namespace`, and library classes in Itanium C++ symbols. Some templates identify the mode and cipher together. | Unknown types and modes, namespace and type aliases outside these forms, and modes supplied through another object. |
+| Botan | Qualified classes and source factory arguments. The C interface reads literal arguments in source and strings passed to imported functions in built code. | Unsupported types and calls, runtime names, and C++ `std::string` factory arguments in built code. |
+| NSS and softoken | OID tags, including signature OIDs, hash identifiers and PKCS#11 mechanisms. Source accepts published constant names or numeric values and recognizes PKCS#11 calls through the function list, including dereferenced calls. | Unknown tags and mechanisms, mechanism structures, and named operations whose algorithm cannot be read. |
+| Password hashing with `crypt` | Recognized setting prefixes for `crypt`, its reentrant variants and `crypt_gensalt`. | Runtime settings and unrecognized prefixes. |
+
+For system libraries the reader names unresolved imports. It uses the library
+recorded on each import when available. Imports without a recorded library are
+matched against the linked libraries and summarized in one note with at most
+three examples. Calls identified as coming from libssh,
+libssh2, s2n and Kerberos still say that their algorithms are not listed yet.
+
+The source reader follows quoted project headers inside one artifact after the
+walk has seen all its files. It recognizes library headers by their final path
+component, including in include directives that use a simple macro. Project
+function declarations and definitions apply throughout the artifact. Library
+headers provide context for names in their public API families. Without a header,
+the LibTomCrypt, libssh, and GSS-API checks use the names declared by their
+published headers. The include walk has file, depth and work limits. It reports
+a chain that hits a limit and resolves includes only within the artifact.
 
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 

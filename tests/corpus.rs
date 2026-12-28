@@ -402,7 +402,13 @@ fn source_says_what_ships() {
         all_files(&corpus.join(&joined.source), &mut files);
         for file in files {
             let text = fs::read_to_string(&file).unwrap();
-            let name = file.strip_prefix(&corpus).unwrap().to_str().unwrap();
+            let name = file
+                .strip_prefix(&corpus)
+                .unwrap()
+                .iter()
+                .map(|part| part.to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
             for (index, line) in text.lines().enumerate() {
                 if let Some((_, answer)) = line.split_once("ships: ") {
                     let answer = answer.split_whitespace().next().unwrap();
@@ -436,6 +442,70 @@ fn source_says_what_ships() {
             }
         }
     }
+}
+
+#[test]
+fn reports_paths_with_slashes() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reported-paths");
+    let source = Path::new("source folder");
+    let nested = source.join("nested");
+    fs::create_dir_all(folder.join(&nested)).unwrap();
+    fs::write(
+        folder.join(nested.join("hash#one.c")),
+        "#include <openssl/sha.h>\nvoid f(void) { SHA256(0, 0, 0); }\n",
+    )
+    .unwrap();
+
+    let command = || {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        command.current_dir(&folder).arg("scan");
+        command
+    };
+    let bill = command().arg("--source").arg(source).output().unwrap();
+    assert!(bill.status.success());
+    let bill = String::from_utf8(bill.stdout).unwrap();
+    assert!(bill.contains("source folder/nested/hash#one.c"), "{bill}");
+
+    let report = command()
+        .args(["--format", "sarif", "--source"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(
+        report.contains("source%20folder/nested/hash%23one.c"),
+        "{report}"
+    );
+
+    let missing = command().arg(nested.join("missing.c")).output().unwrap();
+    assert!(!missing.status.success());
+    let error = String::from_utf8(missing.stderr).unwrap();
+    assert!(error.contains("source folder/nested/missing.c:"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sarif_keeps_the_parent_of_a_non_unicode_path() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("non-unicode-paths");
+    let source = Path::new("outer").join(OsStr::from_bytes(b"odd\xff\\name.c"));
+    fs::create_dir_all(folder.join("outer")).unwrap();
+    fs::write(
+        folder.join(&source),
+        "#include <openssl/sha.h>\nvoid f(void) { SHA256(0, 0, 0); }\n",
+    )
+    .unwrap();
+    let report = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .current_dir(folder)
+        .args(["scan", "--format", "sarif", "--source"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.contains("outer/odd%EF%BF%BD%5Cname.c"), "{report}");
 }
 
 #[test]
@@ -547,7 +617,9 @@ fn tls_of_java_goes_by_its_runtime() {
     // `watch/probes/java/Client.java`, compiled for Java 17.
     let class = include_bytes!("made/Client.class");
     let answer = |version: Option<&str>| {
-        let folder = std::env::temp_dir().join(format!("{}-{version:?}", std::process::id()));
+        let version_name = version.unwrap_or("no-runtime");
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-java-{version_name}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("Client.class"), class).unwrap();
         if let Some(version) = version {
@@ -1692,6 +1764,14 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
+         \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
+         - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\
+         \x20 call. The indices into those arrays are not followed. Ordinary dynamic method\n\
+         \x20 names need a relevant argument or a class reference when the receiver is unknown.\n\
+         - Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and\n\
+         \x20 `clojure.java.shell/sh`, are not read as address or command uses yet. Known\n\
+         \x20 cryptographic names in Scala structural method lookups are reported as open.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
@@ -1726,10 +1806,10 @@ the lists under the table say what is known to go wrong.
          \x20 is not seen.\n\
          - A Java method that is looked up by its name is reported if it can be one that\n\
          \x20 gives an algorithm. That is said for each file, and not which algorithm it is.\n\
-         - Java source that uses a library for cryptography, such as `DigestUtils` or\n\
-         \x20 `Hashing`, is reported as not read, and so is a class that is made to be an\n\
-         \x20 algorithm. This goes by a list of libraries. One that isn't in it is not\n\
-         \x20 looked for yet, and nothing is said.\n\
+         - Java and Kotlin source report unexplained uses of known libraries. For\n\
+         \x20 unlisted libraries they look for whole words such as `crypto` or `jwt`\n\
+         \x20 in imports and resolved type names. Unlisted names without a word on\n\
+         \x20 that list can go unreported.\n\
          - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
          \x20 reported as not read, by a list of libraries. One that isn't in it is not\n\
          \x20 looked for yet, and nothing is said.\n\
@@ -2047,8 +2127,9 @@ fn chrome_p256_sarif_notes_follow_findings_at_the_result_limit() {
 fn tls_of_a_script_goes_by_its_node() {
     let script = include_bytes!("../watch/probes/node/client.js");
     let answer = |version: Option<&str>, openssl: &str| {
-        let folder = format!("{}-node-{version:?}{openssl}", std::process::id());
-        let folder = std::env::temp_dir().join(folder);
+        let version_name = version.unwrap_or("no-runtime");
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-node-{version_name}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("client.js"), script).unwrap();
         if let Some(version) = version {
