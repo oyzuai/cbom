@@ -1119,13 +1119,15 @@ fn saved_version_facts_combine_in_every_order() {
 
 #[test]
 fn saved_version_conflicts_leave_other_facts_available() {
-    let mut asset = protocol(None, Some("off"));
+    let mut asset = protocol(None, None);
     let hidden = json!({
         "location":"hidden","versions":{"conflict":true},"certificate_check":"off","ships":"yes"
     });
     asset["properties"].as_array_mut().unwrap().extend([
         json!({"name":"oyzu-cbom:occurrence-versions",
             "value":json!({"occurrence":0,"versions":{"conflict":true}}).to_string()}),
+        json!({"name":"oyzu-cbom:occurrence-certificate-check",
+            "value":json!({"occurrence":0,"value":"off"}).to_string()}),
         json!({"name":"oyzu-cbom:occurrence-ships",
             "value":json!({"occurrence":0,"value":"yes"}).to_string()}),
         json!({"name":"oyzu-cbom:occurrences","value":"2 in 1 file, 1 listed"}),
