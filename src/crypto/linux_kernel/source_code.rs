@@ -186,7 +186,7 @@ where
             | "py"
             | "lua"
     );
-    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut line_start = true;
     let mut conditional = 0_usize;
     std::iter::from_fn(move || loop {
