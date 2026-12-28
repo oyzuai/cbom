@@ -611,3 +611,15 @@ fn a_php_constant_can_have_its_name_in_double_quotes() {
         &["MD5", "SHA-1"],
     );
 }
+
+#[test]
+fn a_php_constant_can_have_its_name_in_a_heredoc() {
+    for text in [
+        "define(<<<X\nALG\nX, \"md5\");\necho hash(ALG, $a);",
+        "define(<<<X\n  ALG\n  X, \"md5\");\necho hash(ALG, $a);",
+        "define(<<<\"X\"\r\nALG\r\nX, \"md5\");\r\necho hash(ALG, $a);",
+        "define(<<<X\nX, \"sha512\");\necho hash(\"md5\", $a);",
+    ] {
+        has("a.php", &format!("<?php\n{text}"), &["MD5"]);
+    }
+}

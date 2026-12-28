@@ -2765,6 +2765,71 @@ fn a_small_file_cannot_ask_for_as_much_as_a_large_one() {
     assert!(unread(&answer).contains("past the limit"), "{answer}");
 }
 
+/// A program for Windows whose list of resources names the last of many sections each time.
+#[test]
+fn many_resources_in_many_sections_end_somewhere() {
+    const SECTIONS: u16 = 65_535;
+    const RESOURCES: u16 = 65_530;
+    let section = |address: u32, size: u32, at: u32| {
+        let mut section = [0; 40];
+        section[12..16].copy_from_slice(&address.to_le_bytes());
+        section[16..20].copy_from_slice(&size.to_le_bytes());
+        section[20..24].copy_from_slice(&at.to_le_bytes());
+        section
+    };
+    let end = 312 + 40 * u32::from(SECTIONS);
+    let about = 16 + 8 * u32::from(RESOURCES);
+    let mut program = vec![0; 312];
+    program[..2].copy_from_slice(b"MZ");
+    program[60] = 64;
+    program[64..68].copy_from_slice(b"PE\0\0");
+    program[70..72].copy_from_slice(&SECTIONS.to_le_bytes());
+    program[84] = 224;
+    program[88..90].copy_from_slice(&0x10b_u16.to_le_bytes());
+    program[200..204].copy_from_slice(&0x1000_u32.to_le_bytes());
+    for _ in 1..SECTIONS {
+        program.extend(section(0x7000_0000, 1, 0));
+    }
+    program.extend(section(0x1000, about + 8, end));
+    program.extend([0; 14]);
+    program.extend(RESOURCES.to_le_bytes());
+    for name in 0..u32::from(RESOURCES) {
+        program.extend(name.to_le_bytes());
+        program.extend(about.to_le_bytes());
+    }
+    program.extend([0x1000_u32, 4].map(u32::to_le_bytes).concat());
+    let names: Vec<_> = (0..6).map(|name| format!("{name}.exe")).collect();
+    let files: Vec<_> = names.iter().map(|name| (&name[..], &program[..])).collect();
+    let said = is_cheap("a.zip", &zip(&files));
+    assert!(said.contains("asks for too much work"), "{said}");
+}
+
+/// An installer for macOS whose long list says very often that it has the sum of itself.
+#[test]
+fn many_sums_of_a_long_list_end_somewhere() {
+    const SUM: &str = "<checksum style=\"sha512\"><offset>0</offset><size>99</size></checksum>";
+    let mut list = String::from("<xar><toc><!--");
+    // Nothing that packs well, so that the list is long in the file too.
+    for number in 0..16_384_u32 {
+        for byte in Sha256::digest(number.to_le_bytes()) {
+            list.push_str(&format!("{byte:02x}"));
+        }
+    }
+    list.push_str("-->");
+    list.push_str(&SUM.repeat(80_000));
+    list.push_str("</toc></xar>");
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    zlib.write_all(list.as_bytes()).unwrap();
+    let packed = zlib.finish().unwrap();
+    let mut installer = b"xar!\0\x1c\0\x01".to_vec();
+    installer.extend((packed.len() as u64).to_be_bytes());
+    installer.extend((list.len() as u64).to_be_bytes());
+    installer.extend([0; 4]);
+    installer.extend(packed);
+    installer.extend([0; 200]);
+    is_cheap("a.pkg", &installer);
+}
+
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
@@ -11639,4 +11704,144 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
     // `ask(&__imp_GetProcAddress)`, which calls it from there.
     assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
+}
+
+/// What a hash gives goes through many functions that ask it for names of their own.
+#[test]
+fn what_a_hash_gives_does_not_hide_what_comes_after() {
+    let mut files = vec![("app/__init__.py".to_owned(), String::new())];
+    for module in 0..1500 {
+        let next = (module + 1) % 1500;
+        let mut code = format!("import hashlib\nfrom . import m{next:04}\n\ndef walk(x):\n");
+        for part in 0..12 {
+            code += &format!("    m{next:04}.walk(x.part_number_{module}_{part:02}())\n");
+        }
+        code += "\nwalk(hashlib.md5(b\"a\"))\n";
+        files.push((format!("app/m{module:04}.py"), code));
+    }
+    files.push((
+        "app/z_last.py".into(),
+        "import hashlib\nhashlib.new(\"sha512\")\n".into(),
+    ));
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, code)| (name.as_str(), b'0', code.as_bytes()))
+        .collect();
+    let answer = scan("a.tar", &tar(&files), Limits::default());
+    assert!(answer.to_string().contains("SHA-512"));
+    assert!(!answer.to_string().contains("how much Python"));
+}
+
+#[test]
+fn many_commands_in_one_line_of_powershell_end_somewhere() {
+    let start = "[Security.Cryptography.MD5]::Create()\n";
+    let text = format!("{start}{}", "type A=".repeat(limit::size(100_000)));
+    let began = Instant::now();
+    let answer = scan("a.ps1", text.as_bytes(), Limits::default());
+    assert!(began.elapsed() < limit::seconds(5), "{:?}", began.elapsed());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+type Files<T> = &'static [(&'static str, T)];
+
+/// Code of one's own beside a library, or below its types: another file of the same
+/// package, a class that extends one of the library, one that is only named in full.
+#[rustfmt::skip]
+const LIBRARY_SOURCES: &[(&str, Files<&str>)] = &[
+    ("split-pkg-kotlin", &[("com/jcraft/jsch/H.kt", r#"package com.jcraft.jsch
+fun f(s: Session) = s.connect()"#)]),
+    ("split-pkg-same-package-no-import", &[("com/jcraft/jsch/Helper.java", r#"package com.jcraft.jsch;
+class Helper { void f(Session s) throws Exception { s.connect(); } }"#)]),
+    ("split-pkg-sodium-same-package", &[("com/goterl/lazysodium/interfaces/H.java", r#"package com.goterl.lazysodium.interfaces;
+class H { boolean f(SecretBox.Native n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("wild-lib-pkg-shared", &[("app/Main.java", r#"package app;
+import com.goterl.lazysodium.interfaces.*;
+class Main { boolean f(SecretBox.Native n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#), ("patch/Empty.java", r#"package com.goterl.lazysodium.interfaces;
+class Empty {}"#)]),
+    ("qualified-generic", &[("app/A.java", r#"package app;
+class A { Object f(java.util.List<org.bouncycastle.openssl.PEMParser> l) throws Exception { return l.get(0).readObject(); } }"#)]),
+    ("extends-bc-import", &[("app/A.java", r#"package app;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+class A extends SHA256Digest { }
+class B { int f(byte[] b) { return new A().doFinal(b, 0); } }"#)]),
+    ("extends-bc-qualified", &[("app/A.java", r#"package app;
+class A extends org.bouncycastle.crypto.digests.SHA256Digest { }
+class B { int f(byte[] b) { return new A().doFinal(b, 0); } }"#)]),
+    ("extends-sodium-other-file", &[("app/A.java", r#"package app;
+abstract class A implements com.goterl.lazysodium.interfaces.SecretBox.Native { }"#), ("app/B.java", r#"package app;
+class B { boolean f(A n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("implements-qualified", &[("app/A.java", r#"package app;
+abstract class A implements com.goterl.lazysodium.interfaces.SecretBox.Native {}
+class B { boolean f(A n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("extends-jsch-qualified", &[("app/A.java", r#"package app;
+abstract class A extends com.jcraft.jsch.ChannelSftp {}
+class B { void f(A a) throws Exception { a.connect(); } }"#)]),
+    ("kotlin-supertype", &[("app/A.kt", r#"package app
+abstract class A : com.goterl.lazysodium.interfaces.SecretBox.Native
+fun f(n: A, c: ByteArray, m: ByteArray, iv: ByteArray, k: ByteArray) = n.cryptoSecretBoxEasy(c, m, m.size.toLong(), iv, k)"#)]),
+    ("bound", &[("app/A.java", r#"package app;
+class A<T extends com.goterl.lazysodium.interfaces.SecretBox.Native> { boolean f(T n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("method-bound", &[("app/A.java", r#"package app;
+class A { <T extends com.goterl.lazysodium.interfaces.SecretBox.Native> boolean f(T n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("lambda-argument", &[("app/A.java", r#"package app;
+import java.util.function.Function;
+class A { Function<com.goterl.lazysodium.interfaces.SecretBox.Native, Boolean> f(byte[] c, byte[] m, byte[] iv, byte[] k) { return n -> n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("array-argument", &[("app/A.java", r#"package app;
+import java.util.*;
+class A { Object f(Map<String, org.bouncycastle.openssl.PEMParser[]> l) throws Exception { return l.get("a")[0].readObject(); } }"#)]),
+    ("kotlin-bound", &[("app/A.kt", r#"package app
+fun <T> f(n: T, c: ByteArray, m: ByteArray, iv: ByteArray, k: ByteArray) where T : com.goterl.lazysodium.interfaces.SecretBox.Native = n.cryptoSecretBoxEasy(c, m, m.size.toLong(), iv, k)"#)]),
+];
+
+const SODIUM: &[u8] = include_bytes!("made/libraries/Sodium.class");
+const SODIUM_STUB: &[u8] = include_bytes!("made/libraries/SodiumStub.class");
+const SFTP: &[u8] = include_bytes!("made/libraries/Sftp.class");
+const JSCH_STUB: &[u8] = include_bytes!("made/libraries/JschStub.class");
+const INSIDE: &[u8] = include_bytes!("made/libraries/Inside.class");
+
+/// The same in classes: `app` calls the library, and a class in the library's package that
+/// isn't the library's is in the same jar, in another one or in another app.
+#[rustfmt::skip]
+const LIBRARY_CLASSES: &[(&str, Files<Files<&[u8]>>)] = &[
+    ("sodium-same-jar", &[("app.jar", &[("app/Sodium.class", SODIUM), ("com/goterl/lazysodium/Stub.class", SODIUM_STUB)])]),
+    ("sodium-other-jar", &[("app.jar", &[("app/Sodium.class", SODIUM)]), ("lib.jar", &[("com/goterl/lazysodium/Stub.class", SODIUM_STUB)])]),
+    ("jsch-same-jar", &[("app.jar", &[("app/Sftp.class", SFTP), ("com/jcraft/jsch/Stub.class", JSCH_STUB)])]),
+    ("jsch-same-package", &[("app.jar", &[("com/jcraft/jsch/Inside.class", INSIDE)])]),
+    ("sodium-other-app", &[("a/app.jar", &[("app/Sodium.class", SODIUM)]), ("b/other.jar", &[("com/goterl/lazysodium/Stub.class", SODIUM_STUB)])]),
+];
+
+/// Each of them names what it uses of the library, or says that it is unread.
+#[test]
+fn libraries_beside_own_code_are_never_passed_over() {
+    let sources = LIBRARY_SOURCES.iter().map(|(name, files)| {
+        let files = files.iter();
+        let files = files.map(|(path, text)| (*path, text.as_bytes().to_vec()));
+        (true, *name, files.collect::<Vec<_>>())
+    });
+    let classes = LIBRARY_CLASSES.iter().map(|(name, jars)| {
+        let jars = jars.iter().map(|(path, files)| (*path, zip(files)));
+        (false, *name, jars.collect::<Vec<_>>())
+    });
+    let mut silent = Vec::new();
+    for (is_source, name, files) in sources.chain(classes) {
+        let root = folder(&format!("library-{name}"));
+        for (path, bytes) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let mut detector = match is_source {
+            true => Cryptography::of_source([]),
+            false => Cryptography::new([]),
+        };
+        let answer = walk::artifact(&root, "app", &mut [&mut detector], Limits::default());
+        if state(&answer) == "covered" && answer["findings"]["cryptography"] == json!([]) {
+            silent.push(name);
+        }
+    }
+    assert!(
+        silent.is_empty(),
+        "read completely without a word: {silent:?}"
+    );
 }
