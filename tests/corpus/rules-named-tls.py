@@ -157,9 +157,11 @@ def compare(base, head, allowed_losses=()):
 
 
 def compiler_fixtures(binary):
-    java = by_rule(scan(binary, OUT / "no-lines" / "Shared.class", "broken-today"))["tls10"]
-    assert java["kept"] == 0 and java["broken"] == 0, java
-    assert any("Shared.class" in word for word in java["unknown_at"]), java
+    java = by_rule(scan(binary, OUT / "no-lines" / "Shared.class", OUT / "proof.jsonl"))
+    tls10 = java["tls10"]
+    assert tls10["kept"] == 0 and tls10["broken"] == 0, tls10
+    assert any("Shared.class" in word for word in tls10["unknown_at"]), tls10
+    assert java["tls12"]["broken"] == 1, java["tls12"]
     dotnet = by_rule(scan(
         binary,
         OUT / "auth" / "bin" / "Release" / "net10.0" / "TlsAuthentication.dll",
