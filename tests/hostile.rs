@@ -42,6 +42,18 @@ fn state(answer: &Value) -> &str {
     answer["detectors"][0]["state"].as_str().unwrap()
 }
 
+#[test]
+fn linux_kernel_algorithm_names_have_a_limit() {
+    let name = "a".repeat(64 * 1024);
+    let source = format!(
+        "#include <linux/if_alg.h>\nstruct sockaddr_alg addr = {{ .salg_name = \"{name}\" }};"
+    );
+    let answer = scan("kernel.c", source.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("names a Linux kernel algorithm that could not be read"));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
 fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }

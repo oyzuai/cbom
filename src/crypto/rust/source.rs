@@ -21,6 +21,7 @@ use std::{
     sync::LazyLock,
 };
 
+mod linux_kernel;
 mod tls;
 
 /// No source that people write goes deeper into its `use` lines.
@@ -60,7 +61,7 @@ struct Tokens<'a> {
     includes: bool,
 }
 
-/// The words, numbers and signs, without comments, texts and lifetimes. `None`
+/// The words, numbers, texts and signs, without comments and lifetimes. `None`
 /// if it is too much, a name is longer than any that people or tools write, or
 /// a comment or text has no end.
 fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
@@ -626,9 +627,9 @@ impl<'a> Source<'a> {
             };
             let arrow = index > 0 && self.kind(index - 1) == Some(Kind::Sign(b'-'));
             match (open, sign) {
-                (b'<', b'<') | (b'(', b'(') => depth += 1,
+                (b'<', b'<') | (b'(', b'(') | (b'[', b'[') | (b'{', b'{') => depth += 1,
                 (b'<', b'>') if !arrow => depth -= 1,
-                (b'(', b')') => depth -= 1,
+                (b'(', b')') | (b'[', b']') | (b'{', b'}') => depth -= 1,
                 (b'<', b'{' | b'}' | b';' | b'|') => return None,
                 _ => {}
             }
@@ -1361,6 +1362,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let text = std::str::from_utf8(file.bytes).map_err(|_| BROKEN)?;
     let tokens = tokens(text, file.budget).ok_or(BROKEN)?;
     let mut source = Source::new(tokens.all, file.budget);
+    linux_kernel::read(into, file, &source).ok_or(crate::SPENT)?;
     let mut found = uses(&mut source).ok_or(crate::SPENT)?;
     if crate::crypto::libraries::own_source(file.path) {
         file.budget.spend(source.tokens.len()).ok_or(crate::SPENT)?;
