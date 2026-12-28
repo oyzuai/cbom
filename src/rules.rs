@@ -1731,6 +1731,7 @@ fn non_tls_gap(note: &str) -> bool {
 fn distinguished_setting(context: &str) -> bool {
     context
         .strip_prefix("config from column ")
+        .or_else(|| context.strip_prefix("config from setting "))
         .and_then(|rest| rest.split(|letter: char| !letter.is_ascii_digit()).next())
         .and_then(|column| column.parse::<u64>().ok())
         .is_some_and(|column| column > 0)
