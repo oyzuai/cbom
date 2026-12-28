@@ -109,6 +109,10 @@ impl Tree {
         self.leaves.len()
     }
 
+    pub(super) fn skip_level(&mut self, level: usize) {
+        self.levels[level].is_label = true;
+    }
+
     pub(super) fn envoy_list(
         &self,
         level: usize,
@@ -304,12 +308,12 @@ impl Tree {
     /// Whether each group is in one like `tls: {enabled: false}`, where nothing
     /// that is set counts.
     fn off(&self) -> Vec<bool> {
-        let mut off = vec![false; self.levels.len()];
+        let mut off: Vec<_> = self.levels.iter().map(|level| level.is_label).collect();
         for leaf in &self.leaves {
             let is_switch = matches!(&*leaf.name, "enabled" | "enable" | "Enabled");
             if is_switch && meaning::switch(&leaf.value) == Some(false) {
                 let name = low(&self.levels[leaf.level].name);
-                off[leaf.level] = matches!(&*name, "ssl" | "tls" | "https");
+                off[leaf.level] |= matches!(&*name, "ssl" | "tls" | "https");
             }
         }
         for at in 1..off.len() {

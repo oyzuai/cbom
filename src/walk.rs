@@ -1013,6 +1013,10 @@ impl Walk<'_, '_> {
         // Where each file is, and the list, and what ends it.
         let mut known = vec![(start, start.saturating_add(length))];
         known.extend(end.map(|end| (end, archive::behind(bytes, end))));
+        let is_xpi = path
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|end| end.eq_ignore_ascii_case(b".xpi"));
         for index in 0..archive.len() {
             let name = match archive.name_for_index(index) {
                 Some(Ok(name)) => name.into_owned(),
@@ -1032,6 +1036,13 @@ impl Walk<'_, '_> {
                         continue;
                     }
                     if !entry.is_symlink() {
+                        if is_xpi && name.eq_ignore_ascii_case("META-INF/cose.manifest") {
+                            let previous =
+                                self.budget.xpi_manifest.replace(Some(within(path, &name)));
+                            self.inner(path, &name, None, &mut entry, depth);
+                            self.budget.xpi_manifest.replace(previous);
+                            continue;
+                        }
                         self.inner(path, &name, None, &mut entry, depth);
                         continue;
                     }

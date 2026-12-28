@@ -30,7 +30,11 @@ pub mod walk;
 mod wire;
 
 use serde_json::Value;
-use std::{borrow::Cow, cell::Cell, path::Path};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    path::Path,
+};
 
 /// What this tool calls itself in everything it writes.
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
@@ -57,6 +61,7 @@ pub struct File<'a> {
 pub struct Budget {
     file: Cell<u64>,
     scan: Remaining,
+    pub(crate) xpi_manifest: RefCell<Option<String>>,
 }
 
 use std::sync::{
@@ -199,6 +204,7 @@ impl Budget {
         Self {
             file: Cell::new(0),
             scan: Remaining::new(scan, None),
+            xpi_manifest: RefCell::default(),
         }
     }
 
@@ -206,6 +212,7 @@ impl Budget {
         Self {
             file: Cell::new(0),
             scan: Remaining::new(scan, Some(limits)),
+            xpi_manifest: RefCell::default(),
         }
     }
 
@@ -213,6 +220,7 @@ impl Budget {
         Self {
             file: Cell::new(0),
             scan: self.scan.fork(),
+            xpi_manifest: RefCell::default(),
         }
     }
 
@@ -221,6 +229,7 @@ impl Budget {
         Self {
             file: Cell::new(work as u64),
             scan: Remaining::new(work as u64, None),
+            xpi_manifest: RefCell::default(),
         }
     }
 

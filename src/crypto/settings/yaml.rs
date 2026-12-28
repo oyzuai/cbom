@@ -29,6 +29,26 @@ struct Entry {
     own: Option<Option<usize>>,
 }
 
+struct EnvoyList {
+    name: &'static str,
+    line: u32,
+    sequence: bool,
+    items: usize,
+    texts: usize,
+}
+
+impl EnvoyList {
+    fn new(name: &'static str, line: u32) -> Self {
+        Self {
+            name,
+            line,
+            sequence: false,
+            items: 0,
+            texts: 0,
+        }
+    }
+}
+
 struct Yaml<'t> {
     text: &'t str,
     at: usize,
@@ -41,8 +61,7 @@ struct Yaml<'t> {
     filled: Vec<u32>,
     /// Lines that are neither, which only templates have.
     odd: Vec<u32>,
-    /// Envoy fields waiting for a sequence, or values of the wrong shape.
-    envoy_lists: BTreeMap<usize, (&'static str, u32)>,
+    envoy_lists: BTreeMap<usize, EnvoyList>,
     envoy_scalars: Vec<(&'static str, u32)>,
     is_template: bool,
     envoy_file: bool,
@@ -82,12 +101,22 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     for line in yaml.odd {
         reader.missed("template", line, UNKNOWN);
     }
-    for (name, line) in yaml
-        .envoy_scalars
-        .into_iter()
-        .chain(yaml.envoy_lists.into_values())
-    {
-        reader.missed(name, line, "must be a list in Envoy TLS parameters");
+    for (level, list) in yaml.envoy_lists {
+        if !list.sequence || list.items != list.texts {
+            yaml.tree.skip_level(level);
+            reader.missed(
+                list.name,
+                list.line,
+                "must be a list of strings in Envoy TLS parameters",
+            );
+        }
+    }
+    for (name, line) in yaml.envoy_scalars {
+        reader.missed(
+            name,
+            line,
+            "must be a list of strings in Envoy TLS parameters",
+        );
     }
     yaml.tree.documents(&yaml.documents);
     yaml.tree.cloudformation(&yaml.documents);
@@ -208,7 +237,10 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
-            self.envoy_lists.remove(&level);
+            if let Some(list) = self.envoy_lists.get_mut(&level) {
+                list.sequence = true;
+                list.items += 1;
+            }
             self.open.push(Entry {
                 indent: column,
                 level,
@@ -223,6 +255,7 @@ impl<'t> Yaml<'t> {
                 return Ok(());
             }
         }
+        let tagged = matches!(self.peek(), Some(b'!' | b'&'));
         let made = self.properties()?;
         let start = self.at;
         if self.row().starts_with("? ") {
@@ -233,16 +266,18 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
-            return self.value(level, Some(&key), column, None);
+            return self.value(level, Some(&key), column, None, false);
         }
         self.at = start;
         let item = self.open.last().filter(|top| top.own.is_some());
         match item.map(|item| (item.level, item.indent)) {
-            Some((level, indent)) if indent < column => self.value(level, None, indent, made),
+            Some((level, indent)) if indent < column => {
+                self.value(level, None, indent, made, tagged)
+            }
             // JSON begins without any name.
             _ if matches!(self.peek(), Some(b'{' | b'[')) && self.open.is_empty() => {
                 let level = self.documents.last().expect("one was begun").0;
-                self.flow(level, None)?;
+                self.flow(level, None, tagged)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -256,7 +291,7 @@ impl<'t> Yaml<'t> {
                 else {
                     return self.broken();
                 };
-                self.flow(level, None)?;
+                self.flow(level, None, tagged)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -274,7 +309,9 @@ impl<'t> Yaml<'t> {
             _ => {
                 let above = self.open.last().filter(|top| top.own.is_none());
                 match above.filter(|top| top.indent < column) {
-                    Some(&Entry { level, indent, .. }) => self.value(level, None, indent, made),
+                    Some(&Entry { level, indent, .. }) => {
+                        self.value(level, None, indent, made, tagged)
+                    }
                     None => self.broken(),
                 }
             }
@@ -355,10 +392,18 @@ impl<'t> Yaml<'t> {
         key: Option<&str>,
         indent: usize,
         made: Option<&'static str>,
+        tagged: bool,
     ) -> Read<()> {
         self.at += self.row().len() - self.row().trim_start().len();
+        let field = self.tree.envoy_list(level, key, self.envoy_file);
+        let field_line = self.line;
+        let tagged = tagged || matches!(self.peek(), Some(b'!' | b'&'));
         let made = made.or(self.properties()?);
-        let (level, key) = self.made(level, key, made)?;
+        let (level, key) = if field.is_some() || self.envoy_lists.contains_key(&level) {
+            (level, key)
+        } else {
+            self.made(level, key, made)?
+        };
         let row = self.row();
         let line = self.line;
         if is_comment(row) {
@@ -366,8 +411,10 @@ impl<'t> Yaml<'t> {
             if let Some(key) = key {
                 let made = self.tree.inside(level, Some(key));
                 let inner = self.full(made)?;
-                if let Some(name) = self.tree.envoy_list(level, Some(key), self.envoy_file) {
-                    self.envoy_lists.insert(inner, (name, line));
+                if let Some(name) = field {
+                    let mut list = EnvoyList::new(name, field_line);
+                    list.items += usize::from(tagged);
+                    self.envoy_lists.insert(inner, list);
                 }
                 self.open.push(Entry {
                     indent,
@@ -378,14 +425,15 @@ impl<'t> Yaml<'t> {
             self.next_line();
             return Ok(());
         }
-        let (value, line, flat) = match row.as_bytes()[0] {
+        let quoted = matches!(row.as_bytes()[0], b'"' | b'\'' | b'|' | b'>');
+        let (mut value, line, flat) = match row.as_bytes()[0] {
             b'|' | b'>' if is_header(row) => {
                 self.next_line();
                 let line = self.line;
                 (self.block(indent), line, false)
             }
             b'{' | b'[' => {
-                self.flow(level, key)?;
+                self.flow(level, key, tagged)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -415,9 +463,22 @@ impl<'t> Yaml<'t> {
             }
             _ => (self.plain(indent), line, false),
         };
-        if let Some(name) = self.tree.envoy_list(level, key, self.envoy_file) {
-            self.envoy_scalars.push((name, line));
+        if let Some(name) = field {
+            self.envoy_scalars.push((name, field_line));
             return Ok(());
+        }
+        if let Some(list) = self.envoy_lists.get_mut(&level) {
+            let item = key.is_none()
+                && self
+                    .open
+                    .last()
+                    .is_some_and(|item| item.own.is_some() && item.level == level);
+            if !item {
+                list.items += 1;
+            } else if !tagged && envoy_text(&value, quoted) {
+                list.texts += 1;
+                value.truncate(value.trim_end().len());
+            }
         }
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
@@ -567,27 +628,32 @@ impl<'t> Yaml<'t> {
     }
 
     /// `[a, b]` or `{a: b}` as the value of a key or an item.
-    fn flow(&mut self, level: usize, key: Option<&str>) -> Read<()> {
+    fn flow(&mut self, level: usize, key: Option<&str>, tagged: bool) -> Read<()> {
         let is_list = self.peek() == Some(b'[');
-        if is_list && key.is_none() {
-            self.envoy_lists.remove(&level);
-        } else if let Some(name) = self
-            .tree
-            .envoy_list(level, key, self.envoy_file)
-            .filter(|_| !is_list)
-        {
-            self.envoy_scalars.push((name, self.line));
-        }
+        let deferred = key.is_none()
+            && self
+                .envoy_lists
+                .get(&level)
+                .is_some_and(|list| !list.sequence);
         self.deep += 1;
         if self.deep > MAX_DEEP {
             return Err(Stop::TooMuch(self.line));
         }
         // A document itself has no name, and what is in it is right in it.
         let inner = match key {
+            None if deferred => Some(level),
             None if self.documents.last().is_some_and(|(top, _)| *top == level) => Some(level),
             _ => self.tree.inside(level, key),
         };
         let inner = self.full(inner)?;
+        if let Some(name) = self.tree.envoy_list(level, key, self.envoy_file) {
+            self.envoy_lists
+                .insert(inner, EnvoyList::new(name, self.line));
+        }
+        if let Some(list) = self.envoy_lists.get_mut(&inner) {
+            list.sequence = is_list;
+            list.items += usize::from(tagged);
+        }
         self.at += 1;
         loop {
             self.gap();
@@ -597,7 +663,12 @@ impl<'t> Yaml<'t> {
                 Some(b']') if is_list => break,
                 Some(b'}') if !is_list => break,
                 Some(b']' | b'}') => return self.broken(),
-                _ if is_list => self.part(inner, None)?,
+                _ if is_list => {
+                    if let Some(list) = self.envoy_lists.get_mut(&inner) {
+                        list.items += 1;
+                    }
+                    self.part(inner, None)?;
+                }
                 Some(_) => {
                     let key = match self.peek() {
                         Some(quote @ (b'"' | b'\'')) => self.quoted(quote)?.0,
@@ -620,14 +691,21 @@ impl<'t> Yaml<'t> {
     }
 
     fn part(&mut self, level: usize, key: Option<&str>) -> Read<()> {
+        let field = self.tree.envoy_list(level, key, self.envoy_file);
+        let tagged = self.peek() == Some(b'!');
         let made = match self.peek() {
             Some(b'!') => self.properties()?,
             _ => None,
         };
-        let (level, key) = self.made(level, key, made)?;
+        let (level, key) = if field.is_some() || self.envoy_lists.contains_key(&level) {
+            (level, key)
+        } else {
+            self.made(level, key, made)?
+        };
         let line = self.line;
+        let quoted = matches!(self.peek(), Some(b'"' | b'\''));
         let (value, flat) = match self.peek() {
-            Some(b'{' | b'[') => return self.flow(level, key),
+            Some(b'{' | b'[') => return self.flow(level, key, tagged),
             Some(quote @ (b'"' | b'\'')) => self.quoted(quote)?,
             Some(b',' | b'}' | b']') | None => return Ok(()),
             _ => {
@@ -638,9 +716,17 @@ impl<'t> Yaml<'t> {
                 (word, false)
             }
         };
-        if let Some(name) = self.tree.envoy_list(level, key, self.envoy_file) {
+        if let Some(name) = field {
             self.envoy_scalars.push((name, line));
             return Ok(());
+        }
+        let mapping = self.rest().trim_start().starts_with(':');
+        if let Some(list) = self
+            .envoy_lists
+            .get_mut(&level)
+            .filter(|_| key.is_none() && !tagged && !mapping && envoy_text(&value, quoted))
+        {
+            list.texts += 1;
         }
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
@@ -660,6 +746,38 @@ impl<'t> Yaml<'t> {
         self.at += word.len();
         word.trim().to_owned()
     }
+}
+
+fn envoy_text(value: &str, quoted: bool) -> bool {
+    if value.contains([OPEN, OPEN_NAMED]) {
+        return false;
+    }
+    if quoted {
+        return true;
+    }
+    let value = value.trim();
+    if value.is_empty()
+        || value.starts_with(['*', '&', '!'])
+        || value.ends_with(':')
+        || value
+            .as_bytes()
+            .windows(2)
+            .any(|part| part[0] == b':' && part[1].is_ascii_whitespace())
+    {
+        return false;
+    }
+    let scalar = value.to_ascii_lowercase();
+    let number = scalar.replace('_', "");
+    let unsigned = number.trim_start_matches(['-', '+']);
+    !matches!(unsigned, "true" | "false" | "~" | "null" | ".inf" | ".nan")
+        && number.parse::<f64>().is_err()
+        && ![("0x", 16), ("0o", 8), ("0b", 2)]
+            .iter()
+            .any(|(prefix, base)| {
+                unsigned.strip_prefix(prefix).is_some_and(|digits| {
+                    !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(*base))
+                })
+            })
 }
 
 /// Nothing but what a template puts there, or a comment.

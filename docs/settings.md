@@ -134,21 +134,23 @@ findings share that context.
 
 ### Caddyfile
 
-The HTTP Caddyfile reader follows words, double quotes, backticks, heredocs,
-escapes, comments, continued lines and named blocks. It understands global
-options, braced sites, a single unbraced site and ordinary handler nesting.
-It reads `curves`, `ciphers` and `protocols` in site `tls` blocks. `key_type`
-is read there and in the global options. For outbound HTTP transports it
-reads `tls`, `tls_curves` and `tls_insecure_skip_verify`.
-`basic_auth` accounts report their password hash schemes.
+The HTTP Caddyfile reader tokenizes words, quotes, backticks, heredocs, escapes,
+comments and continued lines. It tracks a leading global block, site blocks
+that open on the address line, and a single unbraced site. It follows
+`handle`, `handle_path`, `handle_errors`, `route` and `handle_response`
+blocks under proxies and `intercept`. It reports password hash schemes from
+`basic_auth` accounts.
 
-Imports leave an unread reason at each site of use, including file and glob
-imports, snippet arguments and import blocks. Snippet definitions supply
-settings only through an import. Named route invocations, environment
-substitutions in directive positions or TLS settings, client certificate
-policies, unmodeled TLS options and custom directives also get a reason.
-Invalid TLS arguments and unclosed blocks have line-specific reasons.
-Caddy supplies its runtime defaults.
+It reads `curves`, `ciphers` and `protocols` in site `tls` blocks, and
+`key_type` there and in the global options. It recognizes HTTPS upstreams
+and the HTTP transport's `tls`, `tls_curves` and
+`tls_insecure_skip_verify`. Caddy supplies its runtime defaults.
+
+The reader leaves coverage reasons for imports and named route invocations,
+unresolved directive and TLS choices, client certificate policies, unmodeled
+TLS options and custom directives. Snippet and named route uses leave the
+reusable settings open. Invalid TLS arguments, unsupported block layouts and
+unclosed blocks also get coverage reasons.
 
 The reported real-file sample counts and resource measurements were taken at
 `8dbcfeef`. The settings branch underneath this change was at `4053911c`.

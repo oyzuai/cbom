@@ -33,6 +33,7 @@ const CIPHERS: &[&str] = &[
 ];
 const MAX_DEPTH: usize = 200;
 const MAX_WORDS: usize = 4096;
+const MAX_REASONS: usize = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -141,6 +142,32 @@ impl<'t> Rows<'t> {
             return None;
         }
 
+        if self.rest.starts_with("<<") {
+            let end = self.rest.find([' ', '\n']).unwrap_or(self.rest.len());
+            let (word, rest) = self.rest.split_at(end);
+            self.rest = rest;
+            let word = if word.contains('\r') {
+                Cow::Owned(word.replace('\r', ""))
+            } else {
+                Cow::Borrowed(word)
+            };
+            if let Some(body) = rest.strip_prefix('\n') {
+                let marker = &word[2..];
+                if marker.is_empty()
+                    || !marker
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                {
+                    return None;
+                }
+                return self.heredoc(marker, body);
+            }
+            return Some(Word {
+                text: word,
+                bare: true,
+            });
+        }
+
         let mut end = self.rest.len();
         let mut chars = self.rest.char_indices();
         while let Some((at, letter)) = chars.next() {
@@ -163,19 +190,6 @@ impl<'t> Rows<'t> {
         }
         let (word, rest) = self.rest.split_at(end);
         self.rest = rest;
-        if let Some(marker) = word.strip_prefix("<<") {
-            let gap = rest.trim_start_matches([' ', '\t']);
-            if let Some(body) = gap.strip_prefix('\n') {
-                if marker.is_empty()
-                    || !marker
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                {
-                    return None;
-                }
-                return self.heredoc(marker, body);
-            }
-        }
         let text = if word.starts_with("\\<<") {
             &word[1..]
         } else {
@@ -224,6 +238,19 @@ impl<'t> Rows<'t> {
 }
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
+    let previous = reader.reason_limit.replace((MAX_REASONS, 0));
+    read_file(reader, text);
+    let count = std::mem::replace(&mut reader.reason_limit, previous).map_or(0, |(_, count)| count);
+    if count > MAX_REASONS {
+        reader.missed_at(
+            "",
+            0,
+            &format!("has {} more unread settings", count - MAX_REASONS),
+        );
+    }
+}
+
+fn read_file(reader: &mut Reader, text: &str) {
     if reader.file.budget.spend(text.len()).is_none() {
         return reader.missed_at("", 1, TOO_MUCH);
     }
@@ -418,17 +445,17 @@ fn directive(
             );
             Scope::Deferred
         }
-        (Scope::Site | Scope::Handlers, "reverse_proxy" | "forward_auth") => {
-            if args
-                .iter()
-                .any(|arg| variable(&arg.text) || arg.text.starts_with('{'))
-            {
-                reader.missed_at(name, line, CHOSEN);
-            }
-            if args.iter().any(|arg| arg.text.starts_with("https://")) {
-                reader.tls(name, line);
-            }
+        (Scope::Site | Scope::Handlers, "reverse_proxy" | "forward_auth" | "php_fastcgi") => {
+            upstreams(reader, name, args, line);
             Scope::Proxy
+        }
+        (Scope::Proxy, "to") => {
+            if args.is_empty() {
+                reader.missed_at(name, line, BROKEN);
+            } else {
+                upstreams(reader, name, args, line);
+            }
+            Scope::Other
         }
         (Scope::Proxy, "transport") => match arg {
             "http" => Scope::Http,
@@ -467,7 +494,7 @@ fn directive(
         (Scope::Site | Scope::Handlers, name) if !name.starts_with('@') => {
             let ordinary = "abort bind copy_response copy_response_headers encode error file_server
                 fs header intercept log log_append log_level log_name log_skip map method metrics
-                php_fastcgi push redir request_body request_header respond rewrite root templates
+                push redir request_body request_header respond rewrite root templates
                 timeouts tracing try_files uri vars";
             if !ordinary.split_ascii_whitespace().any(|known| name == known) {
                 reader.missed_at(name, line, "uses a Caddy directive that is not read yet");
@@ -491,6 +518,18 @@ fn directive(
             Scope::Other
         }
         _ => Scope::Other,
+    }
+}
+
+fn upstreams(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32) {
+    if args
+        .iter()
+        .any(|arg| variable(&arg.text) || arg.text.starts_with('{'))
+    {
+        reader.missed_at(name, line, CHOSEN);
+    }
+    if args.iter().any(|arg| arg.text.starts_with("https://")) {
+        reader.tls(name, line);
     }
 }
 
