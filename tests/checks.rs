@@ -438,7 +438,10 @@ fn go() {
             "c := []*tls.Config{{InsecureSkipVerify: true, VerifyConnection: check}}",
             "maybe",
         ),
-        ("c := []*tls.Config{f(b{InsecureSkipVerify: true})}", "none"),
+        (
+            "type b struct { InsecureSkipVerify bool }; c := []*tls.Config{f(b{InsecureSkipVerify: true})}",
+            "none",
+        ),
         (
             "c := []*tls.Config{}\nd := a{{InsecureSkipVerify: true}}",
             "none",
