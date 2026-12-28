@@ -190,42 +190,40 @@ impl Report {
                     "cryptoProperties": {"assetType": "protocol", "protocolProperties": {"type": "tls"}},
                     "properties": [property("evidence", "server")],
                 }));
-                append(
-                    protocol,
-                    "properties",
-                    property("server-observation", &observation.to_string()),
-                );
+                evidence(protocol, &observation);
                 observed.insert(TLS.to_owned());
                 for (position, certificate) in reply.chain.iter().enumerate() {
                     let cert_ref = format!("crypto:certificate:{}", certificate.fingerprint);
+                    let observation = json!({
+                        "service": reference, "offer": id, "version": names::version(selected.version),
+                        "chain-position": position + 1,
+                    });
                     let key_ref = certificate.public_fingerprint.as_ref().map(|fingerprint| {
                         let key_ref = format!("crypto:key:public-key:{fingerprint}");
-                        assets.entry(key_ref.clone()).or_insert_with(|| json!({
+                        let key = assets.entry(key_ref.clone()).or_insert_with(|| json!({
                             "bom-ref": key_ref, "name": "Public key", "type": "cryptographic-asset",
                             "cryptoProperties": {"assetType": "related-crypto-material",
                                 "relatedCryptoMaterialProperties": {"type": "public-key",
                                     "fingerprint": {"alg": "SHA-256", "content": fingerprint}}},
                             "properties": [property("evidence", "server")]
                         }));
+                        evidence(key, &observation);
                         key_ref
                     });
                     let mut related = Vec::new();
                     for algorithm in &certificate.algorithms {
                         let alg_ref = format!("crypto:algorithm:{}", algorithm.to_lowercase());
-                        assets.entry(alg_ref.clone()).or_insert_with(|| json!({
+                        let asset = assets.entry(alg_ref.clone()).or_insert_with(|| json!({
                             "bom-ref": alg_ref, "name": algorithm, "type": "cryptographic-asset",
                             "cryptoProperties": {"assetType": "algorithm"},
                             "properties": [property("evidence", "server")]
                         }));
+                        evidence(asset, &observation);
                         related.push(json!({"type": "algorithm", "ref": alg_ref}));
                     }
                     if let Some(key_ref) = key_ref {
                         related.push(json!({"type": "publicKey", "ref": key_ref}));
                     }
-                    let observation = json!({
-                        "service": reference, "offer": id, "version": names::version(selected.version),
-                        "chain-position": position + 1,
-                    });
                     let asset = assets.entry(cert_ref.clone()).or_insert_with(|| json!({
                         "bom-ref": cert_ref, "name": "Presented certificate", "type": "cryptographic-asset",
                         "cryptoProperties": {"assetType": "certificate", "certificateProperties": {
@@ -235,11 +233,7 @@ impl Report {
                         }},
                         "properties": [property("evidence", "server")]
                     }));
-                    append(
-                        asset,
-                        "properties",
-                        property("server-observation", &observation.to_string()),
-                    );
+                    evidence(asset, &observation);
                     properties.push(property(&format!("offer-{id}-certificate"), &cert_ref));
                     observed.insert(cert_ref);
                 }
@@ -274,11 +268,11 @@ impl Report {
     }
 }
 
-fn append(component: &mut Value, list: &str, value: Value) {
-    component[list]
+fn evidence(component: &mut Value, observation: &Value) {
+    component["properties"]
         .as_array_mut()
         .expect("new asset has properties")
-        .push(value);
+        .push(property("server-observation", &observation.to_string()));
 }
 
 fn sent_offers(target: &TargetRun<Reply>) -> String {
