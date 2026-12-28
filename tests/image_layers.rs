@@ -356,6 +356,14 @@ fn rules_keep_tls_configuration_with_its_cached_layer() {
             &b"import requests\nrequests.get('https://example.com')\n"[..],
         ),
         ("httpd.conf", &b"SSLProtocol all +TLSv1\n"[..]),
+        (
+            "contexts.py",
+            &b"import ssl\ndef configure(p, b):\n    return ssl.SSLContext(ssl.PROTOCOL_TLSv1_2) if b else ssl.SSLContext(p)\n"[..],
+        ),
+        (
+            "contexts.py",
+            &b"import ssl\nssl.SSLContext(ssl.PROTOCOL_TLSv1_2)\n"[..],
+        ),
     ] {
         let layer = [made::entry(name, b'0', bytes), end.clone()].concat();
         let digest = Sha256::digest(&layer);
@@ -376,7 +384,7 @@ fn rules_keep_tls_configuration_with_its_cached_layer() {
     let folder = scratch.0.join("kept");
     scan(&path, Some(&folder));
     let warm = scan(&path, Some(&folder));
-    assert!(String::from_utf8_lossy(&warm.stderr).contains("reused 3 image layers"));
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("reused 5 image layers"));
     let cold = scan(&path, None);
     assert_eq!(without_reuse(&warm.stdout), without_reuse(&cold.stdout));
     let rules = oyzu_cbom::rules::Rules::load(Path::new("broken-today")).unwrap();
@@ -387,11 +395,15 @@ fn rules_keep_tls_configuration_with_its_cached_layer() {
         .iter()
         .find(|row| row["id"] == "tls10")
         .unwrap();
-    assert_eq!(row["kept"], 1, "{row}");
+    assert_eq!(row["kept"], 2, "{row}");
     assert_eq!(row["broken"], 1, "{row}");
     assert!(row["broken_at"].to_string().contains("httpd.conf"), "{row}");
     assert!(
         row["unknown_at"].to_string().contains("request.py"),
+        "{row}"
+    );
+    assert!(
+        row["unknown_at"].to_string().contains("contexts.py:3"),
         "{row}"
     );
 }
