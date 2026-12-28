@@ -7,5 +7,5 @@ Licensed under the Apache License, Version 2.0. See LICENSE.
 The OpenSSL groups reader uses the group and alias names from OpenSSL 3.5,
 providers/common/capabilities.c.
 
-Copyright 2016-2025 The OpenSSL Project Authors
+Copyright 2019-2025 The OpenSSL Project Authors. All Rights Reserved.
 Licensed under the Apache License, Version 2.0. See LICENSE.
