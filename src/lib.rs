@@ -346,6 +346,10 @@ pub trait Detector {
     }
     /// The walk couldn't open this one.
     fn unread(&mut self, path: &str, reason: &str);
+    /// The walk couldn't open this one and has a fixed reason.
+    fn unread_fixed(&mut self, path: &str, reason: &'static str) {
+        self.unread(path, reason);
+    }
     fn finish(&mut self) -> Outcome;
     /// Supplemental results that are not findings of the detector.
     fn details(&mut self) -> Value {

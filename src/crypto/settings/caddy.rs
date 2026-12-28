@@ -245,7 +245,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         reader.missed_at(
             "",
             0,
-            &format!("has {} more unread settings", count - MAX_REASONS),
+            format!("has {} more unread settings", count - MAX_REASONS),
         );
     }
 }

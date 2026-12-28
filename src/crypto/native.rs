@@ -1133,8 +1133,9 @@ fn by_text(
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
     };
+    // Which function is meant can't be told, but that one is.
+    let mut is_cut = false;
     let mut functions = BTreeMap::new();
-    let mut has_joined = false;
     texts(object, file, |text, address| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
@@ -1158,13 +1159,13 @@ fn by_text(
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
             let runs_on = runs_on(text);
             if is_long || runs_on || is_rust && address.is_some_and(|at| is_joined(text, at)) {
-                has_joined |= is_rust || !is_long && runs_on;
+                is_cut |= is_rust || !is_long && runs_on;
             } else {
                 functions.insert(text.to_owned(), meaning);
             }
         }
     });
-    if functions.is_empty() && libraries.is_empty() && !has_joined {
+    if functions.is_empty() && libraries.is_empty() && !is_cut {
         return;
     }
     for (name, meaning) in &functions {

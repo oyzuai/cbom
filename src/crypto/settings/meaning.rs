@@ -459,15 +459,20 @@ impl Reader<'_, '_> {
     }
 
     /// `name` is that of a setting or a command, never a value.
-    pub(super) fn missed(&mut self, name: &str, line: u32, reason: &str) {
-        self.missed_in(name, line, reason, false);
+    pub(super) fn missed(&mut self, name: &str, line: u32, reason: impl Into<Cow<'static, str>>) {
+        self.missed_in(name, line, reason.into(), false);
     }
 
-    pub(super) fn missed_at(&mut self, name: &str, line: u32, reason: &str) {
-        self.missed_in(name, line, reason, true);
+    pub(super) fn missed_at(
+        &mut self,
+        name: &str,
+        line: u32,
+        reason: impl Into<Cow<'static, str>>,
+    ) {
+        self.missed_in(name, line, reason.into(), true);
     }
 
-    fn missed_in(&mut self, name: &str, line: u32, reason: &str, distinct: bool) {
+    fn missed_in(&mut self, name: &str, line: u32, reason: Cow<'static, str>, distinct: bool) {
         self.said += 1;
         if let Some((limit, count)) = &mut self.reason_limit {
             *count += 1;
@@ -1075,7 +1080,7 @@ impl Reader<'_, '_> {
         }
         let tls = self.found(tls(), None, shown, line, evidence);
         tls.suites.extend(suites);
-        for reason in &list.missed {
+        for &reason in &list.missed {
             self.missed(shown, line, reason);
         }
     }
