@@ -195,8 +195,10 @@ unknown, even if the CBOM lists each group as a separate finding. When
 those findings cannot be joined to the setting by occurrence, the
 answer explains that the association is unknown. An independent
 program call still gets its own answer.
-An incompletely read list leaves the answer unknown at every setting
-the coverage note could refer to.
+Recorded list facts apply at their own setting. When those facts are
+absent, the gate uses coverage notes that could refer to that setting.
+A single located note applies at its own place. A note with several
+occurrences may have a wider scope than its example.
 A custom ECDH or FFDH family rule can match an offered classical group
 when no TLS list rule in force already matches the same setting.
 
@@ -211,6 +213,13 @@ spellings, for example `X25519MLKEM768` and `X25519 + ML-KEM-768`.
 In an SSH list, a standalone
 `curve25519-sha256` entry is evaluated separately from the classical
 component of a hybrid on the same line.
+An SSH finding without an identified key-exchange list leaves the
+key-agreement rules open. An explicit list supplies its own algorithm
+findings. A generic HPKE finding leaves the ECDH choice open. A recorded
+post-quantum or hybrid choice is outside the standalone ECDH rule.
+Public-key transition rows leave key derivation, message authentication
+and hashes outside their scope. Digest rules still evaluate each hash
+and its recorded use.
 
 For a numbered DH modulus, the gate estimates strength from the FFC column of
 [SP 800-57 Part 1 Rev. 5, May 2020, Table 2](https://doi.org/10.6028/NIST.SP.800-57pt1r5).

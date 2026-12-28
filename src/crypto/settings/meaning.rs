@@ -1601,6 +1601,8 @@ pub(super) fn is_tls(name: &str) -> bool {
 /// The words of a list for SSH. `+` adds to the program's own, `^` puts first.
 pub(super) fn ssh_list(reader: &mut Reader, name: &str, value: &str, line: u32, how: Evidence) {
     reader.found(ssh(), None, name, line, how);
+    let before = reader.said;
+    let mut records_exchange = false;
     if value.starts_with('-') {
         // It leaves the rest of the program's own list.
         return reader.missed(name, line, LEFT);
@@ -1623,11 +1625,15 @@ pub(super) fn ssh_list(reader: &mut Reader, name: &str, value: &str, line: u32, 
                                 "standalone-key-exchange"
                             },
                         );
+                        records_exchange |= kex.is_some();
                         reader.found(algorithm, kex, name, line, how);
                     }
                 }
                 None => reader.missed(name, line, reason(word)),
             },
         }
+    }
+    if records_exchange && reader.said == before && low(name).ends_with("kexalgorithms") {
+        reader.found(ssh(), Some("key-exchange"), name, line, how);
     }
 }

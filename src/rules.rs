@@ -23,6 +23,7 @@ const WORK: usize =
 const EXAMPLES: usize = 5;
 const GROUPS_SHOWN: usize = 64;
 const OPEN_USE: u16 = 1 << 15;
+const KEY_DERIVATION: u16 = 1 << 14;
 const MODES: &[&str] = &[
     "cbc", "ccm", "cfb", "ctr", "cts", "eax", "ecb", "gcm", "gcm-siv", "ocb", "ofb", "siv", "xts",
 ];
@@ -399,12 +400,13 @@ fn algorithm_matches(wanted: &str, item: crypto::RuleAlgorithm) -> bool {
         })
 }
 
-fn pbkdf2_digest(name: &str) -> bool {
-    name.get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("PBKDF2-"))
-        && crypto::rule_catalog().any(|item| {
-            item.primitive == Some("hash") && item.name.eq_ignore_ascii_case(&name[7..])
-        })
+fn digest_variant(base: &str, name: &str) -> bool {
+    let Some((prefix, digest)) = name.split_once('-') else {
+        return false;
+    };
+    prefix.eq_ignore_ascii_case(base)
+        && crypto::rule_catalog()
+            .any(|item| item.primitive == Some("hash") && item.name.eq_ignore_ascii_case(digest))
 }
 
 fn key_bits(parameter: &str) -> Option<u32> {
@@ -628,11 +630,16 @@ struct Asset<'a> {
     protocol: Option<bool>,
     combined: bool,
     hybrid: bool,
+    hpke_ecdh: Option<bool>,
 }
 
 fn functions(list: &Value) -> u16 {
     list.as_array().into_iter().flatten().fold(0, |mask, word| {
-        let bit = word.as_str().map_or(0, crypto::use_bits);
+        let bit = match word.as_str() {
+            Some("keyderive") => KEY_DERIVATION,
+            Some(word) => crypto::use_bits(word),
+            None => 0,
+        };
         mask | if bit == 0 { OPEN_USE } else { bit }
     })
 }
@@ -693,7 +700,10 @@ fn catalog_name(name: &str) -> Option<crypto::RuleAlgorithm> {
         return None;
     }
     crypto::rule_catalog()
-        .filter(|item| variant(item.name, name) || item.name == "PBKDF2" && pbkdf2_digest(name))
+        .filter(|item| {
+            variant(item.name, name)
+                || matches!(item.name, "HKDF" | "PBKDF2") && digest_variant(item.name, name)
+        })
         .max_by_key(|item| item.name.len())
 }
 
@@ -760,6 +770,20 @@ impl<'a> Asset<'a> {
         let item = candidate.and_then(catalog_name);
         let name = hybrid_name.or(candidate.filter(|_| item.is_some()));
         let parameter = algorithm["parameterSetIdentifier"].as_str();
+        let hpke_ecdh = if item.is_some_and(|item| item.name == "HPKE") {
+            parameter.and_then(|name| {
+                if hybrid(name).is_some() {
+                    return Some(false);
+                }
+                match catalog_name(name)?.family {
+                    Some("ECDH") => Some(true),
+                    Some("ML-KEM") => Some(false),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
         let family = item.and_then(|item| item.family);
         let family_known = hybrid_name.is_some()
             || item.is_some()
@@ -836,6 +860,7 @@ impl<'a> Asset<'a> {
                     .next()
                     .is_some(),
             hybrid: parameter.and_then(hybrid).is_some() || hybrid_name.is_some(),
+            hpke_ecdh,
         }
     }
 }
@@ -928,7 +953,21 @@ impl Rule {
         matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
     }
 
+    fn public_key_transition(&self) -> bool {
+        self.at_least_level.is_some()
+            && (matches!(self.algorithm.as_deref(), Some("RSA" | "EC"))
+                || self.exchange_family()
+                || matches!(self.family.as_deref(), Some("ECDSA" | "EdDSA")))
+    }
+
     fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
+        if self.public_key_transition()
+            && asset
+                .algorithm
+                .is_some_and(|item| matches!(item.primitive, Some("hash" | "mac" | "kdf")))
+        {
+            return Answer::Kept;
+        }
         if place.invalid {
             return Answer::Unknown;
         }
@@ -999,7 +1038,14 @@ impl Rule {
                 }))
             })
             .and(self.family.as_deref().map_or(Answer::Broken, |family| {
-                Answer::known(asset.family_known.then_some(asset.family == Some(family)))
+                let belongs = match (asset.name, family) {
+                    (Some("SSH"), "ECDH" | "FFDH") => {
+                        (uses & crypto::use_bit("key-exchange") != 0).then_some(false)
+                    }
+                    (Some("HPKE"), "ECDH") => asset.hpke_ecdh,
+                    _ => asset.family_known.then_some(asset.family == Some(family)),
+                };
+                Answer::known(belongs)
             }));
         let is_tls_rule = self.protocol_version.is_some()
             || self.certificate_check.is_some()
@@ -1041,6 +1087,9 @@ impl Rule {
                 };
             if uses & usage != 0 {
                 return Some(true);
+            }
+            if uses == KEY_DERIVATION && matches!(wanted, "sign" | "signature") {
+                return Some(false);
             }
             if let Some(opposite) = match wanted {
                 "sign" => Some("verify"),
@@ -1086,9 +1135,7 @@ impl Rule {
                     TlsOffer::Mixed | TlsOffer::Ambiguous | TlsOffer::Open => None,
                 };
             }
-            (uses & crypto::use_bit("tls-classical-groups") != 0
-                && uses & crypto::use_bit("tls-other-groups") == 0)
-                .then_some(true)
+            tls_list_fact(uses).filter(|classical| *classical)
         });
         let transition_level = self.at_least_level.map_or(Answer::Broken, |floor| {
             Answer::known(
@@ -1541,9 +1588,12 @@ impl Rules {
             .iter()
             .any(|rule| rule.tls_classical_groups.is_some() || rule.exchange_family())
         {
-            OfferIndex::read(components.iter().chain(metadata), document, own, &|n| {
-                evaluation.spend(n)
-            })?
+            OfferIndex::read(
+                components.iter().chain(metadata),
+                document,
+                own,
+                &evaluation,
+            )?
         } else {
             OfferIndex::default()
         };
@@ -1743,15 +1793,33 @@ struct OfferedSet<'a> {
     open: bool,
 }
 
+struct OfferSite {
+    set: usize,
+    groups: u32,
+    classical: Option<bool>,
+}
+
+fn tls_list_fact(uses: u16) -> Option<bool> {
+    match (
+        uses & crypto::use_bit("tls-classical-groups") != 0,
+        uses & crypto::use_bit("tls-other-groups") != 0,
+    ) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct OfferIndex<'a> {
-    sites: BTreeMap<OfferKey<'a>, (usize, u32)>,
+    sites: BTreeMap<OfferKey<'a>, OfferSite>,
     paths: BTreeSet<&'a str>,
     sets: Vec<OfferedSet<'a>>,
     allowed: u32,
     unplaced: u32,
     path_open: bool,
     unread_examples: BTreeSet<String>,
+    unread_files: BTreeSet<String>,
     cited_by_unread: BTreeSet<&'a str>,
     roots: BTreeMap<&'a str, bool>,
     nested_sites: BTreeSet<OfferKey<'a>>,
@@ -1805,8 +1873,9 @@ impl<'a> OfferIndex<'a> {
         components: impl Iterator<Item = &'a Value> + Clone,
         document: &'a Value,
         own: bool,
-        spend: &impl Fn(usize) -> Result<(), String>,
+        evaluation: &Evaluation<'_>,
     ) -> Result<Self, String> {
+        let spend = &|n| evaluation.spend(n);
         let mut index = Self::default();
         visit_components(components.clone(), &mut |component| {
             spend(16)?;
@@ -1838,7 +1907,9 @@ impl<'a> OfferIndex<'a> {
             let id = index.sets.len();
             let aggregate_config = config_evidence(component);
             let mut any_place = false;
-            for place in list(&component["evidence"], "occurrences")? {
+            let places = list(&component["evidence"], "occurrences")?;
+            let (facts, _) = evaluation.place_facts(component, places.len())?;
+            for (position, place) in places.iter().enumerate() {
                 spend(16)?;
                 if !configured(place, aggregate_config) {
                     continue;
@@ -1853,9 +1924,18 @@ impl<'a> OfferIndex<'a> {
                 }
                 if let Some(key) = offer_key(place).filter(|_| index.sites.len() < OFFER_PLACES) {
                     spend(key.2.len() + key.3.len())?;
-                    if let Some((previous, _)) = index.sites.insert(key, (id, 0)) {
-                        if previous != id {
-                            index.sets[previous].open = true;
+                    let classical = facts
+                        .get(&(position as u64))
+                        .filter(|facts| !facts.invalid)
+                        .and_then(|facts| tls_list_fact(facts.uses?));
+                    let site = OfferSite {
+                        set: id,
+                        groups: 0,
+                        classical,
+                    };
+                    if let Some(previous) = index.sites.insert(key, site) {
+                        if previous.set != id {
+                            index.sets[previous.set].open = true;
                         }
                         set.open = true;
                     }
@@ -1900,11 +1980,11 @@ impl<'a> OfferIndex<'a> {
                 }
                 if let Some(key) = offer_key(place) {
                     spend(key.0.len() + key.2.len() + key.3.len())?;
-                    if let Some((id, groups)) = index.sites.get_mut(&key) {
-                        let set = &mut index.sets[*id];
+                    if let Some(site) = index.sites.get_mut(&key) {
+                        let set = &mut index.sets[site.set];
                         set.open |= bit & set.allowed == 0;
                         set.named |= bit;
-                        *groups |= bit;
+                        site.groups |= bit;
                         continue;
                     }
                 }
@@ -1969,7 +2049,9 @@ impl<'a> OfferIndex<'a> {
                 let Some(note) = detail["note"].as_str() else {
                     continue;
                 };
-                let example = detail["example"].as_str().filter(|_| detail["count"] == 1);
+                let example = detail["example"]
+                    .as_str()
+                    .filter(|example| !example.is_empty() && detail["count"] == 1);
                 let example = if let Some(example) = example {
                     if locators.is_none() {
                         let mut addresses = BTreeSet::new();
@@ -1979,10 +2061,10 @@ impl<'a> OfferIndex<'a> {
                         }
                         locators = Some(addresses);
                     }
-                    locators
+                    let exact = locators
                         .as_ref()
-                        .filter(|sites| sites.contains(example))
-                        .map(|_| example.to_owned())
+                        .is_some_and(|sites| sites.contains(example));
+                    Some((example.to_owned(), exact))
                 } else {
                     None
                 };
@@ -2000,8 +2082,12 @@ impl<'a> OfferIndex<'a> {
                 if non_tls_gap(note) {
                     continue;
                 }
-                if let Some(Some(example)) = localized.get(note) {
-                    self.unread_examples.insert(example.clone());
+                if let Some(Some((example, exact))) = localized.get(note) {
+                    if *exact {
+                        self.unread_examples.insert(example.clone());
+                    } else {
+                        self.unread_files.insert(example.clone());
+                    }
                 } else {
                     gap = true;
                 }
@@ -2083,6 +2169,7 @@ impl<'a> OfferIndex<'a> {
                 .is_some_and(|reference| self.direct_unread.contains(reference))
             || !self.unread_examples.is_empty()
                 && self.unread_examples.contains(&setting_example(key))
+            || self.file_gap(key.0)
         {
             return true;
         }
@@ -2109,6 +2196,34 @@ impl<'a> OfferIndex<'a> {
                     .is_none_or(|reference| self.cited_by_unread.contains(reference))
     }
 
+    fn file_gap(&self, path: &str) -> bool {
+        if self.unread_files.is_empty() {
+            return false;
+        }
+        if self.unread_files.contains(path) {
+            return true;
+        }
+        let line = format!("{path}:0");
+        if self
+            .unread_files
+            .range(line..)
+            .next()
+            .is_some_and(|example| {
+                example
+                    .strip_prefix(path)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .is_some_and(|rest| rest.starts_with(|letter: char| letter.is_ascii_digit()))
+            })
+        {
+            return true;
+        }
+        let symbol = format!("{path} (");
+        self.unread_files
+            .range(symbol.clone()..)
+            .next()
+            .is_some_and(|example| example.starts_with(&symbol))
+    }
+
     fn may_be_setting(&self, occurrence: &Value) -> bool {
         self.path_open || offer_path(occurrence).is_none_or(|path| self.paths.contains(path))
     }
@@ -2130,26 +2245,28 @@ impl<'a> OfferIndex<'a> {
             return (evidence.is_none() && self.may_be_setting(occurrence))
                 .then_some(TlsOffer::Open);
         }
-        if let Some((key, (id, groups))) =
+        if let Some((key, site)) =
             offer_key(occurrence).and_then(|key| self.sites.get_key_value(&key))
         {
-            let set = &self.sets[*id];
+            let set = &self.sets[site.set];
+            let groups = site.groups;
             if set.open
                 || set.named != set.allowed
                 || set.allowed & self.unplaced != 0
-                || *groups == 0
-                || self.coverage_open(set, *key)
+                || groups == 0
+                || site.classical.is_none() && self.coverage_open(set, *key)
             {
                 return Some(TlsOffer::Open);
             }
             if tls_offer || groups & bit != 0 {
                 return Some(
                     match (groups & CLASSICAL_MASK != 0, groups & !CLASSICAL_MASK != 0) {
-                        (true, false) => TlsOffer::Classical,
+                        (true, false) if site.classical != Some(false) => TlsOffer::Classical,
+                        _ if site.classical == Some(true) => TlsOffer::Open,
                         (false, true) => TlsOffer::Modern,
                         (true, true) if distinguished_setting(key.3) => TlsOffer::Mixed,
                         (true, true) => TlsOffer::Ambiguous,
-                        (false, false) => TlsOffer::Open,
+                        _ => TlsOffer::Open,
                     },
                 );
             }
