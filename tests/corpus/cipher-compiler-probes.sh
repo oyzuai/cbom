@@ -41,6 +41,10 @@ curl -fsSLo bcprov.jar \
     https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.80/bcprov-jdk18on-1.80.jar
 curl -fsSLo r8.jar \
     https://dl.google.com/dl/android/maven2/com/android/tools/r8/8.5.35/r8-8.5.35.jar
+sha256sum -c - <<'SUMS'
+e8ad209f8c58d291a37ca9750e9e9fac60596956c983e49dd8282381dd8b3249  bcprov.jar
+4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294  r8.jar
+SUMS
 cat > CipherCalls.java <<'EOF'
 import org.bouncycastle.crypto.engines.Salsa20Engine;
 import org.bouncycastle.crypto.generators.SCrypt;
