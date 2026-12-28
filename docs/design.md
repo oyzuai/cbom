@@ -529,6 +529,31 @@ their names. Which side of an `#ifdef` is built can't be known, so both are read
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched.
 
+`native/system.rs` adds tables for the following system libraries:
+
+| Library | What is read | What is reported as unread |
+| --- | --- | --- |
+| LibTomCrypt | Native imports, including descriptor objects copied by the ELF loader. Source uses the library's headers to identify calls, descriptor addresses and members, and simple registry choices. | Unresolved registry values, including compiled indices, and operations that take the cipher from a context. |
+| Crypto++ | Qualified types, scoped `using` declarations, known types brought in by `using namespace`, and library classes in Itanium C++ symbols. Some templates identify the mode and cipher together. | Unknown types and modes, namespace and type aliases outside these forms, and modes supplied through another object. |
+| Botan | Qualified classes and source factory arguments. The C interface reads literal arguments in source and strings passed to imported functions in built code. | Unsupported types and calls, runtime names, and C++ `std::string` factory arguments in built code. |
+| NSS and softoken | OID tags, including signature OIDs, hash identifiers and PKCS#11 mechanisms. Source accepts published constant names or numeric values and recognizes PKCS#11 calls through the function list, including dereferenced calls. | Unknown tags and mechanisms, mechanism structures, and named operations whose algorithm cannot be read. |
+| Password hashing with `crypt` | Recognized setting prefixes for `crypt`, its reentrant variants and `crypt_gensalt`. | Runtime settings and unrecognized prefixes. |
+
+For system libraries the reader names unresolved imports. It uses the library
+recorded on each import when available. Imports without a recorded library are
+matched against the linked libraries and summarized in one note with at most
+three examples. Calls identified as coming from libssh,
+libssh2, s2n and Kerberos still say that their algorithms are not listed yet.
+
+The source reader follows quoted project headers inside one artifact after the
+walk has seen all its files. It recognizes library headers by their final path
+component, including in include directives that use a simple macro. Project
+function declarations and definitions apply throughout the artifact. Library
+headers provide context for names in their public API families. Without a header,
+the LibTomCrypt, libssh, and GSS-API checks use the names declared by their
+published headers. The include walk has file, depth and work limits. It reports
+a chain that hits a limit and resolves includes only within the artifact.
+
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 
 An app for iPhones (`ipa`) or Macs is a folder with native programs and frameworks,

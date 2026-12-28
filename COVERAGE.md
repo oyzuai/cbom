@@ -144,6 +144,14 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – | – |
 | C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with LibTomCrypt | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Program for Linux with LibTomCrypt, whose descriptor is copied into it | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with Crypto++ | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with Botan | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with NSS | In part, and it says so | 1 of 1 | – | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with a find_hash of its own | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| System cryptography libraries | C and C++ source calling LibTomCrypt, Crypto++, Botan and NSS | Yes | 1 of 1 | 3 of 3 | – | – | – | – | – | – | – |
+| System cryptography libraries | C source with a project-local find_hash | Yes | – | – | – | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
@@ -231,6 +239,8 @@ the lists under the table say what is known to go wrong.
   In: Python (Wheel with only compiled files).
 - PBKDF2. It was built into the code that uses it, and its name is gone.
   In: Rust (Program for Linux on x86-64); Rust (Program for macOS on ARM).
+- SHA-384. The name is given to Botan as a text of C++, which is not followed.
+  In: System cryptography libraries (Library for Linux with Botan).
 - RC2-ECB. The call is looked up by its name, which is reported.
   In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
 - HKDF. Nothing that is left tells it.
@@ -393,6 +403,13 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
 | Settings of IIS | applicationHost.config, web.config, appcmd, netsh, PowerShell | **Started** | **Started** |
+
+### System libraries
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| LibTomCrypt, Crypto++, Botan, NSS | Native imports, C and C++ source | **Started** | **Started** |
+| libxcrypt, libssh, libssh2, s2n, Kerberos | Native imports, C and C++ source | Not yet | Not yet |
 
 ## Where an answer can look cleaner than it is
 
