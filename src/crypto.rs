@@ -239,6 +239,8 @@ pub(crate) enum TlsVersions {
     Open(u16),
     Restricted {
         named: u16,
+        #[serde(default)]
+        inferred: u16,
         excluded: u16,
     },
     Bounds {
@@ -268,10 +270,14 @@ impl TlsVersions {
         }
     }
 
-    pub(crate) fn adds_allowance(self, seen: &mut u16) -> bool {
-        let allowed = (0..TLS_VERSIONS.len() as u8)
+    fn allowed(self) -> u16 {
+        (0..TLS_VERSIONS.len() as u8)
             .filter(|&version| self.answer(version) == Some(true))
-            .fold(0, |bits, version| bits | (1 << version));
+            .fold(0, |bits, version| bits | (1 << version))
+    }
+
+    pub(crate) fn adds_allowance(self, seen: &mut u16) -> bool {
+        let allowed = self.allowed();
         let adds = allowed & !*seen != 0;
         *seen |= allowed;
         adds
@@ -324,14 +330,27 @@ impl TlsVersions {
 
     fn with_exclusions(self, excluded: u16) -> Self {
         if excluded == 0 {
-            return self;
+            self
+        } else {
+            self.restrict(0, excluded)
         }
+    }
+
+    fn restrict(self, enabled: u16, excluded: u16) -> Self {
         let excluded = (0..TLS_VERSIONS.len() as u8)
             .filter(|&version| self.answer(version) == Some(false))
             .fold(excluded, |bits, version| bits | (1 << version));
-        Self::Restricted {
-            named: self.explicit() & !excluded,
-            excluded,
+        let named = (self.explicit() | enabled) & !excluded;
+        // A merged setting keeps only explicit allowances.
+        let inferred = self.allowed() & !(excluded | named);
+        if excluded | inferred == 0 {
+            Self::Open(named)
+        } else {
+            Self::Restricted {
+                named,
+                inferred,
+                excluded,
+            }
         }
     }
 
@@ -351,11 +370,10 @@ impl TlsVersions {
             Self::List(bits) if bits < (1 << TLS_VERSIONS.len()) => Some(bits & (1 << wanted) != 0),
             Self::Named(bits) | Self::Open(bits) if bits & (1 << wanted) != 0 => Some(true),
             Self::Restricted { excluded, .. } if excluded & (1 << wanted) != 0 => Some(false),
-            Self::Restricted { named, .. } | Self::Bounds { named, .. }
-                if named & (1 << wanted) != 0 =>
-            {
-                Some(true)
-            }
+            Self::Restricted {
+                named, inferred, ..
+            } if (named | inferred) & (1 << wanted) != 0 => Some(true),
+            Self::Bounds { named, .. } if named & (1 << wanted) != 0 => Some(true),
             Self::Bounds { min, max, .. }
                 if min
                     .into_iter()
@@ -365,7 +383,7 @@ impl TlsVersions {
             {
                 if min.is_some_and(|min| wanted < min) || max.is_some_and(|max| wanted > max) {
                     Some(false)
-                } else if min == Some(wanted) || max == Some(wanted) {
+                } else if min.is_some() || max == Some(wanted) {
                     Some(true)
                 } else {
                     None
@@ -391,8 +409,16 @@ impl TlsVersions {
             Self::Named(bits) => Some(json!({"named": names(bits)})),
             Self::Open(0) => Some(json!({"open": true})),
             Self::Open(bits) => Some(json!({"open": true, "named": names(bits)})),
-            Self::Restricted { named, excluded } => {
-                Some(json!({"named": names(named), "excluded": names(excluded)}))
+            Self::Restricted {
+                named,
+                inferred,
+                excluded,
+            } => {
+                let mut out = json!({"named": names(named), "excluded": names(excluded)});
+                if inferred != 0 {
+                    out["allowed"] = json!(names(inferred));
+                }
+                Some(out)
             }
             Self::Bounds { min, max, named } => {
                 let mut out = serde_json::Map::new();
@@ -453,15 +479,7 @@ impl TlsBounds {
         } else if self.enabled == 0 {
             fact.with_exclusions(self.excluded)
         } else {
-            let excluded = (0..TLS_VERSIONS.len() as u8)
-                .filter(|&version| fact.answer(version) == Some(false))
-                .fold(self.excluded, |bits, version| bits | (1 << version));
-            let named = (fact.explicit() | self.enabled) & !excluded;
-            if excluded == 0 {
-                TlsVersions::Open(named)
-            } else {
-                TlsVersions::Restricted { named, excluded }
-            }
+            fact.restrict(self.enabled, self.excluded)
         };
         let finding = into.found_versions(place, fact);
         finding.versions.extend(self.names);

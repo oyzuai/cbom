@@ -71,14 +71,16 @@ A TLS version rule judges each setting the scanner finds. The answer describes
 the setting before the library, runtime policy, and listener selection determine
 what a server can negotiate. Each version at that setting has one of three answers.
 
-- **Allowed** when the setting names it in a list, forces it, or names it as
-  the lower or upper end of a bound. Both `MinProtocol = TLSv1` and
-  `MaxProtocol = TLSv1` break a rule against TLS 1.0.
+- **Allowed** when the setting names it in a list, forces it, or includes it
+  in a range. A readable minimum allows versions from that version upward
+  through a readable maximum if one is set. A maximum alone allows its named
+  version. Both `MinProtocol = TLSv1` and `MaxProtocol = TLSv1` break a rule
+  against TLS 1.0.
 - **Excluded** when it is outside a complete list, removed from a list, below
   a minimum, or above a maximum. Only an exclusion gives a kept result.
-- **Open** when the setting establishes neither answer. A minimum alone
-  leaves higher versions open, and a maximum alone leaves lower versions open.
-  Versions between two named bounds also stay open.
+- **Open** when the setting establishes neither answer. A maximum alone leaves
+  lower versions open. Unreadable or contradictory bounds leave versions open
+  except where the setting explicitly allows them.
 
 Bounds can be paired when the reader can establish that they belong to the
 same object on the same path, or to the same configuration section. If

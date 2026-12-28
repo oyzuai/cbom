@@ -457,8 +457,19 @@ pub(crate) fn place_versions(value: &Value) -> Option<TlsVersions> {
     if let Some(excluded) = fields.get("excluded") {
         let excluded = bits(excluded)?;
         let named = bits(fields.get("named")?)?;
-        return (fields.len() == 2 && excluded != 0 && named & excluded == 0)
-            .then_some(TlsVersions::Restricted { named, excluded });
+        let (inferred, count) = match fields.get("allowed") {
+            Some(allowed) => (bits(allowed)?, 3),
+            None => (0, 2),
+        };
+        return (fields.len() == count
+            && (excluded | inferred) != 0
+            && (named | inferred) & excluded == 0
+            && named & inferred == 0)
+            .then_some(TlsVersions::Restricted {
+                named,
+                inferred,
+                excluded,
+            });
     }
     let (mut min, mut max) = (None, None);
     let mut named = 0;
