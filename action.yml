@@ -28,8 +28,9 @@ inputs:
     default: 'false'
   rules:
     description: >-
-      Optional built-in set or path to a rules file. Uploads both reports before
-      failing the job if a rule is broken or evaluation fails
+      Optional broken-today or nist-ir-8547 set, or a rules file path. Uses the
+      rules' recorded baseline. Uploads both reports before failing the job
+      if a rule is broken or evaluation fails
   program:
     description: An oyzu-cbom that is already there, to use in place of a released one
 outputs:

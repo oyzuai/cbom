@@ -6,6 +6,8 @@ Pass `--rules` to check a saved CycloneDX JSON CBOM or to scan and check in one 
 oyzu-cbom check cbom.cdx.json --rules broken-today
 oyzu-cbom scan dist/server --rules broken-today --output cbom.cdx.json
 oyzu-cbom scan dist/server --rules rules.jsonl --format sarif --output cbom.sarif
+oyzu-cbom check cbom.cdx.json --rules nist-ir-8547 --as-of 2036-01-01
+oyzu-cbom check --show nist-ir-8547 > nist-rules.jsonl
 ```
 
 ![A scan writes the CBOM. The gate compares observations with explicitly named rules and reports broken, kept or unknown alongside unread parts.](rules.svg)
@@ -17,7 +19,9 @@ always states how many parts were unread. `check` writes the report to standard 
 `--output` on `scan`. JSON includes each rule's counts and up to five example places
 each for broken and unknown answers, an unread count and examples, and the exit status.
 When a visible finding breaks a rule, a SARIF scan gives that finding level `error`.
-The CBOM bytes are independent of the rules.
+The CBOM bytes are independent of the rules and evaluation date. `check --show NAME`
+prints the built-in file as-is. Pass the copied file to `--rules` to get the same
+report or to edit the policy.
 
 | Exit | Meaning |
 | --- | --- |
@@ -25,7 +29,7 @@ The CBOM bytes are independent of the rules.
 | 1 | An input could not be read, a rules file or CBOM was invalid, the work limit was reached, or an output could not be written. |
 | 2 | The command line was invalid. |
 | 3 | At least one rule was broken. This takes precedence over exit 4. |
-| 4 | Strict mode found an unknown answer or an unread part. |
+| 4 | Strict mode found an unknown answer for a rule in force or an unread part. |
 
 ## Write a rule
 
@@ -46,9 +50,10 @@ conditions. All conditions on a line must match for that rule to break.
 | `family` | The named CycloneDX family, for example `AES` or `FFDH`. |
 | `min_bits` | The numeric size is lower than this many bits. Named `ffdhe` groups carry their modulus size. |
 | `min_level` | The recorded classical security level is lower than this many bits. |
+| `at_least_level` | The recorded classical security level is at least this many bits. Use it to scope a transition that applies to specific parameter strengths. |
 | `mode`, `curve` | The recorded mode or curve has this name, for example `cbc` or `P-256`. |
 | `protocol_version` | TLS names or allows this SSL, TLS or DTLS version, for example `TLS 1.0`. |
-| `use` | The occurrence has this use: `signature`, `key-exchange`, `hash`, `cipher` or `password`. |
+| `use` | The occurrence has this use: `signature`, `key-exchange`, `hash`, `cipher` or `password`. Use `sign` or `encrypt` when the direction matters. |
 | `evidence` | The evidence is `own-call`, `dependency-call`, `source`, `config`, `linked`, `certificate` or `library-name`. |
 | `ships` | The source join reports `yes`, `dependency` or `not-found`. |
 | `certificate_check` | TLS checking is `on`, `off` or `hostname-off`. The `off` rule also catches disabled hostname checks. |
@@ -62,7 +67,9 @@ Custom rules can select those findings explicitly. Both commands evaluate the sa
 CycloneDX view. Older CBOMs and kept layers can lack occurrence use. When a saved
 asset has more than one place, an asset-wide function alone leaves the use of each
 place unknown. Certificate evidence identifies a certificate's signature digest
-even in older bills. A version list or certificate setting reported only for a
+even in older bills. It cannot establish a current signing operation. A
+`sign` or `encrypt` rule needs an explicit operation attributable to one place.
+A version list or certificate setting reported only for a
 combined asset cannot answer which of its paths uses that setting. Places omitted
 by the scan's occurrence limit and absent coverage are reported alongside the gate.
 
@@ -85,6 +92,33 @@ the JSON tree. Budget roughly 2 GiB of process memory for a limit-sized saved
 CBOM on a 64-bit host, including the input buffer, decoded strings, JSON nodes and
 occurrence indexes. A live scan also holds its scan inventories.
 
+## Choose an evaluation date
+
+Use `--as-of YYYY-MM-DD` with `--rules`. Both rule dates are optional.
+`disallowed_from` is the first day the rule can fail a build. An earlier day
+keeps an otherwise matching finding and labels the date as scheduled. An
+unknown answer stays unknown. Strict mode can fail on unknown answers from
+rules in force and on unread parts.
+
+`deprecated_from` can record an earlier advisory date. Deprecation changes the
+report. Only disallowance changes the gate. JSON includes the dates and the
+`deprecated` and `active` flags for the corresponding milestones.
+
+With no `--as-of`, the set uses the `baseline` in its options line. The date
+never comes from the clock. A custom file without a baseline reports its dated
+rows as scheduled until you pass a date. Undated rows always apply.
+
+```jsonl
+{"baseline":"2026-12-28","unsure":"allow","library_evidence":"unknown"}
+{"id":"new-policy","because":"Our build retires RC4 in 2027.","algorithm":"RC4","disallowed_from":"2027-01-01"}
+```
+
+Put optional settings together on one line. `library_evidence: "unknown"` uses
+the same treatment of library presence as the built-in sets. Without that
+setting a custom rule can select library presence. `report_tls_groups: true`
+lists the first 64 distinct recorded TLS group names retained by the gate and
+marks when more were omitted.
+
 ## The broken-today set
 
 These are build rules for the listed observations. Where a standard addresses a
@@ -105,6 +139,36 @@ narrower use, the rule can still flag the algorithm throughout the inventory.
 | `tls11` | TLS 1.1 | An unspecified TLS version leaves support for TLS 1.1 open. | [RFC 8996 section 5](https://www.rfc-editor.org/rfc/rfc8996.html#section-5) |
 | `certificate-check` | TLS certificate or hostname verification disabled | A TLS call without a recorded check setting leaves verification open. | [RFC 9525 sections 1.2 and 6](https://www.rfc-editor.org/rfc/rfc9525.html#section-6) |
 
+## The nist-ir-8547 set
+
+The baseline is December 28, 2026. The set covers the general transition in
+[NIST IR 8547, final October 2026](https://doi.org/10.6028/NIST.IR.8547), and
+the cipher and hash uses listed in
+[SP 800-131A Revision 2, March 2019](https://doi.org/10.6028/NIST.SP.800-131Ar2).
+[Revision 3 is an initial public draft](https://csrc.nist.gov/pubs/sp/800/131/a/r3/ipd)
+and supplies no gate rows.
+
+| Rule | Observed use and dates | What the rule can't see | Reference |
+| --- | --- | --- | --- |
+| `rsa-transition` | RSA at 112 or more bits of classical strength. Deprecation from 2031, disallowance from 2036. | A finding without a modulus strength leaves the answer open. | [IR 8547, October 2026, Tables 2 and 4](https://doi.org/10.6028/NIST.IR.8547) |
+| `ecdsa-transition` | ECDSA at 112 or more bits. Deprecation from 2031, disallowance from 2036. This includes ECDSA with P-256. | An unspecified curve can leave its strength unknown. | [IR 8547, October 2026, Table 2](https://doi.org/10.6028/NIST.IR.8547) |
+| `eddsa-transition` | EdDSA at 128 or more bits. Deprecation from 2031, disallowance from 2036. | A generic EdDSA finding can lack a parameter set and strength. | [IR 8547, October 2026, Table 2](https://doi.org/10.6028/NIST.IR.8547) |
+| `ffdh-transition` | Standalone finite-field key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM may lack the group or strength. The scanner has no separate finite-field MQV identifier. | [IR 8547, October 2026, Table 4](https://doi.org/10.6028/NIST.IR.8547) |
+| `ecdh-transition` | Standalone elliptic-curve key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM cannot show the group negotiated or the security properties of a hybrid combiner. The scanner has no separate elliptic-curve MQV identifier. | [IR 8547, October 2026, Table 4 and section 3.2.1](https://doi.org/10.6028/NIST.IR.8547) |
+| `tdea-encryption` | TDEA encryption from January 1, 2024. | The inventory cannot infer direction from the cipher name or identify exceptions in other NIST guidance. This row uses the date that applies to both two-key and three-key TDEA. | [SP 800-131A Rev. 2, March 2019, Table 1](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+| `sha1-generation` | SHA-1 signature generation. | A digest, a stored signature, or an asset-wide operation over several places leaves generation open. The inventory cannot identify protocol-specific exceptions. | [SP 800-131A Rev. 2, March 2019, Table 8](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+
+A named hybrid such as `X25519MLKEM768` combines X25519 and ML-KEM-768. The
+standalone rules leave it alone. The report lists recorded TLS offers, so
+`X25519` and `X25519MLKEM768` appear separately when both are offered. A list
+of offers alone cannot establish use of a disallowed standalone scheme.
+
+IR 8547 also describes earlier application-specific and high-sensitivity
+federal deadlines. The CBOM cannot identify those systems or determine whether
+SHA-1 is inside a module covered by the retirement after 2030 described in
+Table 8, note 4. This set evaluates the listed observations, with no gate on
+those deployment-specific conditions.
+
 ## Keep the rules under the CI owner's control
 
 A pull request can change the rules file that judges it. Use a trusted copy from
@@ -116,6 +180,7 @@ git show origin/main:ci/rules.jsonl > "$RUNNER_TEMP/cbom-rules.jsonl"
 oyzu-cbom check cbom.cdx.json --rules "$RUNNER_TEMP/cbom-rules.jsonl"
 ```
 
-The GitHub action takes the same path as its `rules` input. It publishes the two
-reports before returning the gate's exit code. The CLI takes rules only from an
-explicit `--rules` argument.
+The GitHub action takes the same path or a built-in set as its `rules` input.
+It uses the set or file's baseline and publishes the two reports before
+returning the gate's exit code. The CLI takes rules only from an explicit
+`--rules` argument.

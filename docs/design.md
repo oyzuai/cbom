@@ -869,6 +869,11 @@ its answers alongside unread parts and can set the exit code or raise a SARIF
 finding to `error`.
 [Rules and data flow](rules.md)
 
+Dated rules compare the explicit CLI date or the rule file's baseline with
+calendar dates recorded in the rules. The CycloneDX writer receives neither
+the set nor the date. Deprecation supplies an advisory. Disallowance controls
+when a matching finding may affect the gate.
+
 Signature digests are recorded where the reader has both the operation and its
 digest. These are the forms the readers can follow:
 

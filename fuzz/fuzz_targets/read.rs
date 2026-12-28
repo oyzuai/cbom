@@ -9,7 +9,9 @@ use libfuzzer_sys::fuzz_target;
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, rules::Rules, sarif, text, walk,
+    join,
+    rules::Rules,
+    sarif, text, walk,
 };
 use serde_json::Value;
 use std::{
@@ -153,8 +155,14 @@ fn answer(data: &[u8]) -> Option<[String; 3]> {
     if TARGET.rules {
         static BUILT_IN: LazyLock<Rules> =
             LazyLock::new(|| Rules::load(std::path::Path::new("broken-today")).unwrap());
+        static DATED: LazyLock<Rules> = LazyLock::new(|| {
+            Rules::load(std::path::Path::new("nist-ir-8547"))
+                .unwrap()
+                .as_of(Some("2036-01-01".parse().unwrap()))
+        });
+        let set = if first & 1 == 0 { &BUILT_IN } else { &DATED };
         let parsed = Rules::parse(rest).map_or_else(|error| error, |_| "rules read".to_owned());
-        let checked = BUILT_IN.check_bytes(rest, false).map_or_else(
+        let checked = set.check_bytes(rest, false).map_or_else(
             |error| error,
             |report| serde_json::to_string(&report).unwrap(),
         );

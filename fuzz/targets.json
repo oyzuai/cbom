@@ -4,7 +4,7 @@
     "runs": 1500,
     "reads": ["rules"],
     "names": ["rules.jsonl"],
-    "seeds": ["src/rules/broken-today.jsonl"],
+    "seeds": ["src/rules/broken-today.jsonl", "src/rules/nist-ir-8547.jsonl"],
     "starts": ["{\"bomFormat\":\"CycloneDX\",\"components\":["],
     "words": ["{\"unsure\":\"fail\"}", "\"algorithm\":\"MD5\"",
       "\"cryptoProperties\"", "\"occurrences\"", "\"oyzu-cbom:not-read\""]

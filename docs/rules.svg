@@ -2,7 +2,8 @@
      role="img" aria-labelledby="title description">
   <title id="title">How rules affect a scan</title>
   <desc id="description">Scan writes the CBOM independently. Check reads a saved CBOM.
-    The gate uses explicitly named rules, reports three answers and unread parts,
+    The gate uses explicitly named rules and their baseline or the requested date.
+    It reports three answers and unread parts,
     and returns 3 for any broken rule, 4 for a strict unknown, or 0 otherwise.</desc>
   <defs>
     <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
@@ -25,7 +26,8 @@
   <g fill="#172949" font-family="system-ui,sans-serif" font-size="15" text-anchor="middle">
     <text x="110" y="58">Scan an artifact</text>
     <text x="110" y="130">Check a saved CBOM</text>
-    <text x="110" y="202">Named rules</text>
+    <text x="110" y="195">Named rules</text>
+    <text x="110" y="212" font-size="12">Baseline or --as-of</text>
     <text x="358" y="58">Write the CBOM</text>
     <text x="358" y="146" font-weight="600">Evaluate observations</text>
     <text x="358" y="171">Broken · Kept · Unknown</text>

@@ -2,7 +2,7 @@ use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
     join, path_text, printable,
-    rules::Rules,
+    rules::{Date, Rules},
     sarif, terminal_name, text,
     walk::{self, Limits},
     TOOL,
@@ -19,6 +19,8 @@ use std::{
 struct Options {
     check: bool,
     rules: Option<PathBuf>,
+    show: Option<PathBuf>,
+    as_of: Option<Date>,
     strict: bool,
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
@@ -39,9 +41,10 @@ fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--rules RULES [--strict]]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--rules RULES [--strict] [--as-of YYYY-MM-DD]]
                     [--format cyclonedx|sarif|text|json] [--output FILE] [ARTIFACT...]
-       {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
+       {TOOL} check CBOM --rules RULES [--strict] [--as-of YYYY-MM-DD] [--format text|json]
+       {TOOL} check --show NAME
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
@@ -51,8 +54,11 @@ or output file specified, a terminal gets text and redirected output gets
 CycloneDX. With a document format, unread parts also go to standard error.
 Without rules, a completed scan exits with 0 even when nothing could be read.
 
---rules takes broken-today or a rules file. Exit 3 means a rule was broken.
---strict also exits 4 for unknown answers or parts that weren't read.
+--rules takes broken-today, nist-ir-8547, or a rules file.
+check --show NAME prints a built-in set in rules-file format.
+--as-of sets the evaluation date. Without it the rules use their recorded
+baseline, if any. Exit 3 means a rule was broken.
+--strict also exits 4 for unknown answers on rules in force or unread parts.
 With rules, --format json writes the rules report.
 
 --kept FOLDER reuses results from image layers. Share the folder only with
@@ -67,6 +73,8 @@ fn options() -> Result<Option<Options>, String> {
     let mut options = Options {
         check: false,
         rules: None,
+        show: None,
+        as_of: None,
         strict: false,
         paths: Vec::new(),
         source: None,
@@ -109,6 +117,24 @@ fn options() -> Result<Option<Options>, String> {
                 let rules = arguments.next().ok_or("--rules takes a set name or file")?;
                 options.rules = Some(rules.into());
             }
+            Some("--show") => {
+                if options.show.is_some() {
+                    return Err("give --show once".to_owned());
+                }
+                let set = arguments.next().ok_or("--show takes a built-in set name")?;
+                options.show = Some(set.into());
+            }
+            Some("--as-of") => {
+                if options.as_of.is_some() {
+                    return Err("give --as-of once".to_owned());
+                }
+                let date = arguments.next();
+                let date = date
+                    .as_deref()
+                    .and_then(|date| date.to_str())
+                    .ok_or("--as-of takes a date in YYYY-MM-DD form")?;
+                options.as_of = Some(date.parse().map_err(|error| format!("--as-of: {error}"))?);
+            }
             Some("--strict") => options.strict = true,
             Some("--output" | "-o") => {
                 let file = arguments.next().ok_or("--output takes a file name")?;
@@ -128,6 +154,24 @@ fn options() -> Result<Option<Options>, String> {
             _ => options.paths.push(argument.into()),
         }
     }
+    if options.show.is_some() {
+        if !options.check
+            || !options.paths.is_empty()
+            || options.rules.is_some()
+            || options.as_of.is_some()
+            || options.strict
+            || options.source.is_some()
+            || options.kept.is_some()
+            || options.output.is_some()
+            || options.format.is_some()
+        {
+            return Err("use check --show NAME on its own".to_owned());
+        }
+        return Ok(Some(options));
+    }
+    if options.as_of.is_some() && options.rules.is_none() {
+        return Err("--as-of requires --rules".to_owned());
+    }
     if options.check {
         if options.paths.len() != 1
             || options.rules.is_none()
@@ -137,7 +181,7 @@ fn options() -> Result<Option<Options>, String> {
             || matches!(options.format, Some(Format::CycloneDx | Format::Sarif))
         {
             return Err(
-                "check takes one CBOM, --rules, and optionally --strict and --format text|json"
+                "check takes one CBOM, --rules, and optionally --strict, --as-of, and --format text|json"
                     .to_owned(),
             );
         }
@@ -179,7 +223,19 @@ struct Scanned {
 
 fn run(options: &Options) -> Result<u8, String> {
     let mut stdout = io::stdout();
-    let rules = options.rules.as_deref().map(Rules::load).transpose()?;
+    if let Some(name) = &options.show {
+        let bytes = Rules::show(name)?;
+        stdout
+            .write_all(&bytes)
+            .map_err(|error| error.to_string())?;
+        return Ok(0);
+    }
+    let rules = options
+        .rules
+        .as_deref()
+        .map(Rules::load)
+        .transpose()?
+        .map(|rules| rules.as_of(options.as_of));
     if options.check {
         let rules = rules.as_ref().ok_or("check requires --rules")?;
         let report = rules.check(&options.paths[0], options.strict)?;

@@ -8,6 +8,7 @@ use std::{
     fs::File,
     io::Read,
     path::Path,
+    str::FromStr,
 };
 
 const RULE_BYTES: usize = 256 * 1024;
@@ -17,6 +18,11 @@ const MAX_RULES: usize = 128;
 const WORK: usize =
     MAX_RULES.saturating_mul(cyclonedx::DOCUMENT_BYTES + 256 * cyclonedx::DOCUMENT_TOKENS);
 const EXAMPLES: usize = 5;
+const GROUPS_SHOWN: usize = 64;
+const SIGN: u8 = 1;
+const VERIFY: u8 = 2;
+const ENCRYPT: u8 = 4;
+const DECRYPT: u8 = 8;
 const VERSIONS: &[&str] = &[
     "SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3", "DTLS 1.0", "DTLS 1.2",
     "DTLS 1.3",
@@ -34,6 +40,58 @@ const EVIDENCE: &[&str] = &[
     "library-name",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Date(u16, u8, u8);
+
+impl FromStr for Date {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        const EXPECTED: &str = "expected a valid date in YYYY-MM-DD form";
+        let bytes = text.as_bytes();
+        if bytes.len() != 10
+            || bytes[4] != b'-'
+            || bytes[7] != b'-'
+            || !bytes[..4]
+                .iter()
+                .chain(&bytes[5..7])
+                .chain(&bytes[8..])
+                .all(u8::is_ascii_digit)
+        {
+            return Err(EXPECTED);
+        }
+        let year: u16 = text[..4].parse().map_err(|_| EXPECTED)?;
+        let month: u8 = text[5..7].parse().map_err(|_| EXPECTED)?;
+        let day: u8 = text[8..].parse().map_err(|_| EXPECTED)?;
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => 28 + u8::from(leap),
+            _ => 0,
+        };
+        if year == 0 || day == 0 || day > days {
+            return Err(EXPECTED);
+        }
+        Ok(Self(year, month, day))
+    }
+}
+
+impl<'de> Deserialize<'de> for Date {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        String::deserialize(input)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl std::fmt::Display for Date {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(fmt, "{:04}-{:02}-{:02}", self.0, self.1, self.2)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rule {
@@ -47,6 +105,8 @@ pub(crate) struct Rule {
     min_bits: Option<u32>,
     #[serde(default, deserialize_with = "present")]
     min_level: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
+    at_least_level: Option<u32>,
     #[serde(default, deserialize_with = "present")]
     mode: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -63,6 +123,10 @@ pub(crate) struct Rule {
     certificate_check: Option<String>,
     #[serde(default, deserialize_with = "present")]
     path: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    deprecated_from: Option<Date>,
+    #[serde(default, deserialize_with = "present")]
+    disallowed_from: Option<Date>,
 }
 
 fn present<'de, D, T>(input: D) -> Result<Option<T>, D::Error>
@@ -73,10 +137,17 @@ where
     T::deserialize(input).map(Some)
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Options {
-    unsure: Unsure,
+    #[serde(default, deserialize_with = "present")]
+    unsure: Option<Unsure>,
+    #[serde(default, deserialize_with = "present")]
+    baseline: Option<Date>,
+    #[serde(default, deserialize_with = "present")]
+    library_evidence: Option<LibraryEvidence>,
+    #[serde(default, deserialize_with = "present")]
+    report_tls_groups: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -86,10 +157,33 @@ enum Unsure {
     Fail,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LibraryEvidence {
+    Unknown,
+}
+
 pub struct Rules {
     rules: Vec<Rule>,
     fail_unsure: bool,
-    built_in: bool,
+    as_of: Option<Date>,
+    library_unknown: bool,
+    report_tls_groups: bool,
+}
+
+fn built_in(name: &Path) -> Option<Vec<u8>> {
+    // Keep policy text separate from algorithm names found in the scanner itself.
+    const BROKEN: &[u8; include_bytes!("rules/broken-today.jsonl").len()] =
+        include_bytes!("rules/broken-today.jsonl");
+    const NIST: &[u8; include_bytes!("rules/nist-ir-8547.jsonl").len()] =
+        include_bytes!("rules/nist-ir-8547.jsonl");
+    static BROKEN_TURNED: [u8; BROKEN.len()] = crate::turned(BROKEN);
+    static NIST_TURNED: [u8; NIST.len()] = crate::turned(NIST);
+    match name.to_str()? {
+        "broken-today" => Some(crate::mark(&BROKEN_TURNED).to_vec()),
+        "nist-ir-8547" => Some(crate::mark(&NIST_TURNED).to_vec()),
+        _ => None,
+    }
 }
 
 fn read(path: &Path, most: usize) -> Result<Vec<u8>, String> {
@@ -123,21 +217,21 @@ fn read(path: &Path, most: usize) -> Result<Vec<u8>, String> {
 
 impl Rules {
     pub fn load(path: &Path) -> Result<Self, String> {
-        if path == Path::new("broken-today") {
-            return Self::built_in();
-        }
-        let bytes = read(path, RULE_BYTES)?;
+        let bytes = match built_in(path) {
+            Some(bytes) => bytes,
+            None => read(path, RULE_BYTES)?,
+        };
         Self::parse(&bytes).map_err(|error| format!("{}:{error}", path_text(path)))
     }
 
-    fn built_in() -> Result<Self, String> {
-        // Keep the rule text out of the scanner's own string tables.
-        const LENGTH: usize = include_bytes!("rules/broken-today.jsonl").len();
-        static TURNED: [u8; LENGTH] = crate::turned(include_bytes!("rules/broken-today.jsonl"));
-        let bytes = crate::mark(&TURNED);
-        let mut rules = Self::parse(&bytes).map_err(|error| format!("broken-today:{error}"))?;
-        rules.built_in = true;
-        Ok(rules)
+    pub fn show(name: &Path) -> Result<Vec<u8>, String> {
+        built_in(name)
+            .ok_or_else(|| "unknown built-in set (use broken-today or nist-ir-8547)".to_owned())
+    }
+
+    pub fn as_of(mut self, date: Option<Date>) -> Self {
+        self.as_of = date.or(self.as_of);
+        self
     }
 
     /// A JSON object on each nonblank physical line. Deserialize the row directly
@@ -158,8 +252,15 @@ impl Rules {
                 return Err(error("rule line is too long"));
             }
             if let Ok(settings) = serde_json::from_slice::<Options>(row) {
+                if settings.unsure.is_none()
+                    && settings.baseline.is_none()
+                    && settings.library_evidence.is_none()
+                    && settings.report_tls_groups.is_none()
+                {
+                    return Err(error("expected a rule or set options"));
+                }
                 if options.replace(settings).is_some() {
-                    return Err(error("duplicate unsure setting"));
+                    return Err(error("duplicate set options"));
                 }
                 continue;
             }
@@ -176,10 +277,13 @@ impl Rules {
         if rules.is_empty() {
             return Err("1: expected at least one rule".to_owned());
         }
+        let options = options.unwrap_or_default();
         Ok(Self {
             rules,
-            fail_unsure: options.is_some_and(|settings| matches!(settings.unsure, Unsure::Fail)),
-            built_in: false,
+            fail_unsure: matches!(options.unsure, Some(Unsure::Fail)),
+            as_of: options.baseline,
+            library_unknown: options.library_evidence.is_some(),
+            report_tls_groups: options.report_tls_groups.unwrap_or(false),
         })
     }
 }
@@ -273,7 +377,15 @@ impl Rule {
         known(
             self.use_as.as_deref(),
             "use",
-            &["signature", "key-exchange", "hash", "cipher", "password"],
+            &[
+                "signature",
+                "key-exchange",
+                "hash",
+                "cipher",
+                "password",
+                "sign",
+                "encrypt",
+            ],
         )?;
         known(self.evidence.as_deref(), "evidence", EVIDENCE)?;
         known(
@@ -301,11 +413,22 @@ impl Rule {
         if self
             .min_bits
             .is_some_and(|bits| !(2..=65_536).contains(&bits))
-            || self
-                .min_level
-                .is_some_and(|bits| !(2..=512).contains(&bits))
+            || [self.min_level, self.at_least_level]
+                .into_iter()
+                .flatten()
+                .any(|level| !(2..=512).contains(&level))
         {
-            return Err("min_bits must be 2 to 65536 and min_level 2 to 512".to_owned());
+            return Err("min_bits must be 2 to 65536 and security levels 2 to 512".to_owned());
+        }
+        if self
+            .at_least_level
+            .zip(self.min_level)
+            .is_some_and(|(at_least, under)| at_least >= under)
+        {
+            return Err("rule cannot match: its security levels contradict each other".to_owned());
+        }
+        if self.deprecated_from.is_some() && self.deprecated_from >= self.disallowed_from {
+            return Err("deprecated_from needs a later disallowed_from date".to_owned());
         }
         if !crypto::rule_catalog().any(|item| self.could_match(item)) {
             return Err("rule cannot match: its fields contradict each other".to_owned());
@@ -326,6 +449,7 @@ impl Rule {
         .all(|field| field.is_none())
             && self.min_bits.is_none()
             && self.min_level.is_none()
+            && self.at_least_level.is_none()
         {
             return Err("rule cannot match: name at least one condition".to_owned());
         }
@@ -336,6 +460,7 @@ impl Rule {
         let tls = self.protocol_version.is_some() || self.certificate_check.is_some();
         let parameters = self.min_bits.is_some()
             || self.min_level.is_some()
+            || self.at_least_level.is_some()
             || self.mode.is_some()
             || self.curve.is_some()
             || self.use_as.is_some();
@@ -364,6 +489,18 @@ impl Rule {
                     .and_then(key_bits)
                     .is_none_or(|bits| bits < limit)
             })
+            && match self.use_as.as_deref() {
+                Some("sign") => matches!(item.primitive, Some("hash" | "signature" | "other")),
+                Some("encrypt") => matches!(
+                    item.primitive,
+                    Some("ae" | "block-cipher" | "stream-cipher" | "pke" | "other")
+                ),
+                _ => true,
+            }
+    }
+
+    fn active(&self, as_of: Option<Date>) -> bool {
+        self.disallowed_from.is_none_or(|from| as_of >= Some(from))
     }
 }
 
@@ -404,8 +541,10 @@ struct Asset<'a> {
     level: Option<u64>,
     versions: u16,
     functions: u8,
+    operations: u8,
     protocol: Option<bool>,
     combined: bool,
+    hybrid: bool,
 }
 
 fn functions(list: &Value) -> u8 {
@@ -414,6 +553,29 @@ fn functions(list: &Value) -> u8 {
         .flatten()
         .filter_map(Value::as_str)
         .fold(0, |mask, word| mask | crypto::use_bit(word))
+}
+
+fn operations(list: &Value) -> u8 {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .fold(0, |mask, word| {
+            mask | match word {
+                "sign" => SIGN,
+                "verify" => VERIFY,
+                "encrypt" => ENCRYPT,
+                "decrypt" => DECRYPT,
+                _ => 0,
+            }
+        })
+}
+
+fn hybrid(name: &str) -> bool {
+    matches!(
+        name,
+        "X25519MLKEM768" | "SecP256r1MLKEM768" | "SecP384r1MLKEM1024"
+    )
 }
 
 fn version(word: &str) -> u16 {
@@ -480,8 +642,10 @@ impl<'a> Asset<'a> {
                 .filter_map(Value::as_str)
                 .fold(0, |bits, word| bits | recorded_version("tls", word)),
             functions: 0,
+            operations: operations(&finding["functions"]),
             protocol: Some(finding["kind"] == "protocol"),
             combined: finding["seen"].as_u64().is_some_and(|seen| seen > 1),
+            hybrid: parameter.is_some_and(hybrid) || finding["name"].as_str().is_some_and(hybrid),
         }
     }
 
@@ -528,6 +692,7 @@ impl<'a> Asset<'a> {
                     .as_str()
                     .map_or(0, |word| recorded_version(protocol_name, word)),
             functions: functions(&algorithm["cryptoFunctions"]),
+            operations: operations(&algorithm["cryptoFunctions"]),
             protocol: protocol_type,
             combined: component["evidence"]["occurrences"]
                 .as_array()
@@ -535,7 +700,14 @@ impl<'a> Asset<'a> {
                 || properties(component, "oyzu-cbom:occurrences")
                     .next()
                     .is_some(),
+            hybrid: parameter.is_some_and(hybrid) || name.is_some_and(hybrid),
         }
+    }
+
+    fn operation(&self, positive: u8, negative: u8) -> Option<bool> {
+        // An asset-wide operation can only be attributed to a single place.
+        (!self.combined && self.operations & (positive | negative) != 0)
+            .then_some(self.operations & positive != 0)
     }
 }
 
@@ -594,7 +766,10 @@ fn equal(wanted: &str, value: &str) -> bool {
 }
 
 impl Rule {
-    fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, built_in: bool) -> Answer {
+    fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
+        if asset.hybrid && matches!(self.family.as_deref(), Some("ECDH" | "FFDH")) {
+            return Answer::Kept;
+        }
         let mut scope = test(self.algorithm.as_deref(), asset.name, algorithm_matches).and(test(
             self.family.as_deref(),
             asset.family,
@@ -613,7 +788,7 @@ impl Rule {
         if scope == Answer::Kept {
             return scope;
         }
-        if built_in
+        if library_unknown
             && !place
                 .evidence
                 .is_some_and(|word| EVIDENCE.contains(&word) && word != "library-name")
@@ -623,6 +798,11 @@ impl Rule {
         let local = self.path.is_some() || self.evidence.is_some() || self.ships.is_some();
         let aggregated = asset.combined && local;
         let use_as = self.use_as.as_deref().map(|wanted| {
+            match wanted {
+                "sign" => return asset.operation(SIGN, VERIFY),
+                "encrypt" => return asset.operation(ENCRYPT, DECRYPT),
+                _ => {}
+            }
             let usage = crypto::use_bit(wanted);
             if wanted == "password" && place.password {
                 return Some(true);
@@ -654,6 +834,11 @@ impl Rule {
                 self.min_level.map(u64::from),
                 asset.level,
                 |limit, bits| bits < limit,
+            ))
+            .and(test(
+                self.at_least_level.map(u64::from),
+                asset.level,
+                |level, observed| observed >= level,
             ))
             .and(test(self.mode.as_deref(), asset.mode, equal))
             .and(test(self.curve.as_deref(), asset.curve, equal))
@@ -688,6 +873,14 @@ impl Rule {
 struct Row<'a> {
     id: &'a str,
     because: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deprecated_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disallowed_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deprecated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active: Option<bool>,
     broken: usize,
     kept: usize,
     unknown: usize,
@@ -700,6 +893,10 @@ pub struct Report<'a> {
     rules: Vec<Row<'a>>,
     unread: usize,
     unread_at: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    tls_groups_offered: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tls_groups_omitted: Option<bool>,
     status: u8,
 }
 
@@ -720,12 +917,38 @@ impl Report<'_> {
             let _ = writeln!(out, "{} parts were not read.", self.unread);
         }
         write_examples(&mut out, &self.unread_at, self.unread);
+        if !self.tls_groups_offered.is_empty() {
+            out.push_str("TLS groups offered (selection unknown):");
+            for group in &self.tls_groups_offered {
+                let _ = write!(out, " {group}");
+            }
+            if self.tls_groups_omitted == Some(true) {
+                out.push_str(" (more groups omitted)");
+            }
+            out.push('\n');
+        }
         for row in &self.rules {
             let _ = writeln!(
                 out,
                 "{}: {} broken, {} kept, {} couldn't tell. {}",
                 row.id, row.broken, row.kept, row.unknown, row.because
             );
+            if let Some(from) = &row.deprecated_from {
+                let state = if row.deprecated == Some(true) {
+                    "Deprecated"
+                } else {
+                    "Deprecation scheduled"
+                };
+                let _ = writeln!(out, "  {state} from {from}.");
+            }
+            if let Some(from) = &row.disallowed_from {
+                let state = if row.active == Some(true) {
+                    "Disallowed"
+                } else {
+                    "Disallowance scheduled"
+                };
+                let _ = writeln!(out, "  {state} from {from}.");
+            }
             if row.broken != 0 {
                 out.push_str("  broken at:\n");
                 write_examples(&mut out, &row.broken_at, row.broken);
@@ -770,11 +993,17 @@ impl<'a> Evaluation<'a> {
                     .map(|rule| Row {
                         id: &rule.id,
                         because: clean(&rule.because),
+                        deprecated_from: rule.deprecated_from.map(|date| date.to_string()),
+                        disallowed_from: rule.disallowed_from.map(|date| date.to_string()),
+                        deprecated: rule.deprecated_from.map(|from| rules.as_of >= Some(from)),
+                        active: rule.disallowed_from.map(|_| rule.active(rules.as_of)),
                         ..Row::default()
                     })
                     .collect(),
                 unread: 0,
                 unread_at: Vec::new(),
+                tls_groups_offered: BTreeSet::new(),
+                tls_groups_omitted: None,
                 status: 0,
             },
             budget: Budget::of(WORK),
@@ -805,13 +1034,16 @@ impl<'a> Evaluation<'a> {
             self.rules.rules.len() * (256 + place.path.map_or(0, |path| path.len().min(513))),
         )?;
         for (rule, row) in self.rules.rules.iter().zip(&mut self.report.rules) {
-            let (count, places) = match rule.ask(asset, place, self.rules.built_in) {
-                Answer::Kept => {
+            let (count, places) = match (
+                rule.ask(asset, place, self.rules.library_unknown),
+                row.active,
+            ) {
+                (Answer::Kept, _) | (Answer::Broken, Some(false)) => {
                     row.kept += 1;
                     continue;
                 }
-                Answer::Broken => (&mut row.broken, &mut row.broken_at),
-                Answer::Unknown => (&mut row.unknown, &mut row.unknown_at),
+                (Answer::Broken, _) => (&mut row.broken, &mut row.broken_at),
+                (Answer::Unknown, _) => (&mut row.unknown, &mut row.unknown_at),
             };
             *count += 1;
             if places.len() < EXAMPLES {
@@ -830,7 +1062,12 @@ impl<'a> Evaluation<'a> {
         self.report.status = if self.report.rules.iter().any(|row| row.broken != 0) {
             3
         } else if (strict || self.rules.fail_unsure)
-            && (self.report.unread != 0 || self.report.rules.iter().any(|row| row.unknown != 0))
+            && (self.report.unread != 0
+                || self
+                    .report
+                    .rules
+                    .iter()
+                    .any(|row| row.active != Some(false) && row.unknown != 0))
         {
             4
         } else {
@@ -857,9 +1094,10 @@ impl Rules {
         }
         let asset = Asset::live(finding);
         let place = Place::live(place);
-        self.rules
-            .iter()
-            .find(|rule| rule.ask(&asset, &place, self.built_in) == Answer::Broken)
+        self.rules.iter().find(|rule| {
+            rule.active(self.as_of)
+                && rule.ask(&asset, &place, self.library_unknown) == Answer::Broken
+        })
     }
 
     pub fn check(&self, path: &Path, strict: bool) -> Result<Report<'_>, String> {
@@ -918,6 +1156,27 @@ fn list<'a>(document: &'a Value, key: &str) -> Result<&'a [Value], String> {
 }
 
 impl Evaluation<'_> {
+    fn tls_groups(&mut self, component: &Value) -> Result<(), String> {
+        let protocol = &component["cryptoProperties"]["protocolProperties"];
+        if !self.rules.report_tls_groups || protocol["type"] != "tls" {
+            return Ok(());
+        }
+        for suite in list(protocol, "cipherSuites")? {
+            self.spend(16)?;
+            for group in list(suite, "tlsGroups")?.iter().filter_map(Value::as_str) {
+                self.spend(16 + group.len())?;
+                let groups = &mut self.report.tls_groups_offered;
+                let group = clean(group);
+                if groups.len() < GROUPS_SHOWN {
+                    groups.insert(group);
+                } else if !groups.contains(&group) {
+                    self.report.tls_groups_omitted = Some(true);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn place_facts(&self, component: &Value) -> Result<BTreeMap<u64, Place<'static>>, String> {
         let mut places = BTreeMap::<u64, Place<'static>>::new();
         for field in [
@@ -1003,6 +1262,7 @@ impl Evaluation<'_> {
                 Some("certificate" | "related-crypto-material")
             )
         {
+            self.tls_groups(component)?;
             let asset = Asset::saved(component);
             let places = list(&component["evidence"], "occurrences")?;
             let check = only(properties(component, "oyzu-cbom:certificate-check"));

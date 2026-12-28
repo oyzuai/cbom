@@ -25,7 +25,8 @@ that names the action by its commit gets the very same program each time. With `
 takes one that is already there. `action/test.sh PROGRAM` runs its script the way GitHub
 does.
 
-Set `rules: broken-today` or give the action the path to [a rules file](rules.md).
+Set `rules: broken-today`, `rules: nist-ir-8547`, or give the action the path to
+[a rules file](rules.md). Dated rules use the set or file's recorded baseline.
 It uploads the CBOM and SARIF as workflow artifacts, uploads SARIF to code scanning
 when requested, then returns the rules exit code. Use an action release that supports
 the `rules` input or supply a program built with this feature.
