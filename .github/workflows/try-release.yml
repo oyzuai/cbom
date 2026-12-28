@@ -1,0 +1,32 @@
+name: Try 0.2.0
+on:
+  push:
+    branches: [claude/project-thread-231xpt]
+permissions: {}
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 10
+    steps:
+      - shell: bash
+        run: |
+          mkdir here
+          printf 'import hashlib\nhashlib.md5(b"x")\nhashlib.sha256(b"x")\n' > here/a.py
+      - id: scan
+        uses: oyzuai/cbom@v0.2.0
+        with:
+          artifact: here
+      - shell: bash
+        env:
+          CBOM: ${{ steps.scan.outputs.cbom }}
+          FOUND: ${{ steps.scan.outputs.algorithms }}
+          COMPLETE: ${{ steps.scan.outputs.complete }}
+        run: |
+          echo "found $FOUND, complete $COMPLETE"
+          grep -q MD5 "$CBOM"
+          grep -q SHA-256 "$CBOM"
+          grep -q '0\.2\.0' "$CBOM"
