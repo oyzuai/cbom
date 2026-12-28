@@ -451,7 +451,12 @@ mod tests {
             };
             let mut into = Cryptography::new([]);
             let result = super::read(&mut into, &file, Format::Pkcs7);
-            let said: Vec<_> = into.unread.entries.keys().cloned().collect();
+            let said: Vec<_> = into
+                .unread
+                .entries
+                .into_keys()
+                .map(|(text, _)| text)
+                .collect();
             (result, said)
         };
         let enough = (0..100 * bytes.len()).find(|work| read(*work).0.is_ok());

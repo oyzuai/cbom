@@ -13,7 +13,7 @@ type Keys = BTreeMap<(&'static str, KeyId), Key>;
 type Needed = BTreeMap<(String, &'static str), String>;
 type SavedKeys = Vec<((Label, KeyId), Key)>;
 type SavedNeeded = Vec<((String, Label), Path)>;
-type SavedReasons = Vec<(crate::wire::Reason, (usize, Path))>;
+type SavedReasons = Vec<(crate::wire::Reason, bool, (usize, Path))>;
 
 pub(super) fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keys, D::Error> {
     Ok(SavedKeys::deserialize(deserializer)?
@@ -36,11 +36,9 @@ pub(super) mod path_reasons {
         reasons: &Reasons,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(reasons.entries.iter().map(|(text, reason)| {
-            // Save the location once, so a kept layer can be read at another path.
-            let end = text.find('\0').map_or(text.len(), |end| end + 1);
-            let wire = (reason.fixed.is_some(), reason.fixed.unwrap_or(&text[..end]));
-            (wire, (reason.count, Relative(&reason.first)))
+        serializer.collect_seq(reasons.entries.iter().map(|((text, at), reason)| {
+            let wire = (reason.fixed.is_some(), reason.fixed.unwrap_or(text));
+            (wire, at.is_some(), (reason.count, Relative(&reason.first)))
         }))
     }
 
@@ -48,23 +46,21 @@ pub(super) mod path_reasons {
         deserializer: D,
     ) -> Result<Reasons, D::Error> {
         let mut reasons = Reasons::default();
-        for (crate::wire::Reason(reason), (count, path)) in SavedReasons::deserialize(deserializer)?
+        for (crate::wire::Reason(reason), distinct, (count, path)) in
+            SavedReasons::deserialize(deserializer)?
         {
             let (text, fixed) = match reason {
                 Cow::Borrowed(label) => {
                     (crate::shortened(label, MAX_NAME).into_owned(), Some(label))
                 }
-                Cow::Owned(mut text) if text.ends_with('\0') && text.len() <= MAX_NAME + 1 => {
-                    text.push_str(&path.0);
-                    (text, None)
-                }
                 Cow::Owned(text) if text.len() <= MAX_NAME => (text, None),
                 Cow::Owned(_) => return Err(D::Error::custom("invalid reason text")),
             };
-            if count == 0 || reasons.entries.contains_key(&text) {
+            let key = (text, distinct.then(|| path.0.clone()));
+            if count == 0 || (distinct && fixed.is_some()) || reasons.entries.contains_key(&key) {
                 return Err(D::Error::custom("invalid reason entry"));
             }
-            reasons.add(text, fixed, count, || path.0);
+            reasons.add(key, fixed, count, || path.0);
             if reasons.free > MAX_REASONS {
                 return Err(D::Error::custom("too many reasons"));
             }
@@ -201,8 +197,8 @@ impl Cryptography {
             || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
             || self.keys.len() + keys.len() > MAX_KEYS
             || self.unread.free + unread.free >= MAX_REASONS
-            || self.unread.entries.contains_key(OTHER_REASONS)
-            || unread.entries.contains_key(OTHER_REASONS)
+            || self.unread.has(OTHER_REASONS)
+            || unread.has(OTHER_REASONS)
             || self.notes.free + notes.free >= MAX_REASONS
             || self.runtimes.len() + runtimes.len() >= super::java::runtime::MOST
             || self.nodes.len() + nodes.len() >= super::node::runtime::MOST
@@ -287,7 +283,7 @@ pub(super) fn first<K: Ord, V>(into: &mut BTreeMap<K, V>, other: BTreeMap<K, V>)
 
 fn reasons(into: &mut Reasons, other: Reasons) {
     for (
-        text,
+        key,
         Reason {
             count,
             first,
@@ -295,7 +291,7 @@ fn reasons(into: &mut Reasons, other: Reasons) {
         },
     ) in other.entries
     {
-        into.add(text, fixed, count, || first);
+        into.add(key, fixed, count, || first);
     }
 }
 

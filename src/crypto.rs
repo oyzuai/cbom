@@ -966,7 +966,7 @@ impl Cryptography {
 
 #[derive(Default)]
 struct Reasons {
-    entries: BTreeMap<String, Reason>,
+    entries: BTreeMap<(String, Option<String>), Reason>,
     free: usize,
 }
 
@@ -985,33 +985,34 @@ impl Reasons {
         self.entries.is_empty()
     }
 
+    fn has(&self, text: &str) -> bool {
+        self.entries.contains_key(&(text.to_owned(), None))
+    }
+
     fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool, distinct: bool) {
         let fixed = match reason {
             Cow::Borrowed(text) if !distinct => Some(text),
             _ => None,
         };
-        let mut text = shortened(&reason, MAX_NAME).into_owned();
-        if distinct {
-            text.push('\0');
-            text.push_str(path);
-        }
+        let text = shortened(&reason, MAX_NAME).into_owned();
+        let key = (text, distinct.then(|| path.to_owned()));
         let is_full = fixed.is_none() && self.free >= MAX_REASONS;
-        if is_full && !self.entries.contains_key(&text) {
+        if is_full && !self.entries.contains_key(&key) {
             let other = if note { OTHER_NOTES } else { OTHER_REASONS };
-            self.add(other.to_owned(), Some(other), 1, || path.to_owned());
+            self.add((other.to_owned(), None), Some(other), 1, || path.to_owned());
             return;
         }
-        self.add(text, fixed, 1, || path.to_owned());
+        self.add(key, fixed, 1, || path.to_owned());
     }
 
     fn add(
         &mut self,
-        text: String,
+        key: (String, Option<String>),
         fixed: Option<&'static str>,
         count: usize,
         path: impl FnOnce() -> String,
     ) {
-        match self.entries.entry(text) {
+        match self.entries.entry(key) {
             Entry::Occupied(mut entry) => {
                 let reason = entry.get_mut();
                 reason.count = reason.count.saturating_add(count);
@@ -1036,8 +1037,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
     let lines = reasons
         .entries
         .iter()
-        .map(|(text, Reason { count, first, .. })| {
-            let reason = text.split('\0').next().unwrap_or_default();
+        .map(|((reason, _), Reason { count, first, .. })| {
             let prefix = if *count == 1 {
                 String::new()
             } else {
@@ -1045,7 +1045,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
             };
             if first.is_empty() {
                 return match count {
-                    1 => reason.to_owned(),
+                    1 => reason.clone(),
                     _ => format!("{count} times: {reason}"),
                 };
             }
@@ -1053,7 +1053,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
                 let path = crate::text::coverage_path(first, &prefix, reason);
                 if path.is_empty() {
                     return match count {
-                        1 => reason.to_owned(),
+                        1 => reason.clone(),
                         _ => format!("{count} times: {reason}"),
                     };
                 }
@@ -1348,7 +1348,7 @@ impl Detector for Cryptography {
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");
         }
-        if self.is_full && !self.unread.entries.contains_key(NO_ROOM) {
+        if self.is_full && !self.unread.has(NO_ROOM) {
             let mut places = self.findings.values().flat_map(|one| one.places.all.keys());
             let path = places.next().map(|(place, _)| place.location.clone());
             self.missed(&path.unwrap_or_default(), NO_ROOM);
