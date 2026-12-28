@@ -1622,9 +1622,9 @@ impl<'a> Reader<'a, '_> {
                             "EVP_PKEY_Q_keygen" => matches!(
                                 self.written_in(key, 1, 2)?,
                                 [Token {
-                                    kind: Text("RSA" | "EC"),
+                                    kind: Text(name),
                                     ..
-                                }]
+                                }] if matches!(name.as_str(), "RSA" | "EC")
                             ),
                             _ => false,
                         }
