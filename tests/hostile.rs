@@ -11152,3 +11152,27 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     // `ask(&__imp_GetProcAddress)`, which calls it from there.
     assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
 }
+
+#[test]
+fn a_go_list_used_at_many_places_leaves_room_for_the_rest() {
+    let mut source =
+        String::from("package p\nimport (\"crypto/md5\"; \"crypto/tls\")\nvar s = []uint16{");
+    source += &"tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384, ".repeat(1_000);
+    source += "}\nfunc f(c *tls.Config) { md5.New(); ";
+    source += &"c.CipherSuites = s; ".repeat(10_000);
+    source += "}\n";
+    let mut detector = Cryptography::of_source([]);
+    let report = walk::bytes(
+        source.as_bytes(),
+        "a.go",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let findings = report["findings"]["cryptography"].as_array().unwrap();
+    for name in ["MD5", "AES-GCM-128"] {
+        assert!(findings.iter().any(|item| item["name"] == name), "{name}");
+    }
+    let parts = report["detectors"][0]["parts"].to_string();
+    assert!(parts.contains("settings were not all read"), "{parts}");
+    assert!(!parts.contains("more uses"), "{parts}");
+}

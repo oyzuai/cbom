@@ -46,6 +46,14 @@ impl Field {
         })
     }
 
+    fn name(self) -> &'static str {
+        match self {
+            Self::Checks => "InsecureSkipVerify",
+            Self::Suites => "CipherSuites",
+            Self::Signature => "SignatureAlgorithm",
+        }
+    }
+
     fn kind(self) -> Kind {
         match self {
             Self::Checks | Self::Suites => Kind::Tls,
@@ -110,6 +118,7 @@ fn walk(
         work,
         results,
         copied: HashSet::new(),
+        most: source.tokens.len() * 4 + 256,
     };
     for (at, token) in source.tokens.iter().enumerate() {
         if token.what != What::Name("copy") {
@@ -124,7 +133,7 @@ fn walk(
             reader.record_copy(dest, 0)?;
         }
     }
-    let mut stack = Vec::<(usize, Option<usize>)>::new();
+    let mut stack = Vec::<(usize, Option<(Kind, usize)>)>::new();
     let mut caller = None;
     let mut start = 0;
     for at in 0..source.tokens.len() {
@@ -140,20 +149,20 @@ fn walk(
                 }
             }
             What::Sign(open @ (b'{' | b'(' | b'[')) => {
-                let mut tls = None;
+                let mut literal = None;
                 if open == b'{' {
-                    if let Some(remaining) = reader.tls_literal(at)? {
-                        tls = Some(remaining);
+                    if let Some(shape) = reader.literal(at)? {
+                        literal = Some(shape);
                     } else if matches!(
                         source.what(at.saturating_sub(1)),
                         Some(What::Sign(b'{' | b',' | b':'))
                     ) {
-                        tls = stack
-                            .last()
-                            .and_then(|(_, depth)| depth.and_then(|n| n.checked_sub(1)));
+                        literal = stack.last().and_then(|&(_, shape)| {
+                            shape.and_then(|(kind, depth)| Some((kind, depth.checked_sub(1)?)))
+                        });
                     }
                 }
-                stack.push((at, tls));
+                stack.push((at, literal));
             }
             What::Sign(b'}' | b')' | b']') => {
                 stack.pop();
@@ -186,7 +195,7 @@ fn walk(
                         file,
                         start,
                     };
-                    if target.known || !reader.text_value(value)? {
+                    if target.known || !reader.is_other_value(value)? {
                         reader.setting(target.field, value, target.indexed, &mut site)?;
                     }
                 }
@@ -202,13 +211,23 @@ fn walk(
                     report.unread.insert(target.field.unread());
                 }
             }
-            What::Name(name) if source.is(at + 1, b':') => {
-                let Some(&(open, Some(0))) = stack.last() else {
+            What::Name(name)
+                if source.is(at + 1, b':')
+                    && matches!(
+                        at.checked_sub(1).and_then(|at| source.what(at)),
+                        Some(What::Sign(b'{' | b','))
+                    ) =>
+            {
+                let Some(&(open, shape)) = stack.last() else {
                     continue;
                 };
-                let Some(field @ (Field::Suites | Field::Checks)) = Field::named(name) else {
+                let Some(field) = Field::named(name).filter(|_| source.is(open, b'{')) else {
                     continue;
                 };
+                let known = shape == Some((field.kind(), 0));
+                if !known && (matches!(field, Field::Checks) || !reader.possible(shape, field)?) {
+                    continue;
+                }
                 let from = at + 2;
                 let mut end = from;
                 let close = reader.syntax.mate(open)?;
@@ -216,15 +235,23 @@ fn walk(
                     reader.work.spend(1)?;
                     end = reader.syntax.next(end);
                 }
+                let value = Some((from, end));
+                if !known && reader.is_other_value(value)? {
+                    continue;
+                }
                 let mut site = Site {
-                    at,
+                    // Where the plain form of a signature is found as well.
+                    at: match field {
+                        Field::Signature => from,
+                        _ => at,
+                    },
                     caller: &caller,
                     room,
                     report,
                     file,
                     start: open,
                 };
-                reader.setting(field, Some((from, end)), false, &mut site)?;
+                reader.setting(field, value, false, &mut site)?;
             }
             _ => {}
         }
@@ -254,6 +281,9 @@ struct Reader<'s, 'a> {
     work: Work<'s>,
     results: HashMap<&'a str, Span>,
     copied: HashSet<Span>,
+    /// A list named at many places counts at each. This keeps the sum in
+    /// proportion to the file.
+    most: usize,
 }
 
 impl<'a> Reader<'_, 'a> {
@@ -541,18 +571,30 @@ impl<'a> Reader<'_, 'a> {
         };
         let kind = self.receiver((from, to - 2), 0)?;
         let known = kind == Some((field.kind(), 0));
-        let possible = match kind {
-            _ if matches!(field, Field::Checks) => {
-                if let Some((kind, 0)) = kind {
-                    if self.unrelated(kind, 0)? {
-                        report.unrelated.insert(at);
-                    }
+        let possible = if matches!(field, Field::Checks) {
+            if let Some((kind, 0)) = kind {
+                if self.unrelated(kind, 0)? {
+                    report.unrelated.insert(at);
                 }
-                false
             }
+            false
+        } else {
+            self.possible(kind, field)?
+        };
+        Some((known || possible).then_some(Target {
+            at,
+            field,
+            indexed,
+            known,
+        }))
+    }
+
+    /// Whether a suite or signature field of this type could be the real one.
+    fn possible(&self, kind: Option<(Kind, usize)>, field: Field) -> Option<bool> {
+        let possible = match kind {
             Some((kind @ Kind::Struct(_), 0)) if self.unrelated(kind, 0)? => false,
             Some((Kind::Struct(body), 0)) => {
-                let declared = self.declared_field(body, self.syntax.name(at)?, 0)?;
+                let declared = self.declared_field(body, field.name(), 0)?;
                 declared.is_none()
                     || matches!(
                         (field, declared),
@@ -562,13 +604,8 @@ impl<'a> Reader<'_, 'a> {
             }
             None => true,
             _ => false,
-        } && self.has_import(field);
-        Some((known || possible).then_some(Target {
-            at,
-            field,
-            indexed,
-            known,
-        }))
+        };
+        Some(possible && self.has_import(field))
     }
 
     fn has_import(&self, field: Field) -> bool {
@@ -646,15 +683,23 @@ impl<'a> Reader<'_, 'a> {
         self.target((from, to), report)
     }
 
-    fn text_value(&self, span: Option<Span>) -> Option<bool> {
+    /// Whether this is a text or a plain `true`, which no suite or signature is.
+    fn is_other_value(&self, span: Option<Span>) -> Option<bool> {
         let Some(span) = span else { return Some(false) };
+        if span.1 == span.0 + 1
+            && matches!(self.syntax.name(span.0), Some("true" | "false"))
+            && self.local(span.0)?.is_none()
+        {
+            return Some(true);
+        }
         Some(
             self.receiver(span, 0)?
                 .is_some_and(|(kind, _)| kind == Kind::Text),
         )
     }
 
-    fn tls_literal(&self, open: usize) -> Option<Option<usize>> {
+    /// The type of the literal that begins here, and how many lists it is in.
+    fn literal(&self, open: usize) -> Option<Option<(Kind, usize)>> {
         let source = self.source();
         let Some(name) = open
             .checked_sub(1)
@@ -668,9 +713,7 @@ impl<'a> Reader<'_, 'a> {
             name
         };
         let shape = self.ty((from, open), 0)?;
-        Some(
-            shape.and_then(|(kind, depth)| (kind == Kind::Tls).then(|| depth + source.lists(open))),
-        )
+        Some(shape.map(|(kind, depth)| (kind, depth + source.lists(open))))
     }
 
     fn setting(
@@ -875,6 +918,20 @@ impl<'a> Reader<'_, 'a> {
         is_open: bool,
         site: &mut Site<'_, '_>,
     ) -> Option<()> {
+        self.work.spend(32)?;
+        let before = &site.report.found;
+        let is_same = |item: &Found| item.symbol == symbol && item.algorithm == algorithm;
+        if before
+            .iter()
+            .rev()
+            .take_while(|item| item.at == site.at)
+            .any(is_same)
+        {
+            return Some(());
+        }
+        if before.len() >= self.most {
+            return None;
+        }
         let found = Found {
             at: site.at,
             algorithm,

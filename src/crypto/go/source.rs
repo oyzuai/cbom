@@ -539,9 +539,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     };
     let (mut found, coverage) = source.uses(file, &mut room)?;
     let mut settings = wrappers::settings::read(&source, file, &mut room);
-    let already_off: HashSet<_> = found
+    let already_read: HashSet<_> = found
         .iter()
-        .filter(|item| item.symbol == "crypto/tls.Config" && !item.is_open)
+        .filter(|item| {
+            item.symbol == "crypto/tls.Config" && !item.is_open
+                || item.symbol.starts_with("crypto/x509.")
+        })
         .map(|item| item.at)
         .collect();
     found.retain(|item| {
@@ -551,7 +554,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     });
     settings
         .found
-        .retain(|item| item.symbol != "crypto/tls.Config" || !already_off.contains(&item.at));
+        .retain(|item| !already_read.contains(&item.at));
     found.extend(settings.found);
     for reason in settings.unread {
         into.missed(file.path, reason);
@@ -1119,18 +1122,13 @@ impl<'a> Source<'a> {
                 signature_open |= function.is_some() && digest.is_none();
                 continue;
             }
-            if (certificates.last() == Some(&brackets.len())
-                && at >= 2
-                && self.what(at - 2) == Some(What::Name("SignatureAlgorithm"))
-                && self.is(at - 1, b':')
-                && !self.default_signature(at))
-                || (brackets.last() == Some(&true)
-                    && self.qualified(at, "crypto/x509").is_some_and(|member| {
-                        matches!(
-                            member,
-                            "MD5WithRSA" | "SHA1WithRSA" | "DSAWithSHA1" | "ECDSAWithSHA1"
-                        )
-                    }))
+            if brackets.last() == Some(&true)
+                && self.qualified(at, "crypto/x509").is_some_and(|member| {
+                    matches!(
+                        member,
+                        "MD5WithRSA" | "SHA1WithRSA" | "DSAWithSHA1" | "ECDSAWithSHA1"
+                    )
+                })
             {
                 signature_open = true;
             }
@@ -1276,17 +1274,6 @@ impl<'a> Source<'a> {
             }
         }
         Some(None)
-    }
-
-    fn default_signature(&self, at: usize) -> bool {
-        let after = if zero_signature(self.what(at)) {
-            at + 1
-        } else if self.qualified(at, "crypto/x509") == Some("UnknownSignatureAlgorithm") {
-            at + 3
-        } else {
-            return false;
-        };
-        matches!(self.what(after), Some(What::Sign(b',' | b'}')))
     }
 
     fn follow_digests(
