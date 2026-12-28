@@ -615,10 +615,13 @@ fn saved_tls_hybrids_use_exact_aliases() {
         &files,
         &[offered_tls(&[3], &[fake]), offered_modern(fake, 3)],
     );
-    assert_eq!(
-        rule(&report, "tls-key-exchange-transition")["unknown"],
-        1,
-        "{report}"
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["unknown"], 2, "{tls}");
+    assert!(
+        tls["unknown_at"]
+            .to_string()
+            .contains("cannot tell which TLS groups belong"),
+        "{tls}"
     );
     let standalone = check_offered_tls(&files, &[offered_modern(fake, 3)]);
     let ecdh = rule(&standalone, "ecdh-transition");
