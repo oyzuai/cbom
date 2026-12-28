@@ -172,6 +172,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
+    if name == "pipfile" {
+        return Some(Format::Toml);
+    }
     if name.starts_with(".env") {
         return Some(Format::Env);
     }
@@ -322,9 +325,8 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
     let generic = matches!(format, Format::Plain | Format::Toml);
     if marks.ssh {
-        let show_comment = !generic && !matches!(format, Format::Ini | Format::Env);
         for line in file.bytes.split(|byte| *byte == b'\n') {
-            material::ssh_key(into, file, line, show_comment);
+            material::ssh_key(into, file, line);
         }
     }
     if file.bytes.len() > MAX_TEXT {
@@ -897,7 +899,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
         if line.len() < 3 && !inside {
             continue;
         }
-        if marks.ssh && material::ssh_key(into, file, line, true) {
+        if marks.ssh && material::ssh_key(into, file, line) {
             continue;
         }
         if named.is_some() {

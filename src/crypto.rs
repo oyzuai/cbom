@@ -1219,13 +1219,7 @@ const PACKAGES: &[&str] = &[
     "npm-shrinkwrap.json",
     "yarn.lock",
     "pnpm-lock.yaml",
-    "pipfile",
 ];
-
-/// Whether it only lists packages, among them the catalogs of Gradle.
-fn is_package_list(name: &str) -> bool {
-    PACKAGES.contains(&name) || name.ends_with(".versions.toml")
-}
 
 /// The licence of a project, or those of what is built into it, by the names that most
 /// tools give them.
@@ -1265,7 +1259,7 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     ENDS.contains(&extension)
         || NAMES.contains(&name)
         || LICENCES.contains(&name) && licence::is_one(bytes)
-        || is_package_list(name)
+        || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
         || name.ends_with(".md.gotmpl")
         || [".d.ts", ".d.mts", ".d.cts"]
@@ -1391,7 +1385,7 @@ fn kind(file: &File) -> Kind {
     }
     // Lists of packages set nothing, whatever is in their names, and what npm
     // is told about one has a reader of its own.
-    let is_package = name == "package.json" || is_package_list(name);
+    let is_package = name == "package.json" || PACKAGES.contains(&name);
     let is_package = is_package || name.ends_with(".deps.json");
     let is_package = is_package || scripts::is_about(file.path, name);
     let is_text = is_text || settings::is_wide(file.path, bytes);

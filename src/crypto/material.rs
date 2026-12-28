@@ -1641,15 +1641,14 @@ fn line_count(text: &[u8]) -> Option<usize> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-/// A line of `authorized_keys`, a `.pub` file or a setting. What follows a key
-/// in quotes or behind a `=` can be anything, also a password, and is never
-/// taken for a comment.
-pub(super) fn ssh_key(
-    into: &mut Cryptography,
-    file: &File,
-    line: &[u8],
-    show_comment: bool,
-) -> bool {
+/// Whether each line of a file is a public key, with a comment behind it. In any
+/// other file what follows a key can be anything, also a password.
+fn has_ssh_keys(name: &str) -> bool {
+    name.starts_with("authorized_keys") || name == "known_hosts" || name.ends_with(".pub")
+}
+
+/// A line of `authorized_keys`, a `.pub` file or a setting.
+pub(super) fn ssh_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool {
     // No key is as short as most lines.
     if line.len() < 40 || line.trim_ascii_start().starts_with(b"#") {
         return false;
@@ -1682,9 +1681,10 @@ pub(super) fn ssh_key(
             is_broken = true;
             continue;
         };
-        let at = kind.as_ptr() as usize - line.as_ptr() as usize;
-        let is_plain = show_comment && kind == word && !is_quoted(&line[..at]);
-        let comment = next.next().filter(|_| is_plain).unwrap_or("public-key");
+        let behind = blob.as_ptr() as usize + blob.len() - line.as_ptr() as usize;
+        let is_comment =
+            has_ssh_keys(file.name()) && kind == word && !line[behind..].contains(['"', '\'']);
+        let comment = next.next().filter(|_| is_comment).unwrap_or("public-key");
         into.found(algorithm, None, place(file, &name(comment)));
         key(
             into,
@@ -1701,20 +1701,4 @@ pub(super) fn ssh_key(
         into.missed(file.path, "has an SSH public key that could not be read");
     }
     false
-}
-
-/// Whether a quote is still open at the end of this, or ends right there.
-fn is_quoted(before: &str) -> bool {
-    let mut open = None;
-    let mut is_escaped = false;
-    for c in before.chars() {
-        match (open, c) {
-            _ if is_escaped => {}
-            (None, '"' | '\'') => open = Some(c),
-            (Some(quote), c) if c == quote => open = None,
-            _ => {}
-        }
-        is_escaped = c == '\\' && !is_escaped;
-    }
-    open.is_some() || before.ends_with(['"', '\''])
 }

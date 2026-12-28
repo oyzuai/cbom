@@ -63,6 +63,7 @@ fn assignments<'t>(
     let mut depth = 0;
     let is_project = reader.is_project();
     let mut in_packages = false;
+    let mut section_lists = false;
     let compatible = matches!(format, Format::Ini | Format::Env);
     for (line, row) in input {
         // More lines of a list are indented.
@@ -71,10 +72,11 @@ fn assignments<'t>(
         if is_project && !row.is_empty() {
             in_packages = is_more && in_packages
                 || !row.starts_with('[')
-                    && section
-                        .split('.')
-                        .chain([assignment(row).0])
-                        .any(lists_packages);
+                    && (section_lists
+                        || lists_packages(
+                            reader.file.name(),
+                            section.split('.').chain([assignment(row).0]),
+                        ));
             if in_packages {
                 continue;
             }
@@ -106,6 +108,7 @@ fn assignments<'t>(
                 sections.insert(heading);
             }
             section = heading;
+            section_lists = is_project && lists_packages(reader.file.name(), section.split('.'));
             continue;
         }
         let row = if format == Format::Env {

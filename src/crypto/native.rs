@@ -727,8 +727,9 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
-            && !runs_on(text)
     };
+    // Which function is meant can't be told, but that one is.
+    let mut is_cut = false;
     let mut functions = BTreeMap::new();
     let mut libraries = BTreeSet::new();
     texts(object, file, |text| {
@@ -749,10 +750,14 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
                 libraries.insert(library.to_owned());
             }
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
-            functions.insert(text.to_owned(), meaning);
+            if runs_on(text) {
+                is_cut = true;
+            } else {
+                functions.insert(text.to_owned(), meaning);
+            }
         }
     });
-    if functions.is_empty() && libraries.is_empty() {
+    if functions.is_empty() && libraries.is_empty() && !is_cut {
         return;
     }
     for (name, meaning) in &functions {
