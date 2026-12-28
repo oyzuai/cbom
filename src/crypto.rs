@@ -338,7 +338,7 @@ pub struct Cryptography {
     is_source: bool,
     /// Every place is named, and not only the first few.
     names_all: bool,
-    read_paths: Option<ReadPaths>,
+    unread_paths: Option<UnreadPaths>,
     short_coverage_paths: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
@@ -358,83 +358,65 @@ pub struct Cryptography {
     kept: usize,
 }
 
-/// Path evidence for comparing scans. If it fills, no absence rests on this list.
+/// Unread paths for comparison. A truncated list cannot prove absence.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct ReadPaths {
-    #[serde(with = "crate::wire::path_keys")]
-    paths: BTreeMap<String, bool>,
+struct UnreadPaths {
+    #[serde(with = "crate::wire::paths")]
+    paths: BTreeSet<String>,
     left: usize,
 }
 
-impl ReadPaths {
+impl UnreadPaths {
+    const MAX: usize = 2 << 20;
+
     fn new() -> Self {
         Self {
-            paths: BTreeMap::new(),
-            left: 2 << 20,
+            paths: BTreeSet::new(),
+            left: Self::MAX,
         }
     }
 
-    fn mark(&mut self, path: &str, read: bool) {
-        if self.left == 0 {
-            return;
-        }
-        if let Some(previous) = self.paths.get_mut(path) {
-            *previous = false;
+    fn mark(&mut self, path: &str) {
+        if self.left == 0 || self.paths.contains(path) {
             return;
         }
         let kept = name(path);
         if kept != path {
             self.left = 0;
-        } else {
-            let depth = kept.bytes().filter(|&byte| byte == b'/').count();
-            self.left = self
-                .left
-                .saturating_sub(kept.len() + 64 + depth * kept.len());
-            if self.left != 0 {
-                self.paths.insert(kept, read);
-            }
+            return;
+        }
+        self.left = self.left.saturating_sub(kept.len() + 64);
+        if self.left != 0 {
+            self.paths.insert(kept);
         }
     }
 
-    /// A place can have the line behind the file, and the name of a setting:
-    /// `nginx.conf:2 (ssl_ciphers)`.
+    /// A place can have a line and setting name after the file.
     fn mark_unread(&mut self, place: &str) {
+        if place.len() > MAX_NAME {
+            self.left = 0;
+            return;
+        }
         let ends = place.match_indices(" (").map(|(at, _)| at);
         for end in ends.chain([place.len()]) {
             let path = &place[..end];
-            self.mark(path, false);
+            self.mark(path);
             if let Some((file, line)) = path.rsplit_once(':') {
                 if !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit()) {
-                    self.mark(file, false);
+                    self.mark(file);
                 }
             }
         }
     }
 
-    /// Adds those of a layer. A path that both have can't be told apart.
     fn absorb(&mut self, other: Self) {
-        let Self { paths, left } = other;
-        self.left = self.left.saturating_sub((2 << 20) - left.min(2 << 20));
-        if self.left == 0 {
-            return;
-        }
-        for (path, read) in paths {
-            self.paths
-                .entry(path)
-                .and_modify(|known| *known = false)
-                .or_insert(read);
-        }
-    }
-
-    fn complete(&self, path: &str) -> bool {
-        let unread = |part: &str| self.paths.get(part) == Some(&false);
-        for (at, character) in path.char_indices() {
-            if character == '/' && (unread(&path[..at]) || unread(path[..at].trim_end_matches('!')))
-            {
-                return false;
+        if other.left == 0 {
+            self.left = 0;
+        } else {
+            for path in other.paths {
+                self.mark(&path);
             }
         }
-        true
     }
 }
 
@@ -523,22 +505,17 @@ impl Cryptography {
     }
 
     pub fn tracking_paths(mut self) -> Self {
-        self.read_paths = Some(ReadPaths::new());
+        self.unread_paths = Some(UnreadPaths::new());
         self
     }
 
     /// The detector has finished, including the readers that needed other files.
     /// Null means that the path list could not be kept.
-    pub fn read_paths(&self) -> Value {
-        let Some(paths) = self.read_paths.as_ref().filter(|paths| paths.left > 0) else {
+    pub fn unread_paths(&self) -> Value {
+        let Some(paths) = self.unread_paths.as_ref().filter(|paths| paths.left > 0) else {
             return Value::Null;
         };
-        let read = paths
-            .paths
-            .iter()
-            .filter(|(path, read)| **read && paths.complete(path))
-            .map(|(path, _)| path);
-        json!(read.collect::<Vec<_>>())
+        json!(paths.paths)
     }
 
     /// Save room for the reason when coverage is written as terminal text.
@@ -711,7 +688,7 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
-        if let Some(paths) = &mut self.read_paths {
+        if let Some(paths) = &mut self.unread_paths {
             paths.mark_unread(path);
         }
         add(&mut self.unread, path, reason.as_ref());
@@ -796,9 +773,9 @@ impl Detector for Cryptography {
     }
 
     fn context(&self) -> Value {
-        if self.read_paths.is_some() {
+        if self.unread_paths.is_some() {
             return json!({"packages": self.packages, "source": self.is_source,
-                "all": self.names_all, "paths": true});
+                "all": self.names_all, "unread_paths": true});
         }
         // Answers are kept by this too, and those of a checkout are others.
         if self.is_source || self.names_all {
@@ -814,23 +791,14 @@ impl Detector for Cryptography {
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
-            read_paths: self.read_paths.as_ref().map(|_| ReadPaths::new()),
+            unread_paths: self.unread_paths.as_ref().map(|_| UnreadPaths::new()),
             short_coverage_paths: self.short_coverage_paths,
             ..Self::default()
         };
     }
 
     fn file(&mut self, file: &File) -> Look {
-        let read = self.read_file(file);
-        if let Some(paths) = &mut self.read_paths {
-            if paths.left > 0 && file.budget.spend(file.path.len() + 64).is_none() {
-                paths.left = 0;
-            }
-            if read.is_ok() {
-                paths.mark(file.path, true);
-            }
-        }
-        read
+        self.read_file(file)
     }
 
     fn unread(&mut self, path: &str, reason: &str) {

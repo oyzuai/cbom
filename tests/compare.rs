@@ -265,7 +265,8 @@ fn older_bills_match_versioned_script_names_and_explain_missing_paths() {
     let new = write("legacy-empty", empty.to_string().as_bytes());
     let result = json_of(&run(&["diff", &old, &new, "--format", "json"]));
     assert_eq!(result["comparable"], false);
-    assert_eq!(states(&result), [("SHA-256", "not-read")]);
+    assert_eq!(states(&result), [("SHA-256", "uncertain")]);
+    assert!(result["warnings"].to_string().contains("older bill"));
 }
 
 #[test]
@@ -277,6 +278,73 @@ fn scan_baseline_reports_an_invalid_bill_as_an_ordinary_error() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("expected a CycloneDX"));
+}
+
+#[test]
+fn legacy_baseline_and_limited_inventory_never_invent_a_removal() {
+    let mut legacy = json_of(&run(&["scan", &fixture("compare-1.0.zip")]));
+    legacy["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("properties");
+    for component in legacy["components"].as_array_mut().unwrap() {
+        component["properties"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|property| {
+                !matches!(
+                    property["name"].as_str(),
+                    Some("oyzu-cbom:unread-paths" | "oyzu-cbom:unread-path")
+                )
+            });
+        if let Some(places) = component
+            .get_mut("evidence")
+            .and_then(|evidence| evidence["occurrences"].as_array_mut())
+        {
+            for place in places {
+                place.as_object_mut().unwrap().remove("bom-ref");
+            }
+        }
+    }
+    let old = write("release-shape", legacy.to_string().as_bytes());
+    let new = fixture("compare-2.0.zip");
+    let output = json_of(&run(&[
+        "scan",
+        "--baseline",
+        &old,
+        &new,
+        "--format",
+        "json",
+    ]));
+    assert!(states(&output).contains(&("SHA-256", "stayed")), "{output}");
+    assert!(
+        output["warnings"].to_string().contains("older bill"),
+        "{output}"
+    );
+
+    let mut limited = json_of(&run(&["scan", &new]));
+    let properties = limited["components"][0]["properties"]
+        .as_array_mut()
+        .unwrap();
+    let status = properties
+        .iter_mut()
+        .find(|property| property["name"] == "oyzu-cbom:unread-paths")
+        .unwrap();
+    status["value"] = json!("limited");
+    let new = write("limited", limited.to_string().as_bytes());
+    let output = json_of(&run(&["diff", &old, &new, "--format", "json"]));
+    assert!(
+        states(&output).contains(&("SHA-512", "uncertain")),
+        "{output}"
+    );
+    assert!(
+        !states(&output).iter().any(|(_, state)| *state == "gone"),
+        "{output}"
+    );
+    assert!(
+        output["warnings"].to_string().contains("reached its limit"),
+        "{output}"
+    );
 }
 
 #[test]

@@ -289,7 +289,7 @@
     "names": ["scan.cdx.json"],
     "seeds": ["tests/corpus/built/compare-*.zip"],
     "words": ["CycloneDX", "cryptographic-asset", "evidence", "occurrences", "bom-ref",
-      "oyzu-cbom:read-path", "additionalContext"]
+      "oyzu-cbom:unread-path", "additionalContext"]
   },
   {
     "name": "whole",

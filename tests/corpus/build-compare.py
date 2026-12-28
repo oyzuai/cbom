@@ -100,7 +100,8 @@ for version in (1, 2):
         "sha1sum input.txt\n" if version == 1 else "sha512sum input.txt\n"
     ) + '. "$script"\n'})
     layers = [tar({**files, "usr/bin/twice.sh": shell("sha384sum input.txt")}),
-              tar({"usr/bin/twice.sh": shell(f"# layer {version}\nsha384sum input.txt")})]
+              tar({"usr/bin/twice.sh": shell(f"# layer {version}\nsha384sum input.txt"),
+                   "usr/bin/partial.sh": shell('. "$script"')})]
     for oci in (False, True):
         kind = "oci" if oci else "docker"
         (built / f"{kind}-{version}.tar").write_bytes(image(layers, oci))

@@ -478,12 +478,15 @@ impl Images {
         let mut images = std::mem::take(&mut self.images);
         let mut lookups = 0;
         for image in &mut images {
-            let hidden = self.hidden(image, &locations, &mut lookups);
+            let (hidden, duplicates) = self.hidden(image, &locations, &mut lookups);
             if lookups > MAX_LOOKUPS {
                 image["hidden_in_part"] = json!(true);
             }
             if !hidden.is_empty() {
                 image["hidden"] = hidden.into();
+            }
+            if !duplicates.is_empty() {
+                image["duplicates"] = json!(duplicates);
             }
         }
         images
@@ -644,7 +647,7 @@ impl Images {
         image: &Value,
         locations: &BTreeSet<&str>,
         lookups: &mut usize,
-    ) -> Map<String, Value> {
+    ) -> (Map<String, Value>, Vec<String>) {
         let layers: Vec<_> = image["layers"]
             .as_array()
             .into_iter()
@@ -652,6 +655,7 @@ impl Images {
             .filter_map(|layer| layer["location"].as_str())
             .collect();
         let mut hidden = Map::new();
+        let mut duplicates = Vec::new();
         for (index, location) in layers.iter().enumerate() {
             // One that comes again puts its files back.
             if layers[index + 1..].contains(location) {
@@ -667,9 +671,19 @@ impl Images {
                 let file = file.trim_start_matches("./").trim_start_matches('/');
                 let file = Place::of(file);
                 // Each answer is kept, too.
-                *lookups += (layers.len() - index) * file.folders.len() + at.len();
+                *lookups += (layers.len() - index) * file.folders.len() + layers.len() + at.len();
                 if *lookups > MAX_LOOKUPS {
-                    return hidden;
+                    return (hidden, duplicates);
+                }
+                let duplicated = layers.iter().enumerate().any(|(other, layer)| {
+                    other != index
+                        && self
+                            .layers
+                            .get(*layer)
+                            .is_some_and(|layer| layer.has.contains(&file.path))
+                });
+                if duplicated {
+                    duplicates.push((*at).to_owned());
                 }
                 let mut above = layers.iter().enumerate().skip(index + 1);
                 let found = above.find_map(|(later, location)| {
@@ -679,7 +693,7 @@ impl Images {
                 hidden.extend(found.map(|found| ((*at).to_owned(), found)));
             }
         }
-        hidden
+        (hidden, duplicates)
     }
 }
 
@@ -883,6 +897,15 @@ impl<'a> Layers<'a> {
             all.push(format!("and {more} other ways"));
         }
         Some(all.join("; "))
+    }
+
+    pub(crate) fn duplicates(answer: &Value) -> impl Iterator<Item = &str> {
+        answer["images"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|image| image["duplicates"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
     }
 
     /// Each layer in a line of words.

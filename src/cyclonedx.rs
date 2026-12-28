@@ -35,21 +35,35 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         let reference = format!("artifact:{}:{}", index + 1, artifact.name);
         let record = record(artifact.answer);
         let mut properties = coverage(record);
-        if let Some(paths) = artifact.answer.get("read_paths") {
+        if let Some(paths) = artifact.answer.get("unread_paths") {
             let status = if paths.is_array() {
-                "listed"
+                "complete"
             } else {
                 "limited"
             };
-            properties.push(property("read-paths", status));
+            properties.push(property("unread-paths", status));
             properties.extend(
                 paths
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                    .map(|path| property("read-path", path)),
+                    .map(|path| property("unread-path", path)),
             );
+            let duplicates: BTreeSet<_> = Layers::duplicates(artifact.answer).collect();
+            properties.extend(
+                duplicates
+                    .into_iter()
+                    .map(|path| property("ambiguous-layer-path", path)),
+            );
+            if artifact.answer["images"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|image| image["hidden_in_part"] == true)
+            {
+                properties.push(property("layer-paths-limited", "true"));
+            }
         }
         let lines = Layers::lines(artifact.answer);
         properties.extend(lines.iter().map(|line| property("layer", line)));
@@ -105,7 +119,7 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         "components": components, "dependencies": dependencies, "compositions": compositions});
     if artifacts
         .iter()
-        .any(|artifact| artifact.answer.get("read_paths").is_some())
+        .any(|artifact| artifact.answer.get("unread_paths").is_some())
     {
         bill["metadata"]["properties"] = json!([property("reader-version", crate::WALKER)]);
     }
@@ -443,7 +457,7 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
             let mut occurrence = json!({"location": place["location"],
                 "symbol": place["symbol"], "additionalContext": context});
-            if artifact.answer.get("read_paths").is_some() {
+            if artifact.answer.get("unread_paths").is_some() {
                 occurrence["bom-ref"] = json!(occurrence_ref(*root, index, id, place));
             }
             if let Some(line) = place["line"].as_u64() {

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 218" role="img" aria-labelledby="title desc">
   <title id="title">Compare two scans</title>
-  <desc id="desc">The old and new bill supply findings for name and call matching. The new bill also supplies the read paths that are required to report a gone finding.</desc>
+  <desc id="desc">The old and new bills supply findings for name and call matching. Both also supply unread paths to establish whether a finding changed.</desc>
   <rect width="720" height="218" rx="12" fill="#f4f8fa"/>
   <g fill="#fff" stroke="#486274" stroke-width="1.5">
     <rect x="25" y="35" width="130" height="46" rx="5"/>
@@ -17,7 +17,7 @@
     <text x="90" y="63">Old CycloneDX</text>
     <text x="90" y="151">New CycloneDX</text>
     <text x="344" y="63">Match findings and places</text>
-    <text x="344" y="151">Check paths read this time</text>
+    <text x="344" y="151">Check each scan for gaps</text>
     <text x="615" y="91">Comparison report</text>
     <text x="615" y="117" font-size="13">Coverage warnings first</text>
   </g>

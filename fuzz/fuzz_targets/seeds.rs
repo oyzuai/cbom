@@ -141,7 +141,7 @@ pub fn write(folder: &Path) {
                 let mut reader = Cryptography::new([]).tracking_paths();
                 let mut answer =
                     walk::bytes(&bytes, name, &mut [&mut reader], walk::Limits::default());
-                answer["read_paths"] = reader.read_paths();
+                answer["unread_paths"] = reader.unread_paths();
                 let bill = cyclonedx::bill(&[Artifact {
                     name,
                     sha256: None,

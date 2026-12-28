@@ -28,10 +28,40 @@ fn layer_answers_match_the_serial_walker() {
             serde_json::to_vec(&new).unwrap(),
             "{name}"
         );
-        let read = serial.read_paths();
-        assert!(read.as_array().is_some_and(|paths| !paths.is_empty()));
-        assert_eq!(read, layers.read_paths(), "{name}");
+        let unread = serial.unread_paths();
+        assert!(unread.is_array());
+        assert_eq!(unread, layers.unread_paths(), "{name}");
     }
+}
+
+#[test]
+fn unread_paths_survive_parallel_and_kept_layers() {
+    let name = "docker-1.tar";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/built/compare")
+        .join(name);
+    let limits = Limits::default();
+    let mut serial = Cryptography::new([]).tracking_paths();
+    walk::artifact(&path, name, &mut [&mut serial], limits);
+    let mut layers = Cryptography::new([]).tracking_paths();
+    walk::artifact_layers(&path, name, &mut layers, limits);
+    let unread = serial.unread_paths();
+    assert!(
+        unread
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path.as_str().unwrap().ends_with("/partial.sh")),
+        "{unread}"
+    );
+    assert_eq!(unread, layers.unread_paths());
+
+    let scratch = Scratch::new();
+    let folder = scratch.0.join("compare");
+    let cold = scan(&path, Some(&folder));
+    let warm = scan(&path, Some(&folder));
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("layers from --kept"));
+    assert_eq!(without_reuse(&cold.stdout), without_reuse(&warm.stdout));
 }
 
 struct Scratch(PathBuf);

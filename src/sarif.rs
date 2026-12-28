@@ -105,6 +105,9 @@ pub fn log_with_baseline(
                     if let Some(state) = baseline.state(&reference) {
                         mark_baseline(&mut result, state);
                     }
+                    if let Some(reason) = baseline.reason(&reference) {
+                        result["properties"]["comparisonReason"] = json!(reason);
+                    }
                 }
                 results.push(result);
             }
@@ -175,6 +178,10 @@ pub fn log_with_baseline(
             let mut properties = json!(counts);
             properties["date"] = json!(chrome::DATE);
             properties["sourceRead"] = json!(chrome::READ);
+            if baseline.is_some() {
+                properties["comparisonState"] = json!("uncertain");
+                properties["comparisonReason"] = json!("This per-file summary counts certificates and CA keys. CycloneDX records the plan roles on certificate assets, without the per-file counts or CA-key identities needed to compare this summary.");
+            }
             results.push(json!({"ruleId": chrome::RULE, "level": "note",
                 "message": {"text": format!("{summary}. {}", chrome::PLAN)}, "locations": [at],
                 "partialFingerprints": {"primaryLocationLineHash": print}, "properties": properties}));
@@ -222,6 +229,9 @@ pub fn diff(report: &Report) -> Value {
             result["locations"] = json!([at]);
         }
         mark_baseline(&mut result, state);
+        if let Some(reason) = change["reason"].as_str() {
+            result["properties"]["comparisonReason"] = json!(reason);
+        }
         results.push(result);
     }
     if report.changes().len() > MAX_RESULTS {

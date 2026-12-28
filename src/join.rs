@@ -395,22 +395,64 @@ pub(crate) fn build_name(name: &str) -> Cow<'_, str> {
         _ => (stem, end),
     };
     let script = matches!(end, "js" | "mjs" | "cjs" | "css");
+    if end == "deb" {
+        if let Some((base, version)) = stem.split_once('_') {
+            if let Some((version, arch)) = version.rsplit_once('_') {
+                if !base.is_empty()
+                    && !arch.is_empty()
+                    && version.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    return format!("{base}_{arch}.deb").into();
+                }
+            }
+        }
+    }
     let packages = [
-        "jar", "war", "ear", "zip", "tgz", "tar.gz", "tar.xz", "tar.bz2", "tar.zst", "whl", "gem",
-        "crate", "dll", "exe", "so",
+        "jar",
+        "war",
+        "ear",
+        "zip",
+        "tgz",
+        "tar.gz",
+        "tar.xz",
+        "tar.bz2",
+        "tar.zst",
+        "whl",
+        "gem",
+        "crate",
+        "dll",
+        "exe",
+        "so",
+        "deb",
+        "rpm",
+        "apk",
+        "pkg",
+        "msi",
+        "dmg",
+        "dist-info",
+        "egg-info",
     ];
     if !script && !packages.contains(&end) {
         return name.into();
     }
     let version_chars = |c: char| c.is_ascii_alphanumeric() || ".-_+".contains(c);
     let suffix = stem.rsplit(|c| !version_chars(c)).next().unwrap_or(stem);
-    let version = suffix.match_indices('-').find_map(|(at, _)| {
+    let version = suffix.match_indices(['-', '_']).find_map(|(at, _)| {
         let tail = &suffix[at + 1..];
         let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        let minor = tail.get(digits..)?.strip_prefix('.')?;
+        let rest = tail.get(digits..)?;
+        let ends_in_version = matches!(
+            end,
+            "deb" | "rpm" | "apk" | "pkg" | "msi" | "dmg" | "dist-info" | "egg-info"
+        );
+        let minor = rest
+            .strip_prefix('.')
+            .is_some_and(|minor| minor.starts_with(|c: char| c.is_ascii_digit()));
         let cut = stem.len() - suffix.len() + at;
-        (cut > 0 && digits > 0 && minor.starts_with(|c: char| c.is_ascii_digit()))
-            .then_some(&stem[..cut])
+        (cut > 0
+            && digits > 0
+            && (minor || ends_in_version && (rest.is_empty() || rest.starts_with('-'))))
+        .then_some(&stem[..cut])
     });
     let hash = stem.rsplit_once('.').filter(|(_, hash)| {
         script

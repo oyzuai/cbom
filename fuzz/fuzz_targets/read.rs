@@ -153,12 +153,14 @@ fn answer(data: &[u8]) -> Option<[String; 3]> {
     if TARGET.comparison {
         let result = compare::parse(rest).and_then(|bill| {
             let empty = serde_json::json!({"bomFormat":"CycloneDX", "specVersion":"1.7"});
+            let same = compare::compare(&bill, &bill)?;
             Ok([
-                compare::compare(&bill, &bill)?.json().to_string(),
+                same.json().to_string(),
                 compare::compare(&bill, &empty)?.json().to_string(),
+                same.text(true),
             ])
         });
-        return Some(result.unwrap_or_else(|error| [error, String::new()]));
+        return Some(result.unwrap_or_else(|error| [error, String::new(), String::new()]));
     }
     let (name, is_source) = &TARGET.names[usize::from(*first) % TARGET.names.len()];
     let Some(sources) = &TARGET.pairs else {

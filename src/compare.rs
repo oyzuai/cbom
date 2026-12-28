@@ -1,5 +1,5 @@
-//! Compares the places listed in two CycloneDX scans. Only a positive record
-//! of reading a place can turn a missing finding into a removal.
+//! Compares the places listed in two CycloneDX scans. Coverage distinguishes
+//! missing findings from gaps in reading.
 
 use crate::{
     crypto::name,
@@ -96,16 +96,25 @@ fn short(text: &str) -> Option<&str> {
 }
 
 fn normalized(path: &str) -> String {
-    // Keep directories, extensions and the boundary between an archive and its members.
-    path.split('!')
+    path.split("!/")
         .map(|part| {
+            if image_layer(part) {
+                return "(layer)".to_owned();
+            }
             part.split(['/', '\\'])
                 .map(build_name)
                 .collect::<Vec<_>>()
                 .join("/")
         })
         .collect::<Vec<_>>()
-        .join("!")
+        .join("!/")
+}
+
+fn image_layer(part: &str) -> bool {
+    let digest = part
+        .strip_prefix("blobs/sha256/")
+        .or_else(|| part.strip_suffix("/layer.tar"));
+    digest.is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn inside(path: &str, root: &str) -> bool {
@@ -119,25 +128,77 @@ struct RootKey {
     source: bool,
 }
 
+#[derive(PartialEq, Eq)]
+enum Coverage {
+    Clear,
+    Unread,
+    Unknown,
+}
+
 struct Root<'a> {
     raw: &'a str,
+    index: usize,
     key: RootKey,
     covered: bool,
     legacy_file: bool,
+    complete: bool,
     limited: bool,
-    paths: BTreeMap<String, bool>,
+    gaps: BTreeSet<String>,
+    legacy_read: BTreeSet<String>,
+    presence: BTreeMap<String, &'a str>,
+    ambiguous: BTreeSet<String>,
+    layers_limited: bool,
 }
 
 impl Root<'_> {
-    fn read(&self, path: &str) -> bool {
-        !self.limited
-            && (self.paths.get(path) == Some(&true)
-                || self.legacy_file && self.covered && path == self.key.name)
+    fn path(&self, raw: &str) -> String {
+        let relative = raw
+            .strip_prefix(self.raw)
+            .expect("path belongs to the root");
+        format!("{}{}", self.key.name, normalized(relative))
+    }
+
+    fn coverage(&self, path: &str) -> Coverage {
+        let contains = |part: &str| self.gaps.contains(part);
+        let within_gap = path.match_indices('/').any(|(at, _)| {
+            let parent = &path[..at];
+            contains(parent) || parent.strip_suffix('!').is_some_and(contains)
+        });
+        if within_gap || contains(path) {
+            Coverage::Unread
+        } else if self.complete
+            || self.legacy_read.contains(path)
+            || self.legacy_file && self.covered && path == self.key.name
+        {
+            Coverage::Clear
+        } else {
+            Coverage::Unknown
+        }
     }
 
     fn ambiguous(&self, path: &str) -> bool {
-        self.paths.get(path) == Some(&false)
+        self.ambiguous.contains(path) || self.layers_limited && path.contains("!/(layer)")
     }
+}
+
+fn roots(bill: &Value) -> impl Iterator<Item = (usize, &str, bool, &Value)> {
+    parts(bill)
+        .filter(|part| part["type"] == "file")
+        .filter_map(|part| {
+            let (index, _) = part["bom-ref"]
+                .as_str()?
+                .strip_prefix("artifact:")?
+                .split_once(':')?;
+            let name = part["name"].as_str().and_then(short)?;
+            let source = properties(part, "is-source").any(|value| value == "true");
+            Some((index.parse().ok()?, name, source, part))
+        })
+}
+
+fn sole_root(bill: &Value) -> Option<(&str, bool)> {
+    let mut roots = roots(bill);
+    let (_, name, source, _) = roots.next()?;
+    roots.next().is_none().then_some((name, source))
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -185,7 +246,7 @@ pub fn is_native(bill: &Value) -> bool {
 }
 
 impl<'a> Scan<'a> {
-    fn of(bill: &'a Value) -> Result<Self, String> {
+    fn of(bill: &'a Value, paired_name: Option<&str>) -> Result<Self, String> {
         let version = tool_version(bill);
         let mut scan = Self {
             version: version.flatten(),
@@ -204,43 +265,58 @@ impl<'a> Scan<'a> {
         let budget = Budget::of(WORK);
         let mut legacy = BTreeMap::new();
         if scan.native {
-            for component in parts(bill).filter(|part| part["type"] == "file") {
-                let index = component["bom-ref"]
-                    .as_str()
-                    .and_then(|reference| reference.strip_prefix("artifact:"))
-                    .and_then(|reference| reference.split_once(':'))
-                    .and_then(|(index, _)| index.parse::<usize>().ok());
-                let raw = component["name"].as_str().and_then(short);
-                let (Some(index), Some(raw)) = (index, raw) else {
-                    scan.notes
-                        .push("An artifact has no usable name or reference.");
-                    continue;
-                };
+            for (index, raw, source, component) in roots(bill) {
                 let state = properties(component, "coverage").next();
-                let status = properties(component, "read-paths").next();
-                let mut paths = BTreeMap::new();
-                for path in properties(component, "read-path") {
-                    pay(&budget, path.len())?;
-                    if let Some(path) = short(path).filter(|path| inside(path, raw)) {
-                        paths
-                            .entry(normalized(path))
-                            .and_modify(|unique| *unique = false)
-                            .or_insert(true);
-                    }
-                }
+                let status = properties(component, "unread-paths").next();
+                let legacy_status = properties(component, "read-paths").next();
                 let key = RootKey {
-                    name: normalized(raw),
-                    source: properties(component, "is-source").any(|value| value == "true"),
+                    name: normalized(paired_name.unwrap_or(raw)),
+                    source,
                 };
-                let root = Root {
+                let mut root = Root {
                     raw,
+                    index,
                     key: key.clone(),
                     covered: state == Some("covered")
                         && properties(component, "not-read").next().is_none(),
-                    legacy_file: status.is_none() && component["hashes"].is_array(),
-                    limited: status.is_some_and(|status| status != "listed"),
-                    paths,
+                    legacy_file: status.is_none()
+                        && legacy_status.is_none()
+                        && component["hashes"].is_array(),
+                    complete: status == Some("complete"),
+                    limited: status.or(legacy_status) == Some("limited"),
+                    gaps: BTreeSet::new(),
+                    legacy_read: BTreeSet::new(),
+                    presence: BTreeMap::new(),
+                    ambiguous: BTreeSet::new(),
+                    layers_limited: properties(component, "layer-paths-limited").next()
+                        == Some("true"),
                 };
+                for path in properties(component, "unread-path") {
+                    pay(&budget, path.len())?;
+                    if let Some(path) = short(path).filter(|path| inside(path, raw)) {
+                        root.gaps.insert(root.path(path));
+                    } else {
+                        root.complete = false;
+                        root.limited = true;
+                    }
+                }
+                for path in
+                    properties(component, "read-path").filter(|_| legacy_status == Some("listed"))
+                {
+                    pay(&budget, path.len())?;
+                    if let Some(path) = short(path).filter(|path| inside(path, raw)) {
+                        let normalized = root.path(path);
+                        if !root.legacy_read.insert(normalized.clone()) {
+                            root.ambiguous.insert(normalized);
+                        }
+                    }
+                }
+                for path in properties(component, "ambiguous-layer-path") {
+                    pay(&budget, path.len())?;
+                    if let Some(path) = short(path).filter(|path| inside(path, raw)) {
+                        root.ambiguous.insert(root.path(path));
+                    }
+                }
                 if scan.roots.insert(index, root).is_some() {
                     return Err("a scan repeats an artifact reference".to_owned());
                 }
@@ -250,6 +326,12 @@ impl<'a> Scan<'a> {
                     .and_modify(|number| *number = None)
                     .or_insert(Some(index));
             }
+        }
+        if scan.native
+            && parts(bill).filter(|part| part["type"] == "file").count() != scan.roots.len()
+        {
+            scan.notes
+                .push("An artifact has no usable name or reference.");
         }
         let mut stack: Vec<_> = parts(bill)
             .chain(bill["metadata"].get("component"))
@@ -300,7 +382,7 @@ impl<'a> Scan<'a> {
                     &budget,
                     512 + algorithm.len()
                         + kind.len()
-                        + path.len() * 3
+                        + path.len() * (3 + path.bytes().filter(|&byte| byte == b'/').count())
                         + symbol.len()
                         + context.len()
                         + reference.map_or(0, str::len),
@@ -311,7 +393,13 @@ impl<'a> Scan<'a> {
                             .then_some((root, caller))
                     })
                 } else {
-                    let first = path.split(['/', '!']).next().unwrap_or_default();
+                    let first = path
+                        .split("!/")
+                        .next()
+                        .unwrap_or_default()
+                        .split('/')
+                        .next()
+                        .unwrap_or_default();
                     legacy
                         .get(first)
                         .copied()
@@ -324,9 +412,9 @@ impl<'a> Scan<'a> {
                     let path = short(path).filter(|path| inside(path, root.raw))?;
                     let symbol = short(symbol)?;
                     let nested = path.rsplit_once("!/").map_or(root.raw, |(outer, _)| outer);
-                    Some((id, root, path, caller, symbol, nested))
+                    Some((id, path, caller, symbol, nested))
                 });
-                let Some((id, root, path, caller, symbol, nested)) = matched else {
+                let Some((id, path, caller, symbol, nested)) = matched else {
                     scan.truncated.insert((kind, algorithm));
                     scan.unmatched.push(unmatched(
                         algorithm,
@@ -335,10 +423,20 @@ impl<'a> Scan<'a> {
                     ));
                     continue;
                 };
+                let root = scan.roots.get_mut(&id).expect("matched root");
+                let normal = root.path(path);
+                if root
+                    .presence
+                    .insert(normal.clone(), path)
+                    .is_some_and(|first| first != path)
+                    || context.contains(", replaced in layer ")
+                {
+                    root.ambiguous.insert(normal.clone());
+                }
                 let group = Group {
                     kind,
                     algorithm,
-                    artifact: normalized(nested),
+                    artifact: root.path(nested),
                     source: root.key.source,
                     caller,
                     symbol,
@@ -346,7 +444,7 @@ impl<'a> Scan<'a> {
                 scan.groups.entry(group).or_default().push(Place {
                     root: id,
                     raw: path,
-                    path: normalized(path),
+                    path: normal,
                     line: occurrence["line"].as_u64(),
                     reference,
                 });
@@ -412,7 +510,7 @@ fn unmatched(algorithm: &str, location: Option<&str>, reason: &str) -> Value {
 pub struct Report {
     pub warnings: Vec<String>,
     changes: Vec<Value>,
-    current: BTreeMap<String, &'static str>,
+    current: BTreeMap<String, (&'static str, Option<&'static str>)>,
 }
 
 impl Report {
@@ -426,7 +524,11 @@ impl Report {
     }
 
     pub(crate) fn state(&self, reference: &str) -> Option<&'static str> {
-        self.current.get(reference).copied()
+        self.current.get(reference).map(|(state, _)| *state)
+    }
+
+    pub(crate) fn reason(&self, reference: &str) -> Option<&'static str> {
+        self.current.get(reference).and_then(|(_, reason)| *reason)
     }
 
     pub fn annotate(&self, bill: &mut Value) {
@@ -503,6 +605,7 @@ impl Report {
         let mut any = false;
         for (state, heading) in [
             ("not-read", "Not read this time"),
+            ("read-in-part", "Can't tell: read in part both times"),
             ("uncertain", "Comparison unknown"),
             ("unmatched-old", "Unmatched in the old scan"),
             ("unmatched-new", "Unmatched in the new scan"),
@@ -562,20 +665,33 @@ impl Report {
         out
     }
 
-    fn place(&mut self, group: &Group<'_>, place: &Place<'_>, state: &'static str, current: bool) {
-        self.changes.push(
-            json!({"state":state, "algorithm":group.algorithm, "kind":group.kind,
+    fn place(
+        &mut self,
+        group: &Group<'_>,
+        place: &Place<'_>,
+        state: &'static str,
+        current: bool,
+        reason: Option<&'static str>,
+    ) {
+        let mut change = json!({"state":state, "algorithm":group.algorithm, "kind":group.kind,
             "artifact":group.artifact, "source":group.source, "caller":group.caller,
-            "symbol":group.symbol, "location":place.raw, "line":place.line}),
-        );
+            "symbol":group.symbol, "location":place.raw, "line":place.line});
+        if let Some(reason) = reason {
+            change["reason"] = json!(reason);
+        }
+        self.changes.push(change);
         if let Some(reference) = place.reference.filter(|_| current) {
-            self.current.insert(reference.to_owned(), state);
+            self.current.insert(reference.to_owned(), (state, reason));
         }
     }
 }
 
 pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
-    let (mut old, mut new) = (Scan::of(old)?, Scan::of(new)?);
+    let pair = sole_root(old)
+        .zip(sole_root(new))
+        .filter(|((_, old_source), (_, new_source))| old_source == new_source)
+        .map(|((old_name, _), _)| old_name);
+    let (mut old, mut new) = (Scan::of(old, pair)?, Scan::of(new, pair)?);
     let mut report = Report {
         warnings: Vec::new(),
         changes: Vec::new(),
@@ -642,17 +758,36 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
         let after = new_roots.get(key);
         if after.is_none_or(|after| {
             before.covered && !after.covered
-                || after.limited
-                || before
-                    .paths
+                || after
+                    .gaps
                     .iter()
-                    .any(|(path, unique)| *unique && !after.read(path))
+                    .any(|path| before.coverage(path) == Coverage::Clear)
         }) {
             report.warnings.push(format!(
                 "Not read this time: some or all of {}.",
                 before.raw
             ));
         }
+    }
+    if old
+        .roots
+        .values()
+        .chain(new.roots.values())
+        .any(|root| root.limited)
+    {
+        report
+            .warnings
+            .push("An unread-path list reached its limit.".to_owned());
+    }
+    if old
+        .roots
+        .values()
+        .chain(new.roots.values())
+        .any(|root| !root.complete && !root.limited && root.legacy_read.is_empty())
+    {
+        report
+            .warnings
+            .push("An older bill lacks a complete list of unread paths.".to_owned());
     }
     if old
         .counts
@@ -689,77 +824,113 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
         }
     }
     let compatible = versions_match && readers_match;
+    let unpaired_kinds: BTreeSet<_> = old
+        .roots
+        .values()
+        .filter(|old| !new_roots.contains_key(&old.key))
+        .map(|old| old.key.source)
+        .collect();
+    let partial = "Can't tell: read in part both times";
+    let ambiguous = "The same normalized location appears more than once.";
+    let unmatched = "There is no uniquely matched artifact or coverage for this location.";
+    let add = |report: &mut Report, group: &Group<'_>, place: &Place<'_>, known_group: bool| {
+        let root = &new.roots[&place.root];
+        let before = old_roots.get(&root.key);
+        let (state, reason) = if !new_roots.contains_key(&root.key)
+            || root.ambiguous(&place.path)
+            || before.is_some_and(|old| old.ambiguous(&place.path))
+        {
+            ("uncertain", Some(ambiguous))
+        } else if before.is_some_and(|old| old.coverage(&place.path) == Coverage::Unread)
+            && root.coverage(&place.path) == Coverage::Unread
+        {
+            ("read-in-part", Some(partial))
+        } else if !compatible || old.truncated.contains(&(group.kind, group.algorithm)) {
+            (
+                "uncertain",
+                Some("The baseline version or occurrence list cannot prove this change."),
+            )
+        } else {
+            let proved = before.map_or_else(
+                || {
+                    !old.counts.contains_key(&root.key)
+                        && !unpaired_kinds.contains(&root.key.source)
+                },
+                |old| old.covered || old.coverage(&place.path) == Coverage::Clear,
+            );
+            match (proved, known_group) {
+                (true, true) => ("new-place", None),
+                (true, false) => ("new", None),
+                (false, _) => (
+                    "uncertain",
+                    Some("The baseline did not establish coverage of this location."),
+                ),
+            }
+        };
+        report.place(group, place, state, true, reason);
+    };
     for (group, before) in old_groups {
         let after = new_groups.remove(&group).unwrap_or_default();
         let incomplete = new.truncated.contains(&(group.kind, group.algorithm));
-        let old_incomplete = old.truncated.contains(&(group.kind, group.algorithm));
-        let mut by_path = BTreeMap::<&str, Vec<&Place<'_>>>::new();
+        let mut by_path = BTreeMap::<(usize, &str), Vec<&Place<'_>>>::new();
         for place in after.iter().rev() {
-            by_path.entry(&place.path).or_default().push(place);
+            by_path
+                .entry((place.root, &place.path))
+                .or_default()
+                .push(place);
         }
         for place in before {
             let before = &old.roots[&place.root];
-            if let Some(matched) = by_path.get_mut(place.path.as_str()).and_then(Vec::pop) {
-                if old_roots.contains_key(&before.key)
-                    && new_roots.contains_key(&new.roots[&matched.root].key)
-                    && before.key == new.roots[&matched.root].key
-                    && !before.ambiguous(&place.path)
-                    && !new.roots[&matched.root].ambiguous(&matched.path)
-                {
-                    report.place(&group, matched, "stayed", true);
-                    continue;
-                }
-                report.place(&group, matched, "uncertain", true);
-            }
-            let after = new_roots.get(&before.key);
-            let state = if !after.is_some_and(|root| root.read(&place.path)) {
-                "not-read"
-            } else if !compatible
-                || incomplete
-                || !old_roots.contains_key(&before.key)
+            let paired = new_roots.get(&before.key);
+            let matched = paired.and_then(|root| {
+                by_path
+                    .get_mut(&(root.index, place.path.as_str()))
+                    .and_then(Vec::pop)
+            });
+            let collision = !old_roots.contains_key(&before.key)
                 || before.ambiguous(&place.path)
-            {
-                "uncertain"
-            } else {
-                "gone"
+                || paired.is_some_and(|after| after.ambiguous(&place.path));
+            if let Some(matched) = matched {
+                let (state, reason) = if collision {
+                    ("uncertain", Some(ambiguous))
+                } else {
+                    ("stayed", None)
+                };
+                report.place(&group, matched, state, true, reason);
+                continue;
+            }
+            let (state, reason) = match paired.map(|after| after.coverage(&place.path)) {
+                _ if collision => ("uncertain", Some(ambiguous)),
+                Some(Coverage::Unread) if before.coverage(&place.path) == Coverage::Unread => {
+                    ("read-in-part", Some(partial))
+                }
+                Some(Coverage::Unread) => (
+                    "not-read",
+                    Some("The current scan lists this path or a parent as unread."),
+                ),
+                None => ("not-read", Some("The artifact has no paired current scan.")),
+                Some(Coverage::Unknown) => ("uncertain", Some(unmatched)),
+                Some(Coverage::Clear) if !compatible || incomplete => (
+                    "uncertain",
+                    Some("The current version or occurrence list cannot prove this change."),
+                ),
+                Some(Coverage::Clear) => {
+                    let present = paired.is_some_and(|root| {
+                        root.presence.contains_key(&place.path)
+                            || root.legacy_read.contains(&place.path)
+                    });
+                    ("gone", (!present).then_some("Gone, or its file is."))
+                }
             };
-            report.place(&group, &place, state, false);
+            report.place(&group, &place, state, false, reason);
         }
         for place in by_path.into_values().flatten() {
-            let root = &new.roots[&place.root];
-            let before = old_roots.get(&root.key);
-            let state = if compatible
-                && !old_incomplete
-                && new_roots.contains_key(&root.key)
-                && !root.ambiguous(&place.path)
-                && before.is_some_and(|before| {
-                    !before.ambiguous(&place.path) && (before.covered || before.read(&place.path))
-                }) {
-                "new-place"
-            } else {
-                "uncertain"
-            };
-            report.place(&group, place, state, true);
+            add(&mut report, &group, place, true);
         }
     }
     for (group, places) in new_groups {
         for place in places {
-            let root = &new.roots[&place.root];
-            let before = old_roots.get(&root.key);
-            let known = before.map_or(!old.counts.contains_key(&root.key), |before| {
-                !before.ambiguous(&place.path) && (before.covered || before.read(&place.path))
-            });
-            let state = if compatible
-                && known
-                && new_roots.contains_key(&root.key)
-                && !root.ambiguous(&place.path)
-                && !old.truncated.contains(&(group.kind, group.algorithm))
-            {
-                "new"
-            } else {
-                "uncertain"
-            };
-            report.place(&group, &place, state, true);
+            add(&mut report, &group, &place, false);
         }
     }
     if report
@@ -780,7 +951,7 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
         && report
             .changes
             .iter()
-            .any(|change| change["state"] == "uncertain")
+            .any(|change| matches!(change["state"].as_str(), Some("uncertain" | "read-in-part")))
     {
         report
             .warnings

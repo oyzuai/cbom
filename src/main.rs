@@ -351,7 +351,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             )
         };
         if track {
-            answer["read_paths"] = detector.read_paths();
+            answer["unread_paths"] = detector.unread_paths();
         }
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {

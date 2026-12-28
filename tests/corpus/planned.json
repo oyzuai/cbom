@@ -31,7 +31,7 @@
     {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
   "Packages and apps": [
-    {"name": "Scan comparison fixtures", "forms": "ZIP with shell scripts", "artifact": "Shell archives", "source": false},
+    {"name": "Scan comparison fixtures", "forms": "ZIP, Debian, wheels and container images with shell scripts", "artifact": "Shell archives", "source": false},
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},
     {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": "Linux apps", "source": false},

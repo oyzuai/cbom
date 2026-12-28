@@ -127,6 +127,7 @@ the lists under the table say what is known to go wrong.
 | Shell archives | ZIP before changes | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Shell archives | ZIP after changes | Yes | – | 3 of 3 | – | – | – | – | – | – |
 | Shell archives | ZIP with clean scripts | Yes | – | – | – | – | – | – | – | – |
+| Shell archives | Debian, wheel and image pairs | In part, and it says so | – | 4 of 4 | – | – | – | – | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – |
 | .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 |
 | .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – |
@@ -328,7 +329,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Scan comparison fixtures | ZIP with shell scripts | **Started** | – |
+| Scan comparison fixtures | ZIP, Debian, wheels and container images with shell scripts | **Started** | – |
 | Container images | Docker and OCI archives | **Started** | – |
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
 | Linux apps | AppImage, Snap, Flatpak | **Started** | – |

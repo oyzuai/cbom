@@ -95,7 +95,7 @@ fn default_pipe_and_files_keep_the_cyclonedx_bytes() {
         &mut [&mut detector],
         Limits::default(),
     );
-    answer["read_paths"] = detector.read_paths();
+    answer["unread_paths"] = detector.unread_paths();
     let sha256: String = Sha256::digest(DEMO)
         .iter()
         .map(|byte| format!("{byte:02x}"))

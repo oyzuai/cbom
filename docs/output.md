@@ -61,15 +61,21 @@ oyzu-cbom scan --baseline old.cdx.json --format sarif app-1.3.jar
 It keeps the usual CycloneDX default and also accepts the comparison formats.
 
 A finding keeps its identity when the asset name, artifact, caller and symbol
-stay the same. Line numbers and artifact hashes are ignored. Versioned packages
-and scripts with build hashes in their names can still match. A second call or
-a call in another file can be a new place of the same finding.
+stay the same. Line numbers and artifact hashes are ignored. Single artifacts of
+the same kind match across renames. The comparison ignores versions in package
+names and wheel metadata directories, script build hashes, and container layer
+digests. The same path in several layers can leave the comparison uncertain.
+A second call or a call in another file can be a new place of the same finding.
 
-Diff reports gaps before changes. `Gone` requires a record that the new scan
-read the old location. A missing file or artifact is reported as `Not read this
-time`. A different scanner version, ambiguous paths, or a listing that only
-contains a sample of occurrences can leave changes uncertain. For older bills,
-coverage of a whole standalone file can prove that the file was read. A bill
+Diff reports gaps before changes. A complete list of unread paths can prove a
+finding is gone when it has neither the file nor a parent directory or archive.
+If the scan cannot tell whether the file still exists, the answer says
+`Gone, or its file is`. A path that the new scan lists as unread is reported as
+`Not read this time`. When both scans read it in part, the answer says
+`Can't tell: read in part both times`. A different scanner version, ambiguous
+paths, or a limited list of unread paths or occurrences can leave changes
+uncertain. Older bills can still identify matching calls. Their coverage of a
+whole standalone file can prove that the file was read. A bill
 from another tool only supports asset-name matches, with unmatched names listed
 on each side. JSON puts these warnings in `warnings` and gives each reported
 place a `state` in `changes`.
@@ -77,7 +83,10 @@ place a `state` in `changes`.
 With a baseline, SARIF uses `baselineState` of `new`, `updated`, and `unchanged`
 for new findings, new places of known findings, and stayed places. SARIF from
 `diff` also uses `absent` for gone places. Uncertain comparisons have no
-`baselineState`. CycloneDX uses `oyzu-cbom:baseline-state` on each asset to link
+`baselineState`. Chrome P-256 plan summaries explain why they lack a baseline
+state. They count distinct CA keys and certificates per file, while CycloneDX
+records plan roles on certificate assets. CycloneDX uses
+`oyzu-cbom:baseline-state` on each asset to link
 a state to its occurrence by `bom-ref`, and puts comparison warnings in metadata.
 
 Findings and incomplete comparisons leave the exit status at zero. An unreadable
