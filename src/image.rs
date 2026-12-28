@@ -164,8 +164,7 @@ pub(crate) struct Images {
     parsed: usize,
     /// How many layers the images have.
     count: usize,
-    #[serde(with = "crate::wire::path_set_pairs")]
-    unread: BTreeSet<(Reason, String)>,
+    unread: BTreeSet<(String, Reason)>,
     images: Vec<Value>,
 }
 
@@ -376,7 +375,7 @@ impl Images {
     }
 
     fn missed(&mut self, path: impl Into<String>, reason: &'static str) {
-        self.unread.insert((Reason(reason.into()), path.into()));
+        self.unread.insert((path.into(), Reason(reason.into())));
     }
 
     /// Whether this is what the image says it is, by a digest in hexadecimal
@@ -474,12 +473,10 @@ impl Images {
             let path = image["path"].as_str().unwrap_or_default().to_owned();
             self.missed(path, TOO_MANY);
         }
-        let mut unread: Vec<_> = std::mem::take(&mut self.unread)
+        std::mem::take(&mut self.unread)
             .into_iter()
-            .map(|(Reason(reason), path)| (path, reason))
-            .collect();
-        unread.sort_unstable();
-        unread
+            .map(|(path, Reason(reason))| (path, reason))
+            .collect()
     }
 
     /// The images. The findings say which files matter: only for those it is
@@ -637,7 +634,7 @@ impl Images {
             } else {
                 let reason = format!("{MISSING}, like {} more", count - 1);
                 self.unread
-                    .insert((Reason(reason.into()), first.to_owned()));
+                    .insert((first.to_owned(), Reason(reason.into())));
             }
         }
         let mut out = json!({"path": path, "layers": layers});
