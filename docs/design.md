@@ -240,6 +240,22 @@ outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
 only uses the names and arguments that remain.
 
+Spring password encoder constructors report the numbers at the call. The
+version-named PBKDF2, scrypt and Argon2 presets report documented defaults.
+The bcrypt constructor without a strength uses the documented library cost.
+The hash in a PBKDF2 constructor is read from the recognized enum constant or
+the legacy hash-width overload. The reader marks other constructor and preset
+forms, callable references with no arguments to inspect, and unknown members
+of these encoder types as unread. A project field or a constructor parameter
+whose value is open gives work parameters chosen when the program runs.
+
+`SecretKeyFactory.generateSecret` reads the iteration argument of a local
+`PBEKeySpec`. The factory can be created there, passed through a local alias,
+held in a field with a known assignment, or recreated with `getAlgorithm()`
+on that factory. An unknown factory for a known key specification leaves an
+unread reason. The reader follows neither arbitrary factory-returning methods
+nor mutable field contents at runtime.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new

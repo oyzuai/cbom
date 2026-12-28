@@ -171,6 +171,116 @@ fn java_reads_iterations_at_the_secret_factory_use() {
 }
 
 #[test]
+fn spring_presets_and_factory_fields_keep_separate_work_parameters() {
+    let name = "framework-password-java.zip";
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/framework-password-java.zip"),
+        name,
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    check_framework_java(&answer);
+}
+
+fn check_framework_java(answer: &Value) {
+    let work = |name: &str, key: &str| -> Vec<Value> {
+        occurrences(answer, name)
+            .iter()
+            .filter_map(|place| place["password_stretching"].get(key).cloned())
+            .map(|value| value.get("default").cloned().unwrap_or(value))
+            .collect()
+    };
+    for (name, key, expected) in [
+        (
+            "bcrypt",
+            "cost",
+            vec![json!(12), json!(10), json!("chosen when it runs")],
+        ),
+        (
+            "scrypt",
+            "n",
+            vec![json!(32768), json!(16384), json!(65536)],
+        ),
+        ("Argon2", "passes", vec![json!(4), json!(3), json!(2)]),
+        (
+            "PBKDF2",
+            "iterations",
+            vec![json!(27000), json!("chosen when it runs")],
+        ),
+        ("PBKDF2-SHA-1", "iterations", vec![json!(185000)]),
+        ("PBKDF2-SHA-256", "iterations", vec![json!(310000)]),
+        ("PBKDF2-SHA-512", "iterations", vec![json!(220000)]),
+    ] {
+        let seen = work(name, key);
+        for one in expected {
+            assert!(seen.contains(&one), "{name} {key} {one}: {answer}");
+        }
+    }
+    let presets = occurrences(answer, "PBKDF2-SHA-1");
+    assert!(presets.iter().any(|place| {
+        place["password_stretching"]["iterations"]["source"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://docs.spring.io/"))
+    }));
+}
+
+#[test]
+fn kotlin_resolves_aliased_spring_encoders() {
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/framework-password-kotlin.zip"),
+        "framework-password-kotlin.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    let work: Vec<_> = occurrences(&answer, "bcrypt")
+        .iter()
+        .filter_map(|place| place["password_stretching"].get("cost"))
+        .cloned()
+        .collect();
+    assert_eq!(work, [json!(13), json!("chosen when it runs")], "{answer}");
+    assert!(occurrences(&answer, "Argon2")
+        .iter()
+        .any(|place| { place["password_stretching"]["memory-kib"]["default"] == 16384 }));
+}
+
+#[test]
+fn local_encoder_and_key_spec_are_ordinary_source() {
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/framework-password-java-clean.zip"),
+        "framework-password-java-clean.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    assert_eq!(answer["findings"]["cryptography"], json!([]), "{answer}");
+}
+
+#[test]
+fn published_spring_class_preserves_the_named_presets() {
+    let answer = scan(
+        include_bytes!("corpus/built/framework-password-spring-class.zip"),
+        "framework-password-spring-class.zip",
+    );
+    for (name, key, defaults) in [
+        ("bcrypt", "cost", &[10][..]),
+        ("PBKDF2-SHA-1", "iterations", &[185000][..]),
+        ("PBKDF2-SHA-256", "iterations", &[310000][..]),
+        ("scrypt", "n", &[16384, 65536][..]),
+        ("Argon2", "memory-kib", &[4096, 16384][..]),
+    ] {
+        let found = occurrences(&answer, name);
+        for count in defaults {
+            assert!(
+                found
+                    .iter()
+                    .any(|place| { place["password_stretching"][key]["default"] == *count }),
+                "{name} {key} {count}: {answer}"
+            );
+        }
+    }
+}
+
+#[test]
 fn compiled_java_and_dotnet_keep_the_same_iterations() {
     for (bytes, file, name, wanted) in [
         (

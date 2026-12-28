@@ -47,6 +47,35 @@ fn unread(answer: &Value) -> String {
 }
 
 #[test]
+fn spring_password_parameters_leave_unfamiliar_shapes_unread() {
+    let source = br"
+import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
+class FutureEncoders {
+    Object create() {
+        return Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v99_0();
+    }
+}";
+    let answer = scan("FutureEncoders.java", source, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("unknown form"), "{answer}");
+}
+
+#[test]
+fn repeated_framework_calls_with_large_arguments_spend_the_file_budget() {
+    let mut source = String::from("import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder; class Encoders { void make() {\n");
+    let call = format!(
+        "new Pbkdf2PasswordEncoder(\"{}\", 16, 310000, 256);\n",
+        "x".repeat(1024)
+    );
+    source.push_str(&call.repeat(4000));
+    source.push_str("} }");
+    let start = Instant::now();
+    let answer = scan("Encoders.java", source.as_bytes(), Limits::default());
+    assert!(start.elapsed() < limit::seconds(20));
+    assert!(!answer.to_string().contains(&"x".repeat(100)), "{answer}");
+}
+
+#[test]
 fn chrome_p256_rejects_bad_extension_shapes() {
     for (file, extension, inner_tag) in [
         ("root.der", 19, 0x30),      // basicConstraints

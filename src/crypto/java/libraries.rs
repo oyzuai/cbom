@@ -558,11 +558,16 @@ const COMMON: &[&str] = &[
 /// Whether a class does its cryptography by its methods, so that one made from it
 /// does as well.
 pub(super) fn has_methods(class: &str) -> bool {
-    is_accounted(class) || METHODS.iter().any(|(known, _)| *known == class)
+    super::password::encoder(class).is_some()
+        || is_accounted(class)
+        || METHODS.iter().any(|(known, _)| *known == class)
 }
 
 /// Whether this is a method of a known class that nobody has looked at.
 pub(super) fn is_left(class: &str, method: &str) -> bool {
+    if let Some(encoder) = super::password::encoder(class) {
+        return !COMMON.contains(&method) && !encoder.uses(method);
+    }
     if is_accounted(class) {
         return !COMMON.contains(&method) && by_call(class, method).is_none();
     }
@@ -576,7 +581,9 @@ pub(super) fn is_left(class: &str, method: &str) -> bool {
 
 /// Whether what a class with this path does is told, whoever uses it.
 pub(super) fn is_told(path: &str) -> bool {
-    is_accounted(path)
+    super::password::encoder(path).is_some()
+        || super::password::argument_type(path)
+        || is_accounted(path)
         || TOLD.iter().any(|told| match told.ends_with('/') {
             true => path.starts_with(told),
             false => {
@@ -587,7 +594,9 @@ pub(super) fn is_told(path: &str) -> bool {
 }
 
 pub(super) fn has_constants(class: &str) -> bool {
-    CONSTANTS.contains(&class) || class_info(class).is_some_and(|info| !info.constants.is_empty())
+    super::password::argument_type(class)
+        || CONSTANTS.contains(&class)
+        || class_info(class).is_some_and(|info| !info.constants.is_empty())
 }
 
 pub(super) fn constant_is_left(class: &str, name: &str) -> bool {
@@ -615,6 +624,9 @@ pub(super) fn is_own(class: &str, owner: &str) -> bool {
 
 /// What a method uses. `None` for one that isn't known here.
 pub(super) fn by_call(class: &str, method: &str) -> Option<Vec<Algorithm>> {
+    if let Some(encoder) = super::password::encoder(class) {
+        return encoder.uses(method).then(|| vec![encoder.algorithm()]);
+    }
     if let Some(info) = class_info(class) {
         return info
             .methods
@@ -644,8 +656,6 @@ pub(super) fn by_call(class: &str, method: &str) -> Option<Vec<Algorithm>> {
             "md5Digest" | "md5DigestAsHex" | "appendMd5DigestAsHex" => all(&["MD5"]),
             _ => None,
         },
-        "org/springframework/security/crypto/argon2/Argon2PasswordEncoder" => all(&["Argon2"]),
-        "org/springframework/security/crypto/scrypt/SCryptPasswordEncoder" => all(&["scrypt"]),
         "org/springframework/security/crypto/encrypt/Encryptors" => match method {
             "queryableText" | "standard" | "text" => all(&["AES-CBC", "PBKDF2"]),
             "stronger" | "delux" => all(&["AES-GCM", "PBKDF2"]),

@@ -1,0 +1,5 @@
+The test corpus contains PasswordEncoderFactories.class from Spring Security
+Crypto 6.4.2, copyright Spring Security contributors, under Apache License 2.0.
+The class comes from the published spring-security-crypto-6.4.2.jar at
+https://repo.maven.apache.org/maven2/org/springframework/security/spring-security-crypto/6.4.2/.
+Apache License 2.0 is at https://www.apache.org/licenses/LICENSE-2.0.

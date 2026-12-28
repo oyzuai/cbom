@@ -1,5 +1,26 @@
 {
   "planted": {
+    "framework-password-spring-class": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "PBKDF2-SHA-1", "kind": "password"},
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "framework-password-java": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "PBKDF2-SHA-1", "kind": "password"},
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "PBKDF2-SHA-512", "kind": "password"},
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-512", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "framework-password-kotlin": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
     "java-library-calls": [
       {"name": "bcrypt", "kind": "password"},
       {"name": "SHA-256", "kind": "digest"},
@@ -3704,6 +3725,38 @@
       "artifact": "stretch-csharp-clean-source.zip",
       "stack": "C#",
       "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-java.zip",
+      "stack": "Spring password encoders",
+      "shape": "Spring password encoders and a SecretKeyFactory field",
+      "planted": ["framework-password-java"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-kotlin.zip",
+      "stack": "Spring password encoders",
+      "shape": "Spring password encoders invoked from Kotlin",
+      "planted": ["framework-password-kotlin"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-spring-class.zip",
+      "stack": "Spring password encoders",
+      "shape": "Published Spring Security 6.4.2 factory class invoking named presets",
+      "planted": ["framework-password-spring-class"],
+      "coverage": "partial",
+      "unread": ["uses org.springframework.security.crypto, whose code is not here to be read"]
+    },
+    {
+      "artifact": "framework-password-java-clean.zip",
+      "stack": "Java",
+      "shape": "Locally declared lookalikes of password hashing types",
       "planted": [],
       "coverage": "covered",
       "source": true

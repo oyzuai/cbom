@@ -12,7 +12,7 @@ use super::{
     is_key_builder, is_name, is_piece, is_text, keep_command, kotlin, libraries, library, modes,
     names, numbers, opened, parse,
     parse::{is_named, Id, Node, Type, Unit},
-    passes, password_derivation, password_use, pbe_spec, plain_tls,
+    passes, password, password_derivation, password_use, pbe_spec, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
     says_enough, size, Asked, KeyKind, ADDRESS, ADDRESS_BUILDERS, COMPARES, CONNECTION,
     CRYPTOGRAPHY, CURVE, HASHES, LIBRARY, LOOKED_UP, MAC, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN,
@@ -192,6 +192,7 @@ struct Follower<'a> {
     /// The fields that something is put into after their start, or into the array that
     /// they have. It is made when it is first needed.
     changed: Option<HashSet<At>>,
+    password_fields: Option<BTreeMap<At, Option<(usize, Id)>>>,
 }
 
 struct Signature {
@@ -749,6 +750,7 @@ pub(super) fn follow(into: &mut Cryptography) {
         is_placed: false,
         last: None,
         changed: None,
+        password_fields: None,
     };
     // Each step needs what the one before found in all files.
     let mut is_spent = vec![false; files.len()];
@@ -2898,6 +2900,9 @@ impl<'a> Follower<'a> {
         for algorithm in does {
             into.found(algorithm, None, place.clone());
         }
+        if password::encoder(path).is_some_and(|encoder| encoder.configures(called)) {
+            self.not_told(into, class, Some(name), spot.file);
+        }
         self.leaves(into, class, name, spot.file);
     }
 
@@ -3199,6 +3204,30 @@ impl<'a> Follower<'a> {
                 };
                 let program = &into.java.program;
                 let path = program.name(owner);
+                let called = program.name(name);
+                if let Some(encoder) =
+                    password::encoder(path).filter(|encoder| encoder.configures(called))
+                {
+                    let place = self.seen(program, &libraries::symbol(path, called), spot);
+                    let owner = crate::crypto::name(path);
+                    let called = crate::crypto::name(called);
+                    crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
+                    let actuals: Vec<_> = arguments
+                        .iter()
+                        .take(5)
+                        .map(|argument| {
+                            self.password_argument(&mut into.java.program, file, *argument)
+                        })
+                        .collect();
+                    encoder.reads(
+                        into,
+                        &called,
+                        arguments.len(),
+                        |index| actuals.get(index).copied().unwrap_or_default(),
+                        place,
+                    );
+                    return;
+                }
                 // `Ed25519Sign.KeyPair.newKeyPair()`
                 let outer = path.split_once('$').map_or(path, |(outer, _)| outer);
                 if let Some((algorithm, function)) = by_class(outer) {
@@ -3212,13 +3241,39 @@ impl<'a> Follower<'a> {
                     }
                     return;
                 }
-                let called = program.name(name);
                 if (path, called) == (SECRET_FACTORY, "generateSecret") {
                     let place = self.seen(program, "SecretKeyFactory.generateSecret", spot);
-                    if let Some((algorithm, rounds)) =
-                        self.password_arguments(&mut into.java.program, (file, call))
-                    {
-                        password_use(into, algorithm, place, rounds);
+                    let rounds = arguments
+                        .first()
+                        .and_then(|spec| self.password_rounds(&mut into.java.program, file, *spec));
+                    let algorithm = about
+                        .on
+                        .and_then(|factory| {
+                            self.password_factory(
+                                &mut into.java.program,
+                                file,
+                                factory,
+                                MAX_CONSTANTS,
+                            )
+                        })
+                        .or_else(|| {
+                            let class = unit.classes
+                                [unit.methods[about.method as usize].class as usize]
+                                .path;
+                            matches!(
+                                password::encoder(into.java.program.name(class)),
+                                Some(password::Encoder::Pbkdf2)
+                            )
+                            .then(|| super::named("PBKDF2"))
+                            .flatten()
+                        });
+                    if let Some(algorithm) = algorithm {
+                        password_use(into, algorithm, place, rounds.flatten());
+                    } else if rounds.is_some() {
+                        into.missed(
+                            &place.location,
+                            "uses a PBE key specification with a factory chosen when it runs",
+                        );
                     }
                     return;
                 }
@@ -4360,25 +4415,94 @@ impl<'a> Follower<'a> {
         key
     }
 
-    fn password_arguments(
-        &self,
-        program: &mut Program,
-        (file, call): At,
-    ) -> Option<(super::Algorithm, Option<i32>)> {
-        let unit = self.unit(file);
-        let about = &unit.calls[call as usize];
-        let single = |mut value, mut left: usize| {
-            while let Node::Local(local) = unit.node(value) {
-                self.budget.spend(1)?;
-                left = left.checked_sub(1)?;
-                let [given] = unit.variables[local as usize].values.as_slice() else {
-                    break;
-                };
-                value = *given;
+    fn password_value(&self, file: usize, mut value: Id) -> Option<Id> {
+        for _ in 0..MAX_CONSTANTS {
+            self.budget.spend(1)?;
+            let only = self.only(file, value);
+            if only == value {
+                return Some(value);
             }
-            Some(value)
+            value = only;
+        }
+        None
+    }
+
+    fn password_argument(&self, program: &mut Program, file: usize, id: Id) -> password::Argument {
+        let unit = self.unit(file);
+        let id = self.password_value(file, id).unwrap_or(id);
+        let mut value = match self.known[file].kinds[id as usize] {
+            Kind::Of(kind, 0) => password::Argument::typed(program.name(kind), ""),
+            _ => password::Argument::default(),
         };
-        let Node::Call(factory) = unit.node(single(about.on?, MAX_CONSTANTS)?) else {
+        if let Some(Constant::Number(number)) = self.constant(program, (file, id), MAX_CONSTANTS) {
+            value.integer = true;
+            value.number = Some(number);
+        } else if let Some((class, name)) = match unit.node(id) {
+            Node::Field(on, name) => match self.known[file].kinds[on as usize] {
+                Kind::Class(class) => Some((class, name)),
+                _ => None,
+            },
+            Node::Name(name) => self
+                .imported(program, file, name)
+                .into_iter()
+                .find(|(class, _)| password::argument_type(program.name(*class)))
+                .map(|(class, _)| (class, name)),
+            _ => None,
+        } {
+            if !self.all.classes.contains_key(&class) {
+                value = password::Argument::typed(program.name(class), program.name(name));
+            }
+        }
+        let written = match unit.node(id) {
+            Node::Local(local) => Some(unit.variables[local as usize].kind.name),
+            _ => self.known[file].fields[id as usize].map(|field| self.all.field(field).kind.name),
+        };
+        value.integer |= written
+            .is_some_and(|written| matches!(program.name(written), "int" | "Int" | "kotlin.Int"));
+        value
+    }
+
+    fn password_field(&mut self, field: At) -> Option<(usize, Id)> {
+        if self.password_fields.is_none() {
+            let mut values = BTreeMap::new();
+            for (file, known) in self.known.iter().enumerate() {
+                let sets = &self.unit(file).sets;
+                self.budget.spend(1 + sets.len())?;
+                for set in sets {
+                    let Some(field) = known.fields[set.to as usize] else {
+                        continue;
+                    };
+                    values
+                        .entry(field)
+                        .and_modify(|value| *value = None)
+                        .or_insert(Some((file, set.value)));
+                }
+            }
+            self.password_fields = Some(values);
+        }
+        let writes = self.password_fields.as_ref()?.get(&field);
+        match (self.all.field(field).value, writes) {
+            (Some(value), None) => Some((field.0, value)),
+            (None, Some(write)) => *write,
+            _ => None,
+        }
+    }
+
+    fn password_factory(
+        &mut self,
+        program: &mut Program,
+        file: usize,
+        value: Id,
+        depth: usize,
+    ) -> Option<super::Algorithm> {
+        let depth = depth.checked_sub(1)?;
+        let value = self.password_value(file, value)?;
+        if let Some(field) = self.known[file].fields[value as usize] {
+            let (file, value) = self.password_field(field)?;
+            return self.password_factory(program, file, value, depth);
+        }
+        let unit = self.unit(file);
+        let Node::Call(factory) = unit.node(value) else {
             return None;
         };
         let made = &unit.calls[factory as usize];
@@ -4388,31 +4512,37 @@ impl<'a> Follower<'a> {
         {
             return None;
         }
-        let name = *unit.list(made.arguments).first()?;
-        let Constant::Text(name) =
-            self.constant(program, (file, single(name, MAX_CONSTANTS)?), MAX_CONSTANTS)?
-        else {
+        let name = self.password_value(file, *unit.list(made.arguments).first()?)?;
+        if let Some(Constant::Text(name)) = self.constant(program, (file, name), MAX_CONSTANTS) {
+            return password_derivation(&name);
+        }
+        if let Node::Call(call) = unit.node(name) {
+            let getter = &unit.calls[call as usize];
+            if program.name(getter.name) == "getAlgorithm"
+                && matches!(self.target(program, &self.known[file], file, call),
+                    Target::Outside(owner) if program.name(owner) == SECRET_FACTORY)
+            {
+                return self.password_factory(program, file, getter.on?, depth);
+            }
+        }
+        None
+    }
+
+    fn password_rounds(&self, program: &mut Program, file: usize, spec: Id) -> Option<Option<i32>> {
+        let unit = self.unit(file);
+        let Node::Call(spec) = unit.node(self.password_value(file, spec)?) else {
             return None;
         };
-        let algorithm = password_derivation(&name)?;
-        let rounds = (|| {
-            let spec = *unit.list(about.arguments).first()?;
-            let Node::Call(spec) = unit.node(single(spec, MAX_CONSTANTS)?) else {
-                return None;
-            };
-            if !matches!(self.target(program, &self.known[file], file, spec),
-                Target::Outside(owner) if pbe_spec(program.name(owner)))
-            {
-                return None;
-            }
-            let args = unit.list(unit.calls[spec as usize].arguments);
-            let rounds = single(*args.get(2)?, MAX_CONSTANTS)?;
-            match self.constant(program, (file, rounds), MAX_CONSTANTS)? {
-                Constant::Number(rounds) => Some(rounds),
-                _ => None,
-            }
-        })();
-        Some((algorithm, rounds))
+        if !matches!(self.target(program, &self.known[file], file, spec),
+            Target::Outside(owner) if pbe_spec(program.name(owner)))
+        {
+            return None;
+        }
+        let args = unit.list(unit.calls[spec as usize].arguments);
+        Some(
+            args.get(2)
+                .and_then(|id| self.password_argument(program, file, *id).number),
+        )
     }
 
     /// The call that a value comes from.

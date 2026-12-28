@@ -1,0 +1,109 @@
+"""Build small framework password fixtures, without running the fixtures."""
+import argparse
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile, ZipInfo
+
+
+CORPUS = Path(__file__).resolve().parent
+JAVA = """\
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
+import org.springframework.security.crypto.scrypt.SCryptPasswordEncoder;
+import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
+
+class Encoders {
+    private final SecretKeyFactory factory;
+    private final int configured;
+
+    Encoders(int count) throws Exception {
+        factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512");
+        configured = count;
+    }
+
+    void configuredEncoders() {
+        new BCryptPasswordEncoder(12);
+        new BCryptPasswordEncoder();
+        new BCryptPasswordEncoder(BCryptPasswordEncoder.BCryptVersion.$2B, configured);
+        new Pbkdf2PasswordEncoder("", 16, 220000, Pbkdf2PasswordEncoder.SecretKeyFactoryAlgorithm.PBKDF2WithHmacSHA512);
+        new SCryptPasswordEncoder(32768, 8, 2, 32, 16);
+        new Argon2PasswordEncoder(16, 32, 2, 32768, 4);
+        Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_5();
+        Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+        SCryptPasswordEncoder.defaultsForSpringSecurity_v4_1();
+        SCryptPasswordEncoder.defaultsForSpringSecurity_v5_8();
+        Argon2PasswordEncoder.defaultsForSpringSecurity_v5_2();
+        Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8();
+    }
+
+    void useFactory(char[] word, byte[] material) throws Exception {
+        factory.generateSecret(new PBEKeySpec(word, material, 27000));
+        factory.generateSecret(new PBEKeySpec(word, material, configured));
+    }
+}
+"""
+
+KOTLIN = """\
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder as Encoder
+import org.springframework.security.crypto.argon2.Argon2PasswordEncoder
+
+fun encoders(cost: Int) {
+    Encoder(13)
+    Encoder(cost)
+    Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8()
+}
+"""
+
+CLEAN = """\
+class Clean {
+    static class BCryptPasswordEncoder { BCryptPasswordEncoder(int strength) {} }
+    static class PBEKeySpec { PBEKeySpec(int iterations) {} }
+
+    void construct() {
+        new BCryptPasswordEncoder(12);
+        new PBEKeySpec(27000);
+    }
+}
+"""
+
+
+def archive(name, files):
+    with ZipFile(CORPUS / "built" / f"{name}.zip", "w") as out:
+        for path, contents in files.items():
+            out.writestr(ZipInfo(path), contents)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    # javac 25.0.5 with --release 17 and the Maven Central 6.4.2 binary JAR.
+    parser.add_argument("--spring-jar", type=Path)
+    parser.add_argument("--published", type=Path, help="Spring Security Crypto 6.4.2 JAR")
+    args = parser.parse_args()
+    archive("framework-password-java", {"Encoders.java": JAVA})
+    archive("framework-password-kotlin", {"Encoders.kt": KOTLIN})
+    archive("framework-password-java-clean", {"Clean.java": CLEAN})
+    if args.published:
+        factory = "org/springframework/security/crypto/factory/PasswordEncoderFactories.class"
+        with ZipFile(args.published) as spring:
+            archive("framework-password-spring-class", {factory: spring.read(factory)})
+    if args.spring_jar:
+        with TemporaryDirectory(prefix="framework-password-", dir=CORPUS) as tmp:
+            work = Path(tmp)
+            files = {"Encoders.java": JAVA, "Clean.java": CLEAN}
+            for file, source in files.items():
+                (work / file).write_text(source, encoding="utf-8")
+            subprocess.run(
+                ["javac", "-g:source,lines", "--release", "17", "-proc:none", "-cp",
+                 str(args.spring_jar.resolve()), "-d", str(work),
+                 *(str(work / file) for file in files)], check=True,
+            )
+            for stem, name in [("Encoders", "framework-password-java-classes"),
+                               ("Clean", "framework-password-java-clean-classes")]:
+                archive(name, {p.name: p.read_bytes() for p in sorted(work.glob(f"{stem}*.class"))})
+
+
+if __name__ == "__main__":
+    main()
