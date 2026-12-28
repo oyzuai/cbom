@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// How deep the types in others may go, as in `List<List<string>>`.
-const MAX_TYPES: usize = 32;
+pub(super) const MAX_TYPES: usize = 32;
 /// The same for one type inside of another.
 const MAX_OUTER: usize = 64;
 /// More parameters are not looked at.
