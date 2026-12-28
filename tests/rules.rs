@@ -973,9 +973,12 @@ fn path_scope_can_exclude_an_unknown_algorithm() {
     for (path, status) in [("elsewhere/part", 0), ("app/part", 4)] {
         let mut asset = algorithm("unlisted", json!({}));
         asset["evidence"]["occurrences"][0]["location"] = json!(path);
+        let mut input = bill(asset);
+        input["metadata"]["component"] = json!({"type":"application","bom-ref":"root"});
+        input["compositions"][0]["assemblies"] = json!(["root"]);
         assert_eq!(
             rules
-                .check_bytes(bill(asset).to_string().as_bytes(), true)
+                .check_bytes(input.to_string().as_bytes(), true)
                 .unwrap()
                 .status(),
             status
