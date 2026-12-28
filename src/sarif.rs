@@ -33,7 +33,10 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
     let mut left_out = 0;
     let mut prints: BTreeMap<String, usize> = BTreeMap::new();
     for (artifact, path) in artifacts {
-        let location = |place: &str| location(&from_here(place, artifact.name, *path));
+        let location = |place: &str| {
+            let place = from_here(place, artifact.name, *path);
+            location(&place, path.is_some_and(is_absolute))
+        };
         let layers = Layers::of(artifact.answer);
         for finding in findings(artifact.answer) {
             let name = finding["name"].as_str().unwrap_or("?");
@@ -78,6 +81,9 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                     if let Some(value) = place[key].as_str() {
                         properties[key] = json!(value);
                     }
+                }
+                if place["password_stretching"].is_object() {
+                    properties["password_stretching"] = place["password_stretching"].clone();
                 }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
                 if let Some(description) = description {
@@ -173,7 +179,10 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
             })
             .collect::<Vec<_>>()
             .join(", ");
-            let mut at = location(&from_here(place, artifact.name, *path));
+            let mut at = location(
+                &from_here(place, artifact.name, *path),
+                path.is_some_and(is_absolute),
+            );
             at["physicalLocation"]["region"] = json!({"startLine": 1});
             let print = fingerprint(chrome::RULE, &json!({"location": place}), &mut prints);
             let mut properties = json!(counts);
@@ -276,8 +285,8 @@ fn from_here(place: &str, name: &str, path: Option<&str>) -> String {
     }
 }
 
-fn location(path: &str) -> Value {
-    json!({"physicalLocation": {"artifactLocation": {"uri": uri(path)}}})
+fn location(path: &str, absolute: bool) -> Value {
+    json!({"physicalLocation": {"artifactLocation": {"uri": uri(path, absolute)}}})
 }
 
 /// A text that shows as it is: brackets would make a link of it (SARIF 3.11.6)
@@ -298,19 +307,51 @@ fn plain(text: &str) -> String {
 
 /// A path as a reference: everything but the plainest characters is escaped, and
 /// no part of it leads anywhere else.
-fn uri(path: &str) -> String {
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || has_drive(path)
+}
+
+fn has_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+fn uri(path: &str, absolute: bool) -> String {
     let parts = path.split('/').map(|part| match part {
         "." => "(dot)",
         ".." => "(up)",
         part => part,
     });
     let path = parts.collect::<Vec<_>>().join("/");
-    path.bytes().fold(String::new(), |mut out, byte| {
+    let (mut out, rest) = match absolute {
+        true if has_drive(&path) => (format!("file:///{}", &path[..2]), &path[2..]),
+        true if path.starts_with("//") => (String::from("file:"), path.as_str()),
+        true => (String::from("file://"), path.as_str()),
+        false => (String::new(), path.as_str()),
+    };
+    for byte in rest.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/!$@+()".contains(&byte) {
             out.push(char::from(byte));
         } else {
             out.push_str(&format!("%{byte:02X}"));
         }
-        out
-    })
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uri;
+    use crate::windows_path_text;
+
+    #[test]
+    fn drive_and_share_roots_have_file_uris() {
+        for (native, expected) in [
+            (r"\\?\C:\a folder", "file:///C:/a%20folder"),
+            (r"\\server\share\a folder", "file://server/share/a%20folder"),
+            (r"\\?\UNC\server\share\a#b", "file://server/share/a%23b"),
+        ] {
+            assert_eq!(uri(&windows_path_text(native), true), expected);
+        }
+        assert_eq!(uri(r"app.zip!/a\b", false), "app.zip!/a%5Cb");
+    }
 }

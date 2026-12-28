@@ -15,7 +15,7 @@ use crate::{
     crypto::Cryptography,
     image::{self, Images},
     links::{self, Links},
-    packed, phar, shortened,
+    packed, path_text, phar, shortened,
     unpack::{
         self, compress, cpio,
         disk::{Disk, OnDisk, Pieces},
@@ -632,10 +632,19 @@ impl Walk<'_, '_> {
     ) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
         if kind.is_dir() {
-            let mut entries: Vec<_> = std::fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
-            entries.sort_by_key(std::fs::DirEntry::file_name);
-            for entry in entries.into_iter().rev() {
-                let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
+            let entries = std::fs::read_dir(path)?.map(|entry| {
+                let entry = entry?;
+                let name = path_text(Path::new(&entry.file_name()));
+                Ok((name, entry))
+            });
+            let mut entries: Vec<_> = entries.collect::<io::Result<_>>()?;
+            entries.sort_by(|(left, a), (right, b)| {
+                left.cmp(right)
+                    .then_with(|| a.file_name().cmp(&b.file_name()))
+            });
+            let slash = if name.ends_with('/') { "" } else { "/" };
+            for (entry_name, entry) in entries.into_iter().rev() {
+                let inner = format!("{name}{slash}{entry_name}");
                 pending.push((entry.path(), inner));
             }
         } else if kind.is_file() {

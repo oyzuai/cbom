@@ -24,7 +24,7 @@ use super::{
 use crate::{contains, mark, shortened, turned};
 use calls::{Argument, Arguments, Code};
 pub(super) use names::{function, By, Meaning, LATER};
-use names::{implementation, spelled, windows, Known};
+use names::{implementation, runs_on, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
@@ -260,6 +260,7 @@ struct Names {
     has: BTreeMap<String, u64>,
     /// Libraries with cryptography, of which it calls functions by number.
     by_number: BTreeSet<String>,
+    loaders: BTreeSet<&'static str>,
     /// Whether some that it calls could not be read.
     is_unclear: bool,
     /// The libraries it needs, and how it calls itself.
@@ -274,6 +275,7 @@ impl Names {
             offers: BTreeSet::new(),
             has: BTreeMap::new(),
             by_number: BTreeSet::new(),
+            loaders: BTreeSet::new(),
             is_unclear: false,
             needs: Vec::new(),
             itself: None,
@@ -377,8 +379,16 @@ impl Names {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
-            self.calls
-                .insert(String::from_utf8_lossy(name).into_owned());
+            let name = String::from_utf8_lossy(name);
+            if calls::windows_loader_library(library.as_bytes()) {
+                self.loaders.extend(
+                    WINDOWS_LOADS
+                        .iter()
+                        .map(|&(loader, ..)| loader)
+                        .filter(|loader| *loader == name.as_ref()),
+                );
+            }
+            self.calls.insert(name.into_owned());
         } else if is_known(library) {
             self.by_number.insert(library.to_ascii_lowercase());
         }
@@ -465,13 +475,30 @@ fn found(
     if names.calls.iter().any(|name| apple::connects(name)) {
         reasons.insert(apple::CONNECTS);
     }
-    let index: HashMap<String, usize> = called
+    let mut index: HashMap<String, usize> = called
         .iter()
         .enumerate()
         .map(|(index, (name, ..))| ((*name).to_owned(), index))
         .collect();
+    let is_windows = object.format() == object::BinaryFormat::Pe;
+    if is_windows {
+        index.extend(
+            WINDOWS_LOADS
+                .iter()
+                .enumerate()
+                .filter(|(_, (name, ..))| names.loaders.contains(name))
+                .map(|(offset, (name, ..))| (String::from(*name), called.len() + offset)),
+        );
+    }
+    // A lookup that is kept for later can be called where that isn't seen.
+    let mut keeps_lookups = false;
     let calls = code.as_ref().and_then(|code| {
         let slots = calls::slots(object, file.bytes, &index, file.budget)?;
+        if is_windows && !names.loaders.is_empty() {
+            let lookups = slots.iter().filter(|(_, index)| **index >= called.len());
+            let lookups = lookups.map(|(slot, _)| *slot).collect();
+            keeps_lookups = code.keeps(&lookups, file.budget)?;
+        }
         let starts = called.iter().enumerate().filter_map(|(index, (name, ..))| {
             let address = names.has.get(*name).filter(|address| **address != 0)?;
             Some((*address, index))
@@ -485,7 +512,11 @@ fn found(
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }
-    let at: Vec<_> = by_name.values().flatten().map(|call| call.at).collect();
+    let at: Vec<_> = by_name
+        .iter()
+        .filter(|(index, _)| **index < called.len())
+        .flat_map(|(_, calls)| calls.iter().map(|call| call.at))
+        .collect();
     let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
@@ -698,8 +729,17 @@ fn found(
             format!("calls functions of {library} by their numbers, which are not told"),
         );
     }
-    if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
-        by_text(into, file, object, names);
+    if is_windows {
+        let (libraries, is_told) =
+            windows_loads(into, file, code.as_ref(), names, &mut by_name, called.len());
+        if !is_told || keeps_lookups {
+            by_text(into, file, object, names, libraries);
+        } else if !libraries.is_empty() {
+            let libraries = libraries.into_iter().collect::<Vec<_>>().join(", ");
+            into.missed(file.path, format!("can load {libraries} when it runs"));
+        }
+    } else if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
+        by_text(into, file, object, names, BTreeSet::new());
     }
 }
 
@@ -716,26 +756,117 @@ const LOADS: &[&str] = &[
     "dlvsym",
 ];
 
+/// The imported function, its name argument, and whether it takes wide text.
+const WINDOWS_LOADS: &[(&str, usize, bool)] = &[
+    ("GetProcAddress", 1, false),
+    ("LoadLibraryA", 0, false),
+    ("LoadLibraryExA", 0, false),
+    ("LoadLibraryExW", 0, true),
+    ("LoadLibraryW", 0, true),
+    ("LoadPackagedLibrary", 0, true),
+];
+
+/// The functions that a program for Windows looks up by a name that its code shows,
+/// and the libraries it loads that way. False when it can look up others, too.
+fn windows_loads(
+    into: &mut Cryptography,
+    file: &File,
+    code: Option<&Code>,
+    names: &Names,
+    calls: &mut BTreeMap<usize, Vec<calls::Call>>,
+    first: usize,
+) -> (BTreeSet<String>, bool) {
+    let mut unknown = false;
+    let mut libraries = BTreeSet::new();
+    for (offset, &(name, argument, wide)) in WINDOWS_LOADS.iter().enumerate() {
+        if !names.loaders.contains(name) {
+            continue;
+        }
+        let Some((code, calls)) = code.zip(calls.remove(&(first + offset))) else {
+            unknown = true;
+            continue;
+        };
+        let lookup = name == "GetProcAddress";
+        for call in calls {
+            let text = argument_address(call.arguments[argument])
+                .filter(|at| !lookup || *at > u64::from(u16::MAX))
+                .and_then(|at| match wide {
+                    true => code.wide_text(at),
+                    false => code.text(at),
+                });
+            let Some(text) = text.filter(|text| !text.is_empty()) else {
+                unknown = true;
+                continue;
+            };
+            if lookup {
+                if let Some(meaning) = function(&text) {
+                    unknown |= !loaded_function(into, file, &text, &meaning);
+                }
+            } else {
+                let library = text.rsplit(['/', '\\']).next().unwrap_or(&text);
+                let is_needed = || {
+                    let mut needs = names.needs.iter();
+                    needs.any(|name| name.eq_ignore_ascii_case(library))
+                };
+                if is_known(library) && libraries.len() < MAX_NAMED && !is_needed() {
+                    libraries.insert(library.to_owned());
+                }
+            }
+        }
+    }
+    (libraries, !unknown)
+}
+
+fn loaded_function(into: &mut Cryptography, file: &File, name: &str, meaning: &Meaning) -> bool {
+    let place = Occurrence {
+        evidence: Evidence::LibraryName,
+        location: file.path.to_owned(),
+        line: None,
+        symbol: name.to_owned(),
+        caller: None,
+        source: None,
+    };
+    match meaning {
+        Meaning::Uses(all) => {
+            for (algorithm, _) in all {
+                into.found(*algorithm, None, place.clone());
+            }
+        }
+        Meaning::Tls(version) => {
+            into.found(tls(), None, place).versions.extend(version);
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// The libraries and functions with cryptography that a program can load, by the
 /// texts in it.
-fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &Names) {
+fn by_text(
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    names: &Names,
+    mut libraries: BTreeSet<String>,
+) {
     // One that offers cryptography has such texts for many reasons.
-    if names.offers.iter().any(|name| function(name).is_some()) {
+    let offers = names.offers.iter().any(|name| function(name).is_some());
+    if offers && libraries.is_empty() {
         return;
     }
     let is_name = |text: &str| {
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
+            && !runs_on(text)
     };
     let mut functions = BTreeMap::new();
-    let mut libraries = BTreeSet::new();
     texts(object, file, |text| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
         // there for any reason.
         let known = listed(&names.calls) || listed(&names.offers) || names.has.contains_key(text);
-        if known || text.len() < 6 {
+        if offers || known || text.len() < 6 {
             return;
         }
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
@@ -755,25 +886,7 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
         return;
     }
     for (name, meaning) in &functions {
-        let place = Occurrence {
-            evidence: Evidence::LibraryName,
-            location: file.path.to_owned(),
-            line: None,
-            symbol: name.clone(),
-            caller: None,
-            source: None,
-        };
-        match meaning {
-            Meaning::Uses(all) => {
-                for (algorithm, _) in all {
-                    into.found(*algorithm, None, place.clone());
-                }
-            }
-            Meaning::Tls(version) => {
-                into.found(tls(), None, place).versions.extend(version);
-            }
-            _ => {}
-        }
+        loaded_function(into, file, name, meaning);
     }
     let what = match libraries.len() {
         0 => "cryptography".to_owned(),
@@ -855,11 +968,7 @@ fn not_told(found: &mut BTreeSet<Algorithm>, own: &[Algorithm]) {
 /// The algorithms that an argument names.
 fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known> {
     let given = arguments.get(usize::from(argument)).copied().flatten();
-    let address = match given {
-        Some(Argument::Address(at)) => Some(at),
-        Some(Argument::Number(at)) => u64::try_from(at).ok().filter(|at| *at > 0),
-        None => None,
-    };
+    let address = argument_address(given);
     let number = match given {
         Some(Argument::Number(number)) => Some(number),
         _ => None,
@@ -918,6 +1027,14 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
             let known = row.and_then(|(_, name)| names::sized(name));
             known.map(|one| (one, None)).into_iter().collect()
         }
+    }
+}
+
+fn argument_address(argument: Option<Argument>) -> Option<u64> {
+    match argument {
+        Some(Argument::Address(at)) => Some(at),
+        Some(Argument::Number(at)) => u64::try_from(at).ok().filter(|at| *at > 0),
+        None => None,
     }
 }
 

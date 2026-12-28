@@ -250,6 +250,25 @@ For example, these are the `cryptoProperties` of an AES-128-GCM finding.
 The CycloneDX serial number includes the published levels and OIDs. A different
 value changes the serial number used by BOM-Link.
 
+## Password stretching
+
+Each `oyzu-cbom:password-stretching` property is a JSON string with an
+`occurrence` index into the asset's zero-based `evidence.occurrences` array
+and a `parameters` object. SARIF puts that object in the result's
+`password_stretching` property. The numbers describe that occurrence.
+`memory-kib` is in KiB. A parameter chosen by the program at runtime is
+`chosen when it runs`. An omitted argument with a library default is
+`default applies` when the library version is unknown. A documented numeric default has
+`default` and `source` members.
+
+Stored password settings can also carry a scheme and the numbers written in
+its header. BCrypt's `cost` is the written logarithmic cost. Argon2 records
+its version, KiB, passes and lanes. SHA-crypt records `iterations`.
+
+When every recorded occurrence has the same explicit parameter set, it also
+appears in `algorithmProperties.parameterSetIdentifier`, unless the
+algorithm already has a parameter set identifier.
+
 ## What wasn't read
 
 Finding nothing in a file that wasn't read must never look like finding nothing. Unread
