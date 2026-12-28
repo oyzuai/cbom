@@ -61,6 +61,19 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             }
         });
         let value = uncommented(value).trim();
+        if name.eq_ignore_ascii_case("MinProtocol") || name.eq_ignore_ascii_case("MaxProtocol") {
+            let literal = ['"', '\'']
+                .into_iter()
+                .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+                .unwrap_or(value);
+            reader.openssl_bound(
+                name,
+                *line,
+                &variables(literal),
+                name.eq_ignore_ascii_case("MinProtocol"),
+            );
+            continue;
+        }
         if sections.contains(value) {
             continue;
         }

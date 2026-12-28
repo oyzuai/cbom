@@ -541,9 +541,15 @@ fn reported_size(item: crypto::RuleAlgorithm, parameter: &str) -> Option<u32> {
         "ChaCha" | "Salsa20" | "AES-GCM-SIV" => matches!(bits, 128 | 256),
         "AES-XTS" => matches!(bits, 128 | 256 | 512),
         "AES-SIV" => matches!(bits, 128 | 192 | 256 | 384 | 512),
+        "Blowfish" => (32..=448).contains(&bits) && bits.is_multiple_of(8),
+        "CAST5" => (40..=128).contains(&bits) && bits.is_multiple_of(8),
+        "CAST6" => matches!(bits, 128 | 160 | 192 | 224 | 256),
+        "RC2" => bits <= 1024,
+        "RC4" => bits <= 2048 && bits.is_multiple_of(8),
+        "Serpent" | "Twofish" => bits <= 256,
         "ARIA" | "Camellia" => matches!(bits, 128 | 192 | 256),
         _ if item.family == Some("AES") => matches!(bits, 128 | 192 | 256),
-        _ => true,
+        _ => rsa(item.name) || matches!(item.name, "DH" | "DSA"),
     };
     supported.then_some(bits)
 }

@@ -217,6 +217,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         evidence,
         line: 1,
         nested: 0,
+        start: 0,
     };
     code(into, file, file.bytes, dialect, from)
 }
@@ -366,6 +367,7 @@ struct From {
     /// The line of the file that it begins in.
     line: usize,
     nested: usize,
+    start: usize,
 }
 
 const UNREAD: &str = "has a script in it that could not be read";
@@ -542,6 +544,7 @@ impl Page<'_, '_> {
             evidence: Evidence::OwnCall,
             line: self.counted.1,
             nested: 0,
+            start,
         };
         self.file.budget.spend(bytes.len()).ok_or(SPENT)?;
         if code(self.into, self.file, bytes, dialect, from).is_err() {
@@ -818,8 +821,22 @@ fn code(
         let index = starts.binary_search(&program.start(token)).ok();
         index.and_then(|index| columns.get(index).copied())
     };
+    let mut tls_positions = HashMap::new();
     for (mut found, callers) in found.into_iter().zip(callers) {
         let mut place = place(found.token, std::mem::take(&mut found.symbol));
+        if found.algorithm.name == "TLS" {
+            let at = program.start(found.token);
+            let first = tls_positions
+                .entry((place.line, place.symbol.clone()))
+                .or_insert(at);
+            if !is_whole && found.versions != TlsVersions::Unseen {
+                place
+                    .symbol
+                    .push_str(&format!(" (byte {}+{at})", from.start));
+            } else if *first != at {
+                place.symbol.push_str(&format!(" (byte {at})"));
+            }
+        }
         if let Some(evidence) = found.present {
             place.evidence = evidence;
         }
@@ -895,6 +912,7 @@ fn code(
             evidence: evidence(token),
             line: line(token).map_or(1, |line| line as usize),
             nested: from.nested + 1,
+            start: from.start + program.start(token),
         };
         let is_read =
             from.nested <= MAX_NESTED && code(into, file, &text, Dialect::Script, from).is_ok();
@@ -2075,7 +2093,7 @@ impl Reader<'_> {
             && [b"agent".as_slice(), b"createConnection"]
                 .into_iter()
                 .any(|key| {
-                    let (value, overwritten) = self.program.property(open, key);
+                    let (value, overwritten) = self.program.tls_property(open, key);
                     overwritten
                         || value.is_some_and(|(start, end)| {
                             if key == b"agent"
@@ -2092,7 +2110,7 @@ impl Reader<'_> {
                 .insert("uses an HTTPS connection provider that could not be read".to_owned());
             return TlsVersions::Conflict;
         }
-        let (context, open_context) = self.program.property(open, b"secureContext");
+        let (context, open_context) = self.program.tls_property(open, b"secureContext");
         if matches!(
             symbol,
             "tls.connect" | "tls.TLSSocket" | "https.request" | "https.get" | "https.Agent"
@@ -2103,7 +2121,7 @@ impl Reader<'_> {
             return TlsVersions::Conflict;
         }
         let mut bound = |key: &[u8]| -> Result<Option<u8>, ()> {
-            let (value, overwritten) = self.program.property(open, key);
+            let (value, overwritten) = self.program.tls_property(open, key);
             if value.is_none() && !overwritten {
                 return Ok(None);
             }

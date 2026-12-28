@@ -2,7 +2,10 @@
 
 use super::{
     super::{checks::Checks, Evidence, TlsVersions},
-    meaning::{alone, is_open, low, names_any, Reader, Setting, BROKEN, CHOSEN, OPEN, UNKNOWN},
+    meaning::{
+        alone, is_open, low, names_any, ssl_protocol_version, Reader, Setting, BROKEN, CHOSEN,
+        OPEN, UNKNOWN,
+    },
     names,
 };
 
@@ -201,7 +204,7 @@ fn directive(
             let mut list = Vec::new();
             let mut complete = !values.is_empty();
             for word in values {
-                match protocol_version(word, false) {
+                match ssl_protocol_version(word, false) {
                     Some(version) => list.push(version),
                     _ => {
                         complete = false;
@@ -228,29 +231,10 @@ fn directive(
             if let Some((command, args)) = values.split_first() {
                 let command_name = command.to_ascii_lowercase();
                 if matches!(command_name.as_str(), "minprotocol" | "maxprotocol") {
-                    let version = match args {
-                        [arg] => protocol_version(arg, true),
-                        _ => None,
-                    };
-                    let facts = if let Some(version) = version {
-                        TlsVersions::bound(version, command_name == "minprotocol")
-                    } else if matches!(args, [arg] if arg.eq_ignore_ascii_case("None")) {
-                        TlsVersions::Unseen
-                    } else {
-                        let reason = if args.iter().any(|arg| is_open(arg)) {
-                            CHOSEN
-                        } else {
-                            UNKNOWN
-                        };
-                        reader.missed(command, line, reason);
-                        TlsVersions::Conflict
-                    };
+                    let value = if let [arg] = args { arg.as_str() } else { "" };
                     let symbol =
                         version_symbol(command, reader.at(line), offset, last_version_line);
-                    reader
-                        .tls_versions(&symbol, line, facts)
-                        .versions
-                        .extend(version);
+                    reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
                 } else {
                     setting(command, &args.join(" "));
                 }
@@ -307,20 +291,6 @@ fn directive(
             }
         }
     }
-}
-
-fn protocol_version(word: &str, openssl: bool) -> Option<&'static str> {
-    Some(match word.to_ascii_lowercase().as_str() {
-        "sslv2" if !openssl => "SSL 2.0",
-        "sslv3" => "SSL 3.0",
-        "tlsv1" => "1.0",
-        "tlsv1.1" => "1.1",
-        "tlsv1.2" => "1.2",
-        "tlsv1.3" => "1.3",
-        "dtlsv1" if openssl => "DTLS 1.0",
-        "dtlsv1.2" if openssl => "DTLS 1.2",
-        _ => return None,
-    })
 }
 
 fn version_symbol(name: &str, line: u32, offset: usize, last_line: &mut Option<u32>) -> String {

@@ -86,6 +86,20 @@ pub(super) fn alone<'a>(_: &[&str]) -> Option<&'a str> {
     None
 }
 
+pub(super) fn ssl_protocol_version(word: &str, openssl: bool) -> Option<&'static str> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "sslv2" if !openssl => "SSL 2.0",
+        "sslv3" => "SSL 3.0",
+        "tlsv1" => "1.0",
+        "tlsv1.1" => "1.1",
+        "tlsv1.2" => "1.2",
+        "tlsv1.3" => "1.3",
+        "dtlsv1" if openssl => "DTLS 1.0",
+        "dtlsv1.2" if openssl => "DTLS 1.2",
+        _ => return None,
+    })
+}
+
 /// Writes down what one text says.
 pub(super) struct Reader<'a, 'f> {
     pub into: &'a mut Cryptography,
@@ -180,6 +194,19 @@ impl Reader<'_, '_> {
     ) -> &mut Finding {
         let place = self.place(symbol, line, Evidence::Config);
         self.into.found_versions(place, versions)
+    }
+
+    pub(super) fn openssl_bound(&mut self, symbol: &str, line: u32, value: &str, minimum: bool) {
+        if let Some(version) = ssl_protocol_version(value, true) {
+            self.tls_versions(symbol, line, TlsVersions::bound(version, minimum))
+                .versions
+                .insert(version);
+        } else if value.eq_ignore_ascii_case("None") {
+            self.tls(symbol, line);
+        } else {
+            self.missed(symbol, line, if is_open(value) { CHOSEN } else { UNKNOWN });
+            self.tls_versions(symbol, line, TlsVersions::Conflict);
+        }
     }
 
     pub(super) fn named_group(

@@ -307,21 +307,10 @@ fn run(options: &Options) -> Result<u8, String> {
         || rules.is_some()
         || matches!(format, Format::CycloneDx | Format::Reports)
     {
-        cyclonedx::bill(&artifacts)
+        scan_bill(&artifacts, reused)
     } else {
         Value::Null
     };
-    if reused != 0 && !bill.is_null() {
-        let properties =
-            vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
-        #[cfg(windows)]
-        let properties = {
-            let mut properties = properties;
-            properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
-            properties
-        };
-        bill["properties"] = json!(properties);
-    }
     let report = baseline
         .as_ref()
         .map(|old| compare::compare(old, &bill))
@@ -412,6 +401,22 @@ fn run(options: &Options) -> Result<u8, String> {
     };
     write(options, &bytes)?;
     Ok(status)
+}
+
+fn scan_bill(artifacts: &[Artifact], reused: usize) -> Value {
+    let mut bill = cyclonedx::bill(artifacts);
+    if reused != 0 {
+        let properties =
+            vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+        #[cfg(windows)]
+        let properties = {
+            let mut properties = properties;
+            properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
+            properties
+        };
+        bill["properties"] = json!(properties);
+    }
+    bill
 }
 
 fn json_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
@@ -609,15 +614,20 @@ mod tests {
         };
         let bill = |format| {
             let scanned = scan(&options, format).unwrap();
-            cyclonedx::bill(&[Artifact {
-                name: &scanned[0].name,
-                sha256: scanned[0].answer["artifact_sha256"].as_str(),
-                answer: &scanned[0].answer,
-                is_source: false,
-            }])
+            scan_bill(
+                &[Artifact {
+                    name: &scanned[0].name,
+                    sha256: scanned[0].answer["artifact_sha256"].as_str(),
+                    answer: &scanned[0].answer,
+                    is_source: false,
+                }],
+                2,
+            )
         };
         let exported = bill(Format::CycloneDx);
         assert!(exported["metadata"]["properties"].is_array());
+        assert_eq!(exported["properties"][0]["name"], "oyzu-cbom:kept-layers");
+        assert_eq!(exported["properties"][0]["value"], "2");
         for format in [Format::Json, Format::Sarif, Format::Reports, Format::Text] {
             assert_eq!(bill(format), exported);
         }
