@@ -76,6 +76,7 @@ pub(super) fn tasty_names(bytes: &[u8], budget: &Budget) -> Option<bool> {
     let length = natural(&mut reader)?;
     let mut names = Reader::new(reader.take(length)?);
     let (mut java, mut security) = (false, false);
+    let (mut library, mut selector, mut algorithm) = (false, false, false);
     while names.at < length {
         let tag = names.u1()?;
         let size = natural(&mut names)?;
@@ -90,10 +91,23 @@ pub(super) fn tasty_names(bytes: &[u8], budget: &Budget) -> Option<bool> {
             b"Cipher" | b"MessageDigest" | b"KeyFactory" | b"SSLContext" | b"KeyGenerator" => {
                 return Some(true);
             }
-            _ => {}
+            _ => {
+                let Ok(word) = std::str::from_utf8(word) else {
+                    continue;
+                };
+                if word.len() < 256
+                    && word.contains(['.', '/'])
+                    && super::cryptographic_class(&word.replace('.', "/"))
+                {
+                    return Some(true);
+                }
+                library |= super::libraries::has_simple_class(word);
+                selector |= super::dispatch::intrinsic(word);
+                algorithm |= super::is_name(word);
+            }
         }
     }
-    Some(java && security)
+    Some((java && security) || (selector && (library || algorithm)))
 }
 
 pub(super) struct Class<'a> {

@@ -33,6 +33,7 @@ pub(super) struct Legacy {
 enum LegacyNames {
     Plain,
     Calls,
+    Lookup,
     Code,
 }
 
@@ -53,6 +54,9 @@ impl Legacy {
             if self.names == Some(LegacyNames::Code) {
                 into.missed(path, CODE);
             }
+            if self.names == Some(LegacyNames::Lookup) {
+                into.missed(path, super::LOOKED_UP);
+            }
             if self.names != Some(LegacyNames::Plain) {
                 into.missed(path, LEGACY);
             }
@@ -69,8 +73,8 @@ fn legacy(class: &Class, names: &Value) -> Option<LegacyNames> {
     let mut kind = LegacyNames::Plain;
     for source in names.sources() {
         class.budget.spend(1)?;
-        if kind == LegacyNames::Calls
-            && !matches!(source, Source::Text(target) if code_selector(target))
+        if kind >= LegacyNames::Calls
+            && !matches!(source, Source::Text(target) if code_selector(target) || reflective(target))
         {
             continue;
         }
@@ -96,6 +100,20 @@ fn method_lookup(name: &str) -> bool {
     )
 }
 
+fn reflective(name: &str) -> bool {
+    method_lookup(name)
+        || matches!(
+            name,
+            "getMetaMethod"
+                | "getStaticMetaMethod"
+                | "pickMethod"
+                | "respondsTo"
+                | "methods"
+                | "declaredMethods"
+                | "metaMethods"
+        )
+}
+
 fn code_selector(method: &str) -> bool {
     matches!(
         method,
@@ -107,21 +125,16 @@ fn legacy_clue(class: &Class, method: &str) -> Option<LegacyNames> {
     if method_selector(method) {
         return Some(LegacyNames::Calls);
     }
-    if method_lookup(method)
-        && crypto_class_in(class, |owner| {
-            CRYPTOGRAPHY.iter().any(|group| owner.starts_with(group))
-        })?
-    {
-        return Some(LegacyNames::Calls);
+    match contextual_reason(class, None, method)? {
+        Some(CODE) => return Some(LegacyNames::Code),
+        Some(super::LOOKED_UP) => return Some(LegacyNames::Lookup),
+        Some(_) => return Some(LegacyNames::Calls),
+        None => {}
     }
     let (address, command, algorithm) = candidates(method);
     let address = address || method == "text";
-    let loads_code = code_selector(method);
-    if !(address || command || algorithm || loads_code) {
+    if !(address || command || algorithm) {
         return Some(LegacyNames::Plain);
-    }
-    if loads_code && crypto_class_in(class, |owner| runtime_code(owner, method) == Some(CODE))? {
-        return Some(LegacyNames::Code);
     }
     if crypto_class_in(class, |class| known_reason(class, method).is_some())? {
         return Some(LegacyNames::Calls);
@@ -288,94 +301,17 @@ struct Resolved<'a> {
 #[derive(Default)]
 pub(super) struct Calls<'a>(BTreeMap<u32, Resolved<'a>>);
 
-#[derive(Default)]
-pub(super) struct RuntimeVars<'a>(BTreeMap<&'a str, &'static str>);
-
-impl<'a> RuntimeVars<'a> {
-    pub(super) fn read(class: &Class<'a>) -> Option<Self> {
-        let mut vars = Self::default();
-        class.budget.spend(class.fields.len())?;
-        if !class
-            .fields
-            .iter()
-            .any(|field| field.kind == "Lclojure/lang/Var;")
-        {
-            return Some(vars);
-        }
-        class.budget.spend(class.methods.len())?;
-        let Some(init) = class
-            .methods
-            .iter()
-            .find(|method| method.name == "<clinit>")
-        else {
-            return Some(vars);
-        };
-        let Some(code) = &init.code else {
-            return Some(vars);
-        };
-        let Some(flow) = super::follow(class, code, true, init.kind, class.budget) else {
-            return Some(vars);
-        };
-        let room = super::flow::Room::new(class.budget);
-        for (&(owner, field, kind), value) in &flow.fields {
-            class.budget.spend(1)?;
-            if let Some(reason) = (owner == class.name && kind == "Lclojure/lang/Var;")
-                .then(|| runtime_var(&flow, value))
-                .flatten()
-            {
-                room.take(size_of::<(&str, &str)>())?;
-                vars.0.insert(field, reason);
-            }
-        }
-        Some(vars)
-    }
-
-    fn called(&self, class: &Class, flow: &Flow, call: &Call) -> Option<&'static str> {
-        if !matches!(call.owner, "clojure/lang/Var" | "clojure/lang/IFn")
-            || !matches!(call.name, "invoke" | "applyTo")
-        {
-            return None;
-        }
-        let receiver = call.arguments.first()?;
-        let receiver = match receiver {
-            Value::One(Source::Made(at)) => flow
-                .calls
-                .get(at)
-                .filter(|call| {
-                    call.owner == "clojure/lang/Var"
-                        && matches!(call.name, "get" | "getRawRoot" | "deref")
-                })
-                .and_then(|call| call.arguments.first())
-                .unwrap_or(receiver),
-            _ => receiver,
-        };
-        match receiver {
-            Value::One(Source::Field(owner, field, "Lclojure/lang/Var;"))
-                if *owner == class.name =>
-            {
-                self.0.get(field).copied()
-            }
-            _ => runtime_var(flow, receiver),
-        }
-    }
-}
-
-fn runtime_var(flow: &Flow, value: &Value) -> Option<&'static str> {
-    let Value::One(Source::Made(at)) = value else {
-        return None;
-    };
-    let call = flow.calls.get(at)?;
-    let [Value::One(Source::Text("clojure.core")), Value::One(Source::Text(name))] =
-        call.arguments.as_slice()
-    else {
-        return None;
-    };
+fn runtime_var(call: &Call) -> Option<&'static str> {
     if (call.owner, call.name) != ("clojure/lang/RT", "var") {
         return None;
     }
-    match *name {
-        "eval" | "load-string" => Some(CODE),
-        "load" => Some(RESOURCE),
+    match call.arguments.as_slice() {
+        [Value::One(Source::Text("clojure.core")), Value::One(Source::Text(name))] => match *name {
+            "eval" | "load-string" | "load-file" | "load-reader" => Some(CODE),
+            "load" => Some(RESOURCE),
+            "resolve" | "requiring-resolve" | "ns-resolve" => Some(super::LOOKED_UP),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -387,7 +323,6 @@ impl<'a> Calls<'a> {
         class: &Class<'a>,
         member: &Member<'a>,
         flow: &Flow<'a>,
-        vars: &RuntimeVars<'a>,
         legacy: &mut Legacy,
     ) -> Option<Self> {
         let budget = file.budget;
@@ -419,7 +354,7 @@ impl<'a> Calls<'a> {
                 continue;
             }
             let outcome = if let Some(reason) =
-                runtime_code(call.owner, call.name).or_else(|| vars.called(class, flow, call))
+                runtime_code(call.owner, call.name).or_else(|| runtime_var(call))
             {
                 Some(Outcome::Open(reason))
             } else if call.owner.is_empty() {
@@ -471,6 +406,10 @@ impl<'a> Calls<'a> {
                     call.arguments.get(1..).unwrap_or_default()
                 };
                 method.wrapped(&calls, call.index, args, &escaped)
+            } else if invoker(call.owner) && reflective(call.name) {
+                contextual_reason(class, Some(call.owner), call.name)?
+                    .map(Outcome::Open)
+                    .or(Some(Outcome::Other))
             } else {
                 continue;
             };
@@ -574,6 +513,12 @@ impl<'a> Method<'a, '_> {
         if is_constructor != (target == "<init>") {
             return None;
         }
+        if !(is_static && method_lookup(target)) {
+            let owner = owner.or((receiver_kind == CLASS).then_some("java/lang/Class"));
+            if let Some(reason) = contextual_reason(self.class, owner, target)? {
+                return Some(Outcome::Open(reason));
+            }
+        }
         if call.name == "setProperty" {
             return Some(if named_property(target) {
                 Outcome::Open(CHOSEN)
@@ -614,9 +559,6 @@ impl<'a> Method<'a, '_> {
             && arguments.first().and_then(text).is_some_and(named_property)
         {
             return Some(Outcome::Open(CHOSEN));
-        }
-        if let Some(reason) = owner.and_then(|owner| runtime_code(owner, target)) {
-            return Some(Outcome::Open(reason));
         }
         if is_static && method_lookup(target) {
             self.budget.spend(self.class.methods.len())?;
@@ -976,7 +918,7 @@ impl<'a> Method<'a, '_> {
         let Some(target) = site.name else {
             return self.unknown_selector(owner);
         };
-        if let Some(reason) = owner.and_then(|owner| runtime_code(owner, target)) {
+        if let Some(reason) = contextual_reason(self.class, owner, target)? {
             return Some(Outcome::Open(reason));
         }
         let mut args = if let Some(args) = site.arguments {
@@ -1093,6 +1035,9 @@ impl<'a> Method<'a, '_> {
     fn unresolved(&self, owner: Option<&str>, method: &str, args: &[Value]) -> Option<Outcome<'a>> {
         self.budget
             .spend(1 + method.len() + owner.map_or(0, str::len))?;
+        if let Some(reason) = contextual_reason(self.class, owner, method)? {
+            return Some(Outcome::Open(reason));
+        }
         if let Some(owner) = owner {
             let owner = name(owner).replace('.', "/");
             let reason = known_reason(&owner, method).or_else(|| {
@@ -1269,6 +1214,50 @@ fn crypto_class_in(class: &Class, mut matches: impl FnMut(&str) -> bool) -> Opti
     Some(class.classes().any(&mut matches))
 }
 
+fn contextual_reason(
+    class: &Class,
+    owner: Option<&str>,
+    selector: &str,
+) -> Option<Option<&'static str>> {
+    if let Some(owner) = owner {
+        let lookup = reflective(selector)
+            && (matches!(
+                owner,
+                "java/lang/Class" | "groovy/lang/MetaClass" | "groovy/lang/MetaClassImpl"
+            ) || super::cryptographic_class(owner));
+        return Some(runtime_code(owner, selector).or(lookup.then_some(super::LOOKED_UP)));
+    }
+    if code_selector(selector) {
+        let mut reason = None;
+        crypto_class_in(class, |owner| {
+            reason = runtime_code(owner, selector);
+            reason.is_some()
+        })?;
+        return Some(reason);
+    }
+    if reflective(selector) && reflection_context(class)? {
+        return Some(Some(super::LOOKED_UP));
+    }
+    Some(None)
+}
+
+fn reflection_context(class: &Class) -> Option<bool> {
+    if crypto_class_in(class, super::cryptographic_class)? {
+        return Some(true);
+    }
+    class.budget.spend(class.constants.len())?;
+    for text in class.texts() {
+        class.budget.spend(1 + text.len())?;
+        if text.len() < 256
+            && text.contains(['.', '/'])
+            && super::cryptographic_class(&text.replace('.', "/"))
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 fn known_reason(owner: &str, method: &str) -> Option<&'static str> {
     if let Some(reason) = runtime_code(owner, method) {
         Some(reason)
@@ -1293,11 +1282,21 @@ fn runtime_code(owner: &str, name: &str) -> Option<&'static str> {
         | ("groovy/util/Eval", "me" | "x" | "xy" | "xyz")
         | ("groovy/lang/GroovyClassLoader", "parseClass")
         | ("javax/script/ScriptEngine" | "javax/script/AbstractScriptEngine", "eval")
-        | ("clojure/core$eval" | "clojure/core$load_string", "invoke" | "invokeStatic")
+        | (
+            "clojure/core$eval"
+            | "clojure/core$load_string"
+            | "clojure/core$load_file"
+            | "clojure/core$load_reader",
+            "invoke" | "invokeStatic",
+        )
         | ("clojure/lang/Compiler", "eval" | "load" | "loadFile") => Some(CODE),
         ("clojure/core$load", "invoke" | "invokeStatic") | ("clojure/lang/RT", "load") => {
             Some(RESOURCE)
         }
+        (
+            "clojure/core$resolve" | "clojure/core$requiring_resolve" | "clojure/core$ns_resolve",
+            "invoke" | "invokeStatic",
+        ) => Some(super::LOOKED_UP),
         _ => None,
     }
 }

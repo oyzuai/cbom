@@ -127,6 +127,13 @@ pub(super) fn has_methods(class: &str) -> bool {
     METHODS.iter().any(|(known, _)| *known == class)
 }
 
+pub(super) fn has_simple_class(name: &str) -> bool {
+    METHODS
+        .iter()
+        .filter_map(|(class, _)| class.rsplit_once('/'))
+        .any(|(_, simple)| simple == name)
+}
+
 /// Methods whose names can identify a use even when dispatch has no owner.
 pub(super) fn has_call_name(method: &str) -> bool {
     [

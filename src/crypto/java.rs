@@ -352,7 +352,6 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         into.missed(file.path, dispatch::DYNAMIC);
     }
     let mut legacy = dispatch::Legacy::default();
-    let runtime_vars = dispatch::RuntimeVars::read(&class).ok_or(SPENT)?;
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
@@ -364,16 +363,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     }
                 }
                 legacy.see(&class, method, &flow).ok_or(SPENT)?;
-                let calls = dispatch::Calls::read(
-                    into,
-                    file,
-                    &class,
-                    method,
-                    &flow,
-                    &runtime_vars,
-                    &mut legacy,
-                )
-                .ok_or(SPENT)?;
+                let calls = dispatch::Calls::read(into, file, &class, method, &flow, &mut legacy)
+                    .ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
                 let mut reader = Reading::new(file, &class, evidence, None);
                 reader.recipes = recipes.as_deref().unwrap_or_default();
@@ -3382,6 +3373,10 @@ fn line(code: &Code, at: u32) -> Option<u32> {
 /// The parts of a class that decide which algorithm its method gives.
 const CRYPTOGRAPHY: &[&str] = &["javax/crypto", "java/security", "javax/net/ssl"];
 
+fn cryptographic_class(class: &str) -> bool {
+    CRYPTOGRAPHY.iter().any(|group| class.starts_with(group)) || library(class).is_some()
+}
+
 /// A method that is looked up by its name can be one that gives an algorithm.
 enum LookedUp {
     /// `Class.forName("javax.crypto.Cipher").getMethod("getInstance", ..)`
@@ -3452,9 +3447,7 @@ fn class_named(flow: &Flow, class: &Value, budget: &Budget) -> Option<bool> {
             match source {
                 Source::Text(text) | Source::Class(text) => {
                     budget.spend(1 + text.len())?;
-                    let text = text.replace('.', "/");
-                    is_crypto |= CRYPTOGRAPHY.iter().any(|group| text.starts_with(group));
-                    is_crypto |= library(&text).is_some();
+                    is_crypto |= cryptographic_class(&text.replace('.', "/"));
                 }
                 _ => {
                     budget.spend(1)?;
