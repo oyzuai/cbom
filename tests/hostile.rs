@@ -8653,6 +8653,18 @@ fn libraries_that_a_program_loads_itself_are_named() {
         unread(&answer).contains("can load libcrypto.so.3 when it runs"),
         "{answer}"
     );
+    // Rust and Go write texts without an end between them.
+    for (text, found) in [
+        (&b"crypto_sign_open\0"[..], true),
+        (&b"crypto_sign_openis_used_elsewhere\0"[..], false),
+    ] {
+        let answer = scan(
+            "tool",
+            &with_names(&["dlopen", "dlsym"], &[], text),
+            Limits::default(),
+        );
+        assert_eq!(finds(&answer, "Ed25519"), found, "{answer}");
+    }
     // The same texts in one that can't load anything say nothing.
     let answer = scan(
         "tool",
