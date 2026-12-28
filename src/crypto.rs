@@ -807,21 +807,11 @@ impl Detector for Cryptography {
         };
     }
 
-    fn file(&mut self, file: &File) -> Look {
-        self.read_file(file)
-    }
-
     fn unread(&mut self, path: &str, reason: &str) {
         self.missed(path, reason);
     }
 
-    fn finish(&mut self) -> Outcome {
-        self.finish_reading()
-    }
-}
-
-impl Cryptography {
-    fn read_file(&mut self, file: &File) -> Look {
+    fn file(&mut self, file: &File) -> Look {
         if self.is_source {
             // What a version control system keeps is no part of a checkout.
             let mut folders = file.path.split('/').skip(1);
@@ -972,7 +962,7 @@ impl Cryptography {
         Ok(())
     }
 
-    fn finish_reading(&mut self) -> Outcome {
+    fn finish(&mut self) -> Outcome {
         java::finish(self);
         native::finish(self);
         go::finish(self);
