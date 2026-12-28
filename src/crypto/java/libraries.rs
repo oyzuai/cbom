@@ -584,6 +584,7 @@ pub(super) fn is_told(path: &str) -> bool {
     super::password::encoder(path).is_some()
         || super::password::argument_type(path)
         || super::password::bouncy(path).is_some()
+        || super::password::argon2_builder().strip_suffix("$Builder") == Some(path)
         || is_accounted(path)
         || TOLD.iter().any(|told| match told.ends_with('/') {
             true => path.starts_with(told),
