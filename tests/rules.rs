@@ -64,6 +64,341 @@ fn bill(asset: Value) -> Value {
         "components":[asset],"compositions":[{"aggregate":"complete"}]})
 }
 
+fn dated_check(path: &std::path::Path, set: &std::ffi::OsStr, date: Option<&str>) -> Value {
+    let mut command = program();
+    command.arg("check").arg(path).arg("--rules").arg(set);
+    command.args(["--format", "json"]);
+    if let Some(date) = date {
+        command.args(["--as-of", date]);
+    }
+    let ran = command.output().unwrap();
+    let report: Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|_| panic!("{ran:?}"));
+    assert_eq!(
+        ran.status.code(),
+        report["status"].as_i64().map(|n| n as i32)
+    );
+    report
+}
+
+const NIST_ROWS: [(&str, &str, &str, u64); 5] = [
+    ("rsa-transition", "RSA-2048", "", 112),
+    ("ecdsa-transition", "ECDSA-P-256", "ECDSA", 128),
+    ("eddsa-transition", "Ed25519", "EdDSA", 128),
+    ("ffdh-transition", "DH-ffdhe2048", "FFDH", 112),
+    ("ecdh-transition", "X25519", "ECDH", 128),
+];
+
+#[test]
+fn nist_public_key_rows_follow_the_published_dates() {
+    let files = Files::new("nist-transition");
+    let set = "nist-ir-8547".as_ref();
+    for (id, name, family, level) in NIST_ROWS {
+        let mut properties = json!({"classicalSecurityLevel":level});
+        if !family.is_empty() {
+            properties["algorithmFamily"] = json!(family);
+        }
+        let mut missing = properties.clone();
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("classicalSecurityLevel");
+        let mut library = algorithm(name, properties.clone());
+        library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
+        let forbidden = files.write(
+            "observed.json",
+            bill(algorithm(name, properties)).to_string(),
+        );
+        let unknown = files.write("unknown.json", bill(algorithm(name, missing)).to_string());
+        let library = files.write("library.json", bill(library).to_string());
+        let kept = files.write(
+            "different.json",
+            bill(algorithm(
+                "ML-KEM-768",
+                json!({"algorithmFamily":"ML-KEM","classicalSecurityLevel":192}),
+            ))
+            .to_string(),
+        );
+        for (day, deprecated, active) in [
+            ("2030-12-31", false, false),
+            ("2031-01-01", true, false),
+            ("2031-01-02", true, false),
+            ("2035-12-31", true, false),
+            ("2036-01-01", true, true),
+            ("2036-01-02", true, true),
+        ] {
+            let got = dated_check(&forbidden, set, Some(day));
+            let row = rule(&got, id);
+            assert_eq!(row["deprecated_from"], "2031-01-01");
+            assert_eq!(row["disallowed_from"], "2036-01-01");
+            assert_eq!(row["deprecated"], deprecated);
+            assert_eq!(row["active"], active);
+            assert_eq!(row["broken"], u8::from(active));
+            assert_eq!(row["kept"], u8::from(!active));
+            assert_eq!(got["status"], if active { 3 } else { 0 });
+        }
+        let after = Some("2036-01-01");
+        assert_eq!(rule(&dated_check(&unknown, set, after), id)["unknown"], 1);
+        assert_eq!(rule(&dated_check(&library, set, after), id)["unknown"], 1);
+        assert_eq!(rule(&dated_check(&kept, set, after), id)["kept"], 1);
+        assert_eq!(
+            dated_check(&forbidden, set, None),
+            dated_check(&forbidden, set, Some("2026-12-28"))
+        );
+    }
+}
+
+#[test]
+fn nist_cipher_and_hash_rows_distinguish_legacy_use() {
+    let files = Files::new("nist-symmetric");
+    let set = "nist-ir-8547".as_ref();
+    for (id, name, disallowed, legacy, limited) in [
+        ("tdea-encryption", "3DES", "encrypt", "decrypt", true),
+        ("sha1-generation", "SHA-1", "sign", "verify", false),
+    ] {
+        for (operation, answer, status) in [
+            (json!([disallowed]), "broken", 3),
+            (json!([legacy]), "kept", 0),
+            (json!([]), "unknown", 0),
+        ] {
+            let input = files.write(
+                "bill.json",
+                bill(algorithm(name, json!({"cryptoFunctions":operation}))).to_string(),
+            );
+            let got = dated_check(&input, set, None);
+            assert_eq!(rule(&got, id)[answer], 1, "{got}");
+            assert_eq!(got["status"], status, "{got}");
+        }
+        if limited {
+            let input = files.write(
+                "boundary.json",
+                bill(algorithm(name, json!({"cryptoFunctions":[disallowed]}))).to_string(),
+            );
+            for (date, status) in [("2023-12-31", 0), ("2024-01-01", 3), ("2024-01-02", 3)] {
+                assert_eq!(dated_check(&input, set, Some(date))["status"], status);
+            }
+        }
+    }
+    let mut aggregate = algorithm("SHA-1", json!({"cryptoFunctions":["sign"]}));
+    aggregate["evidence"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"location":"app!/other","additionalContext":"own-call"}));
+    let input = files.write("two-places.json", bill(aggregate).to_string());
+    assert_eq!(
+        rule(&dated_check(&input, set, None), "sha1-generation")["unknown"],
+        2
+    );
+}
+
+#[test]
+fn show_round_trips_the_exact_rules_and_set_options() {
+    let files = Files::new("show");
+    let mut library = algorithm("RC4", json!({}));
+    library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
+    let mut observed = bill(library);
+    observed["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(algorithm("RSA-2048", json!({"classicalSecurityLevel":112})));
+    let input = files.write("bill.json", observed.to_string());
+    for set in ["broken-today", "nist-ir-8547"] {
+        let ran = program().args(["check", "--show", set]).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let original = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/rules")
+            .join(format!("{set}.jsonl"));
+        assert_eq!(ran.stdout, fs::read(original).unwrap());
+        let exported = files.write("copy.jsonl", &ran.stdout);
+        for date in [None, Some("2036-01-01")] {
+            let named = dated_check(&input, set.as_ref(), date);
+            if set == "broken-today" {
+                assert_eq!(rule(&named, "rc4")["unknown"], 1);
+            }
+            assert_eq!(named, dated_check(&input, exported.as_os_str(), date));
+        }
+    }
+    for args in [
+        &["check", "--show", "unknown"][..],
+        &["scan", "--show", "broken-today"],
+        &["check", "--show", "broken-today", "--strict"],
+        &["check", "--show", "broken-today", "--as-of", "2036-01-01"],
+        &["check", "--show", "broken-today", "--rules", "broken-today"],
+    ] {
+        let ran = program().args(args).output().unwrap();
+        assert!(!ran.status.success() && ran.stdout.is_empty(), "{ran:?}");
+    }
+}
+
+#[test]
+fn dates_are_explicit_and_validate_the_calendar() {
+    let files = Files::new("dates");
+    let input = files.write("bill.json", bill(algorithm("RC4", json!({}))).to_string());
+    let path = files.write("dates.jsonl", r#"{"id":"scheduled","because":"Example.","algorithm":"RC4","disallowed_from":"2040-02-29"}"#);
+    assert_eq!(dated_check(&input, path.as_os_str(), None)["status"], 0);
+    for (date, status) in [("2040-02-28", 0), ("2040-02-29", 3), ("2040-03-01", 3)] {
+        assert_eq!(
+            dated_check(&input, path.as_os_str(), Some(date))["status"],
+            status
+        );
+    }
+    let mut library = algorithm("RC4", json!({}));
+    library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
+    let input_unknown = files.write("unknown.json", bill(library).to_string());
+    let future = files.write("future.jsonl", concat!(
+        "{\"unsure\":\"fail\",\"library_evidence\":\"unknown\"}\n",
+        "{\"id\":\"future\",\"because\":\"Example.\",\"algorithm\":\"RC4\",\"disallowed_from\":\"2040-02-29\"}\n",
+    ));
+    assert_eq!(
+        dated_check(&input_unknown, future.as_os_str(), None)["status"],
+        0
+    );
+    assert_eq!(
+        dated_check(&input_unknown, future.as_os_str(), Some("2040-02-29"))["status"],
+        4
+    );
+    for date in [
+        "",
+        "0000-01-01",
+        "2036-1-01",
+        "2036-01-1",
+        "2036-01-00",
+        "2036-04-31",
+        "2036-13-01",
+        "2036-001-01",
+        "2100-02-29",
+        "２０３６-01-01",
+        "2036-01-01Z",
+    ] {
+        let ran = program()
+            .arg("check")
+            .arg(&input)
+            .arg("--rules")
+            .arg(&path)
+            .args(["--as-of", date])
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(2), "{date:?}: {ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("YYYY-MM-DD"),
+            "{date:?}: {ran:?}"
+        );
+    }
+    for command in ["scan", "check"] {
+        let ran = program()
+            .arg(command)
+            .arg(&input)
+            .args(["--as-of", "2036-01-01"])
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("--as-of requires --rules"),
+            "{ran:?}"
+        );
+    }
+    let repeated = program()
+        .arg("check")
+        .arg(&input)
+        .arg("--rules")
+        .arg(&path)
+        .args(["--as-of", "2040-02-28", "--as-of", "2040-02-29"])
+        .output()
+        .unwrap();
+    assert_eq!(repeated.status.code(), Some(2), "{repeated:?}");
+    for content in [
+        r#"{"id":"invalid","because":"Example.","algorithm":"RC4","disallowed_from":"2040-02-30"}"#,
+        r#"{"id":"invalid","because":"Example.","algorithm":"RC4","deprecated_from":"2041-01-01","disallowed_from":"2040-02-29"}"#,
+        r#"{"id":"invalid","because":"Example.","disallowed_from":"2040-02-29"}"#,
+    ] {
+        let path = files.write("bad.jsonl", content);
+        let ran = program()
+            .arg("check")
+            .arg(&input)
+            .arg("--rules")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("bad.jsonl:1:"),
+            "{ran:?}"
+        );
+    }
+}
+
+#[test]
+fn nist_names_hybrid_and_standalone_offers_without_calling_them_negotiated() {
+    let files = Files::new("hybrid");
+    let input = files.write("nginx.conf", "ssl_ecdh_curve X25519:X25519MLKEM768;\n");
+    let plain = program().arg("scan").arg(&input).output().unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    let bill = files.write("nginx.json", &plain.stdout);
+    let set = "nist-ir-8547";
+    let report = dated_check(&bill, set.as_ref(), Some("2036-01-01"));
+    assert_eq!(report["status"], 0, "{report}");
+    assert_eq!(
+        report["tls_groups_offered"],
+        json!(["X25519", "X25519MLKEM768"])
+    );
+    for date in [None, Some("2026-12-28"), Some("2036-01-01")] {
+        let mut command = program();
+        command.arg("scan").arg(&input).args(["--rules", set]);
+        if let Some(date) = date {
+            command.args(["--as-of", date]);
+        }
+        let ran = command.output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(ran.stdout, plain.stdout);
+    }
+    let hybrid = files.write("composite.json", superimposed_hybrid().to_string());
+    let report = dated_check(&hybrid, set.as_ref(), Some("2036-01-01"));
+    assert_eq!(rule(&report, "ecdh-transition")["kept"], 1, "{report}");
+}
+
+fn superimposed_hybrid() -> Value {
+    bill(algorithm(
+        "X25519MLKEM768",
+        json!({
+            "algorithmFamily":"ECDH", "parameterSetIdentifier":"X25519MLKEM768", "classicalSecurityLevel":128
+        }),
+    ))
+}
+
+#[test]
+fn nist_on_a_published_root_and_a_compiled_jar() {
+    let files = Files::new("nist-real");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let set = "nist-ir-8547";
+    for (path, id) in [
+        (
+            "tests/made/rules/DigiCertGlobalRootCA.der",
+            "sha1-generation",
+        ),
+        ("tests/corpus/built/arrays.jar", "sha1-generation"),
+    ] {
+        let ran = program().arg("scan").arg(root.join(path)).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let input = files.write("real.json", &ran.stdout);
+        let report = dated_check(&input, set.as_ref(), None);
+        assert_eq!(report["status"], 0, "{path}: {report}");
+        assert!(
+            rule(&report, id)["unknown"].as_u64().unwrap() > 0,
+            "{path}: {report}"
+        );
+        let live = program()
+            .arg("scan")
+            .arg(root.join(path))
+            .args(["--rules", set, "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(live.status.success(), "{path}: {live:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&live.stdout).unwrap(),
+            report
+        );
+    }
+}
+
 #[test]
 fn every_builtin_row_has_three_answers() {
     let files = Files::new("builtin");
