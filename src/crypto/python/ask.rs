@@ -241,9 +241,9 @@ impl Asker<'_, '_> {
         let Some(name) = set.name.map(|name| self.program.names.text(name)) else {
             return;
         };
-        let minimum = match name {
-            "minimum_version" => true,
-            "maximum_version" => false,
+        let (minimum, symbol) = match name {
+            "minimum_version" => (true, "SSLContext.minimum_version"),
+            "maximum_version" => (false, "SSLContext.maximum_version"),
             _ => return,
         };
         let objects = self.program.terms(self.module, set.object);
@@ -251,7 +251,6 @@ impl Asker<'_, '_> {
             self.program.names.text(*path),
             "ssl.SSLContext()" | "ssl.create_default_context()" | "ssl._create_unverified_context()"
         ));
-        let symbol = format!("SSLContext.{name}");
         let values = self.program.terms(self.module, set.value);
         if let [Term::Library { path, .. }] = values.as_slice() {
             let path = self.program.names.text(*path);
@@ -259,7 +258,7 @@ impl Asker<'_, '_> {
                 if known {
                     if let Some((Means::Tls(Some(version)), length)) = libraries::look_up(path) {
                         if length == path.len() {
-                            let place = self.occurrence(&symbol, Evidence::OwnCall);
+                            let place = self.occurrence(symbol, Evidence::OwnCall);
                             self.into
                                 .found_versions(place, TlsVersions::bound(version, minimum))
                                 .versions
@@ -275,7 +274,7 @@ impl Asker<'_, '_> {
             }
         }
         if known {
-            let place = self.occurrence(&symbol, Evidence::OwnCall);
+            let place = self.occurrence(symbol, Evidence::OwnCall);
             self.into.found_versions(place, TlsVersions::Open(0));
             self.missed("sets a TLS version that could not be read");
         }
