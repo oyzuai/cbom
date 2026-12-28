@@ -788,6 +788,8 @@ struct Reason {
 }
 
 const OTHER_REASONS: &str = "could not be read for yet other reasons";
+const OTHER_NOTES: &str = "has more to note than is listed";
+const NO_ROOM: &str = "comes after more names than are kept, so of it and others not all is told";
 
 impl Reasons {
     fn is_empty(&self) -> bool {
@@ -799,14 +801,12 @@ impl Reasons {
             Cow::Borrowed(text) => Some(text),
             Cow::Owned(_) => None,
         };
-        let mut text = shortened(&reason, MAX_NAME);
+        let text = shortened(&reason, MAX_NAME);
         if fixed.is_none() && self.free >= MAX_REASONS {
-            let known = self.entries.get(text.as_ref());
-            if note && known.is_none_or(|reason| reason.fixed.is_none()) {
+            if !self.entries.contains_key(text.as_ref()) {
+                let other = if note { OTHER_NOTES } else { OTHER_REASONS };
+                self.add(other.to_owned(), Some(other), 1, || path.to_owned());
                 return;
-            }
-            if known.is_none() {
-                text = OTHER_REASONS.into();
             }
         }
         self.add(text.into_owned(), fixed, 1, || path.to_owned());
@@ -825,11 +825,11 @@ impl Reasons {
                 reason.count = reason.count.saturating_add(count);
                 if reason.fixed.is_none() && fixed.is_some() {
                     reason.fixed = fixed;
-                    self.free -= usize::from(entry.key() != OTHER_REASONS);
+                    self.free -= 1;
                 }
             }
             Entry::Vacant(entry) => {
-                self.free += usize::from(fixed.is_none() && entry.key() != OTHER_REASONS);
+                self.free += usize::from(fixed.is_none());
                 entry.insert(Reason {
                     count,
                     first: path(),
@@ -869,60 +869,8 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
 
-impl Detector for Cryptography {
-    fn name(&self) -> &'static str {
-        "cryptography"
-    }
-
-    fn version(&self) -> &'static str {
-        crate::WALKER
-    }
-
-    fn covers(&self) -> &'static [&'static str] {
-        &[
-            "go",
-            "java",
-            "android",
-            "dotnet",
-            "node",
-            "php",
-            "ruby",
-            "perl",
-            "lua",
-            "python",
-            "erlang",
-            "native",
-            "webassembly",
-            "rust",
-            "settings",
-            "shell",
-            "sql",
-            "certificates",
-            "keys",
-        ]
-    }
-
-    fn context(&self) -> Value {
-        // Answers are kept by this too, and those of a checkout are others.
-        if self.is_source || self.names_all {
-            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
-        } else {
-            json!(self.packages)
-        }
-    }
-
-    fn begin(&mut self) {
-        let packages = std::mem::take(&mut self.packages);
-        *self = Self {
-            packages,
-            is_source: self.is_source,
-            names_all: self.names_all,
-            short_coverage_paths: self.short_coverage_paths,
-            ..Self::default()
-        };
-    }
-
-    fn file(&mut self, file: &File) -> Look {
+impl Cryptography {
+    fn look(&mut self, file: &File) -> Look {
         if self.is_source {
             // What a version control system keeps is no part of a checkout.
             let mut folders = file.path.split('/').skip(1);
@@ -1077,6 +1025,68 @@ impl Detector for Cryptography {
         self.read += 1;
         Ok(())
     }
+}
+
+impl Detector for Cryptography {
+    fn name(&self) -> &'static str {
+        "cryptography"
+    }
+
+    fn version(&self) -> &'static str {
+        crate::WALKER
+    }
+
+    fn covers(&self) -> &'static [&'static str] {
+        &[
+            "go",
+            "java",
+            "android",
+            "dotnet",
+            "node",
+            "php",
+            "ruby",
+            "perl",
+            "lua",
+            "python",
+            "erlang",
+            "native",
+            "webassembly",
+            "rust",
+            "settings",
+            "shell",
+            "sql",
+            "certificates",
+            "keys",
+        ]
+    }
+
+    fn context(&self) -> Value {
+        // Answers are kept by this too, and those of a checkout are others.
+        if self.is_source || self.names_all {
+            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
+        } else {
+            json!(self.packages)
+        }
+    }
+
+    fn begin(&mut self) {
+        let packages = std::mem::take(&mut self.packages);
+        *self = Self {
+            packages,
+            is_source: self.is_source,
+            names_all: self.names_all,
+            short_coverage_paths: self.short_coverage_paths,
+            ..Self::default()
+        };
+    }
+
+    fn file(&mut self, file: &File) -> Look {
+        let look = self.look(file);
+        if self.kept > MAX_KEPT {
+            self.missed(file.path, NO_ROOM);
+        }
+        look
+    }
 
     fn unread(&mut self, path: &str, reason: &str) {
         self.missed(path, reason.to_owned());
@@ -1107,6 +1117,11 @@ impl Detector for Cryptography {
         self.library_report = libraries;
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");
+        }
+        if self.kept > MAX_KEPT && !self.unread.entries.contains_key(NO_ROOM) {
+            let mut places = self.findings.values().flat_map(|one| one.places.all.keys());
+            let path = places.next().map(|(place, _)| place.location.clone());
+            self.missed(&path.unwrap_or_default(), NO_ROOM);
         }
         let parts = lines(&self.unread, self.short_coverage_paths);
         let (state, reason) = match (self.read, parts.is_empty()) {

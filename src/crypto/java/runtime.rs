@@ -72,9 +72,11 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
     let Some(version) = version else {
         return false;
     };
-    if into.runtimes.len() < MOST {
+    if into.runtimes.len() < MOST || into.runtimes.contains_key(&version) {
         let path = || file.path.to_owned();
         into.runtimes.entry(version).or_insert_with(path);
+    } else {
+        into.missed(file.path, "is one Java more than are looked at");
     }
     true
 }
