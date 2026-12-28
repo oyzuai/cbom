@@ -136,6 +136,9 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – | – |
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – | – |
 | .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
+| Visual Basic and ASP.NET pages | Visual Basic project, Web Forms and Razor source | Yes | 2 of 2 | 9 of 9 | – | – | – | – | – | – | – |
+| Visual Basic and ASP.NET pages | Visual Basic project, Web Forms and Razor without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| ASP.NET Web Forms | Precompiled pages, controls and handlers for .NET Framework 4.8.1 | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
 | Certificates and keys | Repeated and distinct keys, a matching certificate, and public-only exports | Yes | – | – | – | – | – | – | 1 of 1 | 11 of 11 | – |
 | Certificates and keys | ZIP without keys or certificates | Yes | – | – | – | – | – | – | – | – | – |
@@ -430,9 +433,11 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
 | Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
-| F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| F# | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
-| Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
+| Classic .NET Framework, Visual Basic | Assemblies, programs | **Started** | **Started** |
+| ASP.NET Web Forms and Razor | Pages, controls, handlers, views and components | **Started** | **Started** |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |

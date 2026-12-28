@@ -36,7 +36,7 @@ mod toml;
 mod tree;
 mod web;
 mod wildfly;
-mod xml;
+pub(super) mod xml;
 mod yaml;
 
 use super::{algorithms::size, material, Cryptography, File};
