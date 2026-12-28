@@ -9,7 +9,10 @@ use super::{
     },
     Format,
 };
-use std::{borrow::Cow, collections::HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 const MAX_ROWS: usize = 1 << 16;
 
@@ -398,6 +401,7 @@ pub(super) fn postfix(reader: &mut Reader, text: &str) {
     }
     let mut assignment = None;
     let mut value = String::new();
+    let mut last = BTreeMap::new();
     for (line, row) in (1..).zip(text.lines()) {
         let part = row.trim();
         if part.is_empty() || part.starts_with('#') {
@@ -409,9 +413,8 @@ pub(super) fn postfix(reader: &mut Reader, text: &str) {
             continue;
         }
         if let Some((name, line)) = assignment.take() {
-            postfix_setting(reader, name, &value, line);
+            last.insert(name, (line, std::mem::take(&mut value)));
         }
-        value.clear();
         if let Some((name, part)) = part.split_once('=') {
             assignment = Some((name.trim(), line));
             value.push_str(part.trim());
@@ -420,6 +423,11 @@ pub(super) fn postfix(reader: &mut Reader, text: &str) {
         }
     }
     if let Some((name, line)) = assignment {
+        last.insert(name, (line, value));
+    }
+    let mut last: Vec<_> = last.into_iter().collect();
+    last.sort_unstable_by_key(|(_, (line, _))| *line);
+    for (name, (line, value)) in last {
         postfix_setting(reader, name, &value, line);
     }
 }

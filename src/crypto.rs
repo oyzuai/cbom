@@ -138,6 +138,12 @@ struct Occurrence {
 }
 
 impl Occurrence {
+    fn limit_text(&mut self) {
+        self.symbol = shown(&self.symbol);
+        self.caller = self.caller.as_deref().map(shown);
+        self.source = self.source.as_deref().map(shown);
+    }
+
     /// What it takes in memory.
     fn size(&self) -> usize {
         let more = [&self.caller, &self.source].into_iter().flatten();
@@ -236,9 +242,7 @@ impl Places {
         kept: &mut usize,
     ) -> bool {
         self.checks = self.checks.max(checks);
-        place.symbol = shown(&place.symbol);
-        place.caller = place.caller.as_deref().map(shown);
-        place.source = place.source.as_deref().map(shown);
+        place.limit_text();
         let size = Self::size(&place, &work);
         let key = (place, work);
         // The first few are what a reader needs most.
@@ -1244,8 +1248,8 @@ const LICENCES: &[&str] = &[
 ];
 
 /// Documentation and lists, among files that are text to their end.
-fn is_prose(bytes: &[u8], path: &str, name: &str, extension: &str) -> bool {
-    static MANIFEST_START: [u8; 18] = crate::turned(b"Manifest-Version: ");
+fn is_prose(file: &File, name: &str, extension: &str) -> bool {
+    let bytes = file.bytes;
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
     const NAMES: &[&str] = &[
         "manifest.mf",
@@ -1263,9 +1267,7 @@ fn is_prose(bytes: &[u8], path: &str, name: &str, extension: &str) -> bool {
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
-        || name == "cose.manifest"
-            && path.rsplit('/').nth(1).is_some_and(|parent| parent.eq_ignore_ascii_case("META-INF"))
-            && bytes.starts_with(&crate::mark(&MANIFEST_START))
+        || material::extension::is_cose_manifest(file)
         || LICENCES.contains(&name) && licence::is_one(bytes)
         || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
@@ -1426,7 +1428,7 @@ fn kind(file: &File) -> Kind {
     let is_inert = if is_text {
         // The linker of GNU takes these for a library.
         let is_script = extension == "so" && bytes.starts_with(b"/* GNU ld script");
-        is_script || is_prose(bytes, file.path, name, extension)
+        is_script || is_prose(file, name, extension)
     } else {
         is_system_data(bytes, file.path)
             || is_media(bytes, extension)

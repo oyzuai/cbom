@@ -71,11 +71,15 @@ const OTHERS: &[&str] = &[
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut words: Vec<String> = Vec::new();
     let (mut line, mut start) = (1, 1);
+    let (mut row_at, mut column) = (0, 1);
     let mut deep = 0_usize;
     let mut letters = text.char_indices().peekable();
     while let Some((at, letter)) = letters.next() {
         match letter {
-            '\n' => line += 1,
+            '\n' => {
+                line += 1;
+                row_at = at + 1;
+            }
             _ if letter.is_whitespace() => {}
             '#' => while letters.next_if(|(_, letter)| *letter != '\n').is_some() {},
             ';' | '{' | '}' => {
@@ -88,7 +92,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                         "has Lua in it, which is not read yet, and neither is what follows",
                     );
                 }
-                directive(reader, &words, start);
+                directive(reader, &words, start, column);
                 words.clear();
                 match letter {
                     '{' => deep += 1,
@@ -100,6 +104,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             _ => {
                 if words.is_empty() {
                     start = line;
+                    column = at - row_at + 1;
                 }
                 let mut word = String::new();
                 let quote = (letter == '"' || letter == '\'').then_some(letter);
@@ -108,7 +113,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 }
                 let mut before = letter;
                 let mut closed = quote.is_none();
-                while let Some((_, next)) = letters.peek().copied() {
+                while let Some((offset, next)) = letters.peek().copied() {
                     let ends = match quote {
                         Some(quote) => next == quote && before != '\\',
                         // `${name}` is a variable, and no block.
@@ -126,7 +131,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                         }
                         break;
                     }
-                    line += u32::from(next == '\n');
+                    if next == '\n' {
+                        line += 1;
+                        row_at = offset + 1;
+                    }
                     word.push(next);
                     before = next;
                     letters.next();
@@ -140,7 +148,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     if !words.is_empty() || deep > 0 {
-        directive(reader, &words, start);
+        directive(reader, &words, start, column);
         reader.missed("", line, BROKEN);
     }
 }
@@ -162,7 +170,7 @@ fn variables(word: &str) -> String {
     out
 }
 
-fn directive(reader: &mut Reader, words: &[String], line: u32) {
+fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
     let Some((name, values)) = words.split_first() else {
         return;
     };
@@ -172,7 +180,7 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
     let base = own.map_or(name.as_str(), |start| &name[start.len() - 3..]);
     let value = values.join(" ");
     let mut setting = |name: &str, value: &str| {
-        reader.setting(&Setting {
+        let setting = Setting {
             name,
             shown: name,
             value,
@@ -181,7 +189,14 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
             named: false,
             kind: "",
             beside: &alone,
-        });
+        };
+        if super::tls_groups::selector(&low(name), setting.tls) {
+            reader.at_setting(format!("column {column}"), |reader| {
+                reader.setting(&setting)
+            });
+        } else {
+            reader.setting(&setting);
+        }
     };
     match base {
         "include" => {

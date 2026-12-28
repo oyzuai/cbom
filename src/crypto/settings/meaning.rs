@@ -409,6 +409,34 @@ impl Reader<'_, '_> {
         self.found(tls(), None, symbol, line, Evidence::Config)
     }
 
+    pub(super) fn group_setting(&mut self, symbol: &str, line: u32) {
+        let mut place = self.place(symbol, line, Evidence::Config);
+        place.limit_text();
+        if self.into.findings.get(&tls()).is_some_and(|finding| {
+            finding
+                .places
+                .all
+                .contains_key(&(place.clone(), Box::default()))
+        }) {
+            self.missed(
+                symbol,
+                line,
+                "has groups from more than one setting at this location",
+            );
+        }
+        self.into.found(tls(), None, place);
+    }
+
+    pub(super) fn at_setting(&mut self, context: String, read: impl FnOnce(&mut Self)) {
+        let full = match &self.caller {
+            Some(caller) => format!("{context} in {caller}"),
+            None => context,
+        };
+        let outer = self.caller.replace(full);
+        read(self);
+        self.caller = outer;
+    }
+
     pub(super) fn named_group(
         &mut self,
         group: &'static str,

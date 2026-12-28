@@ -92,7 +92,7 @@ pub(super) fn agreement(group: &'static str) -> Option<Algorithm> {
 }
 
 pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32) {
-    reader.tls(shown, line);
+    reader.group_setting(shown, line);
     if reader.file.budget.spend(value.len()).is_none() {
         return reader.missed(shown, line, TOO_MUCH);
     }
@@ -104,10 +104,9 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32) {
             // The unread suffix might remove an earlier group.
             return;
         }
-        let (word, remove) = word
-            .strip_prefix('-')
-            .map_or((word, false), |word| (word, true));
-        let word = word.trim_start_matches(['?', '*', '+']);
+        let name = word.trim_start_matches(['?', '*', '+', '-']);
+        let remove = word[..word.len() - name.len()].contains('-');
+        let word = name;
         match group(word) {
             Some(group) if remove => {
                 allowed.remove(group);

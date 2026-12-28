@@ -7,6 +7,7 @@ use super::{
     tree::{function, Thing, Tree},
 };
 use crate::Budget;
+use std::collections::BTreeMap;
 
 /// Brackets in brackets, which nobody writes this deep.
 const MAX_DEEP: u16 = 200;
@@ -40,6 +41,9 @@ struct Yaml<'t> {
     filled: Vec<u32>,
     /// Lines that are neither, which only templates have.
     odd: Vec<u32>,
+    /// Envoy fields waiting for a sequence, or values of the wrong shape.
+    envoy_lists: BTreeMap<usize, (&'static str, u32)>,
+    envoy_scalars: Vec<(&'static str, u32)>,
     is_template: bool,
     budget: &'t Budget,
     /// Brackets in brackets.
@@ -73,6 +77,13 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     for line in yaml.odd {
         reader.missed("template", line, UNKNOWN);
     }
+    for (name, line) in yaml
+        .envoy_scalars
+        .into_iter()
+        .chain(yaml.envoy_lists.into_values())
+    {
+        reader.missed(name, line, "must be a list in Envoy TLS parameters");
+    }
     yaml.tree.documents(&yaml.documents);
     yaml.tree.cloudformation(&yaml.documents);
     yaml.tree.azure(&yaml.documents);
@@ -98,6 +109,8 @@ impl<'t> Yaml<'t> {
             documents: Vec::new(),
             filled: Vec::new(),
             odd: Vec::new(),
+            envoy_lists: BTreeMap::new(),
+            envoy_scalars: Vec::new(),
             is_template,
             budget,
             deep: 0,
@@ -189,6 +202,7 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
+            self.envoy_lists.remove(&level);
             self.open.push(Entry {
                 indent: column,
                 level,
@@ -345,10 +359,13 @@ impl<'t> Yaml<'t> {
             // What it has follows in the next lines.
             if let Some(key) = key {
                 let made = self.tree.inside(level, Some(key));
-                let level = self.full(made)?;
+                let inner = self.full(made)?;
+                if let Some(name) = self.tree.envoy_list(level, Some(key)) {
+                    self.envoy_lists.insert(inner, (name, line));
+                }
                 self.open.push(Entry {
                     indent,
-                    level,
+                    level: inner,
                     own: None,
                 });
             }
@@ -392,6 +409,10 @@ impl<'t> Yaml<'t> {
             }
             _ => (self.plain(indent), line, false),
         };
+        if let Some(name) = self.tree.envoy_list(level, key) {
+            self.envoy_scalars.push((name, line));
+            return Ok(());
+        }
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
     }
@@ -542,6 +563,13 @@ impl<'t> Yaml<'t> {
     /// `[a, b]` or `{a: b}` as the value of a key or an item.
     fn flow(&mut self, level: usize, key: Option<&str>) -> Read<()> {
         let is_list = self.peek() == Some(b'[');
+        if is_list && key.is_none() {
+            self.envoy_lists.remove(&level);
+        } else if !is_list {
+            if let Some(name) = self.tree.envoy_list(level, key) {
+                self.envoy_scalars.push((name, self.line));
+            }
+        }
         self.deep += 1;
         if self.deep > MAX_DEEP {
             return Err(Stop::TooMuch(self.line));
@@ -602,6 +630,10 @@ impl<'t> Yaml<'t> {
                 (word, false)
             }
         };
+        if let Some(name) = self.tree.envoy_list(level, key) {
+            self.envoy_scalars.push((name, line));
+            return Ok(());
+        }
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
     }

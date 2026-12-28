@@ -109,6 +109,17 @@ impl Tree {
         self.leaves.len()
     }
 
+    pub(super) fn envoy_list(&self, level: usize, name: Option<&str>) -> Option<&'static str> {
+        if !matches!(&*self.levels[level].name, "tls_params" | "tlsParams") {
+            return None;
+        }
+        match name {
+            Some("ecdh_curves" | "ecdhCurves") => Some("ecdh_curves"),
+            Some("cipher_suites" | "cipherSuites") => Some("cipher_suites"),
+            _ => None,
+        }
+    }
+
     /// A new group of settings in another. An item of a list has the name of the
     /// list. `None` when there is too much of it.
     pub(super) fn inside(&mut self, up: usize, name: Option<&str>) -> Option<usize> {
@@ -377,7 +388,7 @@ impl Tree {
                         Some(name) => name.replace([OPEN, OPEN_NAMED], "?"),
                         None => self.shown(leaf),
                     };
-                    let setting = Setting {
+                    let mut setting = Setting {
                         name: pair.unwrap_or(&leaf.name),
                         shown: &shown,
                         value: &leaf.value,
@@ -392,7 +403,25 @@ impl Tree {
                         value.map(|value| &**value)
                     };
                     let script = self.script(leaf, &within);
-                    self.one(reader, &setting, leaf, script);
+                    if super::tls_groups::selector(&low(setting.name), level.tls)
+                        && script.is_none()
+                    {
+                        let values = (count > 1).then(|| {
+                            list.iter()
+                                .map(|leaf| leaf.value.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        });
+                        if let Some(values) = &values {
+                            setting.value = values;
+                        }
+                        reader.at_setting(format!("setting {}", at - count + 1), |reader| {
+                            self.one(reader, &setting, leaf, script);
+                        });
+                        break;
+                    } else {
+                        self.one(reader, &setting, leaf, script);
+                    }
                 }
             }
             said[level.thing] |= reader.said != before;
