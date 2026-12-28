@@ -1545,7 +1545,7 @@ impl<'a> Reader<'a, '_> {
                 _ => None,
             }
             .filter(|_| self.openssl && plain && !self.local.contains(word));
-            let single = values.len() == 1 && self.is_one(at + 1, 1)? == Some(true);
+            let single = values.len() == 1 && self.is_one(at + 1, 1)?;
             let mut known = false;
             for value in values {
                 let version = match value {
