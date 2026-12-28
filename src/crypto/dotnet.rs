@@ -27,7 +27,7 @@ use super::{
 use crate::{join::within, Budget, SPENT};
 use runtime::Version;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -732,6 +732,27 @@ fn step_at(code: &[u8], at: usize) -> Option<usize> {
     step(code, at).map(|(next, _)| next)
 }
 
+/// Where the jumps of a method lead that can leave something on the stack.
+fn jumps(code: &[u8]) -> BTreeSet<usize> {
+    let mut all = BTreeSet::new();
+    let mut at = 0;
+    while let Some(next) = step_at(code, at) {
+        match code[at] {
+            opcode @ 0x2b..=0x44 => {
+                all.extend(addresses::target(code, at, next, opcode < 0x38));
+            }
+            0x45 => {
+                let (ways, _) = code.get(at + 5..next).unwrap_or_default().as_chunks();
+                let by = ways.iter().map(|way| i32::from_le_bytes(*way));
+                all.extend(by.filter_map(|by| next.checked_add_signed(by as isize)));
+            }
+            _ => {}
+        }
+        at = next;
+    }
+    all
+}
+
 /// One instruction, and where the next one is.
 fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
     let opcode = *code.get(at)?;
@@ -932,6 +953,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         }
         let mut text = None;
         let mut has_argument_text = false;
+        // Where jumps of the method lead, once a text needs it.
+        let mut joins = None;
         let mut number = None;
         // The numbers that each variable was set to, where each bit has a
         // meaning, and what the last instruction read of them.
@@ -948,7 +971,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                         file.budget
                             .spend(member.namespace.len() + member.kind.len() + member.name.len())
                             .ok_or(SPENT)?;
-                        let argument_text = text.as_deref().filter(|_| has_argument_text);
+                        // `isOld ? "SHA-1" : "SHA-256"` leaves one of two.
+                        let is_only = has_argument_text && text.is_some() && {
+                            if joins.is_none() {
+                                file.budget.spend(4 * method.code.len()).ok_or(SPENT)?;
+                            }
+                            let joins = joins.get_or_insert_with(|| jumps(method.code));
+                            !joins.contains(&offset)
+                        };
+                        let argument_text = text.as_deref().filter(|_| is_only);
                         reader.member(member, number, bits, text.as_deref(), argument_text, None);
                         if let Some(found) = reader.derived.take() {
                             derived.push(((index, offset), member, found));

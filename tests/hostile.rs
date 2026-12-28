@@ -10340,6 +10340,46 @@ fn dotnet_library_calls_read_literals_at_the_call() {
 }
 
 #[test]
+fn a_text_that_is_one_of_two_leaves_the_algorithm_open() {
+    // `isOld ? "SHA-1" : …`, and a text that only stands in for one that is missing
+    let text = [0x72, 1, 0, 0, 0x70];
+    let call = [0x28, 1, 0, 0, 0x0a, 0x2a];
+    let choice = [&[0x02, 0x2d, 7][..], &text, &[0x2b, 5], &text, &call].concat();
+    let far = [
+        &[0x02, 0x3a, 10, 0, 0, 0][..],
+        &text,
+        &[0x38, 5, 0, 0, 0],
+        &text,
+        &call,
+    ];
+    let or_else = [&[0x02, 0x25, 0x2d, 6, 0x26][..], &text, &call].concat();
+    let ways = [
+        &[0x02, 0x02, 0x45, 1, 0, 0, 0, 6, 0, 0, 0, 0x26][..],
+        &text,
+        &call,
+    ];
+    let before = [&[0x02, 0x2d, 1, 0x00][..], &text, &call].concat();
+    for (code, expected) in [
+        (choice, "partial"),
+        (far.concat(), "partial"),
+        (or_else, "partial"),
+        (ways.concat(), "partial"),
+        (before, "covered"),
+    ] {
+        let built = Assembly {
+            uses: ("Org.BouncyCastle.Security", "DigestUtilities"),
+            member: "GetDigest",
+            signature: &[0, 1, 0x1c, 0x0e],
+            code: &code,
+            literal: Some("SHA-1"),
+            ..Assembly::default()
+        };
+        let answer = scan("calls.dll", &built.build(), Limits::default());
+        assert_eq!(state(&answer), expected, "{code:x?}\n{answer}");
+    }
+}
+
+#[test]
 fn csharp_library_catalog_reads_more_verified_members() {
     for (expr, expected) in [
         ("NSec.Cryptography.AeadAlgorithm.Aes256Gcm", "AES-GCM-256"),
