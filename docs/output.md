@@ -130,6 +130,53 @@ Each find also says what it is inside of. An image's layers, and the jars and pr
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
 
+## Libraries that supply algorithms
+
+When the scanner can identify a cryptography library, CycloneDX gives it a
+`library` component. The artifact's `dependsOn` includes that library and the
+library's `provides` points to the reported algorithms. The existing artifact
+edges and occurrence evidence still tell whether the program uses an
+algorithm or only carries it.
+
+```json
+{
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "library:1:1",
+      "name": "crypto-js",
+      "version": "4.2.0",
+      "purl": "pkg:npm/crypto-js@4.2.0",
+      "properties": [
+        {"name": "oyzu-cbom:version-from", "value": "app.zip!/node_modules/crypto-js/package.json"}
+      ]
+    }
+  ],
+  "dependencies": [
+    {"ref": "artifact:1:app.zip", "dependsOn": ["crypto:algorithm:sha-256", "library:1:1"]},
+    {"ref": "library:1:1", "provides": ["crypto:algorithm:sha-256"]}
+  ]
+}
+```
+
+Package metadata is a claim made by the artifact. The
+`oyzu-cbom:version-from` property names the manifest, executable, or other
+file that supplies it. Separate installed versions can supply separate
+findings. Package URLs identify a concrete version in a known package
+ecosystem. An assembly version, an OpenSSL version text, and a dependency
+requirement by themselves leave the package URL absent.
+
+A known crypto dependency declared by the project or a workspace member can
+also appear as a library. The `oyzu-cbom:declared-as` property preserves the
+requirement, including ranges and tags. When the source reader completed its
+read and saw no import of the library, the component can carry
+`oyzu-cbom:usage` set to `declared-no-use-seen`. An import counts even when it
+produces no algorithm finding. A declaration alone has a dependency edge
+and supplies no algorithm.
+When assembly metadata supplies the only .NET version, look for
+`oyzu-cbom:assembly-version`.
+Use an SBOM for the full package inventory.
+
 ## Chrome's P-256 plan
 
 Chrome plans to stop trusting ECDSA P-256 CA keys on March 15, 2027, in chains that end

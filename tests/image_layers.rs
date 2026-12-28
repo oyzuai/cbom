@@ -1,3 +1,6 @@
+#![allow(dead_code)]
+mod made;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     walk::{self, Limits},
@@ -211,4 +214,75 @@ fn a_folder_writable_by_other_users_is_ignored() {
         1
     );
     assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+}
+
+#[test]
+fn libraries_are_the_same_from_layers_and_from_kept_ones() {
+    let npm = |folder: &str, name: &str, version: &str, digest: &str| {
+        let about = format!(r#"{{"name":"{name}","version":"{version}"}}"#);
+        let code = format!("require('node:crypto').createHash('{digest}')");
+        [
+            made::entry(&format!("{folder}package.json"), b'0', about.as_bytes()),
+            made::entry(&format!("{folder}index.js"), b'0', code.as_bytes()),
+        ]
+        .concat()
+    };
+    let end = vec![0; 1024];
+    let layers = [
+        // At the top of the layer, where the scope is the layer itself.
+        [
+            made::entry(
+                "PyJWT-2.9.0.dist-info/METADATA",
+                b'0',
+                b"Name: PyJWT\nVersion: 2.9.0\n",
+            ),
+            made::entry(
+                "jwt/algorithms.py",
+                b'0',
+                b"import hashlib\nhashlib.sha256()\n",
+            ),
+            end.clone(),
+        ]
+        .concat(),
+        [
+            npm("app/node_modules/crypto-js/", "crypto-js", "3.3.0", "md5"),
+            made::entry(
+                "app/main.js",
+                b'0',
+                b"require('crypto-js').SHA512('message')",
+            ),
+            made::entry(
+                "usr/lib/libcrypto.so.3",
+                b'0',
+                b"OpenSSL 3.0.13 30 Jan 2024\0",
+            ),
+            end.clone(),
+        ]
+        .concat(),
+    ];
+    let scratch = Scratch::new();
+    let path = scratch.0.join("image.tar");
+    let mut image = Vec::new();
+    for (at, layer) in layers.iter().enumerate() {
+        image.extend(made::entry(&format!("blobs/sha256/{at:064x}"), b'0', layer));
+    }
+    image.extend(end);
+    fs::write(&path, image).unwrap();
+
+    let mut serial = Cryptography::new([]);
+    let old = walk::artifact(&path, "image.tar", &mut [&mut serial], Limits::default());
+    let found = old["detectors"][0]["details"]["libraries"].to_string();
+    for library in ["pkg:pypi/pyjwt@2.9.0", "pkg:npm/crypto-js@3.3.0"] {
+        assert!(found.contains(library), "{old}");
+    }
+    let mut layered = Cryptography::new([]);
+    let new = walk::artifact_layers(&path, "image.tar", &mut layered, Limits::default());
+    assert_eq!(old, new);
+
+    let folder = scratch.0.join("kept");
+    let first = scan(&path, Some(&folder));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "both are kept");
+    let second = scan(&path, Some(&folder));
+    assert!(String::from_utf8_lossy(&second.stderr).contains("reused 2 image layers"));
+    assert_eq!(without_reuse(&first.stdout), without_reuse(&second.stdout));
 }
