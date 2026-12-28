@@ -1607,21 +1607,24 @@ pub(super) fn ssh_list(
     how: Evidence,
 ) -> bool {
     reader.found(ssh(), None, name, line, how);
-    let before = reader.said;
     let mut records_exchange = false;
     if value.starts_with('-') {
         // It leaves the rest of the program's own list.
         reader.missed(name, line, LEFT);
         return false;
     }
-    if value.starts_with(['+', '^']) {
+    let mut complete = !value.starts_with(['+', '^']);
+    if !complete {
         reader.missed(name, line, LEFT);
     }
     for word in value.trim_start_matches(['+', '^']).split([',', ' ']) {
         match word {
             "" => {}
             _ if word.starts_with('!') => {}
-            _ if word.contains('*') => reader.missed(name, line, LEFT),
+            _ if word.contains('*') => {
+                complete = false;
+                reader.missed(name, line, LEFT);
+            }
             _ => match names::ssh_any(word) {
                 Some(algorithms) => {
                     for algorithm in algorithms {
@@ -1636,11 +1639,14 @@ pub(super) fn ssh_list(
                         reader.found(algorithm, kex, name, line, how);
                     }
                 }
-                None => reader.missed(name, line, reason(word)),
+                None => {
+                    complete = false;
+                    reader.missed(name, line, reason(word));
+                }
             },
         }
     }
-    let named = records_exchange && reader.said == before && low(name).ends_with("kexalgorithms");
+    let named = records_exchange && complete && low(name).ends_with("kexalgorithms");
     if named {
         reader.found(ssh(), Some("key-exchange"), name, line, how);
     }
