@@ -375,18 +375,29 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
         let known = low(name);
         match known.as_str() {
             // Its older name.
-            "curve" => tls_setting(reader, "curves", name, value, line),
-            "curves" | "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin"
-            | "sslversionmax" => {
+            "curve" | "curves" => {
+                super::tls_groups::offers(reader, &variables(value), name, line, true)
+            }
+            "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin" | "sslversionmax" => {
                 tls_setting(reader, name, name, value, line);
             }
             "config" => match value.split_once(':') {
                 Some((command, value)) if COMMANDS.contains(&low(command).as_str()) => {
-                    tls_setting(reader, command.trim(), name, value.trim(), line);
+                    let command = command.trim();
+                    let value = value.trim();
+                    if super::tls_groups::is_openssl_command(command) {
+                        super::tls_groups::offers(reader, &variables(value), name, line, true);
+                    } else {
+                        tls_setting(reader, command, name, value, line);
+                    }
                 }
                 _ => reader.missed(name, line, UNKNOWN),
             },
             "include" => reader.includes(&variables(value), line),
+            "verify" | "verifychain" | "verifypeer" | "requirecert" | "checkhost" | "checkip"
+            | "checkemail" | "cafile" | "capath" | "cert" | "key" => {
+                reader.missed_at(name, line, UNKNOWN);
+            }
             "options" if !value.is_empty() => reader.missed(name, line, UNKNOWN),
             _ if names_any(name) => reader.missed(name, line, UNKNOWN),
             _ => {}
@@ -525,6 +536,10 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             continue;
         }
         let value = variables(value);
+        if super::tls_groups::is_openssl_command(name) {
+            super::tls_groups::offers(reader, &value, name, *line, true);
+            continue;
+        }
         let is_command = COMMANDS.contains(&&*low(name));
         reader.setting(&Setting {
             name,

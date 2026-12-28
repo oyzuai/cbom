@@ -38,8 +38,6 @@ struct Properties<'t> {
 
 struct CheckedList {
     field: bool,
-    /// Suites say what they are wherever they stand, and groups only in a list.
-    suites: bool,
     line: u32,
     sequence: bool,
     items: usize,
@@ -52,7 +50,6 @@ impl CheckedList {
     fn new(field: bool, line: u32, anchored: bool) -> Self {
         Self {
             field,
-            suites: false,
             line,
             sequence: false,
             items: 0,
@@ -60,11 +57,6 @@ impl CheckedList {
             saved: anchored.then(Vec::new),
             cost: 0,
         }
-    }
-
-    /// Whether what isn't a text in the list is left out.
-    fn strict(&self) -> bool {
-        self.field && !self.suites
     }
 
     fn text(&mut self, value: &str) {
@@ -84,6 +76,7 @@ struct Yaml<'t> {
     open: Vec<Entry>,
     /// The level of each document, and where its settings begin.
     documents: Vec<(usize, usize)>,
+    first_document: Option<usize>,
     /// Lines that a template fills.
     filled: Vec<u32>,
     /// Lines that are neither, which only templates have.
@@ -91,6 +84,7 @@ struct Yaml<'t> {
     lists: BTreeMap<usize, CheckedList>,
     anchors: BTreeMap<&'t str, usize>,
     envoy_scalars: Vec<(usize, u32)>,
+    non_text: Vec<(usize, usize)>,
     is_template: bool,
     budget: &'t Budget,
     /// Brackets in brackets.
@@ -124,8 +118,23 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     for line in yaml.odd {
         reader.missed("template", line, UNKNOWN);
     }
+    let types = yaml.tree.envoy_types();
+    let document = if matches!(
+        reader.file.name(),
+        "envoy.yaml" | "envoy.yml" | "envoy.json"
+    ) {
+        yaml.first_document
+    } else {
+        None
+    };
     for (level, list) in yaml.lists {
-        if list.field && (!list.sequence || list.items != list.texts) {
+        if list.field
+            && (!list.sequence || list.items != list.texts)
+            && yaml.tree.envoy_field(level, &types, document)
+        {
+            if !list.sequence {
+                yaml.tree.skip_level(level);
+            }
             reader.missed_at(
                 &yaml.tree.field_location(level),
                 list.line,
@@ -133,18 +142,19 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             );
         }
     }
-    if matches!(
-        reader.file.name(),
-        "envoy.yaml" | "envoy.yml" | "envoy.json"
-    ) || yaml.tree.names_envoy()
-    {
-        for (level, line) in yaml.envoy_scalars {
+    for (level, line) in yaml.envoy_scalars {
+        if yaml.tree.envoy_field(level, &types, document) {
             yaml.tree.skip_level(level);
             reader.missed_at(
                 &yaml.tree.field_location(level),
                 line,
                 "must be a list of strings in Envoy TLS parameters",
             );
+        }
+    }
+    for (field, item) in yaml.non_text {
+        if yaml.tree.envoy_field(field, &types, document) {
+            yaml.tree.skip_level(item);
         }
     }
     yaml.tree.documents(&yaml.documents);
@@ -170,11 +180,13 @@ impl<'t> Yaml<'t> {
             tree: Tree::new(),
             open: Vec::new(),
             documents: Vec::new(),
+            first_document: None,
             filled: Vec::new(),
             odd: Vec::new(),
             lists: BTreeMap::new(),
             anchors: BTreeMap::new(),
             envoy_scalars: Vec::new(),
+            non_text: Vec::new(),
             is_template,
             budget,
             deep: 0,
@@ -258,6 +270,8 @@ impl<'t> Yaml<'t> {
 
     /// What begins at this column, to the end of its line or value.
     fn content(&mut self, mut column: usize) -> Read<()> {
+        let document = self.documents.last().expect("one was begun").0;
+        self.first_document.get_or_insert(document);
         while self.row() == "-" || self.row().starts_with("- ") {
             while self
                 .open
@@ -357,9 +371,9 @@ impl<'t> Yaml<'t> {
             Some(own) => {
                 let made = self.tree.inside(top.level, None);
                 if let Some(level) =
-                    made.filter(|_| self.lists.get(&top.level).is_some_and(CheckedList::strict))
+                    made.filter(|_| self.lists.get(&top.level).is_some_and(|list| list.field))
                 {
-                    self.tree.skip_level(level);
+                    self.non_text.push((top.level, level));
                 }
                 *own = made;
                 made.ok_or(Stop::TooMuch(self.line))
@@ -435,7 +449,7 @@ impl<'t> Yaml<'t> {
         before: Properties<'t>,
     ) -> Read<()> {
         self.at += self.row().len() - self.row().trim_start().len();
-        let field = self.tree.envoy_list(level, key);
+        let field = Tree::envoy_list(key);
         let field_line = self.line;
         let after = self.properties()?;
         let properties = Properties {
@@ -456,8 +470,8 @@ impl<'t> Yaml<'t> {
                 let made = self.tree.inside(level, Some(key));
                 let inner = self.full(made)?;
                 self.start_list(inner, field, field_line, properties);
-                if self.lists.get(&level).is_some_and(CheckedList::strict) {
-                    self.tree.skip_level(inner);
+                if self.lists.get(&level).is_some_and(|list| list.field) {
+                    self.non_text.push((level, inner));
                 }
                 self.open.push(Entry {
                     indent,
@@ -528,6 +542,7 @@ impl<'t> Yaml<'t> {
             return self.field_value(level, alias, value, line, flat);
         }
         let mut line = line;
+        let mut level = level;
         if let Some(list) = self.lists.get_mut(&level) {
             let readable = item && envoy_text(&value, quoted, properties.tag);
             if readable {
@@ -538,9 +553,7 @@ impl<'t> Yaml<'t> {
                 }
             } else if list.field {
                 list.items += usize::from(!item);
-                if list.strict() {
-                    return Ok(());
-                }
+                level = self.non_text_item(level)?;
             } else if !item {
                 list.items += 1;
             }
@@ -698,7 +711,6 @@ impl<'t> Yaml<'t> {
                 .lists
                 .entry(level)
                 .or_insert_with(|| CheckedList::new(field, line, properties.anchor.is_some()));
-            list.suites = field && self.tree.lists_suites(level);
             if let Some(anchor) = properties.anchor {
                 self.anchors.insert(anchor, level);
                 list.saved.get_or_insert_with(Vec::new);
@@ -739,8 +751,20 @@ impl<'t> Yaml<'t> {
                 }
             }
         }
+        if list.items != list.texts && list.texts == 0 {
+            let item = self.non_text_item(level)?;
+            let added = self.tree.add(item, None, OPEN.to_string(), line, false);
+            self.full(added)?;
+        }
         self.lists.insert(level, list);
         Ok(())
+    }
+
+    fn non_text_item(&mut self, field: usize) -> Read<usize> {
+        let item = self.tree.inside(field, None);
+        let item = self.full(item)?;
+        self.non_text.push((field, item));
+        Ok(item)
     }
 
     /// `[a, b]` or `{a: b}` as the value of a key or an item.
@@ -758,9 +782,9 @@ impl<'t> Yaml<'t> {
             _ => self.tree.inside(level, key),
         };
         let inner = self.full(inner)?;
-        let field = self.tree.envoy_list(level, key);
-        if inner != level && self.lists.get(&level).is_some_and(CheckedList::strict) {
-            self.tree.skip_level(inner);
+        let field = Tree::envoy_list(key);
+        if inner != level && self.lists.get(&level).is_some_and(|list| list.field) {
+            self.non_text.push((level, inner));
         }
         self.start_list(inner, field, self.line, properties);
         if let Some(list) = self.lists.get_mut(&inner) {
@@ -803,7 +827,7 @@ impl<'t> Yaml<'t> {
     }
 
     fn part(&mut self, level: usize, key: Option<&str>) -> Read<()> {
-        let field = self.tree.envoy_list(level, key);
+        let field = Tree::envoy_list(key);
         let properties = self.properties()?;
         let (level, key) = if field || self.lists.get(&level).is_some_and(|list| list.field) {
             (level, key)
@@ -815,7 +839,14 @@ impl<'t> Yaml<'t> {
         let (value, flat) = match self.peek() {
             Some(b'{' | b'[') => return self.flow(level, key, properties),
             Some(quote @ (b'"' | b'\'')) => self.quoted(quote)?,
-            Some(b',' | b'}' | b']') | None => return Ok(()),
+            Some(b',' | b'}' | b']') | None => {
+                if field {
+                    let inner = self.tree.inside(level, key);
+                    let inner = self.full(inner)?;
+                    self.start_list(inner, field, line, properties);
+                }
+                return Ok(());
+            }
             _ => {
                 let word = self.word(false);
                 if word.is_empty() {
@@ -839,6 +870,7 @@ impl<'t> Yaml<'t> {
         }
         let mapping = self.rest().trim_start().starts_with(':');
         let mut line = line;
+        let mut level = level;
         if let Some(list) = self.lists.get_mut(&level) {
             let readable = key.is_none() && !mapping && envoy_text(&value, quoted, properties.tag);
             if readable {
@@ -848,9 +880,7 @@ impl<'t> Yaml<'t> {
                 }
             } else if list.field {
                 list.items += usize::from(key.is_some());
-                if list.strict() {
-                    return Ok(());
-                }
+                level = self.non_text_item(level)?;
             }
         }
         let added = self.tree.add(level, key, value, line, flat);

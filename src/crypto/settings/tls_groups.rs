@@ -5,7 +5,7 @@ use super::{
         algorithms::{ffdhe, named, Algorithm},
         Evidence,
     },
-    meaning::{is_open, Reader, CHOSEN, LEFT, TOO_MUCH, UNKNOWN},
+    meaning::{is_open, Reader, CHOSEN, LEFT, MAX_VALUE, TOO_MUCH, UNKNOWN},
     names,
 };
 use std::collections::BTreeSet;
@@ -91,22 +91,49 @@ pub(super) fn agreement(group: &'static str) -> Option<Algorithm> {
     })
 }
 
-pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32) {
+pub(super) fn is_openssl_command(name: &str) -> bool {
+    name.eq_ignore_ascii_case("groups") || name.eq_ignore_ascii_case("curves")
+}
+
+pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, openssl: bool) {
     reader.group_setting(shown, line);
-    if reader.file.budget.spend(value.len()).is_none() {
+    let work = value.len().saturating_mul(if openssl { 17 } else { 1 });
+    if value.len() > MAX_VALUE || reader.file.budget.spend(work).is_none() {
         return reader.missed(shown, line, TOO_MUCH);
     }
     let mut allowed = BTreeSet::new();
-    let words = value.split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | ',' | '/'));
-    for (index, word) in words.filter(|word| !word.is_empty()).enumerate() {
+    let words = value
+        .split(|c: char| {
+            matches!(c, ':' | '/') || !openssl && (c == ',' || c.is_ascii_whitespace())
+        })
+        .map(str::trim)
+        .filter(|word| openssl || !word.is_empty());
+    for (index, word) in words.enumerate() {
         if index >= MAX_GROUPS {
             reader.missed(shown, line, TOO_MUCH);
             // The unread suffix might remove an earlier group.
             return;
         }
-        let name = word.trim_start_matches(['?', '*', '+', '-']);
-        let remove = word[..word.len() - name.len()].contains('-');
-        let word = name;
+        let mut remove = false;
+        let mut word = word;
+        if openssl {
+            let name = word.trim_start_matches(['?', '*', '-']);
+            let signs = &word[..word.len() - name.len()];
+            if name.is_empty()
+                || name.starts_with('+')
+                || name.contains(|c: char| c == ',' || c.is_ascii_whitespace())
+                || ['?', '*', '-']
+                    .iter()
+                    .any(|sign| signs.matches(*sign).count() > 1)
+            {
+                return reader.missed(shown, line, UNKNOWN);
+            }
+            remove = signs.contains('-');
+            word = name;
+        } else if word.starts_with(['?', '*', '+', '-']) {
+            reader.missed(shown, line, UNKNOWN);
+            continue;
+        }
         match group(word) {
             Some(group) if remove => {
                 allowed.remove(group);

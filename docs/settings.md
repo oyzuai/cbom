@@ -114,7 +114,9 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
 - nginx `ssl_ecdh_curve` and `ssl_conf_command`, Apache `SSLOpenSSLConfCmd`,
   OpenSSL `Groups` and `Curves`, and HAProxy `curves` and `ssl-default-*`
   settings use the same group and cipher-suite interpretation.
-- Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists.
+- Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists of strings.
+  Unread entries get a reason, and the reader retains the entries it understood.
+  Other YAML settings use their ordinary interpretation.
 - stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
   commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
   there gets a reason. Postfix uses the final assignment of each parameter and
@@ -143,13 +145,13 @@ blocks under proxies and `intercept`. It reports password hash schemes from
 
 It reads `curves`, `ciphers` and `protocols` in site `tls` blocks, and
 `key_type` there and in the global options. It recognizes HTTPS upstreams
-and the HTTP transport's `tls`, `tls_curves` and
+and the HTTP transport's `tls`, final `tls_curves` list and
 `tls_insecure_skip_verify`. Caddy supplies its runtime defaults.
 
 The reader leaves coverage reasons for imports and named route invocations,
 unresolved directive and TLS choices, client certificate policies, unmodeled
-TLS options and custom directives. Snippet and named route uses leave the
-reusable settings open. Invalid TLS arguments, unsupported block layouts and
+TLS options and custom directives. Settings in snippets and named routes
+remain deferred until their use can be resolved. Invalid TLS arguments, unsupported block layouts and
 unclosed blocks also get coverage reasons.
 
 The reported real-file sample counts and resource measurements were taken at

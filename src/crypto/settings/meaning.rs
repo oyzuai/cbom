@@ -40,7 +40,7 @@ pub(super) const OFFERED: &str = "names cryptography that is only used if the ot
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
 /// The longest list of ciphers that anyone writes is far shorter.
-const MAX_VALUE: usize = 16 << 10;
+pub(super) const MAX_VALUE: usize = 16 << 10;
 /// How much of a setting's name is shown.
 const MAX_SHOWN: usize = 200;
 
@@ -1090,7 +1090,7 @@ impl Reader<'_, '_> {
     }
 
     pub(super) fn groups_of(&mut self, value: &str, shown: &str, line: u32) {
-        super::tls_groups::offers(self, value, shown, line);
+        super::tls_groups::offers(self, value, shown, line, false);
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`

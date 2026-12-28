@@ -205,10 +205,20 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
                 reader.includes(&value, line);
             }
         }
-        "ssl_protocols" | "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
+        "ssl_protocols" | "ssl_ciphers" => setting(name, &value),
+        "ssl_ecdh_curve" => reader.at_setting(format!("column {column}"), |reader| {
+            super::tls_groups::offers(reader, &value, name, line, true);
+        }),
         "ssl_conf_command" => {
             if let Some((command, value)) = values.split_first() {
-                setting(command, &value.join(" "));
+                let value = value.join(" ");
+                if super::tls_groups::is_openssl_command(command) {
+                    reader.at_setting(format!("column {column}"), |reader| {
+                        super::tls_groups::offers(reader, &value, command, line, true);
+                    });
+                } else {
+                    setting(command, &value);
+                }
             }
         }
         "ssl_certificate" | "ssl_certificate_key" => {

@@ -113,26 +113,55 @@ impl Tree {
         self.levels[level].is_label = true;
     }
 
-    pub(super) fn envoy_list(&self, level: usize, name: Option<&str>) -> bool {
-        let scope = &*self.levels[level].name;
-        matches!(scope, "" | "tls_params" | "tlsParams")
-            && matches!(
-                name,
-                Some("ecdh_curves" | "ecdhCurves" | "cipher_suites" | "cipherSuites")
-            )
+    pub(super) fn envoy_list(name: Option<&str>) -> bool {
+        matches!(
+            name,
+            Some("ecdh_curves" | "ecdhCurves" | "cipher_suites" | "cipherSuites")
+        )
     }
 
-    pub(super) fn lists_suites(&self, level: usize) -> bool {
-        matches!(&*self.levels[level].name, "cipher_suites" | "cipherSuites")
+    pub(super) fn envoy_types(&self) -> HashMap<usize, bool> {
+        self.leaves
+            .iter()
+            .filter_map(|leaf| {
+                if &*leaf.name != "@type" {
+                    return None;
+                }
+                let name = leaf.value.strip_prefix(
+                    "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.",
+                )?;
+                match name {
+                    "TlsParameters" => Some((leaf.level, true)),
+                    "CommonTlsContext" | "UpstreamTlsContext" | "DownstreamTlsContext" => {
+                        Some((leaf.level, false))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
-    pub(super) fn names_envoy(&self) -> bool {
-        self.leaves.iter().any(|leaf| {
-            &*leaf.name == "@type"
-                && leaf
-                    .value
-                    .starts_with("type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.")
-        })
+    pub(super) fn envoy_field(
+        &self,
+        level: usize,
+        types: &HashMap<usize, bool>,
+        document: Option<usize>,
+    ) -> bool {
+        let owner = self.levels[level].up;
+        let named = |level| document == Some(level);
+        if types.get(&owner) == Some(&true) || named(owner) {
+            return true;
+        }
+        let scope = &self.levels[owner];
+        if !matches!(&*scope.name, "tls_params" | "tlsParams") {
+            return false;
+        }
+        let parent = &self.levels[scope.up];
+        types.get(&scope.up) == Some(&false)
+            || named(scope.up)
+            || matches!(&*parent.name, "common_tls_context" | "commonTlsContext")
+                && (types.get(&parent.up) == Some(&false)
+                    || document.is_some_and(|doc| self.levels[doc].thing == parent.thing))
     }
 
     pub(super) fn field_location(&self, level: usize) -> String {

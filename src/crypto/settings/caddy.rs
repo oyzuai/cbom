@@ -44,15 +44,23 @@ enum Scope {
     Http,
     Tls,
     EmptyTls,
-    Accounts,
+    Accounts(Password),
     Other,
+    Declaration,
     Deferred,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Password {
+    Bcrypt,
+    Argon2id,
 }
 
 struct Block<'t> {
     name: Cow<'t, str>,
     line: u32,
     scope: Scope,
+    curves: Option<(u32, Vec<Word<'t>>)>,
 }
 
 struct Word<'t> {
@@ -276,8 +284,12 @@ fn read_file(reader: &mut Reader, text: &str) {
                 Some(block) if block.scope == Scope::EmptyTls => {
                     reader.missed_at("tls", block.line, BROKEN);
                 }
+                Some(block) => {
+                    if let Some((line, args)) = block.curves {
+                        list(reader, "tls_curves", &args, line, false);
+                    }
+                }
                 None => reader.missed_at("", line, BROKEN),
-                _ => {}
             }
             continue;
         }
@@ -290,6 +302,18 @@ fn read_file(reader: &mut Reader, text: &str) {
         }
         if opens {
             words.pop();
+        }
+        if let Some(block) = blocks.last_mut().filter(|block| {
+            block.scope == Scope::Http
+                && words.first().is_some_and(|word| word.text == "tls_curves")
+        }) {
+            if opens {
+                reader.missed_at("tls_curves", line, BROKEN);
+                block.curves = None;
+            } else {
+                block.curves = Some((line, words.split_off(1)));
+                continue;
+            }
         }
         let name = words.first().map_or("", |word| &*word.text);
         let args = words.get(1..).unwrap_or_default();
@@ -313,6 +337,22 @@ fn read_file(reader: &mut Reader, text: &str) {
                 );
                 Scope::Deferred
             }
+            (Some((Scope::Declaration, _)), name) => {
+                if names_any(name)
+                    || matches!(
+                        name,
+                        "tls" | "basic_auth" | "basicauth" | "invoke" | "acme_server"
+                    )
+                    || args.iter().any(|word| word.text.starts_with("https://"))
+                {
+                    reader.missed_at(
+                        "snippet or named route",
+                        line,
+                        "leaves settings in a Caddy declaration to be resolved at its use",
+                    );
+                }
+                Scope::Declaration
+            }
             (Some((Scope::Deferred, _)), _) => Scope::Deferred,
             (_, name) if variable(name) => {
                 reader.missed_at("", line, CHOSEN);
@@ -328,7 +368,7 @@ fn read_file(reader: &mut Reader, text: &str) {
                     && name.ends_with(')')
                     && (name.starts_with('(') || name.starts_with("&(")) =>
             {
-                Scope::Site
+                Scope::Declaration
             }
             (None, _) => {
                 if words.iter().any(|word| variable(&word.text)) {
@@ -350,16 +390,19 @@ fn read_file(reader: &mut Reader, text: &str) {
             let name = match (parent, scope) {
                 (None, Scope::Site) => Cow::Borrowed("site"),
                 (None, Scope::Global) => Cow::Borrowed("global options"),
-                (None, Scope::Deferred) if name != "import" => {
-                    Cow::Borrowed("snippet or named route")
-                }
-                (Some((Scope::Accounts, _)), _) => Cow::Borrowed("basic_auth"),
+                (_, Scope::Declaration) => Cow::Borrowed("snippet or named route"),
+                (Some((Scope::Accounts(_), _)), _) => Cow::Borrowed("basic_auth"),
                 _ => words
                     .drain(..usize::from(!words.is_empty()))
                     .next()
                     .map_or(Cow::Borrowed(""), |word| word.text),
             };
-            blocks.push(Block { name, line, scope });
+            blocks.push(Block {
+                name,
+                line,
+                scope,
+                curves: None,
+            });
             saw_block = true;
         }
     }
@@ -398,6 +441,7 @@ fn directive(
                 }
                 2 if args.iter().all(|word| !word.text.is_empty()) => {
                     reader.tls(name, line);
+                    reader.missed_at(name, line, "names certificate files that were not resolved");
                 }
                 _ => {
                     reader.missed_at(name, line, BROKEN);
@@ -406,9 +450,9 @@ fn directive(
             }
             Scope::Tls
         }
+        (Scope::Http, "tls_curves") => Scope::Deferred,
         (Scope::Tls | Scope::Global, "key_type")
-        | (Scope::Tls, "curves" | "ciphers" | "protocols")
-        | (Scope::Http, "tls_curves") => {
+        | (Scope::Tls, "curves" | "ciphers" | "protocols") => {
             list(reader, name, args, line, opens);
             Scope::Other
         }
@@ -483,9 +527,41 @@ fn directive(
             reader.missed_at(name, line, "sets a Caddy TLS option that is not read yet");
             Scope::Deferred
         }
-        (Scope::Site | Scope::Handlers, "basic_auth" | "basicauth") if opens => Scope::Accounts,
-        (Scope::Accounts, _) => {
-            if args.len() != 1 || opens || !reader.password_hash(arg, "basic_auth", line) {
+        (Scope::Site | Scope::Handlers, "basic_auth" | "basicauth") => {
+            let args = if arg == "*" || arg.starts_with(['@', '/']) {
+                &args[1..]
+            } else {
+                args
+            };
+            let algorithm = args.first().map_or("bcrypt", |arg| &*arg.text);
+            match (opens && args.len() <= 2, algorithm) {
+                (true, "bcrypt") => Scope::Accounts(Password::Bcrypt),
+                (true, "argon2id") => Scope::Accounts(Password::Argon2id),
+                _ => {
+                    reader.missed_at(
+                        "basic_auth",
+                        line,
+                        if variable(algorithm) { CHOSEN } else { UNKNOWN },
+                    );
+                    Scope::Deferred
+                }
+            }
+        }
+        (Scope::Accounts(algorithm), _) => {
+            let matches = matches!(
+                (
+                    algorithm,
+                    arg.strip_prefix('$').and_then(|hash| hash.split_once('$'))
+                ),
+                (Password::Bcrypt, Some(("2" | "2a" | "2b" | "2x" | "2y", _)))
+                    | (Password::Argon2id, Some(("argon2id", _)))
+            );
+            if name.is_empty()
+                || args.len() != 1
+                || opens
+                || !matches
+                || !reader.password_hash(arg, "basic_auth", line)
+            {
                 let reason = if variable(arg) { CHOSEN } else { UNKNOWN };
                 reader.missed_at("basic_auth", line, reason);
             }

@@ -944,19 +944,21 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
-        let reason: Cow<'static, str> = reason.into();
+        self.record_missed(path, reason.into(), false);
+    }
+
+    fn missed_at(&mut self, path: &str, reason: Cow<'static, str>) {
+        self.record_missed(path, reason, true);
+    }
+
+    fn record_missed(&mut self, path: &str, reason: Cow<'static, str>, distinct: bool) {
         // All that an archive has was read, also if one of its links leads out of it.
         let leads_out = reason.starts_with("has ") && reason.ends_with(LEADS_OUT);
         if let Some(paths) = self.unread_paths.as_mut().filter(|_| !leads_out) {
             paths.mark_unread(path);
         }
         self.libraries.partial_source(path);
-        self.unread.record(path, reason, false, false);
-    }
-
-    fn missed_at(&mut self, path: &str, reason: Cow<'static, str>) {
-        self.libraries.partial_source(path);
-        self.unread.record(path, reason, false, true);
+        self.unread.record(path, reason, false, distinct);
     }
 
     fn note(&mut self, path: &str, note: impl Into<Cow<'static, str>>) {

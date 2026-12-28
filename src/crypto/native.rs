@@ -1159,7 +1159,7 @@ fn by_text(
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
             let runs_on = runs_on(text);
             if is_long || runs_on || is_rust && address.is_some_and(|at| is_joined(text, at)) {
-                is_cut |= is_rust || !is_long && runs_on;
+                is_cut |= is_rust || runs_on;
             } else {
                 functions.insert(text.to_owned(), meaning);
             }

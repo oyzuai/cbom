@@ -259,7 +259,12 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
         }
         "sslopensslconfcmd" => {
             if let Some((command, value)) = values.split_first() {
-                setting(command, &value.join(" "), true);
+                let value = value.join(" ");
+                if super::tls_groups::is_openssl_command(command) {
+                    super::tls_groups::offers(reader, &value, command, line, true);
+                } else {
+                    setting(command, &value, true);
+                }
             }
         }
         // The rest of the program's own list stays on.

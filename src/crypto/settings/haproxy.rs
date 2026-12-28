@@ -217,6 +217,12 @@ fn words(row: &str) -> Option<Vec<String>> {
 }
 
 fn setting(reader: &mut Reader, name: &str, shown: &str, value: &str, line: u32) {
+    if matches!(
+        name,
+        "curves" | "ssl-default-bind-curves" | "ssl-default-server-curves"
+    ) {
+        return super::tls_groups::offers(reader, value, shown, line, true);
+    }
     reader.setting(&Setting {
         name,
         shown,
