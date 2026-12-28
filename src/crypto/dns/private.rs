@@ -200,6 +200,11 @@ fn identity(
         Some(165) => &["HMAC-SHA-512"][..],
         _ => code.map(signature_names).unwrap_or_default(),
     };
+    let (label, kind) = if names.first().is_some_and(|name| name.starts_with("HMAC-")) {
+        ("BIND TSIG", "secret-key")
+    } else {
+        ("BIND DNSSEC", "private-key")
+    };
     let mut key = "unknown".to_owned();
     if let Some((primary, more)) = names.split_first() {
         let rsa = *primary == "RSASSA-PKCS1";
@@ -222,12 +227,12 @@ fn identity(
                 into,
                 file,
                 line,
-                place.as_deref().unwrap_or("BIND DNSSEC"),
+                place.as_deref().unwrap_or(label),
                 algorithm,
             );
         }
         for algorithm in more.iter().filter_map(|name| algorithm(name)) {
-            found(into, file, line, "BIND DNSSEC", algorithm);
+            found(into, file, line, label, algorithm);
         }
     } else if let Some(code) = code {
         missed(
@@ -244,11 +249,5 @@ fn identity(
             "has a BIND private key without a readable algorithm number",
         );
     }
-    material::key_at(
-        into,
-        &key,
-        "private-key",
-        false,
-        place(file, line, "BIND DNSSEC"),
-    );
+    material::key_at(into, &key, kind, false, place(file, line, label));
 }
