@@ -34,12 +34,15 @@ fn names(answer: &Value) -> Vec<&str> {
 
 #[test]
 fn vault_header_selects_the_reader() {
-    let answer = scan(
-        "network_security_config.xml",
-        "$ANSIBLE_VAULT;1.1;AES256\n3132\n",
-    );
-    assert_eq!(names(&answer), ["AES-CTR-256", "HMAC-SHA-256", "PBKDF2"]);
-    assert!(unread(&answer).contains("is encrypted"));
+    for file in ["network_security_config.xml", "settings.rs", "Cargo.toml"] {
+        let answer = scan(file, "$ANSIBLE_VAULT;1.1;AES256\n3132\n");
+        assert_eq!(
+            names(&answer),
+            ["AES-CTR-256", "HMAC-SHA-256", "PBKDF2"],
+            "{file}"
+        );
+        assert!(unread(&answer).contains("is encrypted"), "{file}");
+    }
 }
 
 /// Everything that this tool can write about a file.
