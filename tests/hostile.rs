@@ -503,7 +503,7 @@ fn android_text_pins_report_the_tls_public_key_digest() {
         assert_ne!(state(&answer), "covered", "{answer}");
         assert!(!answer.to_string().contains(pin));
     }
-    let clean = format!("<network-security-config><base-config cleartextTrafficPermitted='true'><trust-anchors><certificates src='user'/></trust-anchors></base-config><!-- <pin digest='SHA-256'>{pin}</pin> --></network-security-config>");
+    let clean = format!("<network-security-config><base-config cleartextTrafficPermitted='true'><trust-anchors><certificates src='system'/></trust-anchors></base-config><!-- <pin digest='SHA-256'>{pin}</pin> --></network-security-config>");
     setting_result(name, &clean, &[], &[]);
     let broken = format!("{before}<pin digest='SHA-256'>{pin}</pin>");
     assert!(
@@ -515,6 +515,63 @@ fn android_text_pins_report_the_tls_public_key_digest() {
     );
     assert!(unread(&scan(name, nested.as_bytes(), Limits::default()))
         .contains("more settings than are read"));
+}
+
+#[test]
+fn signature_lists_keep_newer_and_classical_names() {
+    for (key, value, expected) in [
+        (
+            "sigalgs",
+            "Falcon-1024:rsa_pkcs1_sha1:ed25519",
+            &["Falcon-1024", "RSASSA-PKCS1", "SHA-1", "Ed25519"][..],
+        ),
+        (
+            "signature_algorithms",
+            "HSS,md5WithRSA,sha1WithRSA",
+            &["HSS", "MD5", "RSASSA-PKCS1", "SHA-1"][..],
+        ),
+        (
+            "signature_schemes",
+            "XMSS ed25519 rsa_pkcs1_sha1",
+            &["XMSS", "Ed25519", "RSASSA-PKCS1", "SHA-1"][..],
+        ),
+    ] {
+        setting_result(
+            "choices.yaml",
+            &format!("{key}: '{value}'\n"),
+            expected,
+            &[],
+        );
+    }
+}
+
+#[test]
+fn android_pin_policy_reports_trust_and_the_recorded_date() {
+    let file = "network_security_config.xml";
+    for (attributes, reason) in [
+        (
+            "src='system' overridePins='true'",
+            "can override public-key pins",
+        ),
+        (
+            "src='user' overridePins='false'",
+            "trusts user certificates",
+        ),
+    ] {
+        let text = format!("<network-security-config><base-config><trust-anchors><certificates {attributes}/></trust-anchors></base-config></network-security-config>");
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    for date in ["1999-12-31", "2099-12-31"] {
+        let text = format!("<network-security-config><domain-config><pin-set expiration='{date}'><pin digest='sHa-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin></pin-set></domain-config></network-security-config>");
+        let answer = setting_result(file, &text, &["SHA-256", "TLS"], &[]);
+        assert!(
+            answer
+                .to_string()
+                .contains(&format!("pin-set expiration is {date}")),
+            "{answer}"
+        );
+    }
 }
 
 #[test]
