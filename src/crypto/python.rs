@@ -21,7 +21,7 @@ mod libraries;
 mod module;
 mod parser;
 
-use super::{settings, Cryptography, File, Look};
+use super::{algorithms::names_secret, settings, Cryptography, File, Look};
 use aho_corasick::AhoCorasick;
 use flow::Program;
 use folders::Folders;
@@ -217,6 +217,8 @@ const MAX_SOURCE: usize = 8 << 20;
 const DAMAGED: &str = "is not Python 3 that can be read";
 const COMPILED: &str = "is compiled Python without its source, which is not read yet";
 const FULL: &str = "is past the limit on how much Python is followed";
+
+pub(super) use libraries::provided_by as distribution;
 
 /// Whether the file is Python, also if its name doesn't say so.
 pub(super) fn is_source(bytes: &[u8], extension: &str) -> bool {
@@ -593,7 +595,15 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
             || is_command(word)
             || connections::is_word(word)
     };
-    let light = !names_cryptography(text) && !words().any(hides) && !connections::has_address(text);
+    // A generator only matters for what is named as a secret in the same file.
+    let draws_secrets = || {
+        words().any(|word| word == "random")
+            && words().any(|word| names_secret(word.as_bytes(), true))
+    };
+    let light = !names_cryptography(text)
+        && !words().any(hides)
+        && !connections::has_address(text)
+        && !draws_secrets();
     if light {
         let words = words().map(|word| names.of(&spelled(word)));
         into.python.loose.extend(words);
@@ -631,6 +641,22 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
     if !into.keep(size) {
         into.python.is_full = true;
         return Err(FULL.into());
+    }
+    if super::libraries::own_source(file.path) {
+        let imports: std::collections::BTreeSet<_> = module
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                module::Node::Import(0, symbol) => {
+                    let name = into.python.names.text(*symbol).split('.').next()?;
+                    Some(super::name(name))
+                }
+                _ => None,
+            })
+            .collect();
+        for name in imports {
+            super::libraries::import(into, file, super::libraries::Kind::Python, &name);
+        }
     }
     into.python.modules.push(module);
     Ok(())

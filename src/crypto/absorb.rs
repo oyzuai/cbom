@@ -81,6 +81,9 @@ impl Cryptography {
     pub(crate) fn absorb(&mut self, other: Self) -> Option<()> {
         let Self {
             findings,
+            libraries,
+            // Made at the end, of what all layers have.
+            library_report: _,
             certificates,
             keys,
             packages,
@@ -127,6 +130,7 @@ impl Cryptography {
         duplicate += self.go.absorb(go);
         self.dotnet.absorb(dotnet)?;
         self.shared.absorb(shared);
+        self.libraries.absorb(libraries)?;
         for (algorithm, found) in findings {
             duplicate += self.findings.entry(algorithm).or_default().absorb(found)?;
         }

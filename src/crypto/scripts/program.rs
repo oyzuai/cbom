@@ -3,11 +3,12 @@
 //! isn't in the file.
 
 use super::{
+    super::algorithms::{names_secret, test_name, GeneratorPart},
     code::{Code, Kind, Token, HOLE, NONE, PARTS},
     shape::{self, Shape},
     Language,
 };
-use crate::{shortened, Budget};
+use crate::{mark, shortened, turned, Budget};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -31,6 +32,45 @@ pub(super) enum Value {
     List(u32, u32),
     /// A function.
     Code,
+    /// The API, its call site and whether the result crossed a function return.
+    Random(&'static str, u32, bool),
+}
+
+const RAND: [u8; 4] = turned(b"rand");
+const MT_RAND: [u8; 7] = turned(b"mt_rand");
+const KERNEL: [u8; 6] = turned(b"Kernel");
+const RANDOM: [u8; 6] = turned(b"Random");
+
+fn php_random(name: &str) -> Option<&'static str> {
+    let name = name.strip_prefix('\\').unwrap_or(name).as_bytes();
+    if name.eq_ignore_ascii_case(&mark(&RAND)) {
+        Some("rand")
+    } else if name.eq_ignore_ascii_case(&mark(&MT_RAND)) {
+        Some("mt_rand")
+    } else {
+        None
+    }
+}
+
+fn php_generator_argument(name: &str) -> Option<usize> {
+    const FORMATS: &[(&[u8], usize)] = &[
+        (&turned(b"md5"), 0),
+        (&turned(b"sha1"), 0),
+        (&turned(b"hash"), 1),
+        (&turned(b"substr"), 0),
+        (&turned(b"str_pad"), 0),
+        (&turned(b"strval"), 0),
+        (&turned(b"dechex"), 0),
+        (&turned(b"base64_encode"), 0),
+        (&turned(b"uniqid"), 0),
+    ];
+    std::hint::black_box(FORMATS)
+        .iter()
+        .find_map(|(known, at)| {
+            let word = name.as_bytes();
+            (known.len() == word.len() && known.iter().zip(word).all(|(a, b)| *a == !b))
+                .then_some(*at)
+        })
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -74,6 +114,20 @@ impl Values {
             self.known.pop_last();
         }
     }
+
+    fn generator_part(&self) -> GeneratorPart<(&'static str, u32, bool)> {
+        if self.open || self.known.len() != 1 {
+            return GeneratorPart::Open;
+        }
+        match self.known.first() {
+            Some(Value::Random(api, call, returned)) => {
+                GeneratorPart::From((*api, *call, *returned))
+            }
+            Some(Value::Text(text)) if !text.contains(HOLE) => GeneratorPart::Fixed,
+            Some(Value::Number(_) | Value::Null) => GeneratorPart::Fixed,
+            _ => GeneratorPart::Open,
+        }
+    }
 }
 
 /// How many values of one name are told apart.
@@ -90,6 +144,7 @@ const MAX_PARTS: usize = 1_000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Source {
     Value(u32, u32),
+    Append(u32, u32),
     /// Each part of a list.
     Each(u32, u32),
     /// One part of a list.
@@ -198,6 +253,67 @@ impl<'a> Program<'a> {
 
     pub fn count(&self) -> u32 {
         self.tokens.len() as u32
+    }
+
+    pub fn reads_generators(&self) -> bool {
+        matches!(self.language, Language::Php | Language::Ruby)
+    }
+
+    pub fn generator_reaches(&self, value: Values, sink: u32) -> Option<(&'static str, u32)> {
+        let Some(Value::Random(api, call, returned)) = value.known.first() else {
+            return None;
+        };
+        let scope = self.scope_of[sink as usize];
+        let origin = self.scope_of[*call as usize];
+        let is_test = |scope: u32| {
+            self.shape
+                .functions
+                .get(scope as usize)
+                .is_some_and(|function| test_name(function.name))
+        };
+        (!self.budget.is_spent()
+            && !value.open
+            && value.known.len() == 1
+            && (*returned || scope == origin)
+            && !is_test(scope)
+            && !is_test(origin))
+        .then_some((*api, *call))
+    }
+
+    pub fn named_generator(&self, index: u32) -> Option<(&'static str, u32)> {
+        let word = self.text(index);
+        let kind = self.kind(index)?;
+        let from =
+            if kind == Kind::Name && word.eq_ignore_ascii_case(b"return") && !self.is_member(index)
+            {
+                let function = self
+                    .shape
+                    .functions
+                    .get(self.scope_of[index as usize] as usize)?;
+                names_secret(function.name, true).then_some(index + 1)?
+            } else if matches!(self.text(index + 1), b"=" | b".=")
+                && !self.is_member(index)
+                && matches!(
+                    (self.language, kind),
+                    (Language::Php, Kind::Variable) | (Language::Ruby, Kind::Name)
+                )
+                && names_secret(word, false)
+            {
+                let owner = self.owner(self.scope(index), word)?;
+                return self.generator_reaches(self.name(owner, MAX_DEPTH), index);
+            } else {
+                return None;
+            };
+        self.generator_reaches(self.value_of(from, self.value_end(from)), index)
+    }
+
+    pub fn ruby_returned_generator(&self, number: u32) -> Option<(&'static str, u32)> {
+        let function = &self.shape.functions[number as usize];
+        if !names_secret(function.name, true) {
+            return None;
+        }
+        let values = self.result_of(number, MAX_DEPTH);
+        self.generator_reaches(values, function.body.0)
     }
 
     pub fn kind(&self, index: u32) -> Option<Kind> {
@@ -677,6 +793,13 @@ impl<'a> Program<'a> {
             b"=" | b"||=" | b"??=" | b"//=" => {
                 Some(Source::Value(index + 2, self.value_end(index + 2)))
             }
+            b".="
+                if self.language == Language::Php
+                    && self.kind(index) == Some(Kind::Variable)
+                    && !self.is_member(index) =>
+            {
+                Some(Source::Append(index + 2, self.value_end(index + 2)))
+            }
             b".=" | b"+=" | b"<<" | b"&&=" | b"x=" => Some(Source::Open),
             _ => None,
         };
@@ -1122,12 +1245,21 @@ impl<'a> Program<'a> {
         self.known.borrow_mut().insert(name, None);
         self.asked.borrow_mut().push(name);
         let mut values = Values::default();
+        let mut generation = GeneratorPart::Fixed;
+        let mut appended = false;
         for source in sources {
             if self.budget.spend(8).is_none() {
                 values.open = true;
                 break;
             }
-            values.add(self.source(*source, depth));
+            let from = self.source(*source, depth);
+            generation = generation.with(from.generator_part());
+            if matches!(source, Source::Append(..)) {
+                appended = true;
+                values.open = true;
+            } else {
+                values.add(from);
+            }
         }
         self.asked.borrow_mut().pop();
         // Others can give a value to what an object has.
@@ -1137,6 +1269,11 @@ impl<'a> Program<'a> {
             Language::Perl => name.0 != Of::Object,
             Language::Lua => name.0 != Of::Function(NONE) || !self.is_global(name.1),
         };
+        if appended && is_closed && !values.known.is_empty() && !self.budget.is_spent() {
+            if let Some((api, call, returned)) = generation.source() {
+                values = Values::one(Value::Random(api, call, returned));
+            }
+        }
         values.open |= !is_closed || values.known.is_empty();
         let told = Some(Rc::new(values.clone()));
         self.known.borrow_mut().insert(name, told);
@@ -1152,7 +1289,7 @@ impl<'a> Program<'a> {
     fn source(&self, source: Source, depth: usize) -> Values {
         match source {
             Source::Value(start, end) if start >= end => Values::default(),
-            Source::Value(start, end) => self.value(start, end, depth),
+            Source::Value(start, end) | Source::Append(start, end) => self.value(start, end, depth),
             Source::Each(start, end) => {
                 let mut start = start;
                 // `(qw(a b))`
@@ -1318,7 +1455,26 @@ impl<'a> Program<'a> {
                 .map_or_else(Values::open, |known| (**known).clone());
         }
         self.results.borrow_mut().insert(*number, None);
-        let values = self.result_of(*number, depth);
+        let mut values = self.result_of(*number, depth);
+        if values
+            .known
+            .iter()
+            .any(|value| matches!(value, Value::Random(..)))
+        {
+            values.known = std::mem::take(&mut values.known)
+                .into_iter()
+                .filter_map(|value| match value {
+                    Value::Random(api, at, false) if self.scope_of[at as usize] == *number => {
+                        Some(Value::Random(api, at, true))
+                    }
+                    Value::Random(..) => {
+                        values.open = true;
+                        None
+                    }
+                    other => Some(other),
+                })
+                .collect();
+        }
         let told = Some(Rc::new(values.clone()));
         self.results.borrow_mut().insert(*number, told);
         values
@@ -1842,7 +1998,9 @@ impl<'a> Program<'a> {
                 if given.is_none() && self.language == Language::Ruby {
                     if let Some((class, name, _)) = &called {
                         let has_class = class.as_ref().is_some_and(|class| !class.is_empty());
-                        let is_call = has_class || name.ends_with("constantize");
+                        let is_call = has_class
+                            || name.ends_with("constantize")
+                            || name.as_bytes() == mark(&RAND);
                         given = is_call.then(|| (Vec::new(), at));
                     }
                 }
@@ -1852,7 +2010,7 @@ impl<'a> Program<'a> {
                 let mut results = Values::default();
                 for (class, name, last) in self.called(called.take(), &values, start) {
                     let class_of = class.as_deref();
-                    results.add(self.returned(&values, class_of, &name, &arguments, depth));
+                    results.add(self.returned(&values, class_of, &name, &arguments, depth, last));
                     visitor(Use {
                         class,
                         name,
@@ -1932,7 +2090,7 @@ impl<'a> Program<'a> {
             let calls = matches!(self.language, Language::Ruby | Language::Perl) && !is_class;
             if calls && self.kind(last) == Some(Kind::Name) {
                 let is_made = is_made(&values);
-                values = self.returned(&values, class.as_deref(), &name, &[], depth);
+                values = self.returned(&values, class.as_deref(), &name, &[], depth, last);
                 visitor(Use {
                     class,
                     name,
@@ -2070,7 +2228,7 @@ impl<'a> Program<'a> {
                 return (Values::open(), at);
             }
             let arguments = self.parts(key + 2, self.pair(key + 1));
-            values = self.returned(&member, class.as_deref(), &name, &arguments, depth);
+            values = self.returned(&member, class.as_deref(), &name, &arguments, depth, key);
             visitor(Use {
                 class,
                 name,
@@ -2229,6 +2387,16 @@ impl<'a> Program<'a> {
     /// `a[b]` and `a{b}`
     fn element(&self, of: &Values, open: u32, depth: usize) -> Values {
         let close = self.pair(open);
+        if self.language == Language::Php
+            && !of.open
+            && of.known.len() == 1
+            && matches!(of.known.first(), Some(Value::Text(text)) if text.len() > 1 && !text.contains(HOLE))
+        {
+            let index = self.value(open + 1, close, depth);
+            if index.generator_part().source().is_some() {
+                return index;
+            }
+        }
         let key = self.key(open + 1);
         let is_simple = close == open + 2
             && (self.kind(open + 1) != Some(Kind::Name) || self.text(open) == b"{")
@@ -2283,6 +2451,7 @@ impl<'a> Program<'a> {
         name: &str,
         arguments: &[(u32, u32)],
         depth: usize,
+        token: u32,
     ) -> Values {
         // Those that change how a text is written, which makes no difference.
         const SAME: &[&str] = &[
@@ -2306,6 +2475,9 @@ impl<'a> Program<'a> {
             "upper", "value",
         ];
         let small = name.to_ascii_lowercase();
+        if let Some(api) = self.generator(callee, class, &small, token) {
+            return Values::one(Value::Random(api, token, false));
+        }
         if self.language == Language::Ruby {
             if let Some(class) = self.named(callee, class, name, arguments, depth) {
                 return class;
@@ -2314,6 +2486,27 @@ impl<'a> Program<'a> {
         if class == Some("") {
             if self.by_name.contains_key(name.as_bytes()) {
                 return self.result(name.as_bytes(), depth);
+            }
+            if self.language == Language::Php
+                && self.php_global(token)
+                && !callee.open
+                && callee.known.len() == 1
+                && matches!(callee.known.first(), Some(Value::Name(_) | Value::Text(_)))
+            {
+                if let Some(at) = php_generator_argument(&small) {
+                    if let Some(&(from, to)) = arguments.get(at) {
+                        let values = self.value(from, to, depth);
+                        if values.generator_part().source().is_some()
+                            && arguments.iter().enumerate().all(|(index, &(from, to))| {
+                                index == at
+                                    || self.value(from, to, depth).generator_part()
+                                        == GeneratorPart::Fixed
+                            })
+                        {
+                            return values;
+                        }
+                    }
+                }
             }
             if let ([(from, to)], true) = (arguments, SAME.contains(&&*small)) {
                 return self.value(*from, *to, depth);
@@ -2334,6 +2527,17 @@ impl<'a> Program<'a> {
             return Values::open();
         }
         let Some(class) = class else {
+            const TO_S: [u8; 4] = turned(b"to_s");
+            const RJUST: [u8; 5] = turned(b"rjust");
+            if self.language == Language::Ruby
+                && (name.as_bytes() == mark(&TO_S) || name.as_bytes() == mark(&RJUST))
+                && callee.generator_part().source().is_some()
+                && arguments.iter().all(|&(from, to)| {
+                    self.value(from, to, depth).generator_part() == GeneratorPart::Fixed
+                })
+            {
+                return callee.clone();
+            }
             if arguments.is_empty() && SAME_METHODS.contains(&&*small) {
                 return callee.clone();
             }
@@ -2367,6 +2571,70 @@ impl<'a> Program<'a> {
             return Values::one(same.unwrap_or_else(|| Value::Object(class.to_owned())));
         }
         Values::open()
+    }
+
+    fn php_global(&self, token: u32) -> bool {
+        let written = self.text(token);
+        let space = self
+            .shape
+            .namespaces
+            .partition_point(|(at, _)| *at <= token);
+        space == 0
+            || self.shape.namespaces[space - 1].1.is_empty()
+            || matches!(written.first(), Some(b'\\' | b'$'))
+            || self
+                .shape
+                .functions_imported
+                .contains_key(written.to_ascii_lowercase().as_slice())
+    }
+
+    fn generator(
+        &self,
+        callee: &Values,
+        class: Option<&str>,
+        name: &str,
+        token: u32,
+    ) -> Option<&'static str> {
+        if callee.open || callee.known.len() != 1 {
+            return None;
+        }
+        let is_rand = name.as_bytes() == mark(&RAND);
+        if !is_rand && self.language != Language::Php {
+            return None;
+        }
+        match (self.language, class?, callee.known.first()?) {
+            (Language::Php, "", Value::Name(_) | Value::Text(_)) => {
+                let api = php_random(name)?;
+                self.php_global(token).then_some(api)
+            }
+            (Language::Ruby, "", Value::Name(_)) if is_rand && self.class(token).is_none() => {
+                Some("Kernel.rand")
+            }
+            (Language::Ruby, class, Value::Name(_) | Value::Object(_)) if is_rand => {
+                let mut around = self.class(token);
+                while let Some(outer) = around {
+                    if self.budget.spend(1).is_none()
+                        || self
+                            .shape
+                            .has_class(Language::Ruby, &format!("{outer}::{class}"))
+                    {
+                        return None;
+                    }
+                    around = outer.rsplit_once("::").map(|(outer, _)| outer);
+                }
+                if self.shape.has_class(Language::Ruby, class) {
+                    return None;
+                }
+                if class.as_bytes() == mark(&RANDOM) {
+                    Some("Random.rand")
+                } else if class.as_bytes() == mark(&KERNEL) {
+                    Some("Kernel.rand")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The class of Ruby that a text names: `Object.const_get("Digest::MD5")` and
@@ -2492,7 +2760,9 @@ fn is_made(values: &Values) -> bool {
 /// All texts that these parts can make together.
 fn joined(parts: Vec<Values>) -> Values {
     let mut all = BTreeSet::from([String::new()]);
+    let mut generation = GeneratorPart::Fixed;
     for part in parts {
+        generation = generation.with(part.generator_part());
         let mut texts: BTreeSet<String> = part
             .known
             .into_iter()
@@ -2514,6 +2784,9 @@ fn joined(parts: Vec<Values>) -> Values {
             .flat_map(|start| texts.iter().map(move |text| format!("{start}{text}")))
             .filter(|text| text.len() <= MAX_LONG)
             .collect();
+    }
+    if let Some((api, call, returned)) = generation.source() {
+        return Values::one(Value::Random(api, call, returned));
     }
     Values {
         open: all.is_empty(),
