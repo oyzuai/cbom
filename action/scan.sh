@@ -42,10 +42,37 @@ digest() {
   if command -v sha256sum >/dev/null; then sha256sum --check --quiet --strict -; else shasum -a 256 --check --quiet --strict -; fi
 }
 
+different_outputs() {
+  local output_path sarif_path
+  [ "$OUTPUT" != "$SARIF" ] && ! [ "$OUTPUT" -ef "$SARIF" ] ||
+    fail "output and sarif must name different files."
+  mkdir -p -- "$(dirname -- "$OUTPUT")" "$(dirname -- "$SARIF")"
+  output_path=$(cd -P -- "$(dirname -- "$OUTPUT")" && printf '%s/%s' "$PWD" "$(basename -- "$OUTPUT")")
+  sarif_path=$(cd -P -- "$(dirname -- "$SARIF")" && printf '%s/%s' "$PWD" "$(basename -- "$SARIF")")
+  if [ "${RUNNER_OS:-}" = Windows ]; then
+    output_path=${output_path,,}
+    sarif_path=${sarif_path,,}
+  fi
+  [ "$output_path" != "$sarif_path" ] || fail "output and sarif must name different files."
+}
+
+rules_version() {
+  fail "rules requires an oyzu-cbom build newer than v0.2.0 that supports --rules. Set the program input to that build."
+}
+
+different_outputs
+if [ -n "${RULES:-}" ] && [ -z "${PROGRAM:-}" ] &&
+   [ "$(head -n 1 "$HERE/action/release.txt" 2>/dev/null || true)" = 0.2.0 ]; then
+  rules_version
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 program=${PROGRAM:-}
 [ -n "$program" ] || released
+if [ -n "${RULES:-}" ]; then
+  help=$("$program" --help 2>/dev/null) || rules_version
+  grep -qF -- '--rules RULES' <<<"$help" || rules_version
+fi
 
 artifacts=()
 while IFS= read -r line; do
@@ -73,22 +100,20 @@ fi
 if [ ! -s "$work/sarif" ]; then
   "$program" scan ${source[@]+"${source[@]}"} --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} 2>/dev/null
 fi
-mkdir -p -- "$(dirname -- "$OUTPUT")" "$(dirname -- "$SARIF")"
-mv -- "$work/cbom" "$OUTPUT"
-mv -- "$work/sarif" "$SARIF"
-
 if [ -n "$gate" ]; then
   # Upload fixed report names, since upload-artifact treats its paths as globs.
   reports=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/oyzu-cbom-reports.XXXXXXXX")
   printf 'report-name=%s\n' "${reports##*/}" >>"$GITHUB_OUTPUT"
-  cp -- "$OUTPUT" "$reports/cbom.cdx.json"
-  cp -- "$SARIF" "$reports/cbom.sarif"
+  cp -- "$work/cbom" "$reports/cbom.cdx.json"
+  cp -- "$work/sarif" "$reports/cbom.sarif"
   if [ "${RUNNER_OS:-}" = Windows ]; then
     reports=$(cygpath -m "$reports")
   fi
   printf 'reports=%s\n' "$reports" >>"$GITHUB_OUTPUT"
   printf 'gate-status=%s\n' "$gate" >>"$GITHUB_OUTPUT"
 fi
+mv -- "$work/cbom" "$OUTPUT"
+mv -- "$work/sarif" "$SARIF"
 
 algorithms=$(grep -c '"type": "cryptographic-asset"' -- "$OUTPUT" || true)
 complete=true

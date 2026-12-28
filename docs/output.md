@@ -185,7 +185,8 @@ shows how to run the scan.
 
 CycloneDX puts published strengths in `algorithmProperties` and a matching object
 identifier in `cryptoProperties.oid`. SARIF puts the two strengths in the rule's
-`properties`. Results still have level `note`.
+`properties`. Results normally have level `note`. A scan with `--rules` can
+raise a result to `error` when that result breaks a rule.
 
 `classicalSecurityLevel` is measured in bits. For hashes it means collision resistance.
 For AES it describes key search against the underlying cipher. The field is absent
@@ -267,6 +268,10 @@ both bounds. The aggregate `oyzu-cbom:version-allowed` properties summarize
 the version names found across places. SARIF includes an occurrence's version
 object in the result's `tls_versions` property. A scan writes occurrence facts
 whether or not it evaluates rules.
+
+Compared with v0.2.0, occurrence facts also appear in a scan that runs without
+rules. Their addition can change the CycloneDX serial number. Enabling rules
+does not change the CycloneDX document for the same scan.
 
 ## What TLS and SSH offer by default
 

@@ -4,11 +4,11 @@ use crate::{
     crypto::{self, tls_version, TlsVersions, TLS_VERSIONS},
     cyclonedx, path_text, terminal_name, Budget,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::OpenOptions,
     io::Read,
     path::Path,
     str::FromStr,
@@ -223,7 +223,14 @@ fn read(path: &Path, most: usize) -> Result<Vec<u8>, String> {
     if !path.metadata().map_err(error)?.is_file() {
         return Err(format!("{}: expected a regular file", path_text(path)));
     }
-    let file = File::open(path).map_err(error)?;
+    let mut open = OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let file = open.open(path).map_err(error)?;
     let metadata = file.metadata().map_err(error)?;
     if !metadata.is_file() {
         return Err(format!("{}: expected a regular file", path_text(path)));
@@ -295,6 +302,9 @@ impl Rules {
             let error = |why: &str| format!("{}: {why}", index + 1);
             if row.len() > 4096 {
                 return Err(error("rule line is too long"));
+            }
+            if row.iter().copied().find(|byte| !byte.is_ascii_whitespace()) != Some(b'{') {
+                return Err(error("expected a JSON object"));
             }
             if let Ok(settings) = serde_json::from_slice::<Options>(row) {
                 if settings.unsure.is_none()
@@ -379,7 +389,18 @@ fn variant(base: &str, name: &str) -> bool {
 }
 
 fn algorithm_matches(wanted: &str, name: &str) -> bool {
-    variant(wanted, name) || wanted == "RSA" && rsa(name)
+    variant(wanted, name)
+        || wanted == "RSA" && rsa(name)
+        || wanted == "3DES" && name.eq_ignore_ascii_case("3DES-MAC")
+        || wanted == "PBKDF2" && pbkdf2_digest(name)
+}
+
+fn pbkdf2_digest(name: &str) -> bool {
+    name.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("PBKDF2-"))
+        && crypto::rule_catalog().any(|item| {
+            item.primitive == Some("hash") && item.name.eq_ignore_ascii_case(&name[7..])
+        })
 }
 
 fn key_bits(parameter: &str) -> Option<u32> {
@@ -544,9 +565,7 @@ impl Rule {
                         && item.parameter.is_none_or(|parameter| parameter == curve)
             })
             && self.min_bits.is_none_or(|limit| {
-                item.parameter
-                    .and_then(key_bits)
-                    .is_none_or(|bits| bits < limit)
+                known_size(item, item.parameter.unwrap_or("1")).is_some_and(|bits| bits < limit)
             })
             && match self.use_as.as_deref() {
                 Some("sign") => matches!(item.primitive, Some("hash" | "signature" | "other")),
@@ -646,16 +665,17 @@ fn place_versions(value: &Value) -> Option<TlsVersions> {
     (min.is_some() || max.is_some()).then_some(TlsVersions::Bounds { min, max })
 }
 
-fn properties<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a str> {
+fn property_values<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a Value> {
     value["properties"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(move |prop| {
-            (prop["name"] == field)
-                .then(|| prop["value"].as_str())
-                .flatten()
-        })
+        .filter(move |prop| prop["name"] == field)
+        .map(|prop| &prop["value"])
+}
+
+fn properties<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a str> {
+    property_values(value, field).filter_map(Value::as_str)
 }
 
 fn only<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
@@ -668,7 +688,7 @@ fn catalog_name(name: &str) -> Option<crypto::RuleAlgorithm> {
         return None;
     }
     crypto::rule_catalog()
-        .filter(|item| variant(item.name, name))
+        .filter(|item| variant(item.name, name) || item.name == "PBKDF2" && pbkdf2_digest(name))
         .max_by_key(|item| item.name.len())
 }
 
@@ -825,9 +845,27 @@ struct Place<'a> {
     uses: Option<u16>,
     versions: TlsVersions,
     offer: Option<TlsOffer>,
+    invalid: bool,
+    fields: u8,
+    aggregate: bool,
 }
 
 impl<'a> Place<'a> {
+    fn live(place: &'a Value) -> Self {
+        Self {
+            path: place["location"].as_str().filter(|path| !path.is_empty()),
+            line: place["line"].as_u64(),
+            evidence: place["evidence"].as_str(),
+            ships: place["ships"].as_str(),
+            check: place["certificate_check"].as_str(),
+            password: place["password_stretching"]["scheme"].is_string()
+                || place["password"] == true,
+            uses: place["uses"].as_array().map(|_| functions(&place["uses"])),
+            versions: place_versions(&place["versions"]).unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
     fn saved(place: &'a Value, asset_place: &Self, facts: Self) -> Self {
         let evidence = saved_evidence(place).or(asset_place.evidence);
         Self {
@@ -840,6 +878,8 @@ impl<'a> Place<'a> {
             uses: facts.uses.or(asset_place.uses),
             versions: facts.versions,
             offer: facts.offer,
+            invalid: facts.invalid,
+            ..Self::default()
         }
     }
 }
@@ -875,6 +915,9 @@ impl Rule {
         library_unknown: bool,
         tls_row: bool,
     ) -> Answer {
+        if place.invalid {
+            return Answer::Unknown;
+        }
         let uses = place.uses.unwrap_or(0);
         let hybrid_only = uses & crypto::use_bit("hybrid-component") != 0
             && uses & crypto::use_bit("standalone-key-exchange") == 0;
@@ -1044,7 +1087,10 @@ impl Rule {
             .and(test(self.curve.as_deref(), asset.curve, equal))
             .and(test(self.path.as_deref(), place.path, |prefix, path| {
                 path.strip_prefix(prefix).is_some_and(|suffix| {
-                    suffix.is_empty() || prefix.ends_with('/') || suffix.starts_with(['/', '!'])
+                    suffix.is_empty()
+                        || prefix.ends_with('/')
+                        || suffix.starts_with('/')
+                        || suffix.starts_with("!/")
                 })
             }))
             .and(test(self.evidence.as_deref(), evidence, equal))
@@ -1107,16 +1153,17 @@ pub struct Report<'a> {
     tls_groups_omitted: Option<bool>,
     status: u8,
     #[serde(skip)]
-    broken_occurrences: BTreeMap<String, Vec<(usize, &'a Rule)>>,
+    broken_occurrences: BTreeMap<String, Vec<(usize, usize)>>,
 }
 
-impl<'a> Report<'a> {
-    pub(crate) fn broken_at(&self, reference: &str, occurrence: usize) -> Option<&'a Rule> {
+impl Report<'_> {
+    pub(crate) fn broken_at(&self, reference: &str, occurrence: usize) -> Option<(&str, &str)> {
         let occurrences = self.broken_occurrences.get(reference)?;
         let index = occurrences
             .binary_search_by_key(&occurrence, |(index, _)| *index)
             .ok()?;
-        Some(occurrences[index].1)
+        let row = &self.rules[occurrences[index].1];
+        Some((row.id, &row.because))
     }
 
     pub fn status(&self) -> u8 {
@@ -1273,28 +1320,52 @@ impl<'a> Evaluation<'a> {
         asset: &Asset<'_>,
         place: &Place<'_>,
         fallback: &str,
-    ) -> Result<Option<&'a Rule>, String> {
+    ) -> Result<(), String> {
+        self.observe_count(asset, place, fallback, 1).map(|_| ())
+    }
+
+    fn observe_count(
+        &mut self,
+        asset: &Asset<'_>,
+        place: &Place<'_>,
+        fallback: &str,
+        observations: usize,
+    ) -> Result<Option<usize>, String> {
         // Every repetition of a rule can compare a prefix and several short words.
         self.spend(
             self.rules.rules.len() * (256 + place.path.map_or(0, |path| path.len().min(513))),
         )?;
-        let mut broken = None;
-        for (rule, row) in self.rules.rules.iter().zip(&mut self.report.rules) {
+        let mut first_break = None;
+        for (index, (rule, row)) in self
+            .rules
+            .rules
+            .iter()
+            .zip(&mut self.report.rules)
+            .enumerate()
+        {
+            if place.aggregate
+                && (rule.certificate_check.is_none()
+                    || rule.path.is_some()
+                    || rule.evidence.is_some()
+                    || rule.ships.is_some())
+            {
+                continue;
+            }
             let answer = rule.ask(asset, place, self.rules.library_unknown, row.tls_row);
             let (count, places) = match (answer, row.active) {
                 (Answer::Kept, _) => {
-                    row.kept += 1;
+                    row.kept = row.kept.saturating_add(observations);
                     continue;
                 }
                 (Answer::Broken, Some(false)) => (&mut row.scheduled, &mut row.scheduled_at),
                 (Answer::Broken, _) => {
-                    broken.get_or_insert(rule);
+                    first_break.get_or_insert(index);
                     (&mut row.broken, &mut row.broken_at)
                 }
                 (Answer::Unknown, _) => (&mut row.unknown, &mut row.unknown_at),
             };
-            *count += 1;
-            if places.len() < EXAMPLES {
+            *count = count.saturating_add(observations);
+            if !place.aggregate && places.len() < EXAMPLES {
                 let mut path = clean(place.path.unwrap_or(fallback));
                 if let Some(line) = place.line.filter(|line| *line != 0) {
                     use std::fmt::Write;
@@ -1316,7 +1387,7 @@ impl<'a> Evaluation<'a> {
                 places.push(path);
             }
         }
-        Ok(broken)
+        Ok(first_break)
     }
 
     fn finish(mut self, strict: bool) -> Report<'a> {
@@ -1352,7 +1423,7 @@ impl Rules {
         self.evaluate(document, strict, false)
     }
 
-    pub fn scan_for_sarif(
+    pub fn scan_sarif(
         &self,
         artifacts: &[cyclonedx::Artifact<'_>],
         strict: bool,
@@ -1395,6 +1466,11 @@ impl Rules {
         } else {
             OfferIndex::default()
         };
+        let supports_crypto = matches!(document["specVersion"].as_str(), Some("1.6" | "1.7"));
+        let own = supports_crypto
+            && document["metadata"]["tools"]["components"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == crate::TOOL));
         for component in components {
             evaluation.component(component, &offers, &mut has_coverage, &mut named_gaps)?;
         }
@@ -1402,11 +1478,27 @@ impl Rules {
             evaluation.component(component, &offers, &mut has_coverage, &mut named_gaps)?;
         }
         let compositions = list(document, "compositions")?;
+        let mut inventory = BTreeSet::new();
+        let mut complete = BTreeSet::new();
+        let mut all_identified = crypto_refs(components, &mut inventory);
+        if let Some(root) = document["metadata"].get("component") {
+            all_identified &= crypto_refs(std::slice::from_ref(root), &mut inventory);
+        }
         for composition in compositions {
-            has_coverage = true;
+            let assemblies = list(composition, "assemblies")?;
+            let refs = list(composition, "dependencies")?;
+            let applies = supports_crypto
+                && (own
+                    || assemblies.iter().chain(refs).any(|value| {
+                        value
+                            .as_str()
+                            .is_some_and(|value| inventory.contains(value))
+                    }));
+            if !applies {
+                continue;
+            }
             if composition["aggregate"] != "complete" {
-                let refs = list(composition, "dependencies")?;
-                for reference in refs {
+                for reference in refs.iter().chain(assemblies) {
                     let reference = reference
                         .as_str()
                         .ok_or("CBOM dependency reference must be text")?;
@@ -1414,16 +1506,35 @@ impl Rules {
                         evaluation.missed(reference);
                     }
                 }
-                if refs.is_empty() {
+                if refs.is_empty() && assemblies.is_empty() {
                     evaluation.missed("CBOM reports incomplete or unknown coverage");
                 }
+            } else {
+                complete.extend(assemblies.iter().chain(refs).filter_map(Value::as_str));
             }
         }
-        if !has_coverage {
+        if !(own && has_coverage
+            || all_identified && !inventory.is_empty() && inventory.is_subset(&complete))
+        {
             evaluation.missed("CBOM has no coverage information");
         }
         Ok(evaluation.finish(strict))
     }
+}
+
+fn crypto_refs<'a>(components: &'a [Value], refs: &mut BTreeSet<&'a str>) -> bool {
+    let mut identified = true;
+    for component in components {
+        if component["type"] == "cryptographic-asset" {
+            identified &= component["bom-ref"]
+                .as_str()
+                .is_some_and(|id| refs.insert(id));
+        }
+        if let Some(inner) = component["components"].as_array() {
+            identified &= crypto_refs(inner, refs);
+        }
+    }
+    identified
 }
 
 fn list<'a>(document: &'a Value, key: &str) -> Result<&'a [Value], String> {
@@ -1761,54 +1872,154 @@ impl Evaluation<'_> {
         Ok(())
     }
 
-    fn place_facts(&self, component: &Value) -> Result<BTreeMap<u64, Place<'static>>, String> {
+    fn retained(
+        &mut self,
+        component: &Value,
+        asset: &Asset<'_>,
+        fallback: &str,
+    ) -> Result<(), String> {
+        let expected =
+            properties(component, "oyzu-cbom:occurrences").try_fold(0_usize, |total, text| {
+                let (seen, _) = text.split_once(" in ")?;
+                let (_, shown) = text.rsplit_once(", ")?;
+                let shown: usize = shown.strip_suffix(" listed")?.parse().ok()?;
+                total.checked_add(seen.parse::<usize>().ok()?.checked_sub(shown)?)
+            });
+        let mut total = 0_usize;
+        for text in properties(component, "oyzu-cbom:retained-evidence") {
+            self.spend(text.len())?;
+            cyclonedx::DocumentLimit::default()
+                .charge(text.as_bytes())
+                .map_err(|error| error.to_string())?;
+            let Unique(records) = serde_json::from_str(text).map_err(|error| error.to_string())?;
+            let prefix = records["prefix"]
+                .as_str()
+                .filter(|prefix| prefix.len() <= 4096)
+                .ok_or("CBOM retained evidence has an invalid path prefix")?;
+            let records = records["places"]
+                .as_object()
+                .ok_or("CBOM retained evidence must be an object")?;
+            for (facts, count) in records {
+                self.spend(prefix.len())?;
+                let count = count
+                    .as_u64()
+                    .and_then(|count| usize::try_from(count).ok())
+                    .filter(|count| *count > 0 && *count <= cyclonedx::DOCUMENT_TOKENS)
+                    .ok_or("CBOM retained evidence has an invalid count")?;
+                let Unique(facts) =
+                    serde_json::from_str(facts).map_err(|error| error.to_string())?;
+                let mut place = Place::live(&facts);
+                let path = facts["location"]
+                    .as_str()
+                    .map(|suffix| format!("{prefix}{suffix}"));
+                place.path = path.as_deref().filter(|path| !path.is_empty());
+                place.invalid = !facts.is_object()
+                    || facts.get("versions").is_some() && place.versions == TlsVersions::Unseen
+                    || facts.get("uses").is_some()
+                        && place.uses.is_none_or(|uses| uses & OPEN_USE != 0)
+                    || facts.get("certificate_check").is_some()
+                        && !matches!(place.check, Some("on" | "off" | "hostname-off"))
+                    || facts.get("ships").is_some()
+                        && !matches!(
+                            place.ships,
+                            Some("yes" | "dependency" | "not-found" | "unknown")
+                        );
+                self.observe_count(asset, &place, fallback, count)?;
+                total = total.saturating_add(count);
+            }
+        }
+        if expected != Some(total) {
+            self.missed("additional finding locations were not recorded");
+        }
+        Ok(())
+    }
+
+    fn place_facts(
+        &mut self,
+        component: &Value,
+        count: usize,
+    ) -> Result<(BTreeMap<u64, Place<'static>>, usize), String> {
         let mut places = BTreeMap::<u64, Place<'static>>::new();
-        for field in [
+        let mut orphaned = 0;
+        for (slot, field) in [
             "oyzu-cbom:occurrence-use",
             "oyzu-cbom:occurrence-versions",
             "oyzu-cbom:occurrence-ships",
             "oyzu-cbom:occurrence-certificate-check",
             "oyzu-cbom:password-stretching",
-        ] {
-            for text in properties(component, field) {
-                self.spend(text.len())?;
-                if text.len() > 4096 {
-                    continue;
-                }
-                let Ok(value) = serde_json::from_str::<Value>(text) else {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for raw in property_values(component, field) {
+                let Some(text) = raw.as_str() else {
+                    orphaned += 1;
                     continue;
                 };
-                let Some(index) = value["occurrence"].as_u64() else {
+                self.spend(text.len())?;
+                if text.len() > 4096 {
+                    orphaned += 1;
+                    continue;
+                }
+                let value = match serde_json::from_str::<Unique>(text) {
+                    Ok(Unique(value)) => value,
+                    Err(error) if error.to_string().starts_with("duplicate JSON member") => {
+                        return Err(error.to_string())
+                    }
+                    Err(_) => {
+                        orphaned += 1;
+                        continue;
+                    }
+                };
+                let Some(index) = value["occurrence"]
+                    .as_u64()
+                    .filter(|index| *index < count as u64)
+                else {
+                    orphaned += 1;
                     continue;
                 };
                 let place = places.entry(index).or_default();
+                let previously_set = place.fields & (1 << slot) != 0;
+                place.fields |= 1 << slot;
                 match field {
-                    "oyzu-cbom:occurrence-use" if value["uses"].is_array() => {
-                        place.uses = Some(place.uses.unwrap_or(0) | functions(&value["uses"]));
+                    "oyzu-cbom:occurrence-use" => {
+                        let uses = value["uses"].is_array().then(|| functions(&value["uses"]));
+                        place.invalid |= uses.is_none()
+                            || uses.is_some_and(|uses| uses & OPEN_USE != 0)
+                            || previously_set && uses != place.uses;
+                        place.uses = uses;
                     }
                     "oyzu-cbom:occurrence-versions" => {
-                        place.versions = place.versions.merge(
-                            place_versions(&value["versions"]).unwrap_or(TlsVersions::Conflict),
-                        );
+                        let versions =
+                            place_versions(&value["versions"]).unwrap_or(TlsVersions::Conflict);
+                        place.versions = place.versions.merge(versions);
+                        place.invalid |= place.versions == TlsVersions::Conflict;
                     }
                     "oyzu-cbom:occurrence-ships" => {
-                        place.ships = ["yes", "dependency", "not-found", "unknown"]
+                        let ships = ["yes", "dependency", "not-found", "unknown"]
                             .into_iter()
                             .find(|word| value["value"] == *word);
+                        place.invalid |= ships.is_none() || previously_set && ships != place.ships;
+                        place.ships = ships;
                     }
                     "oyzu-cbom:occurrence-certificate-check" => {
-                        place.check = ["on", "off", "hostname-off"]
+                        let check = ["on", "off", "hostname-off"]
                             .into_iter()
                             .find(|word| value["value"] == *word);
+                        place.invalid |= check.is_none() || previously_set && check != place.check;
+                        place.check = check;
                     }
                     "oyzu-cbom:password-stretching" => {
-                        place.password |= value["parameters"]["scheme"].is_string();
+                        let password = value["parameters"]["scheme"].is_string();
+                        place.invalid |= !value["parameters"].is_object()
+                            || previously_set && password != place.password;
+                        place.password = password;
                     }
                     _ => {}
                 }
             }
         }
-        Ok(places)
+        Ok((places, orphaned))
     }
 
     fn component<'a>(
@@ -1840,12 +2051,6 @@ impl Evaluation<'_> {
             for part in parts {
                 self.missed(part);
             }
-        }
-        if properties(component, "oyzu-cbom:occurrences")
-            .next()
-            .is_some()
-        {
-            self.missed("additional finding locations were not recorded");
         }
         if component["type"] == "cryptographic-asset"
             && !matches!(
@@ -1881,7 +2086,7 @@ impl Evaluation<'_> {
                 asset_place.offer = offers.at(tls_offer, group, &Value::Null, asset_place.evidence);
                 self.observe(&asset, &asset_place, fallback)?;
             }
-            let facts = self.place_facts(component)?;
+            let (facts, orphaned) = self.place_facts(component, places.len())?;
             let mut broken = Vec::new();
             for (index, place) in places.iter().enumerate() {
                 if !place.is_object() {
@@ -1890,7 +2095,7 @@ impl Evaluation<'_> {
                 let facts = facts.get(&(index as u64)).copied().unwrap_or_default();
                 let mut observed = Place::saved(place, &asset_place, facts);
                 observed.offer = offers.at(tls_offer, group, place, observed.evidence);
-                let matched = self.observe(&asset, &observed, fallback)?;
+                let matched = self.observe_count(&asset, &observed, fallback, 1)?;
                 if let Some(rule) = matched.filter(|_| self.record_occurrences) {
                     broken.push((index, rule));
                 }
@@ -1899,6 +2104,38 @@ impl Evaluation<'_> {
                 self.report
                     .broken_occurrences
                     .insert(reference.to_owned(), broken);
+            }
+            if orphaned != 0 {
+                self.observe_count(
+                    &asset,
+                    &Place {
+                        invalid: true,
+                        ..Place::default()
+                    },
+                    fallback,
+                    orphaned,
+                )?;
+            }
+            self.retained(component, &asset, fallback)?;
+            if (asset.combined || places.is_empty())
+                && matches!(check, Some("off" | "hostname-off"))
+                && property_values(component, "oyzu-cbom:occurrence-certificate-check")
+                    .next()
+                    .is_none()
+                && properties(component, "oyzu-cbom:retained-evidence")
+                    .next()
+                    .is_none()
+            {
+                self.observe(
+                    &asset,
+                    &Place {
+                        evidence: Some("config"),
+                        check,
+                        aggregate: true,
+                        ..Place::default()
+                    },
+                    fallback,
+                )?;
             }
         }
         for inner in list(component, "components")? {
@@ -1913,10 +2150,74 @@ fn document(bytes: &[u8]) -> Result<Value, String> {
     cyclonedx::DocumentLimit::default()
         .charge(bytes)
         .map_err(|error| error.to_string())?;
-    let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let Unique(value) = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if value["bomFormat"] != "CycloneDX" || value["specVersion"].as_str().is_none_or(str::is_empty)
     {
         return Err("expected a CycloneDX JSON CBOM".to_owned());
     }
     Ok(value)
+}
+
+struct Unique(Value);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: de::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct ObjectKeys;
+        impl<'de> de::Visitor<'de> for ObjectKeys {
+            type Value = Unique;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON with unique object keys")
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Unique, A::Error> {
+                let mut values = Vec::new();
+                while let Some(Unique(value)) = seq.next_element()? {
+                    values.push(value);
+                }
+                Ok(Unique(Value::Array(values)))
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut input: A) -> Result<Unique, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some(key) = input.next_key::<String>()? {
+                    if fields.contains_key(&key) {
+                        return Err(de::Error::custom("duplicate JSON member"));
+                    }
+                    let Unique(value) = input.next_value()?;
+                    fields.insert(key, value);
+                }
+                Ok(Unique(Value::Object(fields)))
+            }
+        }
+        input.deserialize_any(ObjectKeys)
+    }
 }

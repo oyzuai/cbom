@@ -286,7 +286,7 @@ fn run(options: &Options) -> Result<u8, String> {
         .as_ref()
         .map(|rules| match &cbom {
             Some(document) => rules.check_document(document, options.strict),
-            None if format == Format::Sarif => rules.scan_for_sarif(&artifacts, options.strict),
+            None if format == Format::Sarif => rules.scan_sarif(&artifacts, options.strict),
             None => rules.scan(&artifacts, options.strict),
         })
         .transpose()?;
@@ -315,7 +315,7 @@ fn run(options: &Options) -> Result<u8, String> {
         Format::CycloneDx => cyclonedx::encode(&cbom.expect("the CycloneDX bill was built"))?,
         Format::Sarif => {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
-            let mut document = sarif::log_with_rules(
+            let mut document = sarif::log_with_report(
                 &artifacts.iter().zip(paths).collect::<Vec<_>>(),
                 report.as_ref(),
             );

@@ -11,7 +11,7 @@ pub(crate) struct Details {
 
 impl Details {
     pub(crate) fn write_levels(self, properties: &mut Value) {
-        if let Some(bits) = self.classical {
+        if let Some(bits) = self.classical() {
             properties["classicalSecurityLevel"] = json!(bits);
         }
         if let Some(category) = self.quantum {

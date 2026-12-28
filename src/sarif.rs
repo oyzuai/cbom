@@ -8,7 +8,7 @@ use crate::{
     crypto::{chrome_p256 as chrome, security_levels},
     cyclonedx::{checking, findings, record, reference_of, shipping, shown, Artifact},
     image::Layers,
-    rules::Report,
+    rules::{Report, Rules},
     TOOL,
 };
 use serde_json::{json, Value};
@@ -32,7 +32,23 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
     log_with_rules(artifacts, None)
 }
 
-pub fn log_with_rules(
+pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&Rules>) -> Value {
+    let report = checks.and_then(|checks| {
+        let artifacts: Vec<_> = artifacts
+            .iter()
+            .map(|(artifact, _)| Artifact {
+                name: artifact.name,
+                sha256: artifact.sha256,
+                answer: artifact.answer,
+                is_source: artifact.is_source,
+            })
+            .collect();
+        checks.scan_sarif(&artifacts, false).ok()
+    });
+    log_with_report(artifacts, report.as_ref())
+}
+
+pub fn log_with_report(
     artifacts: &[(&Artifact, Option<&str>)],
     checks: Option<&Report<'_>>,
 ) -> Value {
@@ -91,6 +107,9 @@ pub fn log_with_rules(
                 let line = place["line"].as_u64().filter(|line| *line > 0);
                 at["physicalLocation"]["region"] = json!({"startLine": line.unwrap_or(1)});
                 let mut properties = json!({"evidence": evidence});
+                if let Some(successor) = finding["standardized_as"].as_str() {
+                    properties["standardized_as"] = json!(successor);
+                }
                 let defaults: Vec<_> = finding["key_exchange_defaults"]
                     .as_array()
                     .into_iter()
@@ -140,13 +159,11 @@ pub fn log_with_rules(
                     **next += 1;
                     broken
                 });
-                if let Some(broken) = broken {
+                if let Some((id, because)) = broken {
                     result["level"] = json!("error");
-                    result["message"]["text"] = json!(plain(&format!(
-                        "{message}. Rule {}: {}",
-                        broken.id, broken.because
-                    )));
-                    result["properties"]["brokenRule"] = json!(broken.id);
+                    result["message"]["text"] =
+                        json!(plain(&format!("{message}. Rule {id}: {because}")));
+                    result["properties"]["brokenRule"] = json!(id);
                 }
                 if let Some(public) = public {
                     result["fingerprints"] = json!({"spkiSha256": public});

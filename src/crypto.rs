@@ -31,6 +31,7 @@ mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
+mod linux_kernel;
 mod native;
 mod node;
 mod plist;
@@ -252,7 +253,18 @@ pub(crate) fn tls_version(word: &str) -> Option<u8> {
 }
 
 /// The versions stated by one call or setting, before runtime defaults apply.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub(crate) enum TlsVersions {
     #[default]
     Unseen,
@@ -483,10 +495,56 @@ impl Places {
     fn render(&self, out: &mut Value, named: usize) {
         out["seen"] = json!(self.all.len());
         let has_group_use = out["functions"].is_array();
-        if let Some(word) = self.checks.word() {
+        if let Some(word) = self.checks.word().filter(|word| *word != "on") {
             out["certificate_check"] = json!(word);
         }
-        let places = self.named(named).into_iter().map(|((place, work), facts)| {
+        let selected = self.named(named);
+        if selected.len() < self.all.len()
+            && matches!(out["kind"].as_str(), Some("algorithm" | "protocol"))
+        {
+            let visible: BTreeSet<_> = selected.iter().map(|(key, _)| *key).collect();
+            let mut retained = BTreeMap::new();
+            for ((place, work), facts) in self.all.iter().filter(|(key, _)| !visible.contains(key))
+            {
+                let password = work.iter().any(|(key, _)| *key == "scheme");
+                let key = (
+                    &place.location,
+                    place.evidence,
+                    facts.checks,
+                    facts.versions,
+                    facts.uses,
+                    password,
+                );
+                *retained.entry(key).or_insert(0_usize) += 1;
+            }
+            out["retained"] = retained
+                .into_iter()
+                .map(
+                    |((location, evidence, checks, versions, uses, password), count)| {
+                        let mut value =
+                            json!({"location":location,"evidence":evidence.word(),"count":count});
+                        if let Some(word) = checks.word() {
+                            value["certificate_check"] = json!(word);
+                        }
+                        if let Some(versions) = versions.render() {
+                            value["versions"] = versions;
+                        }
+                        if uses != 0 {
+                            value["uses"] = json!(USES
+                                .iter()
+                                .copied()
+                                .filter(|word| uses & use_bit(word) != 0)
+                                .collect::<Vec<_>>());
+                        }
+                        if password {
+                            value["password"] = json!(true);
+                        }
+                        value
+                    },
+                )
+                .collect();
+        }
+        let places = selected.into_iter().map(|((place, work), facts)| {
             let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
             if let Some(line) = place.line {
@@ -563,6 +621,9 @@ impl Finding {
             "protocol"
         };
         let mut out = json!({"kind": kind, "name": algorithm.full_name()});
+        if let Some(successor) = algorithm.standardized_as() {
+            out["standardized_as"] = json!(successor);
+        }
         if algorithm.is_generator() {
             out["generator_for_secrets"] = json!(false);
             out["description"] = json!(algorithms::GENERATOR_NOTE);
@@ -724,6 +785,8 @@ pub struct Cryptography {
     dotnet: dotnet::Files,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
+    #[serde(with = "crate::wire::paths")]
+    kernel_sources: BTreeSet<String>,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     #[serde(with = "absorb::path_reasons")]
@@ -1250,6 +1313,17 @@ impl Detector for Cryptography {
             Kind::Other(_) if self.is_source && file.name().ends_with(".cs") => Kind::CsharpSource,
             kind => kind,
         };
+        if matches!(
+            kind,
+            Kind::NativeSource
+                | Kind::RustSource
+                | Kind::GoSource
+                | Kind::JavaSource
+                | Kind::CsharpSource
+        ) || matches!(kind, Kind::Settings(format) if format.is_code())
+        {
+            linux_kernel::source_code::raw(self, file)?;
+        }
         // They can be written into any file, also into one that is not read.
         let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
         if is_text {
@@ -1385,6 +1459,7 @@ impl Detector for Cryptography {
         scripts::finish(self);
         python::finish(self);
         rust::finish(self);
+        linux_kernel::source_code::finish(self);
         self.look_for_needed();
         java::runtime::finish(self);
         node::runtime::finish(self);

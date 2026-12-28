@@ -202,6 +202,51 @@ it is, and has a reader for each:
   payload. Other encodings give the algorithm where the setting identifies it.
 - *Any other text* that names cryptography is reported as not read.
 
+![Source readers and ELF evidence lead to the same Linux Crypto API name parser](linux-kernel.svg)
+
+The Linux Crypto API takes algorithm names such as `cbc(aes)` and
+`authenc(hmac(sha256),cbc(aes))`. The parser in `crypto/linux_kernel.rs` reads the
+templates and their arguments together. It limits name length and nesting, and
+recognizes the usual names and driver spellings for the algorithms it knows.
+The findings keep the kernel name alongside the algorithm names used in the bill.
+
+- Source readers recognize `AF_ALG`, `PF_ALG` and `sockaddr_alg` in code, and
+  socket calls with family 38. The family can come from a constant, macro or
+  local assignment. Declarations in address-family tables, comments and quoted
+  text do not count as uses. Where the address is unresolved, the source is
+  reported as partially read.
+- C and C++ read named and positional `sockaddr_alg` initializers, literal
+  assignments and string copies into a named address. Calls to a helper that
+  supplies a Linux Crypto API type and name can indicate partial coverage.
+- Rust follows `libc::sockaddr_alg` and its imported aliases to struct literals
+  and explicit variable and parameter types. It reads literal field values,
+  slice copies and C string copies. It reads literal type and algorithm arguments
+  to nix's address constructor. Socket wrappers or field changes that need more
+  value flow are reported as partially read.
+- Go reads the `Type` and `Name` fields of `golang.org/x/sys/unix.SockaddrALG`
+  literals through the import that names the type. An address built in steps or
+  with a field the reader cannot resolve is reported as partially read.
+- Python follows the family given to `socket.socket` and the address tuple passed
+  to `bind` on the same socket. An unresolved address or a socket whose bind
+  could not be followed is reported as partially read.
+- ELF data can contain a populated `sockaddr_alg`. The reader checks the address
+  family and the positions of the type and name in the Linux UAPI layout. A call
+  to `socket` and separate strings naming a compatible type and algorithm also
+  count as evidence. Bare names require a socket call with the Linux Crypto API
+  family. If the call's family is unresolved, only parenthesized algorithm names
+  count. The finding says which evidence it used. A call with the Linux Crypto
+  API family and no readable name is reported as partially read.
+
+The kernel's CRC32C checksum does not produce a cryptography finding or an
+incomplete-read reason. A default RNG selected through `stdrng` is reported as
+chosen at runtime.
+
+Kernel module allocation calls and dm-crypt settings are outside this reader.
+The interface and names come from the [Linux UAPI header](https://github.com/torvalds/linux/blob/master/include/uapi/linux/if_alg.h),
+[userspace interface](https://docs.kernel.org/crypto/userspace-if.html),
+[Crypto API architecture](https://docs.kernel.org/crypto/architecture.html) and
+[Crypto API examples](https://docs.kernel.org/4.18/crypto/api-samples.html).
+
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
 ### Java and Kotlin library calls
@@ -225,6 +270,13 @@ algorithm evidence.
 
 The fallback examines wildcard and alias imports as well as the resolved types
 of source expressions, including fully qualified receivers and constructors.
+For parameter fields it checks the declaring type and field regardless of
+capitalization. It reads qualified references, including fully qualified names,
+and names brought in by single or wildcard member imports. It also follows field
+access through values with a resolved type. This works whether the value is
+passed directly or saved in a variable. A field on a resolved type
+with an explicit field table is named as unread if the table omits it. A bare
+unlisted name needs a single wildcard member import that can supply the field.
 An explicit import belongs to the checkout when its type, alias or member is
 declared there. Simple type names can resolve through the current package or a
 wildcard import. Supertypes, type arguments, bounds, and class values in
@@ -239,6 +291,46 @@ recognized word and types that require external classpath resolution remain
 outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
 only uses the names and arguments that remain.
+
+#### Newer Java and Kotlin algorithms
+
+![JCA names and resolved library members both reach the common algorithm table. Unknown parameter choices make the file partial.](java-newer-algorithms.svg)
+
+JCA factories use names written in calls, including through a changed import
+name. The JDK's `NamedParameterSpec` constants and Bouncy Castle's parameter
+constants use the declaring type and field. `SSLParameters.setNamedGroups` and
+the key factories use one finding for each hybrid, whose name lists both
+algorithms. Finding one hybrid does not add separate findings for its parts.
+
+Bouncy Castle's lightweight signer, key pair generator and encapsulation methods
+name the algorithm those classes implement. The parameter fields name the
+selected set. A stateful specification constructor whose arguments have not
+been interpreted gives the family and an unread reason. Unknown parameter names,
+unresolved values, and unlisted members of the tracked types give unread
+reasons. Reflective calls and provider lookups whose algorithm cannot be resolved
+also use the existing unread reporting. The scanner does not read JCA provider
+registration as a use, or infer which TLS group will be negotiated.
+
+The AndroidKeyStore provider uses the same key factories and parameter builder as
+other Android code. Looking up the keystore alone has no key algorithm.
+AndroidX Security Crypto 1.1.0 has one `EncryptedFile` scheme and one `MasterKey`
+key scheme. Their constants and corresponding builder calls give AES-GCM with
+a 256-bit key. Supplying a custom `KeyGenParameterSpec` leaves the master key
+choice open at that call. The two Kotlin extensions have named JVM facades.
+
+The registry keeps submission names such as `Kyber768` separate from their later
+standards. A finding gives the later name in `standardized_as` when there is a
+successor. The source-to-artifact join can match a bare submission name with
+one of its own parameter sets. The relationship describes the submission and
+standard. For example,
+Bouncy Castle 1.77's `KyberParameterSpec.kyber768` selected Kyber, while 1.82
+retains the deprecated field and backs it with ML-KEM parameters.
+
+The rows cite FIPS 203, 204 and 205 (August 2024), RFC 8391 (May 2018),
+RFC 8554 (April 2019), RFC 10024 (August 2026), the Falcon submission, and the
+Bouncy Castle 1.77 and 1.82 parameter APIs. The JDK service names were checked
+against the SUN and SunJCE provider classes in OpenJDK 26+35. A family is supplied
+only where CycloneDX 1.7 has a value for it.
 
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
@@ -725,6 +817,30 @@ feature turns off. What another file hands on is not followed: the line that han
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
 
+![A Rust library call is resolved through imports and checked against its address or TLS setting](rust-tls.svg)
+
+Hyper's HTTPS connectors are known by their types. For Tonic, Tokio Tungstenite, SQLx,
+Lettre, Redis and rumqttc, `crypto/rust/source/tls.rs` recognizes client calls and TLS
+settings by their library paths. The reader uses types from parameters, local
+bindings, fields and function signatures in the same file. A method of the
+file's own type counts when the receiver has that type. The reader recognizes
+library-specific builder methods and generated Tonic clients. Direct calls,
+named imports, associated functions and generic arguments give the reader
+the library and the type. A literal URL supplies its scheme and options,
+including when a recognized Rust conversion turns it into a typed address.
+SQLx can negotiate TLS even in modes that allow plaintext. The certificate
+check shown for those modes applies when TLS is negotiated.
+
+Runtime addresses, TLS options, and custom verifiers are reported as unread where
+the call depends on them. Function items passed around, qualified trait calls, type
+aliases, wildcard imports, macro-selected names and cross-file re-exports are
+reported where the reader can identify the library.
+
+**Known limits.** Type information comes from the file being read. A builder
+supplied by another file has an unknown type here. The reader reports uncertainty
+when it recognizes a library client call or setting whose address or value depends
+on another file.
+
 ### BEAM modules
 
 ![A release or package goes through the archive walker. Each BEAM module goes from its tables and code to findings and unread calls.](beam.svg)
@@ -968,7 +1084,7 @@ digest. These are the forms the readers can follow:
 | Java, Kotlin and Scala | A resolved signature factory with a known name that gives both the signature scheme and digest. | A factory or algorithm argument the JVM reader could not resolve. |
 | .NET | A resolved RSA, DSA or ECDSA signing or verification call supplies a known `HashAlgorithmName` or a legacy RSA overload's hash name. | A parameter passed through an untraced helper or a call that takes already-hashed bytes without naming the digest. |
 | Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
-| Go source | A direct RSA sign or verify call with a `crypto.Hash` argument carries the direction. A typed `x509` certificate or request literal supplies the signature use. | An indirect call, a digest chosen elsewhere, or a choice not carried through the compiled Go call. |
+| Go source | A direct RSA sign or verify call through a resolved import with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. | An indirect call, an unresolved package binding, a digest chosen elsewhere, or a choice outside the compiled Go call. |
 | Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
 | OpenSSL and settings | A known digest in EVP signing or verification initialization with a directly constructed asymmetric key carries direction. A recognized command or setting can also name a signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
 

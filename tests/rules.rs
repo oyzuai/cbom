@@ -716,8 +716,8 @@ fn live_and_saved_reports_use_the_same_tls_offer() {
         rule(&live, "tls-key-exchange-transition")["unknown_at"],
         json!(["nginx.conf:3 (the setting offers both classical and hybrid or ML-KEM groups)"])
     );
-    let report = rules.scan_for_sarif(&artifacts, false).unwrap();
-    let output = sarif::log_with_rules(&[(&artifacts[0], None)], Some(&report));
+    let report = rules.scan_sarif(&artifacts, false).unwrap();
+    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&report));
     let results = output["runs"][0]["results"].as_array().unwrap();
     assert_eq!(results.len(), 3, "{output}");
     assert!(
@@ -1410,14 +1410,8 @@ fn check_reports_partial_coverage_and_errors() {
 
 #[test]
 fn rules_leave_scan_bytes_and_default_exit_alone() {
-    use oyzu_cbom::{
-        crypto::Cryptography,
-        cyclonedx::{self, Artifact},
-        walk,
-    };
-
     let files = Files::new("scan");
-    let artifact = files.write(
+    files.write(
         "weak.py",
         "import hashlib\nfrom Crypto.Cipher import ARC4\nhashlib.md5(b'x')\nARC4.new(b'key')\n",
     );
@@ -1437,35 +1431,26 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     };
     let plain = scan(&[]);
     assert!(plain.status.success(), "{plain:?}");
-    let answer = walk::artifact(
-        &artifact,
-        "weak.py",
-        &mut [&mut Cryptography::new([])],
-        walk::Limits::default(),
-    );
-    use sha2::{Digest, Sha256};
-    let digest: String = Sha256::digest(fs::read(&artifact).unwrap())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let bill = cyclonedx::bill(&[Artifact {
-        name: "weak.py",
-        sha256: Some(&digest),
-        answer: &answer,
-        is_source: false,
-    }]);
-    for expected in ["MD5", "RC4"] {
-        assert!(bill["components"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|asset| asset["name"] == expected));
+    let expected = include_str!("made/rules/weak-v0.2.0.cdx.json").replace("\r\n", "\n");
+    let old: Value = serde_json::from_str(&expected).unwrap();
+    let mut normalized: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    // v0.2.0 did not record occurrence use. Adding it also changes the serial.
+    assert_ne!(normalized["serialNumber"], old["serialNumber"]);
+    normalized["serialNumber"] = old["serialNumber"].clone();
+    let mut use_facts = 0;
+    for asset in normalized["components"].as_array_mut().unwrap() {
+        if let Some(properties) = asset["properties"].as_array_mut() {
+            properties.retain(|property| {
+                let use_fact = property["name"] == "oyzu-cbom:occurrence-use";
+                use_facts += usize::from(use_fact);
+                !use_fact
+            });
+        }
     }
-    let mut expected = serde_json::to_vec_pretty(&bill).unwrap();
-    expected.push(b'\n');
-    assert!(
-        plain.stdout == expected,
-        "scan bytes differ from the baseline writer"
+    assert!(use_facts > 0);
+    assert_eq!(
+        serde_json::to_string_pretty(&normalized).unwrap() + "\n",
+        expected
     );
     let ruled = scan(&["--rules", "broken-today"]);
     assert_eq!(ruled.status.code(), Some(3), "{ruled:?}");
@@ -1813,6 +1798,62 @@ fn custom_rule_fields_stay_open_without_observations() {
         assert_eq!(row["kept"], 0, "{row}");
         assert_eq!(row["unknown"], 1, "{row}");
     }
+}
+
+#[test]
+fn rules_require_objects_and_possible_sizes() {
+    use oyzu_cbom::rules::Rules;
+    for row in [
+        r#"["r","reason","MD5"]"#,
+        r#"{"id":"r","because":"reason","algorithm":"MD5","min_bits":128}"#,
+    ] {
+        let input = format!("\n{row}\n");
+        let error = Rules::parse(input.as_bytes()).err().expect("invalid rule");
+        assert!(error.starts_with("2:"), "{error}");
+    }
+}
+
+#[test]
+fn rule_paths_use_archive_boundaries() {
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"scope","because":"Limit the rule","algorithm":"MD5","path":"app"}"#,
+    )
+    .unwrap();
+    for (path, status) in [("app!/one", 3), ("app/one", 3), ("app!other/one", 0)] {
+        let mut asset = algorithm("MD5", json!({}));
+        asset["evidence"]["occurrences"][0]["location"] = json!(path);
+        assert_eq!(
+            rules
+                .check_bytes(bill(asset).to_string().as_bytes(), false)
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+}
+
+#[test]
+fn nginx_reports_explicit_certificate_verification() {
+    let files = Files::new("nginx-verification");
+    let input = files.write(
+        "nginx.conf",
+        "server {\n proxy_pass https://upstream;\n proxy_ssl_verify on;\n}\n",
+    );
+    let (saved, live) = round_trip(&files, &[input.as_os_str()]);
+    for report in [saved, live] {
+        assert_eq!(rule(&report, "certificate-check")["kept"], 1, "{report}");
+    }
+}
+
+#[test]
+fn check_rejects_a_directory() {
+    let files = Files::new("directory-report");
+    let rules = oyzu_cbom::rules::Rules::load("broken-today".as_ref()).unwrap();
+    let error = rules
+        .check(&files.0, false)
+        .err()
+        .expect("a directory is not a report");
+    assert!(error.contains("expected a regular file"), "{error}");
 }
 
 #[test]
