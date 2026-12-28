@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 
 fn program() -> Command {
@@ -497,12 +497,16 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     assert_eq!(sarif.status.code(), Some(3), "{sarif:?}");
     let report: Value = serde_json::from_slice(&sarif.stdout).unwrap();
     let results = report["runs"][0]["results"].as_array().unwrap();
-    assert!(results
-        .iter()
-        .any(|result| result["level"] == "error" && result["ruleId"] == "algorithm/RC4"));
-    assert!(results
-        .iter()
-        .any(|result| result["level"] == "note" && result["ruleId"] == "algorithm/MD5"));
+    assert!(
+        results
+            .iter()
+            .any(|result| result["level"] == "error" && result["ruleId"] == "algorithm/RC4")
+    );
+    assert!(
+        results
+            .iter()
+            .any(|result| result["level"] == "note" && result["ruleId"] == "algorithm/MD5")
+    );
 }
 
 #[test]
@@ -621,7 +625,12 @@ fn named_tls_versions_break_rules_at_the_setting() {
             "broken",
             "kept",
         ),
-        ("httpd.conf", "SSLProtocol TLSv1 TLSv1.1\n", "kept", "broken"),
+        (
+            "httpd.conf",
+            "SSLProtocol TLSv1 TLSv1.1\n",
+            "kept",
+            "broken",
+        ),
         ("httpd.conf", "SSLProtocol TLSv1\n", "broken", "kept"),
         (
             "Legacy.java",
@@ -747,13 +756,31 @@ fn compiler_built_tls_settings_carry_their_versions() {
 fn tls_names_in_exclusions_and_other_expressions_do_not_break_rules() {
     let files = Files::new("tls-exclusions");
     for (name, source) in [
-        ("options.py", "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS)\nc.options |= ssl.OP_NO_TLSv1\n"),
-        ("options.c", "#include <openssl/ssl.h>\nvoid f(SSL_CTX *c) { SSL_CTX_set_options(c, SSL_OP_NO_TLSv1); }\n"),
+        (
+            "options.py",
+            "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS)\nc.options |= ssl.OP_NO_TLSv1\n",
+        ),
+        (
+            "options.c",
+            "#include <openssl/ssl.h>\nvoid f(SSL_CTX *c) { SSL_CTX_set_options(c, SSL_OP_NO_TLSv1); }\n",
+        ),
         ("httpd.conf", "SSLProtocol all -TLSv1\n"),
-        ("Mask.cs", "using System.Net.Security;\nusing System.Security.Authentication;\nclass Mask { void Configure(SslClientAuthenticationOptions o, SslProtocols flags) { o.EnabledSslProtocols = flags & ~SslProtocols.Tls; } }\n"),
-        ("Compare.cs", "using System.Security.Authentication;\nclass Compare { bool IsOld(SslProtocols p) { if (p == SslProtocols.Tls) return true; return false; } }\n"),
-        ("Log.java", "class Log { void f() { System.out.println(\"TLSv1\"); } }\n"),
-        ("java.security", "jdk.tls.disabledAlgorithms=TLSv1, TLSv1.1\n"),
+        (
+            "Mask.cs",
+            "using System.Net.Security;\nusing System.Security.Authentication;\nclass Mask { void Configure(SslClientAuthenticationOptions o, SslProtocols flags) { o.EnabledSslProtocols = flags & ~SslProtocols.Tls; } }\n",
+        ),
+        (
+            "Compare.cs",
+            "using System.Security.Authentication;\nclass Compare { bool IsOld(SslProtocols p) { if (p == SslProtocols.Tls) return true; return false; } }\n",
+        ),
+        (
+            "Log.java",
+            "class Log { void f() { System.out.println(\"TLSv1\"); } }\n",
+        ),
+        (
+            "java.security",
+            "jdk.tls.disabledAlgorithms=TLSv1, TLSv1.1\n",
+        ),
     ] {
         let path = files.write(name, source);
         let (saved, live) = round_trip(&files, &["--source".as_ref(), path.as_os_str()]);
@@ -768,11 +795,26 @@ fn tls_names_in_exclusions_and_other_expressions_do_not_break_rules() {
 fn a_shared_tls_place_keeps_unread_settings_open() {
     let files = Files::new("tls-shared-places");
     for (name, source) in [
-        ("Shared.java", "import javax.net.ssl.SSLSocket;\nclass Shared { void configure(SSLSocket s, String[] defaults) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(defaults); } }\n"),
-        ("shared.py", "import ssl\ndef configure(use_default, version):\n    return ssl.SSLContext(version) if use_default else ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)\n"),
-        ("shared.c", "#include <openssl/ssl.h>\nvoid configure(SSL_CTX *c, int fallback) { SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION); SSL_CTX_set_min_proto_version(c, fallback); }\n"),
-        ("haproxy.cfg", "frontend f\n    bind :443 ssl ssl-min-ver TLSv1.2 ssl-min-ver \"${VERSION}\"\n"),
-        ("Shared.cs", "using System.Net.Security;\nusing System.Security.Authentication;\nclass Shared { void Configure(SslClientAuthenticationOptions o, SslProtocols p) { o.EnabledSslProtocols = SslProtocols.Tls12; o.EnabledSslProtocols = p; } }\n"),
+        (
+            "Shared.java",
+            "import javax.net.ssl.SSLSocket;\nclass Shared { void configure(SSLSocket s, String[] defaults) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(defaults); } }\n",
+        ),
+        (
+            "shared.py",
+            "import ssl\ndef configure(use_default, version):\n    return ssl.SSLContext(version) if use_default else ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)\n",
+        ),
+        (
+            "shared.c",
+            "#include <openssl/ssl.h>\nvoid configure(SSL_CTX *c, int fallback) { SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION); SSL_CTX_set_min_proto_version(c, fallback); }\n",
+        ),
+        (
+            "haproxy.cfg",
+            "frontend f\n    bind :443 ssl ssl-min-ver TLSv1.2 ssl-min-ver \"${VERSION}\"\n",
+        ),
+        (
+            "Shared.cs",
+            "using System.Net.Security;\nusing System.Security.Authentication;\nclass Shared { void Configure(SslClientAuthenticationOptions o, SslProtocols p) { o.EnabledSslProtocols = SslProtocols.Tls12; o.EnabledSslProtocols = p; } }\n",
+        ),
     ] {
         let input = files.write(name, source);
         let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
@@ -840,9 +882,21 @@ fn the_tls_occurrence_limit_keeps_an_example_for_each_version() {
 fn shared_tls_lists_keep_each_named_version() {
     let files = Files::new("tls-list-allowances");
     for (name, source, kept) in [
-        ("nginx.conf", "server { ssl_protocols TLSv1.2; ssl_protocols TLSv1; }\n", 1),
-        ("Lists.java", "import javax.net.ssl.SSLSocket;\nclass Lists { void configure(SSLSocket s) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(new String[]{\"TLSv1\"}); } }\n", 0),
-        ("lists.py", "import ssl\ndef configure(b):\n    return ssl.SSLContext(ssl.PROTOCOL_TLSv1_2) if b else ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n", 0),
+        (
+            "nginx.conf",
+            "server { ssl_protocols TLSv1.2; ssl_protocols TLSv1; }\n",
+            1,
+        ),
+        (
+            "Lists.java",
+            "import javax.net.ssl.SSLSocket;\nclass Lists { void configure(SSLSocket s) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(new String[]{\"TLSv1\"}); } }\n",
+            0,
+        ),
+        (
+            "lists.py",
+            "import ssl\ndef configure(b):\n    return ssl.SSLContext(ssl.PROTOCOL_TLSv1_2) if b else ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n",
+            0,
+        ),
     ] {
         let input = files.write(name, source);
         let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
@@ -904,7 +958,10 @@ fn dotnet_runtime_protocol_values_are_reported_as_open() {
         assert_eq!(row["broken"], 0, "{expression}: {live}");
         assert_eq!(row["kept"], 0, "{expression}: {live}");
         let cbom = fs::read_to_string(files.0.join("saved.cdx.json")).unwrap();
-        assert!(cbom.contains("sets .NET TLS protocols that could not be read"), "{expression}: {cbom}");
+        assert!(
+            cbom.contains("sets .NET TLS protocols that could not be read"),
+            "{expression}: {cbom}"
+        );
     }
 }
 
@@ -977,11 +1034,26 @@ fn apache_protocol_edits_can_produce_a_complete_list() {
 fn flexible_tls_settings_leave_versions_open() {
     let files = Files::new("flexible-tls");
     for (name, source) in [
-        ("generic.py", "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS)\n"),
-        ("client.py", "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n"),
-        ("generic.c", "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(TLS_method()); }\n"),
-        ("compat.c", "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(SSLv23_method()); }\n"),
-        ("Default.cs", "using System.Net.Security;\nusing System.Security.Authentication;\nclass Default { void Configure(SslClientAuthenticationOptions o) { o.EnabledSslProtocols = SslProtocols.None; } }\n"),
+        (
+            "generic.py",
+            "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS)\n",
+        ),
+        (
+            "client.py",
+            "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n",
+        ),
+        (
+            "generic.c",
+            "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(TLS_method()); }\n",
+        ),
+        (
+            "compat.c",
+            "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(SSLv23_method()); }\n",
+        ),
+        (
+            "Default.cs",
+            "using System.Net.Security;\nusing System.Security.Authentication;\nclass Default { void Configure(SslClientAuthenticationOptions o) { o.EnabledSslProtocols = SslProtocols.None; } }\n",
+        ),
         ("httpd.conf", "SSLProtocol all\n"),
     ] {
         let path = files.write(name, source);
@@ -1020,6 +1092,64 @@ fn saved_tls_lists_keep_allowances_and_conflicting_bounds_stay_open() {
         let row = rule(&report, "tls11");
         assert_eq!(row["unknown"], 1, "{row}");
     }
+}
+
+#[test]
+fn saved_version_facts_combine_in_every_order() {
+    let facts = [
+        json!({"list":["TLS 1.0"]}),
+        json!({"min":"TLS 1.2"}),
+        json!({"open":true}),
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut asset = protocol(None, None);
+        asset["properties"] = json!(order.map(|index| json!({
+            "name":"oyzu-cbom:occurrence-versions",
+            "value":json!({"occurrence":0,"versions":facts[index]}).to_string()
+        })));
+        let report = saved_report(bill(asset));
+        assert_eq!(rule(&report, "tls10")["broken"], 1, "{report}");
+        assert_eq!(rule(&report, "tls11")["unknown"], 1, "{report}");
+    }
+}
+
+#[test]
+fn saved_version_conflicts_leave_other_facts_available() {
+    let mut asset = protocol(None, Some("off"));
+    let hidden = json!({
+        "location":"hidden","versions":{"conflict":true},"certificate_check":"off","ships":"yes"
+    });
+    asset["properties"].as_array_mut().unwrap().extend([
+        json!({"name":"oyzu-cbom:occurrence-versions",
+            "value":json!({"occurrence":0,"versions":{"conflict":true}}).to_string()}),
+        json!({"name":"oyzu-cbom:occurrence-ships",
+            "value":json!({"occurrence":0,"value":"yes"}).to_string()}),
+        json!({"name":"oyzu-cbom:occurrences","value":"2 in 1 file, 1 listed"}),
+        json!({"name":"oyzu-cbom:retained-evidence",
+            "value":json!({"prefix":"","places":{(hidden.to_string()):1}}).to_string()}),
+    ]);
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"check","because":"Check this fact","certificate_check":"off"}
+{"id":"shipped-check","because":"Check shipped settings","certificate_check":"off","ships":"yes"}
+{"id":"version","because":"Check configured versions","protocol_version":"TLS 1.0"}"#,
+    )
+    .unwrap();
+    let report = serde_json::to_value(
+        rules
+            .check_bytes(bill(asset).to_string().as_bytes(), false)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rule(&report, "check")["broken"], 2, "{report}");
+    assert_eq!(rule(&report, "shipped-check")["broken"], 2, "{report}");
+    assert_eq!(rule(&report, "version")["unknown"], 2, "{report}");
 }
 
 #[test]
