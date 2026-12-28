@@ -4,11 +4,38 @@
 
 use super::super::{
     algorithms::tls,
-    knowledge::{checked, parsed, Offers},
-    Cryptography, File,
+    knowledge::{
+        checked,
+        key_exchange::{self, Library, MACHINE, PROGRAM},
+    },
+    shown, Cryptography, File,
 };
-use serde_json::Value;
+use crate::{mark, turned, Look, SPENT};
 use std::{collections::BTreeMap, sync::LazyLock};
+
+static GROUPS: [u8; 19] = turned(b"jdk.tls.namedGroups");
+
+pub(super) fn groups(name: &str) -> bool {
+    name.as_bytes() == mark(&GROUPS)
+}
+
+pub(in crate::crypto) fn options(into: &mut Cryptography, file: &File) -> Look {
+    let name = file.name();
+    if name != "jvm.options" && !name.ends_with(".vmoptions") {
+        return Ok(());
+    }
+    file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+    let Ok(options) = std::str::from_utf8(file.bytes) else {
+        return Ok(());
+    };
+    into.java_options_set_groups |= options.lines().any(|line| {
+        line.trim()
+            .strip_prefix("-D")
+            .and_then(|option| option.split_once('='))
+            .is_some_and(|(name, _)| groups(name))
+    });
+    Ok(())
+}
 
 /// `25.0.5`, by its numbers. Java 8 calls itself 1.8.0.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
@@ -43,16 +70,10 @@ impl std::fmt::Display for Version {
 }
 
 /// Each Java that is there, and where.
-pub(in crate::crypto) type Runtimes = BTreeMap<Version, String>;
+pub(in crate::crypto) type Runtimes = BTreeMap<String, (String, Version)>;
 
 /// There are few in any artifact, and each is looked at again in the end.
 pub(in crate::crypto) const MOST: usize = 100;
-
-static OFFERS: LazyLock<Offers<Version>> = LazyLock::new(|| {
-    static KNOWLEDGE: LazyLock<Value> =
-        LazyLock::new(|| parsed(include_str!("../../../knowledge/java.json")));
-    Offers::of(&KNOWLEDGE, Version::read)
-});
 
 static CHECKED: LazyLock<Vec<Version>> = LazyLock::new(|| {
     let known = checked("java").map(|one| Version::read(one).expect("this is a version"));
@@ -64,17 +85,30 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
     if file.name() != "release" {
         return false;
     }
-    let text = String::from_utf8_lossy(&file.bytes[..file.bytes.len().min(1 << 16)]);
-    let version = text.lines().find_map(|line| {
+    let bytes = &file.bytes[..file.bytes.len().min(1 << 16)];
+    if file.budget.spend(bytes.len()).is_none() {
+        into.missed(file.path, SPENT);
+        return true;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let mut versions = text.lines().filter_map(|line| {
         let version = line.trim_end().strip_prefix("JAVA_VERSION=\"")?;
-        Version::read(version.strip_suffix('"')?)
+        version.strip_suffix('"')
     });
-    let Some(version) = version else {
+    let Some(raw) = versions.next().filter(|raw| raw.len() <= 64) else {
         return false;
     };
+    let Some(version) = Version::read(raw) else {
+        return false;
+    };
+    if bytes.len() != file.bytes.len() || versions.next().is_some() {
+        into.missed(file.path, "does not give one complete JDK release version");
+    }
     if into.runtimes.len() < MOST {
-        let path = || file.path.to_owned();
-        into.runtimes.entry(version).or_insert_with(path);
+        into.runtimes
+            .insert(file.path.to_owned(), (shown(raw), version));
+    } else {
+        into.missed(file.path, "has more JDK release files than could be kept");
     }
     true
 }
@@ -98,7 +132,7 @@ pub(super) fn compiled(into: &mut Cryptography, file: &File) {
 /// When all files are read, so that the program and its Java are both known.
 pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let runtimes = std::mem::take(&mut into.runtimes);
-    for (version, path) in &runtimes {
+    for (path, (_, version)) in &runtimes {
         let same = CHECKED.iter().find(|one| one.0[0] == version.0[0]);
         let newest = CHECKED.iter().max();
         match (same, newest) {
@@ -114,7 +148,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             _ => {}
         }
     }
-    let Some(finding) = into.findings.get_mut(&tls()) else {
+    let Some(finding) = into.findings.get(&tls()) else {
         return;
     };
     let mut paths = finding.places.all.keys().map(|(place, _)| &place.location);
@@ -122,26 +156,60 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         return;
     };
     let path = path.to_owned();
-    if runtimes.is_empty() {
-        into.note(
-            &path,
-            "uses the TLS of the Java that runs it, which isn't in here, so what that offers isn't known",
-        );
-        return;
-    }
-    let mut unknown = None;
-    for version in runtimes.keys() {
-        let groups = OFFERS.groups(version);
-        if groups.is_empty() {
-            unknown = Some(version);
+    let choice = if into.java_sets_groups {
+        into.missed(&path, "sets JSSE named groups that are not followed");
+        Some(PROGRAM)
+    } else if into.java_options_set_groups {
+        Some("set by configuration")
+    } else {
+        None
+    };
+    let record = |into: &mut Cryptography, version, version_from, location, status| {
+        Library {
+            name: "SunJSSE",
+            version,
+            version_from,
+            version_source: "JDK release file",
+            provider: None,
+            provider_candidates: &[],
+            protocols: None,
+            role: None,
         }
-        finding.groups.extend(groups);
-    }
-    if let Some(version) = unknown {
-        into.note(
-            &path,
-            format!("uses TLS, and what {version} offers isn't known"),
-        );
+        .record(into, tls(), location, status);
+    };
+    match runtimes.len() {
+        0 => {
+            into.note(&path, "uses the TLS of the Java that runs it, which isn't in here, so what that offers isn't known");
+            record(into, "", "", &path, choice.or(Some(MACHINE)));
+        }
+        1 => {
+            let (from, (raw, version)) = runtimes.first_key_value().expect("one runtime");
+            if key_exchange::known("SunJSSE", raw).is_none() {
+                into.note(
+                    &path,
+                    format!("uses TLS, and what {version} offers isn't known"),
+                );
+            }
+            record(into, raw, from, &path, choice);
+        }
+        _ => {
+            into.note(
+                &path,
+                "uses TLS, and which of the bundled Java runtimes it uses isn't known",
+            );
+            if let Some((_, version)) = runtimes
+                .values()
+                .find(|(raw, _)| key_exchange::known("SunJSSE", raw).is_none())
+            {
+                into.note(
+                    &path,
+                    format!("uses TLS, and what {version} offers isn't known"),
+                );
+            }
+            for (from, (raw, _)) in &runtimes {
+                record(into, raw, from, from, choice);
+            }
+        }
     }
 }
 
@@ -169,18 +237,25 @@ mod tests {
 
     #[test]
     fn what_tls_offers_goes_by_the_release() {
-        let offers = |text: &str| OFFERS.groups(&Version::read(text).unwrap());
+        let offers = |text: &str| key_exchange::row("SunJSSE", text);
         for (version, count, is_hybrid) in [
             ("1.8.0_512", 0, false),
             ("11.0.33", 10, false),
+            ("25.0.4", 10, false),
             ("25.0.4.1", 10, false),
             ("25.0.5", 11, true),
+            ("25.0.5.1", 11, true),
             ("26.0.2.1", 10, false),
             ("27", 9, true),
         ] {
-            let offers = offers(version);
+            let offers = offers(version).and_then(|row| row["groups"].as_array());
+            let offers = offers.map_or(&[][..], Vec::as_slice);
             assert_eq!(offers.len(), count, "{version}: {offers:?}");
-            assert_eq!(offers.contains(&"X25519MLKEM768"), is_hybrid, "{version}");
+            assert_eq!(
+                offers.iter().any(|group| group == "X25519MLKEM768"),
+                is_hybrid,
+                "{version}"
+            );
         }
     }
 }
