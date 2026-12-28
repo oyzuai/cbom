@@ -33,6 +33,23 @@ fn names(answer: &Value) -> Vec<&str> {
 }
 
 #[test]
+fn nested_property_groups_qualify_signature_choices() {
+    let example = scan(
+        "application.properties",
+        "examples.signing.signature.algorithm=Falcon-512\n",
+    );
+    assert!(names(&example).is_empty(), "{example}");
+    assert!(unread(&example).contains("not known"), "{example}");
+
+    let configured = scan(
+        "application.properties",
+        "settings.signing.signature.algorithm=Falcon-512\n",
+    );
+    assert_eq!(names(&configured), ["Falcon-512"]);
+    assert_eq!(state(&configured), "covered", "{configured}");
+}
+
+#[test]
 fn vault_header_selects_the_reader() {
     for file in ["network_security_config.xml", "settings.rs", "Cargo.toml"] {
         let answer = scan(file, "$ANSIBLE_VAULT;1.1;AES256\n3132\n");
