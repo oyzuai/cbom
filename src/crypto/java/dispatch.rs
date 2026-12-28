@@ -366,8 +366,8 @@ fn method_selector(name: &str) -> bool {
 
 fn forwards_meta(class: &Class, member: &Member, flow: &Flow, call: &Call) -> bool {
     if member.flags & 0x1000 == 0
-        || member.name != "invokeMethod"
-        || (call.owner, call.name) != ("groovy/lang/MetaClass", "invokeMethod")
+        || !matches!(member.name, "invokeMethod" | "setProperty")
+        || (call.owner, call.name) != ("groovy/lang/MetaClass", member.name)
         || flow.calls.len() != 2
     {
         return false;
@@ -451,6 +451,9 @@ impl<'a> Calls<'a> {
                 legacy.calls = true;
                 continue;
             }
+            if forwards_meta(class, member, flow, call) {
+                continue;
+            }
             let outcome = if let Some(reason) =
                 runtime_code(call.owner, call.name).or_else(|| runtime_var(call))
             {
@@ -502,9 +505,6 @@ impl<'a> Calls<'a> {
                 };
                 method.property_call(&calls, arguments)
             } else if invoker(call.owner) && method_selector(call.name) {
-                if forwards_meta(class, member, flow, call) {
-                    continue;
-                }
                 let args = if matches!(
                     call.owner,
                     INVOKER | "groovy/lang/GroovyObject" | "groovy/lang/GroovyObjectSupport"
