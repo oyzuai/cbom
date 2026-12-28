@@ -1419,12 +1419,7 @@ fn signature_hash(
     member: &Member,
 ) {
     if let Some(algorithm) = digest.and_then(hash) {
-        let use_as = if member.name.starts_with("Sign") {
-            "sign"
-        } else {
-            "verify"
-        };
-        into.found(algorithm.for_signature(), Some(use_as), place);
+        into.found(algorithm.for_signature(), function(&member.name), place);
     } else {
         into.missed(
             &place.location,
@@ -1715,7 +1710,11 @@ fn function(member: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{chosen, implements, steps, versions, Member, Step, CRYPTOGRAPHY};
+    use super::{
+        chosen, implements, signature_hash, steps, takes_signature_hash, versions, Cryptography,
+        Evidence, Member, Occurrence, Step, CRYPTOGRAPHY,
+    };
+    use crate::crypto::use_bits;
 
     #[test]
     fn instructions_are_told_from_what_belongs_to_them() {
@@ -1791,6 +1790,44 @@ mod tests {
         assert!(chosen(&member("HashAlgorithm", 1), None).is_none());
         let default = chosen(&member("HashAlgorithm", 0), None);
         assert_eq!(default.map(|found| found.name), Some("SHA-1"));
+    }
+
+    #[test]
+    fn a_signature_hash_is_made_or_checked_as_its_call_says() {
+        for (name, expected) in [
+            ("SignData", "sign"),
+            ("SignHash", "sign"),
+            ("TrySignData", "sign"),
+            ("TrySignHash", "sign"),
+            ("VerifyData", "verify"),
+            ("VerifyHash", "verify"),
+        ] {
+            let member = Member {
+                namespace: CRYPTOGRAPHY.to_owned(),
+                kind: "RSA".to_owned(),
+                name: name.to_owned(),
+                arguments: Some(5),
+                ends_with_choice: false,
+                takes_value_type: true,
+            };
+            assert!(takes_signature_hash(&member), "{name}");
+            let place = Occurrence {
+                evidence: Evidence::OwnCall,
+                location: "app.dll".to_owned(),
+                line: None,
+                symbol: name.to_owned(),
+                caller: None,
+                source: None,
+            };
+            let mut into = Cryptography::default();
+            signature_hash(&mut into, place, Some("SHA1"), &member);
+            let uses: Vec<_> = into
+                .findings
+                .values()
+                .flat_map(|finding| finding.places.all.values().map(|facts| facts.uses))
+                .collect();
+            assert_eq!(uses, [use_bits(expected)], "{name}");
+        }
     }
 
     #[test]
