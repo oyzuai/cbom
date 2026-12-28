@@ -160,6 +160,45 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
 }
 
 #[test]
+fn a_caddyfile_tells_the_key_of_its_certificates_and_checks_that_are_off() {
+    let known = [
+        ("ed25519", "Ed25519"),
+        ("p256", "EC-P-256"),
+        ("\"p384\"", "EC-P-384"),
+        ("rsa2048", "RSA-2048"),
+        ("rsa4096", "RSA-4096"),
+    ];
+    for (kind, name) in known {
+        for text in [
+            format!("{{\n key_type {kind}\n}}\na.test {{\n respond hi\n}}\n"),
+            format!("a.test {{\n tls {{\n  key_type {kind}\n }}\n}}\n"),
+        ] {
+            let answer = scan("Caddyfile", text.as_bytes(), Limits::default());
+            assert_eq!(state(&answer), "covered", "{text}: {}", unread(&answer));
+            let findings = answer["findings"]["cryptography"].as_array().unwrap();
+            assert!(
+                findings.iter().any(|finding| finding["name"] == name),
+                "{text}: {answer}"
+            );
+        }
+    }
+    for kind in ["{$KEY_TYPE}", "future9", ""] {
+        let text = format!("{{\n key_type {kind}\n}}\n");
+        let answer = scan("Caddyfile", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains("key_type"), "{text}: {answer}");
+    }
+
+    let text = b"a.test {\n reverse_proxy https://b.test {\n  transport http {\n   tls_insecure_skip_verify\n   tls_curves secp384r1\n  }\n }\n}\n";
+    let answer = scan("Caddyfile", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(answer.to_string().contains("\"certificate_check\":\"off\""));
+    assert!(findings
+        .iter()
+        .any(|finding| finding["groups"] == json!(["P-384"])));
+}
+
+#[test]
 fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
     for count in [501, 4000] {
         let groups = "ffdhe2048:".repeat(count);
