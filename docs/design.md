@@ -491,6 +491,10 @@ at nothing in the artifact is open, as in Java.
   opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
+- A module that Python has too, such as `hashlib`, is looked for as Python does it. In
+  a wheel or an installed package it is Python's. In a program's own folder it depends
+  on how the program is started, so a file of that name is followed and reported as
+  not told.
 - A checkout and a wheel give the same finds: callers are spelled by the name a
   module is imported by, not by its path.
 - Compiled files (`.pyc`) aren't decompiled. One that says it was made from a source
