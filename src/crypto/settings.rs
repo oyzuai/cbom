@@ -109,7 +109,7 @@ const MAX_DEPTH: u8 = 6;
 
 /// The language of a text, by its name and how it begins.
 pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
-    if bytes.starts_with(VAULT) {
+    if is_vault(bytes) {
         return Some(Format::Vault);
     }
     let path = path.to_ascii_lowercase();
@@ -250,6 +250,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
 
 /// How a file begins that Ansible has encrypted.
 const VAULT: &[u8] = b"$ANSIBLE_VAULT;";
+
+pub(super) fn is_vault(bytes: &[u8]) -> bool {
+    bytes.starts_with(VAULT)
+}
 
 const JINJA: &[&str] = &[".j2", ".jinja", ".jinja2"];
 /// Templates of many kinds have these.
