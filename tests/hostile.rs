@@ -3519,6 +3519,29 @@ fn a_rust_program_with_one_of_go_in_it_is_read() {
 }
 
 #[test]
+fn incidental_openssh_text_in_a_native_program_is_not_a_release() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0OpenSSH_10.0p2\0");
+    let answer = scan("ssh", &bytes, Limits::default());
+    assert!(
+        !answer.to_string().contains("offers by default"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn many_ssh_release_markers_do_not_take_long() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0SSH-%d.%d-%s%s%s\r\n\0");
+    bytes.extend_from_slice(&b"\0OpenSSH_10.0p2xxxxxxxxxxxxxxxxxxxxxxxxxxxx".repeat(250_000));
+    is_cheap("ssh", &bytes);
+}
+
+#[test]
 fn many_source_files_in_a_rust_program_end_somewhere() {
     let mut files = b"/library/core/src/".to_vec();
     for index in 0..1_000_000 {
