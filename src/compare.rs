@@ -872,10 +872,12 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
     for (group, before) in old_groups {
         let after = new_groups.remove(&group).unwrap_or_default();
         let incomplete = new.truncated.contains(&(group.kind, group.algorithm));
-        let mut by_path = BTreeMap::<(usize, &str), Vec<&Place<'_>>>::new();
+        let mut by_path = BTreeMap::<usize, BTreeMap<&str, Vec<&Place<'_>>>>::new();
         for place in after.iter().rev() {
             by_path
-                .entry((place.root, &place.path))
+                .entry(place.root)
+                .or_default()
+                .entry(&place.path)
                 .or_default()
                 .push(place);
         }
@@ -884,8 +886,9 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
             let paired = new_roots.get(&before.key);
             let matched = paired.and_then(|root| {
                 by_path
-                    .get_mut(&(root.index, place.path.as_str()))
-                    .and_then(Vec::pop)
+                    .get_mut(&root.index)?
+                    .get_mut(place.path.as_str())?
+                    .pop()
             });
             let collision = !old_roots.contains_key(&before.key)
                 || before.ambiguous(&place.path)
@@ -924,7 +927,11 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
             };
             report.place(&group, &place, state, false, reason);
         }
-        for place in by_path.into_values().flatten() {
+        for place in by_path
+            .into_values()
+            .flat_map(BTreeMap::into_values)
+            .flatten()
+        {
             add(&mut report, &group, place, true);
         }
     }
