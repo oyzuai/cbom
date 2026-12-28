@@ -103,6 +103,7 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     let rust = extension == "rs";
+    let csharp = extension == "cs";
     let shell = matches!(
         extension,
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
@@ -174,6 +175,12 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             rest = after;
             return Some(Other);
         }
+        if csharp {
+            if let Some((body, after)) = csharp_text(rest) {
+                rest = after;
+                return Some(Text(body));
+            }
+        }
         if byte == b'\'' && rust && rust_lifetime(bytes) {
             rest = &rest[1..];
             continue;
@@ -229,6 +236,36 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
         return Err(SPENT);
     }
     Ok(())
+}
+
+fn csharp_text(rest: &str) -> Option<(&str, &str)> {
+    if let Some(text) = rest.strip_prefix("@\"") {
+        let mut body = text;
+        while let Some((before, after)) = body.split_once('"') {
+            match after.strip_prefix('"') {
+                Some(after) => body = after,
+                None => return Some((&text[..text.len() - body.len() + before.len()], after)),
+            }
+        }
+        return Some(("", ""));
+    }
+    let width = rest.bytes().take_while(|&byte| byte == b'"').count();
+    if width < 3 {
+        return None;
+    }
+    let text = &rest[width..];
+    let mut body = text;
+    while let Some(at) = body.find('"') {
+        let quotes = body[at..].bytes().take_while(|&byte| byte == b'"').count();
+        if quotes >= width {
+            return Some((
+                text[..text.len() - body.len() + at].trim(),
+                &body[at + quotes..],
+            ));
+        }
+        body = &body[at + quotes..];
+    }
+    Some(("", ""))
 }
 
 /// Where the text ends, or how far it was looked for.

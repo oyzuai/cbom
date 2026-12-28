@@ -194,8 +194,8 @@ declarations to the tokens used by the .NET source resolver. It ignores case,
 reads bracketed identifiers, explicit and implicit line continuations, `'` and
 `REM` comments, straight and curly string delimiters, doubled quotation marks,
 `&` concatenation, base-prefixed integers and numeric literal type characters.
-Integers outside the reader's signed 64-bit range leave a gap. For a qualified name it tries
-the namespaces brought into scope by imports, including SDK defaults. It reads
+Integers outside the reader's signed 64-bit range leave a gap. For a qualified
+name it tries the namespaces brought into scope by imports, including SDK defaults. It reads
 aliases and unconditional `Import Include` items in the nearest `.vbproj`.
 The project's root namespace is used for caller names in the join.
 
@@ -203,23 +203,30 @@ It reads properties and their accessors, continued attributes on declarations,
 attribute lists on parameters, inheritance and interface lists, generic
 constraint declarations, enum declarations with an underlying integer type,
 iterators, operator bodies and event accessors. It follows casts, `If(...)`,
-single-line `If … Then … Else …` statements, block lambdas in arguments,
+single-line `If … Then … Else …` statements, lambdas with typed results and
+block lambdas in arguments,
 initializers and expressions in array bounds, loops, cases, locks and exception
-filters. Array declarations, `ReDim`, `ReDim Preserve` and `Erase` are read. An array
+filters. It reads jagged arrays, nullable declarations, and attribute lists with
+repeated assembly or module targets. Array declarations, `ReDim`, `ReDim Preserve`
+and `Erase` are read. An array
 resize replaces the previous value. `Preserve` carries over a prefix of a tracked
 one-dimensional array when the new bound is known. Resizes through members
-whose value cannot be tracked leave a gap if that value affects the scan.
+whose value cannot be tracked leave a gap if that value affects the scan. A
+resize in a block whose runtime path is open leaves the resulting value open.
 The reader also reads `Else If` as `ElseIf` and carries a `With` receiver into
 relative member accesses.
 It sends Visual Basic commands through the same command reader as C#.
 
 The source reader tries the branches of `#If`, `#ElseIf` and `#Else` with the
 surrounding lines in place. Repeated tests of the same condition share a value
-within a file. The reader tries to cover every reachable arm before it explores
-more combinations, up to 16 alternatives per file. Each alternative uses its
-own imports and declarations, and other files' bodies are followed in the
-primary configuration. Findings stay at their original lines when a later
-alternative runs out of work. Incompatible blocks, unchecked combinations
+within a file, including when enclosed in parentheses. Boolean literals and Boolean or integer values from simple
+file-local `#Const` declarations can select an arm. Other project-defined
+conditions stay open and are reported at the directive. The reader tries to
+cover every reachable arm before it explores more combinations, up to 16
+alternatives per file. Each alternative uses its
+own imports and declarations. Callers that read a conditional constant can
+be followed again with its other values within the scan's budget. Findings stay
+at their original lines when a later alternative runs out of work. Incompatible blocks, unchecked combinations
 and unresolved conditional bindings leave a gap.
 Visual Basic inside ASP.NET pages still reports conditional compilation as unread.
 
@@ -228,9 +235,9 @@ declaration whose lexical boundary is known. Calls keep the path, member and
 line where they were written. Strings and XML text stay out of member
 declarations. Late binding, members on generic type parameters, query
 expressions, collection initializers with `From`, XML literals, interpolated
-strings, dictionary-style `!` access, block lambdas with an explicit return type
-and nested single-line `If` statements are reported as unread. The reader keeps
-the statements it understood before a nested single-line `If`. Expressions whose
+strings, dictionary-style `!` access and nested single-line `If` statements
+are reported as unread. The reader keeps the statements it understood before a
+nested single-line `If`. Expressions whose
 syntax or owner cannot be followed also leave a gap. MSBuild conditions and
 imported project files are not evaluated.
 

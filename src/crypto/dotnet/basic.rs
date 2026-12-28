@@ -179,6 +179,7 @@ enum Kind {
     Number,
     Sign,
     Break,
+    LambdaBreak(&'static str),
     Broken,
 }
 
@@ -196,6 +197,10 @@ impl Part<'_> {
 
     fn named(self) -> bool {
         matches!(self.kind, Kind::Word | Kind::Escaped)
+    }
+
+    fn is_break(self) -> bool {
+        matches!(self.kind, Kind::Break | Kind::LambdaBreak(_))
     }
 }
 
@@ -360,6 +365,7 @@ pub(super) struct Variants<'a> {
     pub opaque: bool,
     pub incomplete: bool,
     pub uncertain: bool,
+    pub open_line: Option<u32>,
 }
 
 impl<'a> Variants<'a> {
@@ -400,13 +406,14 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
         opaque,
         incomplete: false,
         uncertain: false,
+        open_line: None,
     };
     let mut predicates = BTreeMap::new();
     let mut blocks = Vec::<Branch>::new();
     let mut arms = Vec::new();
     let mut current = Guard::default();
     let mut start = 0;
-    let mut fixed = false;
+    let mut constants = BTreeMap::new();
     for line in result
         .parts
         .split_inclusive(|part| part.kind == Kind::Break)
@@ -442,12 +449,27 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
                 result.incomplete = true;
                 return Ok(result);
             };
-            let (yes, no) = predicate(condition, &mut predicates, &mut result.uncertain)
-                .unwrap_or_else(|| {
+            let (condition, negated) = condition_parts(condition, budget)?;
+            let closed = Guard { yes: 1, no: 1 };
+            let known = condition_value(condition, &constants);
+            let (mut yes, mut no) = if let Some(known) = known {
+                if known {
+                    (Guard::default(), closed)
+                } else {
+                    (closed, Guard::default())
+                }
+            } else {
+                if !sdk_condition(condition, &constants) {
+                    result.open_line.get_or_insert(head[1].line);
+                }
+                predicate(condition, &mut predicates, &mut result.uncertain).unwrap_or_else(|| {
                     result.incomplete = true;
-                    let unread = Guard { yes: 1, no: 1 };
-                    (unread, unread)
-                });
+                    (closed, closed)
+                })
+            };
+            if negated {
+                std::mem::swap(&mut yes, &mut no);
+            }
             current = remaining.and(yes);
             *remaining = remaining.and(no);
             arms.push(current);
@@ -470,7 +492,19 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
             arms.extend(branch.remaining);
             current = branch.outside;
         } else {
-            fixed |= directive(head, "const");
+            if directive(head, "const") && current.possible() {
+                if let [_, _, name, equal, value @ ..] = head {
+                    if name.named() && equal.is("=") {
+                        let (value, negated) = condition_parts(value, budget)?;
+                        let known = (current == Guard::default())
+                            .then(|| {
+                                condition_value(value, &constants).map(|value| value != negated)
+                            })
+                            .flatten();
+                        constants.insert(conditional_name(*name), known);
+                    }
+                }
+            }
             result.lines.push((start..end, current));
         }
         start = end;
@@ -482,7 +516,7 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
     if arms.is_empty() {
         return Ok(result);
     }
-    result.uncertain = fixed || result.uncertain && predicates.len() > 1;
+    result.uncertain &= predicates.len() > 1;
     let mut groups = Vec::<Guard>::new();
     for arm in arms.into_iter().filter(|arm| arm.possible()) {
         budget.spend(groups.len() + 1).ok_or(SPENT)?;
@@ -515,21 +549,72 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
     Ok(result)
 }
 
+fn condition_parts<'a, 'p>(
+    mut parts: &'a [Part<'p>],
+    budget: &Budget,
+) -> Result<(&'a [Part<'p>], bool)> {
+    let mut negated = false;
+    while parts.len() > 1 {
+        if parts[0].is("not") {
+            negated = !negated;
+            parts = &parts[1..];
+        } else if parts[0].is("(") {
+            budget.spend(parts.len()).ok_or(SPENT)?;
+            if end_group(parts, 0) != Some(parts.len() - 1) {
+                break;
+            }
+            parts = &parts[1..parts.len() - 1];
+        } else {
+            break;
+        }
+    }
+    Ok((parts, negated))
+}
+
+fn condition_value(parts: &[Part<'_>], constants: &BTreeMap<String, Option<bool>>) -> Option<bool> {
+    let [part] = parts else { return None };
+    if part.is("true") || part.is("false") {
+        return Some(part.is("true"));
+    }
+    if part.kind == Kind::Number {
+        if let Ok(What::Number(value)) = number(part.text) {
+            return Some(value != 0);
+        }
+    }
+    constants.get(&conditional_name(*part)).copied().flatten()
+}
+
+fn conditional_name(part: Part<'_>) -> String {
+    identifier(part.text).unwrap_or(part.text).to_lowercase()
+}
+
+fn sdk_condition(parts: &[Part<'_>], constants: &BTreeMap<String, Option<bool>>) -> bool {
+    match parts {
+        [name] if name.is("debug") || name.is("trace") => {
+            !constants.contains_key(&conditional_name(*name))
+        }
+        [name, sign, value]
+            if name.is("_mytype")
+                && (sign.is("=") || sign.is("<>"))
+                && value.kind == Kind::Text =>
+        {
+            !constants.contains_key(&conditional_name(*name))
+        }
+        _ => false,
+    }
+}
+
 fn predicate(
-    mut parts: &[Part<'_>],
+    parts: &[Part<'_>],
     predicates: &mut BTreeMap<Vec<String>, u64>,
     uncertain: &mut bool,
 ) -> Option<(Guard, Guard)> {
-    let negated = parts.len() == 2 && parts[0].is("not") && parts[1].named();
-    if negated {
-        parts = &parts[1..];
-    }
     *uncertain |= parts.len() != 1 || !parts[0].named();
     let key = parts
         .iter()
         .map(|part| {
             if part.named() {
-                part.text.to_lowercase()
+                conditional_name(*part)
             } else {
                 part.text.to_owned()
             }
@@ -546,11 +631,11 @@ fn predicate(
     };
     let yes = Guard { yes: bit, no: 0 };
     let no = Guard { yes: 0, no: bit };
-    Some(if negated { (no, yes) } else { (yes, no) })
+    Some((yes, no))
 }
 
 fn without_break<'a, 'p>(line: &'a [Part<'p>]) -> &'a [Part<'p>] {
-    if line.last().is_some_and(|part| part.kind == Kind::Break) {
+    if line.last().is_some_and(|part| part.is_break()) {
         &line[..line.len() - 1]
     } else {
         line
@@ -875,11 +960,12 @@ impl<'a> Lower<'a> {
         let mut statement = Vec::new();
         let mut groups = Vec::new();
         let mut lambdas = Vec::<&str>::new();
+        let mut lambda_at: Option<usize> = None;
         let mut single_if = false;
         let mut conditional = 0_u32;
         let can_recover =
             !self.rendering && !expression && !matches!(self.blocks.last(), Some(Block::Lambda(_)));
-        'lines: for line in parts.split(|part| part.kind == Kind::Break) {
+        'lines: for line in parts.split(|part| part.is_break()) {
             self.budget.spend(line.len() + 1).ok_or(SPENT)?;
             if line.first().is_some_and(|part| part.is("#")) {
                 let mut words = line.iter().skip(1);
@@ -936,6 +1022,7 @@ impl<'a> Lower<'a> {
                     || (head || closes_type) && self.has_method()
                 {
                     statement.clear();
+                    lambda_at = None;
                     groups.clear();
                     lambdas.clear();
                     single_if = false;
@@ -983,6 +1070,7 @@ impl<'a> Lower<'a> {
                         return Err(BROKEN);
                     }
                     statement.clear();
+                    lambda_at = None;
                     groups.clear();
                     lambdas.clear();
                     single_if = false;
@@ -1006,6 +1094,7 @@ impl<'a> Lower<'a> {
                     {
                         self.read_statement(&statement, expression, can_recover)?;
                         statement.clear();
+                        lambda_at = None;
                         if self.recovering {
                             continue 'lines;
                         }
@@ -1013,22 +1102,29 @@ impl<'a> Lower<'a> {
                     }
                     _ => {}
                 }
+                if part.is("sub") || part.is("function") {
+                    lambda_at = Some(statement.len());
+                }
                 statement.push(part);
             }
-            if let Some(kind) = if groups.is_empty() || explicit {
+            let lambda = if groups.is_empty() || explicit {
                 None
             } else {
-                lambda_head(&statement, self.budget)?
-            } {
+                match lambda_at {
+                    Some(at) => lambda_head(&statement, at, self.budget)?,
+                    None => None,
+                }
+            };
+            if let Some(kind) = lambda {
                 if lambdas.len() == MAX_DEPTH {
                     return Err(SPENT);
                 }
                 lambdas.push(kind);
             }
-            if (in_lambda || !lambdas.is_empty()) && !groups.is_empty() {
+            if (in_lambda || !lambdas.is_empty()) && !groups.is_empty() && !explicit {
                 statement.push(Part {
                     text: "\n",
-                    kind: Kind::Break,
+                    kind: lambda.map_or(Kind::Break, Kind::LambdaBreak),
                     line: line.last().map_or(0, |part| part.line),
                 });
             }
@@ -1045,6 +1141,7 @@ impl<'a> Lower<'a> {
             if !explicit && groups.is_empty() && !implicit {
                 self.read_statement(&statement, expression, can_recover)?;
                 statement.clear();
+                lambda_at = None;
                 single_if = false;
             }
         }
@@ -1467,7 +1564,10 @@ impl<'a> Lower<'a> {
                     .iter()
                     .position(|part| part.is("handles") || part.is("implements"))
                     .unwrap_or(after.len());
-                self.type_tokens(&after[1..end])?;
+                let start = self.out.len();
+                let returns = self.attributes(&after[1..end])?;
+                self.out.truncate(start);
+                self.type_tokens(returns)?;
                 after = &after[end..];
             } else {
                 self.word(
@@ -1568,14 +1668,23 @@ impl<'a> Lower<'a> {
             let end = attribute_end(parts).ok_or(BROKEN)?;
             let line = parts[0].line;
             self.sign(b'[', line);
-            if parts.get(1).is_some_and(|part| part.is("assembly"))
-                && parts.get(2).is_some_and(|part| part.is(":"))
-            {
-                self.word(ASSEMBLY, line);
-                self.sign(b':', line);
-                self.expression(&parts[3..end], true)?;
-            } else {
-                self.expression(&parts[1..end], true)?;
+            for (index, mut attribute) in split(&parts[1..end], ",").enumerate() {
+                if index > 0 {
+                    self.sign(b',', line);
+                }
+                if let [target, colon, rest @ ..] = attribute {
+                    if colon.is(":") && (target.is("assembly") || target.is("module")) {
+                        let word = if target.is("assembly") {
+                            ASSEMBLY
+                        } else {
+                            self.words.number("module")
+                        };
+                        self.word(word, target.line);
+                        self.sign(b':', colon.line);
+                        attribute = rest;
+                    }
+                }
+                self.expression(attribute, true)?;
             }
             self.sign(b']', line);
             parts = &parts[end + 1..];
@@ -1733,7 +1842,7 @@ impl<'a> Lower<'a> {
                 );
             }
             let after_name = typed.or(assigns).unwrap_or(declaration.len());
-            let bounds = if declaration.get(1).is_some_and(|part| part.is("(")) {
+            let mut bounds = if declaration.get(1).is_some_and(|part| part.is("(")) {
                 let end = end_group(declaration, 1).ok_or(BROKEN)?;
                 let sizes = &declaration[2..end];
                 self.sign(b'[', line);
@@ -1745,6 +1854,23 @@ impl<'a> Lower<'a> {
             } else {
                 (1, &declaration[0..0])
             };
+            while declaration.get(bounds.0).is_some_and(|part| part.is("(")) {
+                let end = end_group(declaration, bounds.0).ok_or(BROKEN)?;
+                let rank = &declaration[bounds.0 + 1..end];
+                if rank.iter().any(|part| !part.is(",")) {
+                    self.gap.get_or_insert(OTHER);
+                }
+                self.sign(b'[', line);
+                for _ in rank.iter().filter(|part| part.is(",")) {
+                    self.sign(b',', line);
+                }
+                self.sign(b']', line);
+                bounds.0 = end + 1;
+            }
+            if declaration.get(bounds.0).is_some_and(|part| part.is("?")) {
+                self.sign(b'?', line);
+                bounds.0 += 1;
+            }
             if bounds.0 != after_name {
                 self.gap.get_or_insert(OTHER);
             }
@@ -2192,10 +2318,15 @@ impl<'a> Lower<'a> {
                                     continue;
                                 }
                                 "function" | "sub" => {
-                                    let end = end_group(parts, at + 1).ok_or(BROKEN)?;
+                                    let header = lambda_header(&parts[at..]).ok_or(BROKEN)?;
+                                    let end = at + header.end;
                                     self.sign(b'(', line);
-                                    let params = &parts[at + 2..end];
-                                    for (index, param) in split(params, ",")
+                                    let params: Vec<_> = parts[at + 2..at + header.parameters]
+                                        .iter()
+                                        .copied()
+                                        .filter(|part| !part.is_break())
+                                        .collect();
+                                    for (index, param) in split(&params, ",")
                                         .filter(|part| !part.is_empty())
                                         .enumerate()
                                     {
@@ -2217,15 +2348,22 @@ impl<'a> Lower<'a> {
                                             self.word(name, line);
                                         }
                                     }
+                                    if header.parameters < header.end {
+                                        let start = self.out.len();
+                                        let returns: Vec<_> = parts
+                                            [at + header.parameters + 2..=end]
+                                            .iter()
+                                            .copied()
+                                            .filter(|part| !part.is_break())
+                                            .collect();
+                                        self.type_tokens(&returns)?;
+                                        self.out.truncate(start);
+                                    }
                                     self.sign(b')', line);
                                     self.sign(ARROW, line);
-                                    let kind = if keyword == "function" {
-                                        "function"
-                                    } else {
-                                        "sub"
-                                    };
+                                    let kind = header.kind;
                                     let tail = &parts[end + 1..];
-                                    if tail.first().is_some_and(|part| part.kind == Kind::Break) {
+                                    if tail.first().is_some_and(|part| part.is_break()) {
                                         let close =
                                             lambda_close(&tail[1..], kind, self.budget)? + 1;
                                         self.open(Block::Lambda(kind), line)?;
@@ -2262,6 +2400,12 @@ impl<'a> Lower<'a> {
                             "true" => Some(TRUE),
                             "false" => Some(FALSE),
                             "await" => Some(AWAIT),
+                            "async" | "iterator"
+                                if next
+                                    .is_some_and(|part| part.is("function") || part.is("sub")) =>
+                            {
+                                continue
+                            }
                             "nameof" => Some(NAMEOF),
                             "gettype" => Some(TYPEOF),
                             "global" if next.is_some_and(|part| part.is(".")) => Some(GLOBAL),
@@ -2299,7 +2443,11 @@ impl<'a> Lower<'a> {
                         }
                     }
                     let mut word = self.intern(part);
-                    if constructing && !member && self.generic_parameter(word)? {
+                    if constructing
+                        && !member
+                        && generic.is_empty()
+                        && self.generic_parameter(word)?
+                    {
                         self.gap.get_or_insert(OTHER);
                         word = self.words.number(GENERIC_PARAMETER);
                     }
@@ -2389,6 +2537,8 @@ impl<'a> Lower<'a> {
                             b'.'
                         }
                         "&" => b'+',
+                        "\\" => b'/',
+                        "^" => OTHER_SIGN,
                         "&=" | "+=" | "-=" => CHANGES,
                         "=" if braces.last() == Some(&Some(parens))
                             && at >= 2
@@ -2417,7 +2567,7 @@ impl<'a> Lower<'a> {
                     };
                     self.sign(sign, line);
                 }
-                Kind::Break => {}
+                Kind::Break | Kind::LambdaBreak(_) => {}
                 Kind::Broken => return Err(BROKEN),
             }
         }
@@ -2527,42 +2677,82 @@ fn ending(parts: &[Part<'_>]) -> Option<&'static str> {
     .find(|word| what.is(word))
 }
 
-fn lambda_head(parts: &[Part<'_>], budget: &Budget) -> Result<Option<&'static str>> {
-    if !parts.last().is_some_and(|part| part.is(")")) {
-        return Ok(None);
-    }
-    let open = last_group(parts);
-    budget
-        .spend(open.map_or(parts.len(), |open| parts.len() - open))
-        .ok_or(SPENT)?;
-    let Some(at) = open.and_then(|open| open.checked_sub(1)) else {
-        return Ok(None);
-    };
+fn lambda_head(parts: &[Part<'_>], at: usize, budget: &Budget) -> Result<Option<&'static str>> {
+    budget.spend(parts.len() - at).ok_or(SPENT)?;
     if at > 0 && (parts[at - 1].is(".") || parts[at - 1].is("?.")) {
         return Ok(None);
     }
-    Ok(["sub", "function"]
+    Ok(lambda_header(&parts[at..])
+        .filter(|head| at + head.end + 1 == parts.len())
+        .map(|head| head.kind))
+}
+
+struct LambdaHeader {
+    kind: &'static str,
+    parameters: usize,
+    end: usize,
+}
+
+fn lambda_header(parts: &[Part<'_>]) -> Option<LambdaHeader> {
+    let kind = ["sub", "function"]
         .into_iter()
-        .find(|kind| parts[at].is(kind)))
+        .find(|kind| parts.first().is_some_and(|part| part.is(kind)))?;
+    parts.get(1).filter(|part| part.is("("))?;
+    let parameters = end_group(parts, 1)?;
+    let mut end = parameters;
+    if kind == "function" && parts.get(parameters + 1).is_some_and(|part| part.is("as")) {
+        let returns = &parts[parameters + 2..];
+        let len = returns
+            .iter()
+            .position(|part| matches!(part.kind, Kind::LambdaBreak(_)))
+            .unwrap_or(returns.len());
+        if len == 0 {
+            return None;
+        }
+        let mut depth = 0_usize;
+        for part in &returns[..len] {
+            match part.text {
+                "(" => depth += 1,
+                ")" => depth = depth.checked_sub(1)?,
+                "." | "," | "?" => {}
+                _ if part.named() || part.is_break() => {}
+                _ => return None,
+            }
+        }
+        if depth != 0 {
+            return None;
+        }
+        end += len + 1;
+    }
+    Some(LambdaHeader {
+        kind,
+        parameters,
+        end,
+    })
 }
 
 fn lambda_close(parts: &[Part<'_>], kind: &str, budget: &Budget) -> Result<usize> {
-    let mut depth = 0;
+    let mut open = vec![kind];
     let mut at = 0;
-    for line in parts.split_inclusive(|part| part.kind == Kind::Break) {
+    for line in parts.split_inclusive(|part| part.is_break()) {
         budget.spend(line.len()).ok_or(SPENT)?;
         if line.first().is_some_and(|part| part.is("end"))
             && line
                 .get(1)
                 .is_some_and(|part| part.is("sub") || part.is("function"))
         {
-            if depth == 0 {
-                return line[1].is(kind).then_some(at).ok_or(BROKEN);
+            if !open.pop().is_some_and(|kind| line[1].is(kind)) {
+                return Err(BROKEN);
             }
-            depth -= 1;
+            if open.is_empty() {
+                return Ok(at);
+            }
         }
-        if lambda_head(without_break(line), budget)?.is_some() {
-            depth += 1;
+        if let Some(Kind::LambdaBreak(kind)) = line.last().map(|part| part.kind) {
+            if open.len() == MAX_DEPTH {
+                return Err(SPENT);
+            }
+            open.push(kind);
         }
         at += line.len();
     }

@@ -183,12 +183,15 @@ pub(in crate::crypto) fn read(
     let text = lines(decoded(file.bytes).ok_or("is not text that can be read")?);
     let files = &mut into.dotnet;
     let before = files.words.kept + files.basic_names.kept;
+    let mut open_condition = None;
     let read = match source {
         DotnetSource::OtherPage => return Err("has ASP.NET source in a format that is not read"),
         DotnetSource::Csharp => {
             declared(&text, &mut files.words, file.budget).map(|unit| (vec![unit], false))
         }
-        DotnetSource::Basic => basic_units(&text, files, file.budget).map(|units| (units, true)),
+        DotnetSource::Basic => {
+            basic_units(&text, files, file.budget, &mut open_condition).map(|units| (units, true))
+        }
         DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor => pages::read(
             &text,
             file.path,
@@ -201,6 +204,12 @@ pub(in crate::crypto) fn read(
         .map(|(unit, basic)| (vec![unit], basic)),
     };
     let kept = files.words.kept + files.basic_names.kept - before;
+    if let Some(line) = open_condition {
+        into.missed(
+            file.path,
+            format!("has an open Visual Basic conditional compilation value at line {line}"),
+        );
+    }
     if is_new && !into.keep(kept) {
         return Err(MORE_PLACES);
     }
@@ -285,8 +294,14 @@ fn source_of(
     }))
 }
 
-fn basic_units(text: &str, files: &mut Files, budget: &Budget) -> Result<Vec<Unit>, &'static str> {
+fn basic_units(
+    text: &str,
+    files: &mut Files,
+    budget: &Budget,
+    open_condition: &mut Option<u32>,
+) -> Result<Vec<Unit>, &'static str> {
     let variants = basic::variants(text, budget)?;
+    *open_condition = variants.open_line;
     let mut incomplete = variants.incomplete;
     let conditional = incomplete || variants.len() > 1;
     let mut units = Vec::new();
@@ -311,10 +326,11 @@ fn basic_units(text: &str, files: &mut Files, budget: &Budget) -> Result<Vec<Uni
     }
     let first = units.first().ok_or(basic::CONDITIONAL)?;
     incomplete |= variants.uncertain
-        && units
-            .iter()
-            .skip(1)
-            .any(|unit| unit.usings != first.usings || different_declarations(unit, first));
+        && units.iter().skip(1).any(|unit| {
+            unit.usings != first.usings
+                || different_declarations(unit, first)
+                || different_constants(unit, first)
+        });
     if exhausted || incomplete {
         units[0].left_out = Some(if exhausted { SPENT } else { basic::CONDITIONAL });
     }
@@ -327,19 +343,20 @@ fn different_declarations(left: &Unit, right: &Unit) -> bool {
             .iter()
             .map(|field| (field.kind, field.name, &field.of))
     }
-    left.kinds != right.kinds
-        || left.methods != right.methods
-        || !fields(left).eq(fields(right))
-        || left.fields.iter().zip(&right.fields).any(|(a, b)| {
-            let tokens = |span: Span| span.0 as usize..span.1 as usize;
-            match (a.constant, b.constant) {
-                (Some(a), Some(b)) => !left.code.tokens[tokens(a)]
-                    .iter()
-                    .map(|token| token.what)
-                    .eq(right.code.tokens[tokens(b)].iter().map(|token| token.what)),
-                (a, b) => a.is_some() != b.is_some(),
-            }
-        })
+    left.kinds != right.kinds || left.methods != right.methods || !fields(left).eq(fields(right))
+}
+
+fn different_constants(left: &Unit, right: &Unit) -> bool {
+    left.fields.iter().zip(&right.fields).any(|(a, b)| {
+        let tokens = |span: Span| span.0 as usize..span.1 as usize;
+        match (a.constant, b.constant) {
+            (Some(a), Some(b)) => !left.code.tokens[tokens(a)]
+                .iter()
+                .map(|token| token.what)
+                .eq(right.code.tokens[tokens(b)].iter().map(|token| token.what)),
+            (a, b) => a.is_some() != b.is_some(),
+        }
+    })
 }
 
 fn basic_unit(
@@ -869,6 +886,13 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         let mut callers = Vec::new();
         if sources.len() > 1 && bindings_change {
             into.missed(&primary.path, basic::CONDITIONAL);
+        }
+        if sources.len() > 1
+            && (bindings_change
+                || variants
+                    .iter()
+                    .any(|variant| different_constants(&variant.unit, &primary.unit)))
+        {
             let mut index = 0;
             budget.begin(sources.len());
             while let Some(&source) = selected.get(index) {
@@ -893,12 +917,6 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         for variant in variants {
             if budget.is_over() {
                 into.missed(&primary.path, SPENT);
-                for &(caller, line) in &callers {
-                    into.missed(
-                        &sources[caller].path,
-                        format!("conditional value not resolved at line {line}"),
-                    );
-                }
                 break;
             }
             sources[*at] = variant;
@@ -911,6 +929,14 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 budget,
                 None,
             );
+        }
+        if budget.is_over() {
+            for (caller, line) in callers {
+                into.missed(
+                    &sources[caller].path,
+                    format!("conditional value not resolved at line {line}"),
+                );
+            }
         }
         sources[*at] = primary;
     }
@@ -2014,6 +2040,7 @@ struct Walker<'a, 'b, 'c> {
     end: usize,
     depth: usize,
     locals: Locals,
+    scoped: bool,
     /// Where the statement behind an `else` ends, as far as that is known.
     else_ends: HashMap<usize, usize>,
     /// Methods inside of this one, by what they give back.
@@ -2044,6 +2071,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             end: to as usize,
             depth: 0,
             locals: Locals::default(),
+            scoped: false,
             else_ends: HashMap::new(),
             inner: HashMap::new(),
             gives: None,
@@ -2194,6 +2222,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     fn statements(&mut self) {
         let mark = self.locals.mark();
+        let enclosing = self.scoped;
         let mut scopes = Vec::<Scope>::new();
         let mut pending = None::<(usize, usize)>;
         while self.at < self.end {
@@ -2242,12 +2271,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     pending = Some((start, end));
                 }
             }
+            self.scoped = enclosing || !scopes.is_empty();
             self.statement();
             if self.at == before {
                 self.at += 1;
             }
         }
         self.locals.restore(mark);
+        self.scoped = enclosing;
     }
 
     fn statement_scope(&mut self, limit: usize) -> Option<(usize, usize)> {
@@ -2852,7 +2883,22 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 replacement.from = replacement.from.told(left.from.text.prefix(length));
             }
             if let Some(name) = left.local {
-                self.locals.insert(name, replacement);
+                if self.scoped {
+                    if let Some(local) = self.locals.get_mut(&name) {
+                        *local = Value::of(left.of.clone());
+                    }
+                    if let Some(reader) = &mut self.reader {
+                        let line = self.code.line(self.at.saturating_sub(1));
+                        reader.into.missed(
+                            &reader.place.location,
+                            format!(
+                            "has a Visual Basic array resize with an open result at line {line}"
+                        ),
+                        );
+                    }
+                } else {
+                    self.locals.insert(name, replacement);
+                }
             } else if let Some(slot) = &left.slot {
                 if self.follows(&left.of) {
                     if let Some(reader) = &mut self.reader {
@@ -4272,6 +4318,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn basic_late(&mut self, of: &Type, name: &str) {
+        if matches!(
+            name,
+            "ToString" | "GetType" | "GetHashCode" | "Equals" | "ReferenceEquals"
+        ) {
+            return;
+        }
         if of.arrays == 0
             && self.all.files[self.file].basic
             && matches!(of.is, Is::Outside(word) if self.all.words.text(word) == basic::GENERIC_PARAMETER)
@@ -4284,14 +4336,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             return;
         }
-        if self.all.files[self.file].basic
-            && of.is == Is::Outside(OBJECT)
-            && of.arrays == 0
-            && !matches!(
-                name,
-                "ToString" | "GetType" | "GetHashCode" | "Equals" | "ReferenceEquals"
-            )
-        {
+        if self.all.files[self.file].basic && of.is == Is::Outside(OBJECT) && of.arrays == 0 {
             if let Some(reader) = &mut self.reader {
                 reader.into.missed(
                     &reader.place.location,
