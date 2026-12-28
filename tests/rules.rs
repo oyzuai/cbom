@@ -535,11 +535,20 @@ fn tls_versions_belong_to_the_setting_that_names_them() {
     let paths = [min.as_os_str(), nginx.as_os_str(), request.as_os_str()];
     let (saved, live) = round_trip(&files, &paths);
     for report in [saved, live] {
-        for id in ["tls10", "tls11"] {
+        for (id, broken) in [("tls10", 1), ("tls11", 0)] {
             let row = rule(&report, id);
-            assert_eq!(row["broken"], 1, "{row}");
+            assert_eq!(row["broken"], broken, "{row}");
+            let locations = if broken == 1 {
+                "broken_at"
+            } else {
+                "unknown_at"
+            };
             assert!(
-                row["broken_at"][0].as_str().unwrap().ends_with("min.js:2"),
+                row[locations]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|place| place.as_str().unwrap().ends_with("min.js:2")),
                 "{row}"
             );
             assert_eq!(row["kept"], 2, "{row}");

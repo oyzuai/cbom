@@ -427,7 +427,12 @@ fn protocols(
         }
     } else {
         reader.missed(name, line, LEFT);
-        TlsVersions::named(allowed).open().with_exclusions(excluded)
+        let facts = if allowed.is_empty() {
+            TlsVersions::Open(0)
+        } else {
+            TlsVersions::named(allowed)
+        };
+        facts.with_exclusions(excluded)
     };
     (facts, mentioned)
 }
