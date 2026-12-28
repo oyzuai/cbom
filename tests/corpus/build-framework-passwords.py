@@ -57,6 +57,22 @@ fun encoders(cost: Int) {
 }
 """
 
+BOUNCY = """\
+import org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator;
+import org.bouncycastle.crypto.generators.SCrypt;
+import org.bouncycastle.crypto.params.Argon2Parameters;
+
+class PasswordWork {
+    void configure(byte[] word, byte[] material, int configured) {
+        PKCS5S2ParametersGenerator provider = new PKCS5S2ParametersGenerator();
+        provider.init(word, material, 41000);
+        SCrypt.generate(word, material, 32768, 8, 2, 32);
+        new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withIterations(configured).withMemoryPowOfTwo(15).withParallelism(3).build();
+    }
+}
+"""
+
 CLEAN = """\
 class Clean {
     static class BCryptPasswordEncoder { BCryptPasswordEncoder(int strength) {} }
@@ -84,6 +100,7 @@ def main():
     args = parser.parse_args()
     archive("framework-password-java", {"Encoders.java": JAVA})
     archive("framework-password-kotlin", {"Encoders.kt": KOTLIN})
+    archive("framework-password-bouncy", {"PasswordWork.java": BOUNCY})
     archive("framework-password-java-clean", {"Clean.java": CLEAN})
     if args.published:
         factory = "org/springframework/security/crypto/factory/PasswordEncoderFactories.class"

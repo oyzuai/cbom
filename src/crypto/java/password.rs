@@ -201,3 +201,98 @@ impl Encoder {
         into.found_with_work(self.algorithm().with(digest), None, at, work);
     }
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum Bouncy {
+    Pbkdf2,
+    Scrypt,
+    Argon2,
+}
+
+pub(super) fn bouncy(owner: &str) -> Option<Bouncy> {
+    if matches_class!(
+        owner,
+        b"org/bouncycastle/crypto/generators/PKCS5S2ParametersGenerator"
+    ) {
+        Some(Bouncy::Pbkdf2)
+    } else if matches_class!(owner, b"org/bouncycastle/crypto/generators/SCrypt") {
+        Some(Bouncy::Scrypt)
+    } else if owner == argon2_builder() {
+        Some(Bouncy::Argon2)
+    } else {
+        None
+    }
+}
+
+pub(super) fn argon2_builder() -> &'static str {
+    const NAME: &[u8] = b"org/bouncycastle/crypto/params/Argon2Parameters$Builder";
+    static MARK: [u8; NAME.len()] =
+        crate::turned(b"org/bouncycastle/crypto/params/Argon2Parameters$Builder");
+    static CLASS: std::sync::OnceLock<[u8; NAME.len()]> = std::sync::OnceLock::new();
+    std::str::from_utf8(CLASS.get_or_init(|| crate::mark(&MARK))).expect("a Java class name")
+}
+
+impl Bouncy {
+    pub(super) fn parameters(self, method: &str) -> bool {
+        match self {
+            Self::Pbkdf2 => method == "init",
+            Self::Scrypt => method == "generate",
+            Self::Argon2 => !matches!(
+                method,
+                "<init>"
+                    | "build"
+                    | "withSalt"
+                    | "withSecret"
+                    | "withAdditional"
+                    | "withVersion"
+                    | "withCharToByteConverter"
+                    | "clear"
+            ),
+        }
+    }
+
+    pub(super) fn reads(
+        self,
+        into: &mut Cryptography,
+        method: &str,
+        count: usize,
+        number: impl Fn(usize) -> Option<i32>,
+        at: Occurrence,
+    ) {
+        let work = |index| WorkValue::number(number(index).map(i64::from));
+        let (algorithm, parameters): (Encoder, WorkParameters) = match (self, method, count) {
+            (Self::Pbkdf2, "init", 3) => (Encoder::Pbkdf2, Box::new([("iterations", work(2))])),
+            (Self::Scrypt, "generate", 6) => (
+                Encoder::Scrypt,
+                Box::new([("n", work(2)), ("r", work(3)), ("p", work(4))]),
+            ),
+            (Self::Argon2, "withIterations", 1) => {
+                (Encoder::Argon2, Box::new([("passes", work(0))]))
+            }
+            (Self::Argon2, "withParallelism", 1) => {
+                (Encoder::Argon2, Box::new([("lanes", work(0))]))
+            }
+            (Self::Argon2, "withMemoryAsKB", 1) => {
+                (Encoder::Argon2, Box::new([("memory-kib", work(0))]))
+            }
+            (Self::Argon2, "withMemoryPowOfTwo", 1) => {
+                let kib = number(0)
+                    .and_then(|power| u32::try_from(power).ok())
+                    .filter(|power| *power < 31)
+                    .map(|power| 1_i64 << power);
+                (
+                    Encoder::Argon2,
+                    Box::new([("memory-kib", WorkValue::number(kib))]),
+                )
+            }
+            _ => {
+                into.missed(
+                    &at.location,
+                    "uses a Bouncy Castle password generator in an unknown form",
+                );
+                return;
+            }
+        };
+        into.found_with_work(algorithm.algorithm(), None, at, parameters);
+    }
+}

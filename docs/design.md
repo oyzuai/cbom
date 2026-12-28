@@ -249,6 +249,13 @@ forms, callable references with no arguments to inspect, and unknown members
 of these encoder types as unread. A project field or a constructor parameter
 whose value is open gives work parameters chosen when the program runs.
 
+Bouncy Castle reports work at `PKCS5S2ParametersGenerator.init`,
+`SCrypt.generate`, and the Argon2 builder methods for iterations, memory and
+parallelism. A builder setting has its own occurrence, including in a fluent
+chain. Memory given as a power of two is expressed in KiB. The reader leaves
+unsupported builder operations and call shapes unread and does not infer a
+builder's effective configuration across methods.
+
 `SecretKeyFactory.generateSecret` reads the iteration argument of a local
 `PBEKeySpec`. The factory can be created there, passed through a local alias,
 held in a field with a known assignment, or recreated with `getAlgorithm()`

@@ -2319,6 +2319,22 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.java.inherited.insert((class, path));
                 }
             }
+            if let Some(generator) = password::bouncy(&owner).filter(|one| one.parameters(called)) {
+                budget.spend(1 + call.kind.len() / 4)?;
+                let count = types(call.kind)?.0.len();
+                let offset = call.arguments.len().checked_sub(count)?;
+                let place = self.seen(&libraries::symbol(&owner, called), line(*at));
+                generator.reads(
+                    into,
+                    called,
+                    count,
+                    |index| match call.arguments.get(index + offset) {
+                        Some(Value::One(Source::Number(number))) => Some(*number),
+                        _ => None,
+                    },
+                    place,
+                );
+            }
             let does = match libraries::is_same(self.class.name, &owner) {
                 true => None,
                 false => libraries::by_call(&owner, called),
@@ -3096,7 +3112,11 @@ impl<'a, 'b> Reading<'a, 'b> {
             if commands::starts(&owner, name).is_some() {
                 self.runs(into, None);
             }
-            if libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner) {
+            let password_reference =
+                password::bouncy(&owner).is_some_and(|generator| generator.parameters(name));
+            if !password_reference
+                && (libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner))
+            {
                 continue;
             }
             let mut place = self.seen(&libraries::symbol(&owner, name), None);
@@ -3107,7 +3127,9 @@ impl<'a, 'b> Reading<'a, 'b> {
             for algorithm in libraries::by_call(&owner, name).unwrap_or_default() {
                 into.found(algorithm, None, place.clone());
             }
-            if password::encoder(&owner).is_some_and(|encoder| encoder.configures(name)) {
+            if password_reference
+                || password::encoder(&owner).is_some_and(|encoder| encoder.configures(name))
+            {
                 self.not_told(into, &place.symbol);
             }
             self.leaves(into, &owner, name);

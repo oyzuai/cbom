@@ -1,5 +1,10 @@
 {
   "planted": {
+    "framework-password-bouncy": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
     "framework-password-spring-class": [
       {"name": "bcrypt", "kind": "password"},
       {"name": "PBKDF2-SHA-1", "kind": "password"},
@@ -3726,6 +3731,14 @@
       "stack": "C#",
       "shape": "Source with an unrelated numeric return",
       "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-bouncy.zip",
+      "stack": "Bouncy Castle password hashing",
+      "shape": "JVM password generators and Argon2 builder methods in source",
+      "planted": ["framework-password-bouncy"],
       "coverage": "covered",
       "source": true
     },

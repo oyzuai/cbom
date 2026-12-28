@@ -281,6 +281,30 @@ fn published_spring_class_preserves_the_named_presets() {
 }
 
 #[test]
+fn bouncy_castle_work_is_kept_where_the_builder_is_configured() {
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/framework-password-bouncy.zip"),
+        "framework-password-bouncy.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    for (name, work) in [
+        ("PBKDF2", json!({"iterations": 41000})),
+        ("scrypt", json!({"n": 32768, "r": 8, "p": 2})),
+        ("Argon2", json!({"passes": "chosen when it runs"})),
+        ("Argon2", json!({"memory-kib": 32768})),
+        ("Argon2", json!({"lanes": 3})),
+    ] {
+        assert!(
+            occurrences(&answer, name)
+                .iter()
+                .any(|place| place["password_stretching"] == work),
+            "{name} {work}: {answer}"
+        );
+    }
+}
+
+#[test]
 fn compiled_java_and_dotnet_keep_the_same_iterations() {
     for (bytes, file, name, wanted) in [
         (

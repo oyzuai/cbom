@@ -583,6 +583,7 @@ pub(super) fn is_left(class: &str, method: &str) -> bool {
 pub(super) fn is_told(path: &str) -> bool {
     super::password::encoder(path).is_some()
         || super::password::argument_type(path)
+        || super::password::bouncy(path).is_some()
         || is_accounted(path)
         || TOLD.iter().any(|told| match told.ends_with('/') {
             true => path.starts_with(told),
@@ -595,6 +596,7 @@ pub(super) fn is_told(path: &str) -> bool {
 
 pub(super) fn has_constants(class: &str) -> bool {
     super::password::argument_type(class)
+        || class == super::password::argon2_builder()
         || CONSTANTS.contains(&class)
         || class_info(class).is_some_and(|info| !info.constants.is_empty())
 }

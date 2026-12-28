@@ -430,6 +430,9 @@ const URI_BUILDER_5: &str = "org/apache/hc/core5/net/URIBuilder";
 
 /// The class of what a call on the way to an address gives back.
 fn made_by(owner: &str, name: &str) -> Option<&'static str> {
+    if owner == password::argon2_builder() && name.starts_with("with") {
+        return Some(password::argon2_builder());
+    }
     Some(match (owner, name) {
         ("java/net/URI", "create" | "normalize" | "resolve" | "relativize")
         | ("java/net/URL", "toURI") => "java/net/URI",
@@ -2903,6 +2906,9 @@ impl<'a> Follower<'a> {
         if password::encoder(path).is_some_and(|encoder| encoder.configures(called)) {
             self.not_told(into, class, Some(name), spot.file);
         }
+        if password::bouncy(path).is_some_and(|generator| generator.parameters(called)) {
+            self.not_told(into, class, Some(name), spot.file);
+        }
         self.leaves(into, class, name, spot.file);
     }
 
@@ -3205,6 +3211,27 @@ impl<'a> Follower<'a> {
                 let program = &into.java.program;
                 let path = program.name(owner);
                 let called = program.name(name);
+                if let Some(generator) = password::bouncy(path).filter(|one| one.parameters(called))
+                {
+                    let place = self.seen(program, &libraries::symbol(path, called), spot);
+                    let called = crate::crypto::name(called);
+                    let numbers: Vec<_> = arguments
+                        .iter()
+                        .take(5)
+                        .map(|argument| {
+                            self.password_argument(&mut into.java.program, file, *argument)
+                                .number
+                        })
+                        .collect();
+                    generator.reads(
+                        into,
+                        &called,
+                        arguments.len(),
+                        |index| numbers.get(index).copied().flatten(),
+                        place,
+                    );
+                    return;
+                }
                 if let Some(encoder) =
                     password::encoder(path).filter(|encoder| encoder.configures(called))
                 {
