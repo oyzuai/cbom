@@ -2,7 +2,7 @@
 
 use super::{
     hash, known_key, message, named, oid, place, plain, public_key, signature, Algorithm,
-    Certificate, Cryptography, Der, File, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
+    Certificate, Cryptography, Der, File, Position, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
 };
 use crate::{archive, archive::Crx, Budget, SPENT};
 
@@ -90,7 +90,8 @@ fn crx_proof(
     symbol: &str,
 ) -> Option<()> {
     file.budget.spend(key.len())?;
-    let key = public_key(one(key, SEQUENCE)?)?.ok()?;
+    let info = public_key(one(key, SEQUENCE)?)?;
+    let key = info.algorithm.as_ref().ok().copied()?;
     let (family, scheme) = if rsa {
         ("RSA", "RSASSA-PKCS1")
     } else {
@@ -99,7 +100,7 @@ fn crx_proof(
     if signature.is_empty() || key.name != family {
         return None;
     }
-    known_key(into, file, Ok(key), "public-key");
+    known_key(into, file, info, "public-key", Position::default());
     let scheme = named(scheme)?.with(if rsa { None } else { key.parameter });
     signed(into, file, scheme, symbol);
     signed(into, file, hash(digest)?, symbol);

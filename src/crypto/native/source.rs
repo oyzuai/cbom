@@ -13,7 +13,7 @@ use super::{
         address::{self, ADDRESS},
         algorithms::{curve, named, size, tls},
         checks::{Checks, MAYBE},
-        ended, marks, Cryptography, Evidence, File, Occurrence,
+        ended, marks, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
@@ -561,6 +561,7 @@ fn read_as(
         changed,
         cpp_depth: 0,
         cpp_imports: Vec::new(),
+        openssl: false,
         reasons,
         ends: None,
         comparisons: None,
@@ -586,6 +587,24 @@ fn read_as(
         }
     }
     Some((reasons, whole))
+}
+
+fn evp_header(tokens: &[Token]) -> bool {
+    if matches!(tokens.first().map(|token| &token.kind), Some(Text(path)) if path == "openssl/evp.h")
+    {
+        return true;
+    }
+    let kinds = tokens.iter().take(8).map(|token| &token.kind);
+    kinds.eq([
+        &Sign(b'<'),
+        &Word("openssl"),
+        &Sign(b'/'),
+        &Word("evp"),
+        &Sign(b'.'),
+        &Word("h"),
+        &Sign(b'>'),
+        &End,
+    ])
 }
 
 fn place(
@@ -759,6 +778,7 @@ struct Reader<'a, 'b> {
     changed: HashSet<&'a str>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
+    openssl: bool,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
@@ -789,6 +809,7 @@ impl<'a> Reader<'a, '_> {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
                     match *word {
+                        "include" => self.openssl |= evp_header(&self.all[at + 1..]),
                         "if" | "ifdef" | "ifndef" => {
                             let is_never = self.is_never(at);
                             sides.push(Sides {
@@ -1558,8 +1579,20 @@ impl<'a> Reader<'a, '_> {
         };
         match meaning {
             Some(Meaning::Uses(all)) => {
+                let qualified = at > 0 && matches!(self.all[at - 1].kind, Sign(b'.' | b'>'));
+                let work =
+                    if is_call && self.openssl && !qualified && !self.values.contains_key(word) {
+                        self.password_work(word, at + 1)?
+                    } else {
+                        Box::default()
+                    };
                 for (algorithm, function) in all {
-                    self.into.found(algorithm, function, place(word));
+                    if matches!(algorithm.name, "PBKDF2" | "scrypt") {
+                        self.into
+                            .found_with_work(algorithm, function, place(word), work.clone());
+                    } else {
+                        self.into.found(algorithm, function, place(word));
+                    }
                 }
             }
             Some(Meaning::Tls(version)) => {
@@ -1837,6 +1870,57 @@ impl<'a> Reader<'a, '_> {
             name = alias;
         }
         None
+    }
+
+    fn password_work(&self, word: &str, open: usize) -> Option<WorkParameters> {
+        let wanted: &[(&str, usize)] = match word {
+            "PKCS5_PBKDF2_HMAC" | "PKCS5_PBKDF2_HMAC_SHA1" => &[("iterations", 4)],
+            "EVP_PBE_scrypt" => &[("n", 4), ("r", 5), ("p", 6)],
+            _ => &[],
+        };
+        wanted
+            .iter()
+            .map(|&(name, argument)| {
+                let tokens = self.written(open, argument)?;
+                let work = self.work_expression(tokens, MAX_DEPTH)?;
+                Some((name, work.map_or(WorkValue::AtRuntime, WorkValue::Number)))
+            })
+            .collect()
+    }
+
+    fn work_expression(&self, mut tokens: &[Token], depth: usize) -> Option<Option<u64>> {
+        self.file.budget.spend(tokens.len() + 1)?;
+        while let [Token {
+            kind: Sign(b'('), ..
+        }, inner @ .., Token {
+            kind: Sign(b')'), ..
+        }] = tokens
+        {
+            tokens = inner;
+        }
+        let value = |index: usize| match tokens.get(index)?.kind {
+            Number(value) => Some(value),
+            _ => None,
+        };
+        Some(match tokens {
+            [Token {
+                kind: Word(word), ..
+            }] if depth > 0 => match self.values.get(word).map(Vec::as_slice) {
+                Some([given]) => return self.work_expression(given, depth - 1),
+                _ => None,
+            },
+            [_] => value(0),
+            [_, Token {
+                kind: Sign(b'<'), ..
+            }, Token {
+                kind: Sign(b'<'), ..
+            }, _] => value(0).zip(value(3)).and_then(|(left, right)| {
+                let bits = u32::try_from(right).ok().filter(|&bits| bits < 31)?;
+                left.checked_mul(1 << bits)
+                    .filter(|&shifted| shifted <= i32::MAX as u64)
+            }),
+            _ => None,
+        })
     }
 
     /// What libcurl is told, which brings TLS by itself.
