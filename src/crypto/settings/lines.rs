@@ -1,12 +1,323 @@
-//! Settings with one to a line: those of OpenSSL, and those of SSH.
+//! Line-based settings, including OpenSSL and SSH.
 
 use super::{
     super::{algorithms::ssh, Evidence},
     meaning::{
-        alone, is_crypto, low, names_any, ssh_list, Reader, Setting, OPEN, OPEN_NAMED, UNKNOWN,
+        alone, begins_kept, has_kept, is_crypto, lists_packages, low, may_be_kept, names_any,
+        ssh_list, Reader, Setting, SettingPath, OPEN, OPEN_NAMED, OTHER_SETTINGS, TOO_MUCH,
+        UNKNOWN,
     },
+    Format,
 };
 use std::{borrow::Cow, collections::HashSet};
+
+const MAX_ROWS: usize = 1 << 16;
+
+/// The fallback has no rules for any one program. Check the whole file before
+/// giving the table of meanings any settings.
+pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
+    if reader.file.budget.spend(2 * text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    let text = text.trim_start_matches('\u{feff}');
+    if matches!(format, Format::Ini | Format::Env) {
+        if text.lines().take(MAX_ROWS + 1).count() > MAX_ROWS
+            || reader.file.budget.spend(text.len()).is_none()
+        {
+            return reader.missed("", 1, TOO_MUCH);
+        }
+        let mut rows = joined(text);
+        let unread = text
+            .lines()
+            .next_back()
+            .is_some_and(|row| row.ends_with('\\'))
+            .then(|| {
+                rows.pop()
+                    .map_or((1, false), |(line, row)| (line, relevant(&row)))
+            });
+        assignments(
+            reader,
+            rows.iter().map(|(line, row)| (*line, &**row)),
+            format,
+            unread,
+        );
+    } else if super::is_wireguard(text.as_bytes()) {
+        reader.missed("", 1, OTHER_SETTINGS);
+    } else {
+        assignments(reader, (1..).zip(text.lines()), format, None);
+    }
+}
+
+fn assignments<'t>(
+    reader: &mut Reader,
+    input: impl Iterator<Item = (u32, &'t str)>,
+    format: Format,
+    trailing: Option<(u32, bool)>,
+) {
+    let mut section = "";
+    let mut sections = HashSet::new();
+    let mut rows = Vec::new();
+    let mut unsigned = None;
+    let mut signed = false;
+    let mut unread = None;
+    let mut unsupported = trailing.is_some();
+    let mut depth = 0;
+    let is_project = reader.is_project();
+    let mut in_packages = false;
+    // Also one that can't be read otherwise, such as `testenv:lint`.
+    let mut under = "";
+    let mut section_lists = false;
+    let compatible = matches!(format, Format::Ini | Format::Env);
+    for (line, row) in input {
+        // More lines of a list are indented.
+        let is_more = row.starts_with([' ', '\t']);
+        let (row, valid) = plain_text(row.trim(), &mut depth);
+        if is_project && !row.is_empty() {
+            in_packages = is_more && in_packages
+                || !row.starts_with('[')
+                    && (section_lists
+                        || lists_packages(
+                            reader.file.name(),
+                            under.split('.').chain([assignment(row).0]),
+                        ));
+            if in_packages {
+                continue;
+            }
+        }
+        if !valid {
+            unsupported = true;
+            if unread.is_none() && relevant(row) {
+                unread = Some(line);
+            }
+            continue;
+        }
+        if row.is_empty() {
+            continue;
+        }
+        if let Some(heading) = row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
+            let heading = heading.trim();
+            under = heading;
+            section_lists = is_project && lists_packages(reader.file.name(), heading.split('.'));
+            if !plain_name(heading) {
+                unsupported = true;
+                if unread.is_none() && relevant(row) {
+                    unread = Some(line);
+                }
+                section = "";
+                continue;
+            }
+            if compatible {
+                if reader.file.budget.spend(32 + heading.len()).is_none() {
+                    return reader.missed("", line, TOO_MUCH);
+                }
+                sections.insert(heading);
+            }
+            section = heading;
+            continue;
+        }
+        let row = if format == Format::Env {
+            without_export(row)
+        } else {
+            row
+        };
+        let (name, rest) = assignment(row);
+        let with_sign = rest.strip_prefix(['=', ':']);
+        let value = with_sign.unwrap_or(rest).trim();
+        if !plain_name(name)
+            || with_sign.is_none() && !one_value(value)
+            || matches!(
+                name.to_ascii_lowercase().as_str(),
+                "include" | "includedir" | "include_dir" | "include_if_exists" | "include-toplevel"
+            )
+            || value.starts_with('[')
+        {
+            unsupported = true;
+            if unread.is_none() && relevant(row) {
+                unread = Some(line);
+            }
+            continue;
+        }
+        if rows.len() == MAX_ROWS || reader.file.budget.spend(64).is_none() {
+            return reader.missed("", line, TOO_MUCH);
+        }
+        if with_sign.is_some() {
+            signed = true;
+        } else if unsigned.is_none() && relevant(row) {
+            unsigned = Some(line);
+        }
+        rows.push((section, name, value, line, with_sign.is_some()));
+    }
+    let signed_only = signed || unsupported;
+    if let Some(line) = unread
+        .into_iter()
+        .chain(unsigned.filter(|_| signed_only))
+        .chain(trailing.and_then(|(line, relevant)| relevant.then_some(line)))
+        .min()
+    {
+        reader.missed("", line, OTHER_SETTINGS);
+    }
+    for (section, original, value, line, with_sign) in rows {
+        if signed_only && !with_sign || sections.contains(value) {
+            continue;
+        }
+        if reader
+            .file
+            .budget
+            .spend(2 * (section.len() + original.len()))
+            .is_none()
+        {
+            return reader.missed("", line, TOO_MUCH);
+        }
+        let (prefix, name) = original.rsplit_once('.').unwrap_or(("", original));
+        let parents = section.split('.').chain(prefix.split('.'));
+        let path = parents
+            .filter(|part| !part.is_empty())
+            .fold(SettingPath::default(), SettingPath::inside);
+        let literal = enclosed(value, '\'');
+        let value = literal.or_else(|| enclosed(value, '"')).unwrap_or(value);
+        if compatible && with_sign {
+            let command = COMMANDS.contains(&&*low(name));
+            reader.compatible_line(path, original, value, line, command, literal.is_some());
+            continue;
+        }
+        if value.contains(['$', '{']) && reader.password_hash(value, &path.shown(name), line) {
+            continue;
+        }
+        let filled = if literal.is_none() && value.contains('$') {
+            Cow::Owned(variables(value))
+        } else {
+            Cow::Borrowed(value)
+        };
+        let said = reader.said;
+        reader.generic(path, name, &filled, line);
+        reader.unknown_password(said, value, &path.shown(name), line);
+    }
+}
+
+fn relevant(row: &str) -> bool {
+    let (name, rest) = assignment(row);
+    let name = name.rsplit('.').next().unwrap_or(name);
+    if holds_kept(row) {
+        return true;
+    }
+    // A malformed assignment can still have an identifiable credential name.
+    if rest.starts_with(['=', ':']) && plain_name(name) && super::meaning::is_secret(&low(name)) {
+        return may_be_kept(rest[1..].trim(), true);
+    }
+    names_any(row)
+}
+
+/// Whether what is kept of a password is in a line, wherever that is.
+fn holds_kept(row: &str) -> bool {
+    let value = assignment(row).1.trim_start_matches(['=', ':']).trim();
+    may_be_kept(value, false) || has_kept(row)
+}
+
+fn assignment(row: &str) -> (&str, &str) {
+    let at = row.find(['=', ':', ' ', '\t']).unwrap_or(row.len());
+    (&row[..at], row[at..].trim_start())
+}
+
+fn without_export(row: &str) -> &str {
+    let Some(rest) = row
+        .strip_prefix("export")
+        .filter(|rest| rest.starts_with([' ', '\t']))
+    else {
+        return row;
+    };
+    let rest = rest.trim_start();
+    let (name, value) = assignment(rest);
+    if plain_name(name) && value.starts_with('=') {
+        rest
+    } else {
+        row
+    }
+}
+
+fn plain_name(name: &str) -> bool {
+    name.len() <= super::super::MAX_NAME
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
+}
+
+fn enclosed(value: &str, quote: char) -> Option<&str> {
+    value.strip_prefix(quote)?.strip_suffix(quote)
+}
+
+fn one_value(value: &str) -> bool {
+    if matches!(value.as_bytes(), [b'\'', .., b'\''] | [b'"', .., b'"']) {
+        return true;
+    }
+    !value.is_empty()
+        && !value.contains([' ', '\t'])
+        && value
+            .split_once(['=', ':'])
+            .is_none_or(|(name, _)| !plain_name(name))
+}
+
+/// Comment marks start a line or follow whitespace outside a quoted value.
+/// A brace outside a quote is only allowed in a simple variable reference.
+fn plain_text<'t>(text: &'t str, depth: &mut usize) -> (&'t str, bool) {
+    let mut bytes = text.bytes().enumerate().peekable();
+    let mut quote = None;
+    let mut before = b' ';
+    let mut valid = *depth == 0;
+    while let Some((at, byte)) = bytes.next() {
+        match quote {
+            Some(b'"') if byte == b'\\' => {
+                if bytes.next().is_none() {
+                    valid = false;
+                }
+            }
+            Some(end) if byte == end => quote = None,
+            Some(_) => {}
+            None if before.is_ascii_whitespace()
+                && (matches!(byte, b'#' | b';')
+                    || byte == b'/' && text[at..].starts_with("//")) =>
+            {
+                return (text[..at].trim_end(), valid);
+            }
+            None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
+            None if byte == b'{' && before == b'$' => {
+                while bytes
+                    .peek()
+                    .is_some_and(|(_, b)| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    bytes.next();
+                }
+                if matches!(bytes.peek(), Some((_, b'}'))) {
+                    bytes.next();
+                } else {
+                    valid = false;
+                    *depth += 1;
+                }
+            }
+            // `{SSHA}` and what is kept of a password after it.
+            None if byte == b'{' && begins_kept(&text[at..]) => {
+                bytes.by_ref().find(|(_, byte)| *byte == b'}');
+            }
+            None if byte == b'{' => {
+                valid = false;
+                *depth += 1;
+            }
+            None if byte == b'}' => {
+                valid = false;
+                *depth = depth.saturating_sub(1);
+            }
+            None if byte == b';' && at + 1 == text.len() && holds_kept(text) => {
+                return (&text[..at], valid);
+            }
+            None if matches!(byte, b';' | b'\\' | b'`') => valid = false,
+            None => {}
+        }
+        before = byte;
+    }
+    (text, valid && quote.is_none())
+}
 
 /// The names that OpenSSL's own commands have in its settings.
 const COMMANDS: &[&str] = &[
