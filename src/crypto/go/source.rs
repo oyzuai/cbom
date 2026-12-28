@@ -998,8 +998,29 @@ impl<'a> Source<'a> {
         let mut configs: Vec<(usize, usize)> = Vec::new();
         let mut certificates = Vec::new();
         let mut signature_open = false;
+        // Qualified uses alone cannot declare a binding of the package name.
+        file.budget.spend(self.tokens.len()).ok_or(SPENT)?;
+        let possible_shadow: HashSet<_> = self
+            .tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(at, token)| {
+                let What::Name(name) = token.what else {
+                    return None;
+                };
+                (self.imports.contains_key(name)
+                    && !(self.is(at + 1, b'.') && matches!(self.what(at + 2), Some(What::Name(_)))))
+                .then_some(name)
+            })
+            .collect();
         let scopes = std::cell::OnceCell::new();
         let binding = |at| {
+            let What::Name(name) = self.what(at)? else {
+                return None;
+            };
+            if self.imports.contains_key(name) && !possible_shadow.contains(name) {
+                return Some(true);
+            }
             scopes
                 .get_or_init(|| Flow::read(self, file))
                 .as_ref()?

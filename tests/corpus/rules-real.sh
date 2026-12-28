@@ -38,13 +38,24 @@ with open(sys.argv[1], encoding="utf-8") as file:
     report = json.load(file)
 rows = {row["id"]: row for row in report["rules"]}
 expected = {
-    "DigiCertGlobalRootCA.der": [("sha1-signature", "broken", 1), ("short-rsa", "broken", 0)],
-    "arrays.jar": [("md5-signature", "unknown", 2), ("sha1-signature", "unknown", 2)],
+    "DigiCertGlobalRootCA.der": [
+        ("sha1-signature", "broken", 1), ("short-rsa", "broken", 0), ("short-rsa", "unknown", 1),
+    ],
+    "arrays.jar": [
+        ("md5-signature", "unknown", 2), ("sha1-signature", "unknown", 2),
+        ("des", "unknown", 1), ("short-rsa", "unknown", 3),
+    ],
     "google-http-client-1.43.3.jar": [("sha1-signature", "broken", 1), ("certificate-check", "broken", 3)],
     "minio-8.5.17.jar": [("md5-signature", "unknown", 3), ("certificate-check", "broken", 2)],
     "postgresql-42.7.5.jar": [("md5-signature", "unknown", 6), ("certificate-check", "broken", 1)],
 }
 for rule, answer, count in expected[sys.argv[2]]:
     assert rows[rule][answer] == count, (sys.argv[2], rule, answer, rows[rule])
+if sys.argv[2] == "arrays.jar":
+    assert report["unread"] == 3, report
+    for row in rows.values():
+        assert sum(row[key] for key in ("broken", "kept", "unknown")) == 34, row
+        if row["id"] not in {"md5-signature", "sha1-signature", "des", "short-rsa"}:
+            assert row["unknown"] == 0, row
 PY
 done

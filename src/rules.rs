@@ -461,16 +461,17 @@ fn place_versions(value: &Value) -> Option<TlsVersions> {
     (min.is_some() || max.is_some()).then_some(TlsVersions::Bounds { min, max })
 }
 
-fn properties<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a str> {
+fn property_values<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a Value> {
     value["properties"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(move |prop| {
-            (prop["name"] == field)
-                .then(|| prop["value"].as_str())
-                .flatten()
-        })
+        .filter(move |prop| prop["name"] == field)
+        .map(|prop| &prop["value"])
+}
+
+fn properties<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a str> {
+    property_values(value, field).filter_map(Value::as_str)
 }
 
 fn only<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
@@ -1173,10 +1174,15 @@ impl Evaluation<'_> {
                 .charge(text.as_bytes())
                 .map_err(|error| error.to_string())?;
             let Unique(records) = serde_json::from_str(text).map_err(|error| error.to_string())?;
-            let records = records
+            let prefix = records["prefix"]
+                .as_str()
+                .filter(|prefix| prefix.len() <= 4096)
+                .ok_or("CBOM retained evidence has an invalid path prefix")?;
+            let records = records["places"]
                 .as_object()
                 .ok_or("CBOM retained evidence must be an object")?;
             for (facts, count) in records {
+                self.spend(prefix.len())?;
                 let count = count
                     .as_u64()
                     .and_then(|count| usize::try_from(count).ok())
@@ -1184,7 +1190,22 @@ impl Evaluation<'_> {
                     .ok_or("CBOM retained evidence has an invalid count")?;
                 let Unique(facts) =
                     serde_json::from_str(facts).map_err(|error| error.to_string())?;
-                let place = Place::live(&facts);
+                let mut place = Place::live(&facts);
+                let path = facts["location"]
+                    .as_str()
+                    .map(|suffix| format!("{prefix}{suffix}"));
+                place.path = path.as_deref().filter(|path| !path.is_empty());
+                place.invalid = !facts.is_object()
+                    || facts.get("versions").is_some() && place.versions == TlsVersions::Unseen
+                    || facts.get("uses").is_some()
+                        && place.uses.is_none_or(|uses| uses & OPEN_USE != 0)
+                    || facts.get("certificate_check").is_some()
+                        && !matches!(place.check, Some("on" | "off" | "hostname-off"))
+                    || facts.get("ships").is_some()
+                        && !matches!(
+                            place.ships,
+                            Some("yes" | "dependency" | "not-found" | "unknown")
+                        );
                 self.observe_count(asset, &place, fallback, count)?;
                 total = total.saturating_add(count);
             }
@@ -1199,8 +1220,9 @@ impl Evaluation<'_> {
         &mut self,
         component: &Value,
         count: usize,
-    ) -> Result<BTreeMap<u64, Place<'static>>, String> {
+    ) -> Result<(BTreeMap<u64, Place<'static>>, usize), String> {
         let mut places = BTreeMap::<u64, Place<'static>>::new();
+        let mut orphaned = 0;
         for (slot, field) in [
             "oyzu-cbom:occurrence-use",
             "oyzu-cbom:occurrence-versions",
@@ -1211,10 +1233,14 @@ impl Evaluation<'_> {
         .into_iter()
         .enumerate()
         {
-            for text in properties(component, field) {
+            for raw in property_values(component, field) {
+                let Some(text) = raw.as_str() else {
+                    orphaned += 1;
+                    continue;
+                };
                 self.spend(text.len())?;
                 if text.len() > 4096 {
-                    self.missed("unread occurrence facts");
+                    orphaned += 1;
                     continue;
                 }
                 let value = match serde_json::from_str::<Unique>(text) {
@@ -1223,7 +1249,7 @@ impl Evaluation<'_> {
                         return Err(error.to_string())
                     }
                     Err(_) => {
-                        self.missed("unread occurrence facts");
+                        orphaned += 1;
                         continue;
                     }
                 };
@@ -1231,7 +1257,7 @@ impl Evaluation<'_> {
                     .as_u64()
                     .filter(|index| *index < count as u64)
                 else {
-                    self.missed("occurrence facts have no recorded location");
+                    orphaned += 1;
                     continue;
                 };
                 let place = places.entry(index).or_default();
@@ -1275,7 +1301,7 @@ impl Evaluation<'_> {
                 }
             }
         }
-        Ok(places)
+        Ok((places, orphaned))
     }
 
     fn component<'a>(
@@ -1330,7 +1356,7 @@ impl Evaluation<'_> {
             if places.is_empty() {
                 self.observe(&asset, &asset_place, fallback)?;
             }
-            let facts = self.place_facts(component, places.len())?;
+            let (facts, orphaned) = self.place_facts(component, places.len())?;
             for (index, place) in places.iter().enumerate() {
                 if !place.is_object() {
                     return Err("CBOM occurrence must be an object".to_owned());
@@ -1346,10 +1372,21 @@ impl Evaluation<'_> {
                         .push_back(hit);
                 }
             }
+            if orphaned != 0 {
+                self.observe_count(
+                    &asset,
+                    &Place {
+                        invalid: true,
+                        ..Place::default()
+                    },
+                    fallback,
+                    orphaned,
+                )?;
+            }
             self.retained(component, &asset, fallback)?;
-            if asset.combined
+            if (asset.combined || places.is_empty())
                 && matches!(check, Some("off" | "hostname-off"))
-                && properties(component, "oyzu-cbom:occurrence-certificate-check")
+                && property_values(component, "oyzu-cbom:occurrence-certificate-check")
                     .next()
                     .is_none()
                 && properties(component, "oyzu-cbom:retained-evidence")
