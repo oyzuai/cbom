@@ -1891,14 +1891,19 @@ impl<'p> Program<'p> {
         if self.has_python(root) {
             // Of these, Python has a folder, and its files ask for each other.
             let (common, _) = folders.shared(here, first);
-            return matches!(name, "asyncio" | "http" | "urllib" | "xmlrpc")
+            return matches!(name, "asyncio" | "http" | "importlib" | "urllib" | "xmlrpc")
                 && common == folders.depth(first);
         }
         !self.modules[number as usize].installed && !self.is_in_wheel(root)
     }
 
-    /// Whether the folder has the files of Python itself.
+    /// Whether the folder has the files of Python itself. They never come in a
+    /// package.
     fn has_python(&mut self, root: u32) -> bool {
+        let folder = self.names.text(self.folders.name(root));
+        if matches!(folder, "site-packages" | "dist-packages") || self.is_in_wheel(root) {
+            return false;
+        }
         ["os", "posixpath"].iter().all(|name| {
             let name = self.names.of(name);
             let file = self.folders.inner(root, name);
