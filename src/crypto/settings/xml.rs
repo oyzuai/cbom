@@ -43,12 +43,16 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     let mut parents: Vec<&str> = Vec::new();
     let mut seen_root = false;
     while let Some(event) = xml.next() {
+        if let Some(line) = xml.unresolved.take() {
+            reader.missed("", line, CHOSEN);
+        }
         match event {
             Ok(Event::Open {
                 name,
                 attributes,
                 line,
             }) => {
+                let name = name.rsplit(':').next().unwrap_or(name);
                 if parents.is_empty() {
                     if seen_root || name.as_bytes() != root {
                         return reader.missed("", line, BROKEN);
@@ -57,6 +61,13 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                 }
                 if parents.len() == MAX_DEPTH {
                     return reader.missed("", line, TOO_MUCH);
+                }
+                for attr in &attributes {
+                    if is_open(&attr.value)
+                        && (name.as_bytes() != pin || attr.name.as_bytes() != digest)
+                    {
+                        reader.missed("", attr.line, CHOSEN);
+                    }
                 }
                 if name.as_bytes() == pin {
                     let mut attributes = attributes
@@ -90,6 +101,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
             Ok(Event::Text(_, line)) if parents.is_empty() => {
                 return reader.missed("", line, BROKEN)
             }
+            Ok(Event::Text(text, line)) if is_open(&text) => reader.missed("", line, CHOSEN),
             Ok(Event::Text(..)) => {}
             Err(()) => return reader.missed("", xml.line(), BROKEN),
         }
@@ -108,6 +120,7 @@ pub(super) struct Xml<'a> {
     /// The last one was closed where it began: `<a/>`.
     closes: bool,
     done: bool,
+    unresolved: Option<u32>,
 }
 
 impl<'a> Xml<'a> {
@@ -118,6 +131,7 @@ impl<'a> Xml<'a> {
             open: Vec::new(),
             closes: false,
             done: false,
+            unresolved: None,
         }
     }
 
@@ -198,6 +212,56 @@ impl<'a> Xml<'a> {
         })
     }
 
+    fn doctype(&mut self) -> Option<()> {
+        let line = self.line;
+        self.take("<!DOCTYPE".len());
+        self.space().then_some(())?;
+        self.name()?;
+        self.space();
+        let mut unresolved = self.rest.starts_with("SYSTEM") || self.rest.starts_with("PUBLIC");
+        let mut subset = false;
+        let mut quote = None;
+        let mut next = 0;
+        for (at, byte) in self.rest.bytes().enumerate() {
+            if at < next {
+                continue;
+            }
+            if let Some(end) = quote {
+                if byte == end {
+                    quote = None;
+                }
+                continue;
+            }
+            match byte {
+                b'\'' | b'"' => quote = Some(byte),
+                b'[' => subset = true,
+                b']' => subset = false,
+                b'<' if self.rest[at..].starts_with("<!--") => {
+                    next = at + 4 + self.rest[at + 4..].find("-->")? + 3;
+                }
+                b'<' if self.rest[at..].starts_with("<?") => {
+                    next = at + 2 + self.rest[at + 2..].find("?>")? + 2;
+                }
+                b'%' if subset => {
+                    unresolved |= self
+                        .rest
+                        .as_bytes()
+                        .get(at + 1)
+                        .is_some_and(|byte| !byte.is_ascii_whitespace());
+                }
+                b'>' if !subset => {
+                    self.take(at + 1);
+                    if unresolved && self.unresolved.is_none() {
+                        self.unresolved = Some(line);
+                    }
+                    return Some(());
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// `None` when it isn't XML from here on.
     fn event(&mut self) -> Option<Option<Event<'a>>> {
         if self.closes {
@@ -218,6 +282,8 @@ impl<'a> Xml<'a> {
                 return Some(Some(Event::Text(text.to_owned(), line)));
             } else if self.rest.starts_with("<?") {
                 self.until("?>")?;
+            } else if self.rest.starts_with("<!DOCTYPE") {
+                self.doctype()?;
             } else if self.rest.starts_with("<!") {
                 let end = self.rest.find(['[', '>'])?;
                 let is_long = self.rest[end..].starts_with('[');
