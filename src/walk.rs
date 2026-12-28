@@ -215,7 +215,7 @@ impl Readers<'_, '_> {
     }
 }
 
-fn unread_at(path: &str, reason: Cow<'static, str>) -> impl FnMut(&mut dyn Detector) + '_ {
+fn unread_at<'a>(path: &'a str, reason: Cow<'static, str>) -> impl FnMut(&mut dyn Detector) + 'a {
     move |detector| match &reason {
         Cow::Borrowed(text) => detector.unread_fixed(path, text),
         Cow::Owned(text) => detector.unread(path, text),
