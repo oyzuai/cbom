@@ -1337,6 +1337,20 @@
         "evidence": "config"
       }
     ],
+    "generic-lines": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      }
+    ],
+    "generic-toml": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      }
+    ],
     "openssl": [
       {
         "name": "ECDH",
@@ -5811,7 +5825,6 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs",
-        "pyproject.toml",
         "needs the cryptography library Crypto, which",
         "needs the cryptography library argon2, which",
         "needs the cryptography library bcrypt, which",
@@ -6186,6 +6199,34 @@
       "unread": [
         "a variable or template chooses which"
       ]
+    },
+    {
+      "artifact": "planted-settings.conf",
+      "stack": "Plain settings",
+      "shape": "Assignments and sections",
+      "planted": ["generic-lines"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-settings.conf",
+      "stack": "Plain settings",
+      "shape": "Assignments without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-settings.toml",
+      "stack": "TOML settings",
+      "shape": "Tables and arrays",
+      "planted": ["generic-toml"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-settings.toml",
+      "stack": "TOML settings",
+      "shape": "Tables without cryptography",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "nginx.conf",

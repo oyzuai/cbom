@@ -1690,7 +1690,9 @@ fn kind(file: &File) -> Kind {
     let is_package = is_package || name.ends_with(".deps.json");
     let is_package = is_package || scripts::is_about(file.path, name);
     let is_text = is_text || settings::is_wide(file.path, bytes);
-    if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
+    if let Some(format) = settings::format(file.path, bytes)
+        .filter(|format| (is_text || *format == settings::Format::Toml) && !is_package)
+    {
         return Kind::Settings(format);
     }
     if is_text && native::source::is_source(bytes, extension) {

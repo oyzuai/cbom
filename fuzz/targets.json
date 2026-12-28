@@ -270,7 +270,7 @@
       ".env", "a.yaml", "a.json", "a.tf", "a.bicep", "a.sh", "Dockerfile", "a.ps1", "a.bat",
       "a.reg", "a.sql", "a.properties", "java.security", "server.xml", "standalone.xml",
       "jetty.ini", "a.cli", "app.config", "applicationHost.config", "a.pp", "recipes/default.rb",
-      "a.conf.j2", "a.conf.erb", "templates/a.yaml", ".htpasswd", "shadow", "my.cnf", "a.txt",
+      "a.conf.j2", "a.conf.erb", "a.conf", "a.cfg", "a.ini", "templates/a.yaml", ".htpasswd", "shadow", "my.cnf", "a.txt",
       "envoy.yaml", ".htaccess", "crypto-policies/java.config", "LICENSE"],
     "seeds": ["tests/corpus/built/*.yaml", "tests/corpus/built/*.conf",
       "tests/corpus/built/*.cnf", "tests/corpus/built/*.cfg", "tests/corpus/built/*.sql",
@@ -288,6 +288,15 @@
       "<![CDATA[", "]]>", "&#x41;", "Windows Registry Editor Version 5.00", "CREATE ",
       "PASSWORD(", "pgp_sym_encrypt(", "jdk.tls.disabledAlgorithms=", "HIGH:!aNULL:!MD5",
       "ECDHE-RSA-AES128-GCM-SHA256", "sha2 0.11.3: MIT OR Apache-2.0\n", "&a", "*a", "$ANSIBLE_VAULT;1.1;AES256", "\u00ff\u00fe"]
+  },
+  {
+    "name": "toml",
+    "runs": 10000,
+    "reads": ["crypto/settings"],
+    "names": ["a.toml", "settings.toml", "a.toml.j2"],
+    "seeds": ["tests/corpus/built/*-settings.toml"],
+    "words": ["[tls]\n", "[[workers]]\n", "cipher = ", "min_version = ", "AES-256-GCM",
+      "SHA-256", "[", "]", "{", "}", "\"\"\"", "'''", "\\u", "\\\n", "# ", ".", ","]
   },
   {
     "name": "keys",
