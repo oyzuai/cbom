@@ -90,6 +90,9 @@ pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&R
                 if place["password_stretching"].is_object() {
                     properties["password_stretching"] = place["password_stretching"].clone();
                 }
+                if place["versions"].is_object() {
+                    properties["tls_versions"] = place["versions"].clone();
+                }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
                 if let Some(description) = description {
                     message = format!("{message}. {description}");

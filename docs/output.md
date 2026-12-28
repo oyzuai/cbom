@@ -264,8 +264,9 @@ separate when the same digest also appears in a signature.
 the same index and a `value` string. `oyzu-cbom:occurrence-versions` uses that
 index and a `versions` object with a complete `list`, a `min`, a `max`, or
 both bounds. The aggregate `oyzu-cbom:version-allowed` properties summarize
-the version names found across places. A scan writes occurrence facts whether
-or not it evaluates rules.
+the version names found across places. SARIF includes an occurrence's version
+object in the result's `tls_versions` property. A scan writes occurrence facts
+whether or not it evaluates rules.
 
 ## Password stretching
 
