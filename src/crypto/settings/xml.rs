@@ -182,7 +182,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                         if name == certificates {
                             for attr in attributes {
                                 if attr.name.as_bytes() == override_pins
-                                    && attr.value.trim().eq_ignore_ascii_case("true")
+                                    && matches!(attr.value.trim(), "true" | "TRUE" | "True")
                                 {
                                     reader.missed(
                                         "certificates.overridePins",

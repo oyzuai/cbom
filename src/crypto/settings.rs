@@ -355,6 +355,13 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
             None => String::from_utf8_lossy(file.bytes),
         }
     };
+    if format == Format::AndroidPins
+        && text.chars().any(|c| {
+            matches!(c, '\x00'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{fffe}' | '\u{ffff}')
+        })
+    {
+        return into.missed(file.path, BROKEN);
+    }
     let mut reader = Reader {
         into,
         file,

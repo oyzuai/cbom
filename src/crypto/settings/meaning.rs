@@ -102,7 +102,7 @@ impl<'a> SettingPath<'a> {
             parents: [self.parents[1], name],
             tls: self.tls || is_tls(name),
             named: self.named || is_crypto(name),
-            ignored: self.ignored || ignored(name, &low(name)),
+            ignored: self.ignored || excluded_choices(name, &low(name)),
         }
     }
 
@@ -219,6 +219,12 @@ pub(super) fn lists_packages<'n>(file: &str, path: impl Iterator<Item = &'n str>
 }
 
 fn ignored(name: &str, low: &str) -> bool {
+    is_prose(low)
+        || matches!(low, "features" | "keywords" | "select" | "stopwords")
+        || excluded_choices(name, low)
+}
+
+fn excluded_choices(name: &str, low: &str) -> bool {
     const NEGATED: &[&str] = &[
         "ignore",
         "ignored",
@@ -234,19 +240,14 @@ fn ignored(name: &str, low: &str) -> bool {
         "example",
         "examples",
     ];
-    is_prose(low)
-        || matches!(
-            low,
-            "features" | "keywords" | "select" | "example" | "examples" | "stopwords"
-        )
-        || NEGATED.iter().any(|word| low.starts_with(word))
+    NEGATED.iter().any(|word| low.starts_with(word))
         || super::signature_names::words(name)
             .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
 }
 
 pub(super) fn ignored_signature_path(name: &str) -> bool {
     name.split(['.', '/', ':'])
-        .any(|part| ignored(part, &low(part)))
+        .any(|part| excluded_choices(part, &low(part)))
 }
 
 fn name_of_choice<'a>(name: &'a str, low: &str) -> &'a str {
