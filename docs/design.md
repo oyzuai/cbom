@@ -840,6 +840,12 @@ in an image.
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
 
+An explicit `--rules` argument sends the scan's observations to the build gate.
+`check` reads the observations and coverage from a saved CycloneDX JSON CBOM. Both
+use the same rule evaluator. The gate reports its answers alongside unread parts
+and can set the exit code or raise a SARIF finding to `error`.
+[Rules and data flow](rules.md)
+
 ## Choices
 
 - Built files are read instead of source code, because they are what runs: they

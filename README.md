@@ -136,15 +136,12 @@ steps:
 It runs on Linux, macOS and Windows. Add `artifact: dist/server` to scan what the job has
 built. The CBOM is written to `cbom.cdx.json`.
 
-oyzu-cbom reports and leaves the verdict to you, so a scan that finds MD5 still exits with 0.
-A rule of your own is one `jq` command. This one fails if any code calls MD5, RC4 or 3DES:
+By itself oyzu-cbom only reports, so a scan that finds MD5 still exits with 0.
+To fail a build, give it [your own rules or a built-in set](docs/rules.md).
 
 ```sh
 oyzu-cbom scan ./server > cbom.json
-jq -e '[.components[]
-  | select(.name | test("^(MD5|RC4|3DES)"))
-  | select(any(.properties[]?; .value == "own-call" or .value == "dependency-call"))
-] == []' cbom.json
+oyzu-cbom check cbom.json --rules broken-today
 ```
 
 The CBOM also goes into [Dependency-Track](https://dependencytrack.org) 5.1.

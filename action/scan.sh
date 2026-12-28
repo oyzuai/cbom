@@ -58,10 +58,32 @@ source=()
 
 # Written elsewhere first, so that neither is a part of what is read.
 "$program" scan ${source[@]+"${source[@]}"} --output "$work/cbom" -- ${artifacts[@]+"${artifacts[@]}"}
-"$program" scan ${source[@]+"${source[@]}"} --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} 2>/dev/null
+gate=
+if [ -n "${RULES:-}" ]; then
+  gate=0
+  "$program" scan ${source[@]+"${source[@]}"} --rules "$RULES" \
+    --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} || gate=$?
+fi
+# If evaluation couldn't produce SARIF, keep the ordinary scan results available.
+if [ ! -s "$work/sarif" ]; then
+  "$program" scan ${source[@]+"${source[@]}"} --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} 2>/dev/null
+fi
 mkdir -p -- "$(dirname -- "$OUTPUT")" "$(dirname -- "$SARIF")"
 mv -- "$work/cbom" "$OUTPUT"
 mv -- "$work/sarif" "$SARIF"
+
+if [ -n "$gate" ]; then
+  # Upload fixed report names, since upload-artifact treats its paths as globs.
+  reports=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/oyzu-cbom-reports.XXXXXXXX")
+  printf 'report-name=%s\n' "${reports##*/}" >>"$GITHUB_OUTPUT"
+  cp -- "$OUTPUT" "$reports/cbom.cdx.json"
+  cp -- "$SARIF" "$reports/cbom.sarif"
+  if [ "${RUNNER_OS:-}" = Windows ]; then
+    reports=$(cygpath -m "$reports")
+  fi
+  printf 'reports=%s\n' "$reports" >>"$GITHUB_OUTPUT"
+  printf 'gate-status=%s\n' "$gate" >>"$GITHUB_OUTPUT"
+fi
 
 algorithms=$(grep -c '"type": "cryptographic-asset"' -- "$OUTPUT" || true)
 complete=true

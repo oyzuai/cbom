@@ -79,7 +79,7 @@ that of the host name (`hostname-off`). The occurrence with that place says it t
 isn't there where nothing of the kind was seen, which doesn't say that the check is on.
 
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
-there. It never says whether an algorithm is good or bad: that is for the reader.
+there. The reader or the [rules you give it](rules.md) decide what to allow.
 
 Each find also says what it is inside of. An image's layers, and the jars and programs
 in them, are components of their own with their SHA-256 digests, which are the ones
@@ -280,5 +280,7 @@ part that wasn't read is a property `oyzu-cbom:not-read`.
 What was looked for at all is one property `oyzu-cbom:covers` for each kind, such as `java`
 or `certificates`.
 
-A scan ends with 0 even if it could read nothing. In a script, look at `compositions` to
-know whether everything was read.
+A scan without rules ends with 0 even if it could read nothing. In a script, look at
+`compositions` to know whether everything was read. With [rules](rules.md), `scan` and
+`check` return 3 for a broken rule or 4 when strict mode finds an unknown or unread part.
+Input and output errors return 1, and command-line errors return 2.
