@@ -889,6 +889,14 @@ System.Security.Authentication.SslProtocols
  Tls12=3072
  Tls13=12288
  Tls=192
+System.Net.Http.HttpClientHandler
+ .ctor()
+ get_SslProtocols()System.Security.Authentication.SslProtocols*
+ set_SslProtocols(System.Security.Authentication.SslProtocols)*
+System.Net.Http.SocketsHttpHandler
+ .ctor()
+ get_SslOptions()System.Net.Security.SslClientAuthenticationOptions
+ set_SslOptions(System.Net.Security.SslClientAuthenticationOptions)
 ~Aes ~SymmetricAlgorithm
  .ctor()
  Create()~Aes
