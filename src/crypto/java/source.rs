@@ -1137,6 +1137,7 @@ impl<'a> Follower<'a> {
             }
             if outside.is_none()
                 && (PLATFORM.contains(&&*package)
+                    || pbe_spec(&package)
                     || package.starts_with(KEY_STORE)
                     || is_to_connect(&package)
                     || commands::STARTERS.contains(&&*package))
@@ -4525,6 +4526,9 @@ impl<'a> Follower<'a> {
         let depth = depth.checked_sub(1)?;
         let value = self.password_value(file, value)?;
         if let Some(field) = self.known[file].fields[value as usize] {
+            if !self.all.field(field).is_constant {
+                return None;
+            }
             let (file, value) = self.password_field(field)?;
             return self.password_factory(program, file, value, depth);
         }
@@ -4557,7 +4561,12 @@ impl<'a> Follower<'a> {
 
     fn password_rounds(&self, program: &mut Program, file: usize, spec: Id) -> Option<Option<i32>> {
         let unit = self.unit(file);
-        let Node::Call(spec) = unit.node(self.password_value(file, spec)?) else {
+        let spec = self.password_value(file, spec)?;
+        let Node::Call(spec) = unit.node(spec) else {
+            if matches!(self.known[file].kinds[spec as usize], Kind::Of(kind, 0) if pbe_spec(program.name(kind)))
+            {
+                return Some(None);
+            }
             return None;
         };
         if !matches!(self.target(program, &self.known[file], file, spec),

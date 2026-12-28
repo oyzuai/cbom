@@ -258,7 +258,7 @@ builder's effective configuration across methods.
 
 `SecretKeyFactory.generateSecret` reads the iteration argument of a local
 `PBEKeySpec`. The factory can be created there, passed through a local alias,
-held in a field with a known assignment, or recreated with `getAlgorithm()`
+held in a final field with a known assignment, or recreated with `getAlgorithm()`
 on that factory. An unknown factory for a known key specification leaves an
 unread reason. The reader follows neither arbitrary factory-returning methods
 nor mutable field contents at runtime.

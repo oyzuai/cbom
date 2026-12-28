@@ -142,8 +142,8 @@ class Clean {
 """
 
 
-def archive(name, files):
-    with ZipFile(CORPUS / "built" / f"{name}.zip", "w") as out:
+def archive(name, files, folder=CORPUS / "built"):
+    with ZipFile(folder / f"{name}.zip", "w") as out:
         for path, contents in files.items():
             out.writestr(ZipInfo(path), contents)
 
@@ -152,9 +152,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     # javac 25.0.5 with --release 17 and the Maven Central 6.4.2 binary JAR.
     parser.add_argument("--spring-jar", type=Path)
+    # The Maven Central org.bouncycastle:bcprov-jdk18on:1.80 binary JAR.
+    parser.add_argument("--bouncy-jar", type=Path)
     parser.add_argument("--published", type=Path, help="Spring Security Crypto 6.4.2 JAR")
     # .NET SDK 10.0.100; the output assembly is data for the scanner.
     parser.add_argument("--dotnet", action="store_true")
+    parser.add_argument("--compiled-out", type=Path, default=Path(".framework-scratch/compiled"))
     args = parser.parse_args()
     archive("framework-password-java", {"Encoders.java": JAVA})
     archive("framework-password-kotlin", {"Encoders.kt": KOTLIN})
@@ -168,20 +171,28 @@ def main():
         factory = "org/springframework/security/crypto/factory/PasswordEncoderFactories.class"
         with ZipFile(args.published) as spring:
             archive("framework-password-spring-class", {factory: spring.read(factory)})
-    if args.spring_jar:
+    if args.spring_jar or args.bouncy_jar or args.dotnet:
+        args.compiled_out.mkdir(parents=True, exist_ok=True)
+    if args.spring_jar or args.bouncy_jar:
         with TemporaryDirectory(prefix="framework-password-", dir=CORPUS) as tmp:
             work = Path(tmp)
-            files = {"Encoders.java": JAVA, "Clean.java": CLEAN}
-            for file, source in files.items():
-                (work / file).write_text(source, encoding="utf-8")
+            files = []
+            if args.spring_jar:
+                files.extend([("Encoders", "framework-password-java-classes", JAVA),
+                              ("Clean", "framework-password-java-clean-classes", CLEAN)])
+            if args.bouncy_jar:
+                files.append(("PasswordWork", "framework-password-bouncy-classes", BOUNCY))
+            for stem, _, source in files:
+                (work / f"{stem}.java").write_text(source, encoding="utf-8")
+            classpath = os.pathsep.join(str(jar.resolve()) for jar in (args.spring_jar, args.bouncy_jar) if jar)
             subprocess.run(
                 ["javac", "-g:source,lines", "--release", "17", "-proc:none", "-cp",
-                 str(args.spring_jar.resolve()), "-d", str(work),
-                 *(str(work / file) for file in files)], check=True,
+                 classpath, "-d", str(work),
+                 *(str(work / f"{stem}.java") for stem, _, _ in files)], check=True,
             )
-            for stem, name in [("Encoders", "framework-password-java-classes"),
-                               ("Clean", "framework-password-java-clean-classes")]:
-                archive(name, {p.name: p.read_bytes() for p in sorted(work.glob(f"{stem}*.class"))})
+            for stem, name, _ in files:
+                archive(name, {p.name: p.read_bytes() for p in sorted(work.glob(f"{stem}*.class"))},
+                        args.compiled_out)
     if args.dotnet:
         with TemporaryDirectory(prefix="framework-dotnet-", dir=CORPUS) as tmp:
             work = Path(tmp)
@@ -199,7 +210,7 @@ def main():
             subprocess.run(["dotnet", "build", str(work / "Encoders.csproj"), "-c", "Release",
                             "-p:DebugType=none", "-o", str(work / "out")], env=env, check=True)
             archive("framework-password-dotnet-assembly",
-                    {"Encoders.dll": (work / "out" / "Encoders.dll").read_bytes()})
+                    {"Encoders.dll": (work / "out" / "Encoders.dll").read_bytes()}, args.compiled_out)
 
 
 if __name__ == "__main__":

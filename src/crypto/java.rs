@@ -2160,7 +2160,15 @@ impl<'a, 'b> Reading<'a, 'b> {
         self.file.budget.spend(1)?;
         let depth = depth.checked_sub(1)?;
         match value {
-            Value::One(Source::Field(owner, field, _)) if fields && *owner == self.class.name => {
+            Value::One(Source::Field(owner, field, kind))
+                if fields && *owner == self.class.name =>
+            {
+                self.file.budget.spend(self.class.fields.len())?;
+                if !self.class.fields.iter().any(|member| {
+                    (member.name, member.kind) == (*field, *kind) && member.flags & 0x10 != 0
+                }) {
+                    return None;
+                }
                 self.password_factories
                     .get_or_init(|| self.factory_fields())
                     .get(field)
@@ -2271,7 +2279,9 @@ impl<'a, 'b> Reading<'a, 'b> {
                     if let Some(algorithm) = algorithm {
                         let place = self.seen("SecretKeyFactory.generateSecret", line(*at));
                         password_use(into, algorithm, place, rounds.copied().flatten());
-                    } else if !password_specs.is_empty() {
+                    } else if !password_specs.is_empty()
+                        || matches!(spec, Value::One(Source::Field(_, _, kind)) if kind.strip_prefix('L').and_then(|kind| kind.strip_suffix(';')).is_some_and(pbe_spec))
+                    {
                         into.missed(
                             self.file.path,
                             "uses a PBE key specification with a factory chosen when it runs",
