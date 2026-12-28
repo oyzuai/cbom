@@ -7,7 +7,7 @@
 
 use super::{
     super::{
-        algorithms::{curve, ffdhe, size, ssh, tls, Algorithm},
+        algorithms::{curve, size, ssh, tls, Algorithm},
         checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, WorkParameters, WorkValue, NO_SETTINGS,
     },
@@ -409,8 +409,8 @@ impl Reader<'_, '_> {
         self.found(tls(), None, symbol, line, evidence)
             .set_groups
             .insert(group);
-        if let Some(dh) = ffdhe(group) {
-            self.found(dh, None, symbol, line, evidence);
+        if let Some(algorithm) = super::tls_groups::agreement(group) {
+            self.found(algorithm, None, symbol, line, evidence);
         }
     }
 
@@ -551,6 +551,7 @@ impl Reader<'_, '_> {
             || is_crypto(name)
             || chooses(name)
             || checks::is_setting(&leaf)
+            || super::tls_groups::selector(&leaf, path.tls)
             || path.tls
                 && matches!(
                     leaf.as_str(),
@@ -561,8 +562,6 @@ impl Reader<'_, '_> {
                         | "version"
                         | "versions"
                         | "enabled"
-                        | "groups"
-                        | "curves"
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
         if !purpose

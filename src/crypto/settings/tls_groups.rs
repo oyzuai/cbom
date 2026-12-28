@@ -1,7 +1,10 @@
 //! Explicitly enabled TLS groups, as named in the IANA TLS Supported Groups registry.
 
 use super::{
-    super::algorithms::{named, Algorithm},
+    super::{
+        algorithms::{ffdhe, named, Algorithm},
+        Evidence,
+    },
     meaning::{is_open, Reader, CHOSEN, LEFT, TOO_MUCH, UNKNOWN},
     names,
 };
@@ -65,7 +68,8 @@ fn group(word: &str) -> Option<&'static str> {
     }
 }
 
-fn agreement(group: &'static str) -> Option<Algorithm> {
+/// What two sides that take a group agree on a key with.
+pub(super) fn agreement(group: &'static str) -> Option<Algorithm> {
     let hybrid = match group {
         "X25519MLKEM768" => "X25519 + ML-KEM-768",
         "SecP256r1MLKEM768" => "secp256r1 + ML-KEM-768",
@@ -75,7 +79,7 @@ fn agreement(group: &'static str) -> Option<Algorithm> {
         "MLKEM512" => return named("ML-KEM-512"),
         "MLKEM768" => return named("ML-KEM-768"),
         "MLKEM1024" => return named("ML-KEM-1024"),
-        _ if group.starts_with("ffdhe") => return Some(named("DH")?.with(Some(group))),
+        _ if group.starts_with("ffdhe") => return ffdhe(group),
         _ => return Some(named("ECDH")?.with(Some(group))),
     };
     Some(Algorithm {
@@ -119,10 +123,7 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32) {
         }
     }
     for group in allowed {
-        reader.tls(shown, line).set_groups.insert(group);
-        if let Some(algorithm) = agreement(group) {
-            reader.set(&[algorithm], shown, line);
-        }
+        reader.named_group(group, shown, line, Evidence::Config);
     }
 }
 

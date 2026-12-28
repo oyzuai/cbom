@@ -371,6 +371,8 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
         let (name, value) = (name.trim(), value.trim());
         let known = low(name);
         match known.as_str() {
+            // Its older name.
+            "curve" => tls_setting(reader, "curves", name, value, line),
             "curves" | "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin"
             | "sslversionmax" => {
                 tls_setting(reader, name, name, value, line);

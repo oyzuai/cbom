@@ -116,8 +116,8 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
 - Envoy's `ecdh_curves` and `cipher_suites` are typed lists. Caddy's `tls` block
   has `curves`, `ciphers` and `protocols`. `key_type` is read there and in the options
   of the whole server, and `tls_curves` and `tls_insecure_skip_verify` where Caddy
-  reaches another server. Other cryptography in a Caddyfile is reported when its
-  setting names it. The reader does not expand Caddyfile imports.
+  reaches another server. The accounts of `basic_auth` tell how their passwords are
+  kept. Other cryptography in a Caddyfile is reported when its setting names it. The reader does not expand Caddyfile imports.
 - stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
   commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
   there gets a reason. Postfix reads its explicit group lists, cipher lists and
