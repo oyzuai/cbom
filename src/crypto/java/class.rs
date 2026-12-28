@@ -17,7 +17,7 @@ pub(super) enum Constant<'a> {
     Member(u16, u16),
     NameAndType(u16, u16),
     /// A method or field that is passed on as a value, by its member's index.
-    Handle(u16),
+    Handle(u8, u16),
     /// What binds a call when it runs, and the name and type's index.
     Dynamic(u16, u16),
     Other,
@@ -53,6 +53,63 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn natural(reader: &mut Reader) -> Option<usize> {
+    let mut value = 0_u32;
+    for _ in 0..5 {
+        let byte = reader.u1()?;
+        value = value.checked_mul(128)?.checked_add(u32::from(byte & 127))?;
+        if byte >= 128 {
+            return usize::try_from(value).ok();
+        }
+    }
+    None
+}
+
+pub(super) fn tasty_names(bytes: &[u8], budget: &Budget) -> Option<bool> {
+    let mut reader = Reader::new(bytes.get(4..)?);
+    for _ in 0..3 {
+        natural(&mut reader)?;
+    }
+    let version = natural(&mut reader)?;
+    reader.take(version)?;
+    reader.take(16)?;
+    let length = natural(&mut reader)?;
+    let mut names = Reader::new(reader.take(length)?);
+    let (mut java, mut security) = (false, false);
+    let (mut library, mut selector, mut algorithm) = (false, false, false);
+    while names.at < length {
+        let tag = names.u1()?;
+        let size = natural(&mut names)?;
+        budget.spend(1 + size)?;
+        let word = names.take(size)?;
+        if tag != 1 {
+            continue;
+        }
+        match word {
+            b"java" | b"javax" => java = true,
+            b"crypto" | b"security" | b"ssl" => security = true,
+            b"Cipher" | b"MessageDigest" | b"KeyFactory" | b"SSLContext" | b"KeyGenerator" => {
+                return Some(true);
+            }
+            _ => {
+                let Ok(word) = std::str::from_utf8(word) else {
+                    continue;
+                };
+                if word.len() < 256
+                    && word.contains(['.', '/'])
+                    && super::cryptographic_class(&word.replace('.', "/"))
+                {
+                    return Some(true);
+                }
+                library |= super::libraries::has_simple_class(word);
+                selector |= super::dispatch::intrinsic(word);
+                algorithm |= super::is_name(word);
+            }
+        }
+    }
+    Some((java && security) || (selector && (library || algorithm)))
+}
+
 pub(super) struct Class<'a> {
     pub budget: &'a Budget,
     pub constants: Vec<Constant<'a>>,
@@ -62,8 +119,13 @@ pub(super) struct Class<'a> {
     pub fields: Vec<Member<'a>>,
     pub methods: Vec<Member<'a>>,
     /// What each way to bind a call is given, by the indexes of constants.
-    bindings: Vec<Vec<u16>>,
+    bindings: Vec<Binding>,
     pub named: Named<'a>,
+}
+
+struct Binding {
+    handle: u16,
+    arguments: Vec<u16>,
 }
 
 /// What a class names. A class file has it among its constants, and an Android
@@ -141,13 +203,13 @@ impl<'a> Class<'a> {
         }
         class.fields = class.members(&mut reader)?;
         class.methods = class.members(&mut reader)?;
-        // What a call is given is only a help, and a class is read without it.
         class.bindings = class.bindings(&mut reader).unwrap_or_default();
         Some(class)
     }
 
-    fn bindings(&self, reader: &mut Reader<'a>) -> Option<Vec<Vec<u16>>> {
+    fn bindings(&self, reader: &mut Reader<'a>) -> Option<Vec<Binding>> {
         for _ in 0..reader.u2()? {
+            self.budget.spend(1)?;
             let name = self.text(reader.u2()?);
             let length = reader.u4()? as usize;
             let mut content = Reader::new(reader.take(length)?);
@@ -156,26 +218,64 @@ impl<'a> Class<'a> {
             }
             let mut all = Vec::new();
             for _ in 0..content.u2()? {
-                content.take(2)?;
-                let mut given = Vec::new();
-                for _ in 0..content.u2()? {
-                    given.push(content.u2()?);
+                let handle = content.u2()?;
+                let count = content.u2()?;
+                self.budget.spend(1 + usize::from(count))?;
+                let mut arguments = Vec::new();
+                for _ in 0..count {
+                    let argument = content.u2()?;
+                    if argument == 0 || usize::from(argument) >= self.constants.len() {
+                        return None;
+                    }
+                    arguments.push(argument);
                 }
-                all.push(given);
+                all.push(Binding { handle, arguments });
             }
-            return Some(all);
+            return (content.at == length).then_some(all);
         }
         None
     }
 
     /// What a call that is only bound when it runs is given for that.
     pub(super) fn binding(&self, index: u16) -> Option<&[u16]> {
-        match self.get(index) {
-            Constant::Dynamic(binding, _) => {
-                self.bindings.get(usize::from(binding)).map(Vec::as_slice)
+        Some(&self.bootstrap_entry(index)?.arguments)
+    }
+
+    pub(super) fn bootstrap(&self, index: u16) -> Option<(&'a str, &'a str, &'a str)> {
+        let Constant::Handle(6, member) = self.get(self.bootstrap_entry(index)?.handle) else {
+            return None;
+        };
+        self.member(member)
+    }
+
+    pub(super) fn bindings_valid(&self) -> Option<bool> {
+        self.budget.spend(self.constants.len())?;
+        for (index, constant) in self.constants.iter().enumerate() {
+            let Constant::Dynamic(binding, _) = constant else {
+                continue;
+            };
+            let Some(binding) = self.bindings.get(usize::from(*binding)) else {
+                return Some(false);
+            };
+            let Constant::Handle(6 | 8, member) = self.get(binding.handle) else {
+                return Some(false);
+            };
+            if !self
+                .member(member)
+                .is_some_and(|(_, _, kind)| kind.starts_with('('))
+                || self.dynamic(index as u16).is_none()
+            {
+                return Some(false);
             }
-            _ => None,
         }
+        Some(true)
+    }
+
+    fn bootstrap_entry(&self, index: u16) -> Option<&Binding> {
+        let Constant::Dynamic(binding, _) = self.get(index) else {
+            return None;
+        };
+        self.bindings.get(usize::from(binding))
     }
 
     /// No class, for what isn't in any.
@@ -306,7 +406,7 @@ impl<'a> Class<'a> {
     pub(super) fn handles(&self) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> + '_ {
         let constants = self.constants.iter();
         let own = constants.filter_map(|constant| match constant {
-            Constant::Handle(member) => self.member(*member),
+            Constant::Handle(_, member) => self.member(*member),
             _ => None,
         });
         own.chain(self.named.handles.iter().copied())
@@ -389,10 +489,7 @@ fn constants<'a>(reader: &mut Reader<'a>) -> Option<Vec<Constant<'a>>> {
                 reader.take(4)?;
                 Constant::Other
             }
-            15 => {
-                reader.take(1)?;
-                Constant::Handle(reader.u2()?)
-            }
+            15 => Constant::Handle(reader.u1()?, reader.u2()?),
             17 | 18 => Constant::Dynamic(reader.u2()?, reader.u2()?),
             16 | 19 | 20 => {
                 reader.take(2)?;

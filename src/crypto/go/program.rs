@@ -64,6 +64,7 @@ struct Config {
     address: u64,
     /// Where `InsecureSkipVerify` is in it.
     unchecked: u32,
+    curves: Option<u32>,
     /// `VerifyPeerCertificate` and `VerifyConnection`, functions of one's own
     /// that check.
     own_checks: Vec<u32>,
@@ -97,6 +98,14 @@ pub(super) struct Uses<'a> {
     pub uses: Vec<Use<'a>>,
     /// Which of the functions are in tables, so that anything may call them.
     pub in_data: Vec<bool>,
+}
+
+#[derive(Default)]
+pub(super) struct GroupChoices<'a> {
+    pub complete: Vec<&'a str>,
+    pub partial: Vec<&'a str>,
+    pub omitted: usize,
+    pub unread: bool,
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
@@ -533,7 +542,7 @@ impl<'a> Program<'a> {
     /// The types that are called `tls.Config`. Others make their own of the
     /// one in the standard library.
     fn configs(&self) -> Vec<Config> {
-        const NAME: &[u8] = b"\x0b*tls.Config";
+        static NAME: [u8; 12] = crate::turned(b"\x0b*tls.Config");
         const MOST: usize = 4;
         let mut found: Vec<Config> = Vec::new();
         for types in &self.types {
@@ -543,7 +552,7 @@ impl<'a> Program<'a> {
             if self.budget.spend(data.len() / 4).is_none() {
                 break;
             }
-            let Ok(search) = aho_corasick::AhoCorasick::new([NAME]) else {
+            let Ok(search) = aho_corasick::AhoCorasick::new([crate::mark(&NAME)]) else {
                 break;
             };
             // What kind of name it is comes first.
@@ -584,13 +593,17 @@ impl<'a> Program<'a> {
         let word = |at: u64| word(&self.segments, &self.loaded, at);
         let fields = word(address.checked_add(56)?)?;
         let count = word(address.checked_add(64)?)?;
-        let (mut unchecked, mut own_checks) = (None, Vec::new());
+        let (mut unchecked, mut curves, mut own_checks) = (None, None, Vec::new());
+        static CURVES: [u8; 17] = crate::turned(b"\x10CurvePreferences");
+        let curve_mark = crate::mark(&CURVES);
         for index in 0..count.min(MOST) {
             let field = fields.checked_add(index * 24)?;
             let name = self.data(word(field)?.checked_add(1)?)?;
             let at = u32::try_from(word(field.checked_add(16)?)?).ok()?;
             if name.starts_with(b"\x12InsecureSkipVerify") {
                 unchecked = Some(at);
+            } else if name.starts_with(&curve_mark) {
+                curves = Some(at);
             } else if name.starts_with(b"\x15VerifyPeerCertificate")
                 || name.starts_with(b"\x10VerifyConnection")
             {
@@ -601,6 +614,7 @@ impl<'a> Program<'a> {
             address,
             // As far as the instructions that are known here reach.
             unchecked: unchecked.filter(|at| (128..4096).contains(at))?,
+            curves,
             own_checks,
         })
     }
@@ -685,6 +699,211 @@ impl<'a> Program<'a> {
                     && own_checks.contains(&((word >> 10 & 0xfff) * 8))
             }),
         }
+    }
+
+    /// Names possible slice assignments whose function or direct caller uses the Config type.
+    pub(super) fn tls_group_choices(&self, app: impl Fn(&str) -> bool) -> GroupChoices<'a> {
+        const MOST: usize = 4;
+        let configs = self.configs();
+        let offsets: Vec<_> = configs.iter().filter_map(|config| config.curves).collect();
+        let mut choices = GroupChoices::default();
+        if offsets.is_empty() {
+            choices.unread = true;
+            return choices;
+        }
+        const MAX_TYPED_FUNCTIONS: usize = 4096;
+        let mut typed = std::collections::BTreeMap::new();
+        for (index, function) in self.functions.iter().enumerate() {
+            let Some(function) = self.name(function.name) else {
+                choices.unread = true;
+                continue;
+            };
+            if !app(function) {
+                continue;
+            }
+            let Some((start, code)) = self.code(index) else {
+                choices.unread = true;
+                continue;
+            };
+            if self.budget.spend(code.len()).is_none() {
+                choices.unread = true;
+                break;
+            }
+            let mut config_at = None;
+            self.addresses(start, code, |at, target| {
+                if config_at.is_none() && configs.iter().any(|config| config.address == target) {
+                    config_at = Some(at);
+                }
+            });
+            let Some(at) = config_at else {
+                continue;
+            };
+            if typed.len() >= MAX_TYPED_FUNCTIONS && !typed.contains_key(&index) {
+                choices.unread = true;
+                continue;
+            }
+            typed.insert(index, Some(at));
+            if self.budget.spend(code.len()).is_none() {
+                choices.unread = true;
+                break;
+            }
+            self.calls(start, code, |_, target| {
+                if self.budget.spend(8).is_none() {
+                    choices.unread = true;
+                    return;
+                }
+                if let Ok(callee) = self
+                    .functions
+                    .binary_search_by_key(&target, |one| one.start)
+                {
+                    if typed.len() < MAX_TYPED_FUNCTIONS {
+                        typed.entry(callee).or_insert(None);
+                    } else if !typed.contains_key(&callee) {
+                        choices.unread = true;
+                    }
+                }
+            });
+        }
+        for (index, config_at) in typed {
+            let Some(function) = self.name(self.functions[index].name) else {
+                choices.unread = true;
+                continue;
+            };
+            if !app(function) {
+                continue;
+            }
+            let Some((_, code)) = self.code(index) else {
+                choices.unread = true;
+                continue;
+            };
+            if self.budget.spend(code.len() * offsets.len()).is_none() {
+                choices.unread = true;
+                break;
+            }
+            let mut partial = false;
+            for &offset in &offsets {
+                let (writes, slice) = self.writes_slice(code, offset, config_at);
+                if let Some(empty) = slice {
+                    if !empty {
+                        choices.complete.push(function);
+                    }
+                    partial = false;
+                    break;
+                }
+                partial |= writes;
+            }
+            if partial {
+                choices.partial.push(function);
+            }
+        }
+        for names in [&mut choices.complete, &mut choices.partial] {
+            names.sort_unstable();
+            names.dedup();
+            choices.omitted += names.len().saturating_sub(MOST);
+            names.truncate(MOST);
+        }
+        choices
+    }
+
+    /// A complete header is a pointer, a length and a capacity on the same base.
+    /// A known zero length still selects the upstream default.
+    fn writes_slice(
+        &self,
+        code: &[u8],
+        offset: u32,
+        config_at: Option<usize>,
+    ) -> (bool, Option<bool>) {
+        const NEAR: usize = 128;
+        let mut seen = false;
+        let mut empty = false;
+        let mut fields = [[None; 3]; 32];
+        let mut write = |at: usize, base: usize, displacement: u32, is_zero: bool| {
+            let part = displacement.checked_sub(offset)?;
+            if !matches!(part, 0 | 8 | 16) {
+                return None;
+            }
+            // Stores before the local type reference can be to a different object.
+            seen |= config_at.is_some_and(|start| at >= start);
+            let fields = &mut fields[base];
+            fields[(part / 8) as usize] = Some((at, is_zero));
+            if fields
+                .iter()
+                .all(|place| place.is_some_and(|(place, _)| at - place <= NEAR))
+            {
+                Some(fields[1].is_some_and(|(_, zero)| zero))
+            } else {
+                None
+            }
+        };
+        let mut store = |at, base, displacement: u32, zero, pair: Option<bool>| {
+            let first = write(at, base, displacement, zero);
+            let second = pair
+                .zip(displacement.checked_add(8))
+                .and_then(|(zero, next)| write(at, base, next, zero));
+            if first == Some(false) || second == Some(false) {
+                return true;
+            }
+            empty |= first == Some(true) || second == Some(true);
+            false
+        };
+        match self.machine {
+            Machine::Amd64 => {
+                for at in 0..code.len().saturating_sub(6) {
+                    let Some(GroupStore {
+                        base,
+                        distance,
+                        source,
+                        pair,
+                    }) = amd64_group_store(&code[at..])
+                    else {
+                        continue;
+                    };
+                    let zero = match source {
+                        Some((register, immediate)) => immediate.unwrap_or_else(|| {
+                            distance == offset.saturating_add(8)
+                                && amd64_zero(&code[at.saturating_sub(48)..at], register)
+                        }),
+                        None => false,
+                    };
+                    if store(at, base, distance, zero, pair.then_some(false)) {
+                        return (true, Some(false));
+                    }
+                }
+            }
+            Machine::Arm64 => {
+                for (at, word) in code.as_chunks::<4>().0.iter().enumerate() {
+                    let word = u32::from_le_bytes(*word);
+                    let base = (word >> 5 & 31) as usize;
+                    if base == 31 {
+                        continue;
+                    }
+                    let zero = |register| register == 31;
+                    if word >> 22 == 0x3e4 {
+                        let distance = (word >> 10 & 0xfff) * 8;
+                        let register = word & 31;
+                        let zero = zero(register)
+                            || (distance == offset.saturating_add(8)
+                                && number_in(&code[at.saturating_sub(16) * 4..at * 4], register).0
+                                    == Some(0));
+                        if store(at * 4, base, distance, zero, None) {
+                            return (true, Some(false));
+                        }
+                    } else if word & 0xffc0_0000 == 0xa900_0000 && word & (1 << 21) == 0 {
+                        let distance = (word >> 15 & 63) * 8;
+                        if store(
+                            at * 4,
+                            base,
+                            distance,
+                            zero(word & 31),
+                            Some(zero(word >> 10 & 31)),
+                        ) {
+                            return (true, Some(false));
+                        }
+                    }
+                }
+            }
+        }
+        (seen, empty.then_some(true))
     }
 
     /// Where a connection is set up without a check of the certificate, and
@@ -854,6 +1073,86 @@ impl<'a> Program<'a> {
             .collect::<Option<_>>()?;
         Some(Inlined { stretches, calls })
     }
+}
+
+struct GroupStore {
+    base: usize,
+    distance: u32,
+    source: Option<(u8, Option<bool>)>,
+    pair: bool,
+}
+
+/// MOVQ register/immediate, MOVUPS or MOVDQU into a fixed offset of a register.
+fn amd64_group_store(code: &[u8]) -> Option<GroupStore> {
+    let mut at = 0;
+    let mut rex = 0;
+    let sse_prefix = code.first() == Some(&0xf3);
+    if sse_prefix {
+        at += 1;
+    }
+    if *code.get(at)? & 0xf0 == 0x40 {
+        rex = code[at];
+        at += 1;
+    }
+    let opcode = *code.get(at)?;
+    at += 1;
+    let pair = opcode == 0x0f && {
+        let opcode = *code.get(at)?;
+        at += 1;
+        matches!((sse_prefix, opcode), (false, 0x11) | (true, 0x7f))
+    };
+    if !pair && !(rex & 8 != 0 && matches!(opcode, 0x89 | 0xc7)) {
+        return None;
+    }
+    let mode = *code.get(at)?;
+    at += 1;
+    if mode >> 6 != 2 || (opcode == 0xc7 && mode >> 3 & 7 != 0) {
+        return None;
+    }
+    let base = (rex & 1) << 3 | mode & 7;
+    if mode & 7 == 4 {
+        // Only [r12+offset], without an index or the stack register.
+        if base != 12 || rex & 2 != 0 || *code.get(at)? != 0x24 {
+            return None;
+        }
+        at += 1;
+    }
+    let displacement = u32_at(code, at)?;
+    let source = if pair {
+        None
+    } else if opcode == 0xc7 {
+        Some((0, Some(u32_at(code, at + 4)? == 0)))
+    } else {
+        Some(((rex & 4) << 1 | mode >> 3 & 7, None))
+    };
+    Some(GroupStore {
+        base: usize::from(base),
+        distance: displacement,
+        source,
+        pair,
+    })
+}
+
+fn amd64_zero(code: &[u8], register: u8) -> bool {
+    // A branch can bypass the zero write. A load or a call can also change it.
+    for at in (0..code.len().saturating_sub(1)).rev() {
+        let opcode = code[at];
+        let mode = code[at + 1];
+        let rex = at.checked_sub(1).map_or(0, |before| code[before]);
+        let rex = if rex & 0xf0 == 0x40 { rex } else { 0 };
+        let reg = (rex & 4) << 1 | mode >> 3 & 7;
+        let rm = (rex & 1) << 3 | mode & 7;
+        if opcode == 0x31 && mode >> 6 == 3 && reg == register && rm == register {
+            return true;
+        }
+        if matches!(opcode, 0xe8 | 0xe9 | 0xeb | 0x70..=0x7f)
+            || (matches!(opcode, 0x8b | 0x8d) && reg == register)
+            || (matches!(opcode, 0x89 | 0x31) && mode >> 6 == 3 && rm == register)
+        {
+            return false;
+        }
+    }
+    false
 }
 
 /// The number that code for Arm has in a register at its end, if it puts one in

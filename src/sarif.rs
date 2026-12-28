@@ -77,6 +77,15 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                 if let Some(successor) = finding["standardized_as"].as_str() {
                     properties["standardized_as"] = json!(successor);
                 }
+                let defaults: Vec<_> = finding["key_exchange_defaults"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| entry["location"] == place["location"])
+                    .collect();
+                if !defaults.is_empty() {
+                    properties["key-exchange-defaults"] = json!(defaults);
+                }
                 if line.is_none() {
                     properties["line"] = json!("unknown");
                 }
