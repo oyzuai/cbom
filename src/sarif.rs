@@ -79,6 +79,9 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                         properties[key] = json!(value);
                     }
                 }
+                if place["password_stretching"].is_object() {
+                    properties["password_stretching"] = place["password_stretching"].clone();
+                }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
                 if let Some(description) = description {
                     message = format!("{message}. {description}");

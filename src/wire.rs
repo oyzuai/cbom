@@ -27,6 +27,10 @@ pub(crate) fn label<'de, D: Deserializer<'de>>(
     Ok(Option::<Label>::deserialize(deserializer)?.map(|label| label.0))
 }
 
+pub(crate) fn static_label<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Static, D::Error> {
+    Ok(Label::deserialize(deserializer)?.0)
+}
+
 pub(crate) fn labels<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeSet<&'static str>, D::Error> {

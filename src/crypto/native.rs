@@ -24,7 +24,7 @@ use super::{
 use crate::{contains, mark, shortened, turned};
 use calls::{Argument, Arguments, Code};
 pub(super) use names::{function, By, Meaning, LATER};
-use names::{implementation, spelled, windows, Known};
+use names::{implementation, runs_on, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
@@ -727,6 +727,7 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
+            && !runs_on(text)
     };
     let mut functions = BTreeMap::new();
     let mut libraries = BTreeSet::new();
