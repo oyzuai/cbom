@@ -608,7 +608,7 @@ mod tests {
                 invoke_mfa(site, Value::Unknown, function, args, &terms, 0).unwrap();
                 invoke_fun(site, Value::Unknown, args, &terms, 0).unwrap();
             });
-            assert_eq!(into.unread.contains_key(DYNAMIC), incomplete);
+            assert_eq!(into.unread.entries.contains_key(DYNAMIC), incomplete);
             assert!(into.findings.is_empty());
         }
         let into = scan(|site| {
@@ -634,7 +634,7 @@ mod tests {
             )
             .unwrap();
         });
-        assert!(into.unread.contains_key(DYNAMIC));
+        assert!(into.unread.entries.contains_key(DYNAMIC));
         assert!(into
             .findings
             .contains_key(&algorithms::named("SHA-1").unwrap()));
@@ -705,7 +705,7 @@ mod tests {
                 invoke(site, target, &[Value::Unknown], &terms, 0).unwrap();
             }
         });
-        assert_eq!(into.unread.len(), 3);
+        assert_eq!(into.unread.entries.len(), 3);
         assert!(into.findings.is_empty());
     }
 }

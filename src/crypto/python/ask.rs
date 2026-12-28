@@ -496,9 +496,10 @@ impl Asker<'_, '_> {
         }
     }
 
-    pub(super) fn missed(&mut self, reason: impl AsRef<str>) {
+    pub(super) fn missed(&mut self, reason: impl Into<std::borrow::Cow<'static, str>>) {
         // Of these it is said already that not everything is told.
-        if !self.in_library && self.said.insert((self.line, reason.as_ref().to_owned())) {
+        let reason = reason.into();
+        if !self.in_library && self.said.insert((self.line, reason.to_string())) {
             let path = &self.program.modules[self.module as usize].path;
             self.into.missed(path, reason);
         }

@@ -46,6 +46,8 @@ use algorithms::Algorithm;
 use checks::Checks;
 pub(crate) use material::chrome as chrome_p256;
 use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many places of one finding are named. `seen` counts them all.
@@ -939,6 +941,9 @@ pub struct Cryptography {
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
+    /// Something had no room, also if some was given back since.
+    #[serde(skip)]
+    is_full: bool,
 }
 
 /// How the names begin that stand for files of a disk or an archive which could not be listed.
@@ -1119,7 +1124,9 @@ impl Cryptography {
     /// The detector has finished, including the readers that needed other files.
     /// Null means that the path list could not be kept.
     pub fn unread_paths(&self) -> Value {
-        let Some(paths) = self.unread_paths.as_ref().filter(|paths| paths.left > 0) else {
+        // What had no room can be of any file.
+        let known = self.unread_paths.as_ref().filter(|_| !self.is_full);
+        let Some(paths) = known.filter(|paths| paths.left > 0) else {
             return Value::Null;
         };
         json!(paths.paths)
@@ -1293,7 +1300,9 @@ impl Cryptography {
     /// Whether there is still room for a text this long.
     fn keep(&mut self, size: usize) -> bool {
         self.kept += size + size_of::<String>();
-        self.kept <= MAX_KEPT
+        let fits = self.kept <= MAX_KEPT;
+        self.is_full |= !fits;
+        fits
     }
 
     /// The same without taking it.
@@ -1400,54 +1409,114 @@ impl Cryptography {
         other.unread.is_empty() && other.findings.iter().all(has)
     }
 
-    fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
+    fn missed(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
+        let reason: Cow<'static, str> = reason.into();
         // All that an archive has was read, also if one of its links leads out of it.
-        let leads_out = reason.as_ref().starts_with("has ") && reason.as_ref().ends_with(LEADS_OUT);
+        let leads_out = reason.starts_with("has ") && reason.ends_with(LEADS_OUT);
         if let Some(paths) = self.unread_paths.as_mut().filter(|_| !leads_out) {
             paths.mark_unread(path);
         }
         self.libraries.partial_source(path);
-        add(&mut self.unread, path, reason.as_ref());
+        self.unread.record(path, reason, false);
     }
 
-    fn note(&mut self, path: &str, note: impl AsRef<str>) {
-        if self.notes.len() < MAX_REASONS {
-            add(&mut self.notes, path, note.as_ref());
+    fn note(&mut self, path: &str, note: impl Into<Cow<'static, str>>) {
+        self.notes.record(path, note.into(), true);
+    }
+}
+
+#[derive(Default)]
+struct Reasons {
+    entries: BTreeMap<String, Reason>,
+    free: usize,
+}
+
+struct Reason {
+    count: usize,
+    first: String,
+    fixed: Option<&'static str>,
+}
+
+const OTHER_REASONS: &str = "could not be read for yet other reasons";
+const OTHER_NOTES: &str = "has more to note than is listed";
+const NO_ROOM: &str = "comes after more names than are kept, so of it and others not all is told";
+
+impl Reasons {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool) {
+        let fixed = match reason {
+            Cow::Borrowed(text) => Some(text),
+            Cow::Owned(_) => None,
+        };
+        let text = shortened(&reason, MAX_NAME);
+        let is_full = fixed.is_none() && self.free >= MAX_REASONS;
+        if is_full && !self.entries.contains_key(text.as_ref()) {
+            let other = if note { OTHER_NOTES } else { OTHER_REASONS };
+            self.add(other.to_owned(), Some(other), 1, || path.to_owned());
+            return;
+        }
+        self.add(text.into_owned(), fixed, 1, || path.to_owned());
+    }
+
+    fn add(
+        &mut self,
+        text: String,
+        fixed: Option<&'static str>,
+        count: usize,
+        path: impl FnOnce() -> String,
+    ) {
+        match self.entries.entry(text) {
+            Entry::Occupied(mut entry) => {
+                let reason = entry.get_mut();
+                reason.count = reason.count.saturating_add(count);
+                if reason.fixed.is_none() && fixed.is_some() {
+                    reason.fixed = fixed;
+                    self.free -= 1;
+                }
+            }
+            Entry::Vacant(entry) => {
+                self.free += usize::from(fixed.is_none());
+                entry.insert(Reason {
+                    count,
+                    first: path(),
+                    fixed,
+                });
+            }
         }
     }
 }
 
-/// Something about files, how many there are, and the first one.
-type Reasons = BTreeMap<String, (usize, String)>;
-
-fn add(reasons: &mut Reasons, path: &str, reason: &str) {
-    let mut reason = shortened(reason, MAX_NAME);
-    if !reasons.contains_key(&*reason) && reasons.len() >= MAX_REASONS {
-        reason = "could not be read for yet other reasons".into();
-    }
-    let entry = reasons.entry(reason.into_owned());
-    entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
-}
-
 fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
-    let lines = reasons.iter().map(|(reason, (count, first))| {
-        let prefix = if *count == 1 {
-            String::new()
-        } else {
-            format!("{count} times, such as in ")
-        };
-        if short_paths {
-            let path = crate::text::coverage_path(first, &prefix, reason);
-            if path.is_empty() {
+    let lines = reasons
+        .entries
+        .iter()
+        .map(|(reason, Reason { count, first, .. })| {
+            let prefix = if *count == 1 {
+                String::new()
+            } else {
+                format!("{count} times, such as in ")
+            };
+            if first.is_empty() {
                 return match count {
                     1 => reason.clone(),
                     _ => format!("{count} times: {reason}"),
                 };
             }
-            return format!("{prefix}{path}: {reason}");
-        }
-        format!("{prefix}{first}: {reason}")
-    });
+            if short_paths {
+                let path = crate::text::coverage_path(first, &prefix, reason);
+                if path.is_empty() {
+                    return match count {
+                        1 => reason.clone(),
+                        _ => format!("{count} times: {reason}"),
+                    };
+                }
+                return format!("{prefix}{path}: {reason}");
+            }
+            format!("{prefix}{first}: {reason}")
+        });
     lines.collect()
 }
 
@@ -1455,69 +1524,8 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
 
-impl Detector for Cryptography {
-    fn name(&self) -> &'static str {
-        "cryptography"
-    }
-
-    fn version(&self) -> &'static str {
-        crate::WALKER
-    }
-
-    fn covers(&self) -> &'static [&'static str] {
-        &[
-            "go",
-            "java",
-            "android",
-            "dotnet",
-            "node",
-            "php",
-            "ruby",
-            "perl",
-            "lua",
-            "python",
-            "erlang",
-            "native",
-            "webassembly",
-            "rust",
-            "settings",
-            "shell",
-            "sql",
-            "certificates",
-            "keys",
-        ]
-    }
-
-    fn context(&self) -> Value {
-        if self.unread_paths.is_some() {
-            return json!({"packages": self.packages, "source": self.is_source,
-                "all": self.names_all, "unread_paths": true});
-        }
-        // Answers are kept by this too, and those of a checkout are others.
-        if self.is_source || self.names_all {
-            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
-        } else {
-            json!(self.packages)
-        }
-    }
-
-    fn begin(&mut self) {
-        let packages = std::mem::take(&mut self.packages);
-        *self = Self {
-            packages,
-            is_source: self.is_source,
-            names_all: self.names_all,
-            unread_paths: self.unread_paths.as_ref().map(|_| UnreadPaths::new()),
-            short_coverage_paths: self.short_coverage_paths,
-            ..Self::default()
-        };
-    }
-
-    fn unread(&mut self, path: &str, reason: &str) {
-        self.missed(path, reason);
-    }
-
-    fn file(&mut self, file: &File) -> Look {
+impl Cryptography {
+    fn look(&mut self, file: &File) -> Look {
         if self.is_source {
             // What a version control system keeps is no part of a checkout.
             let mut folders = file.path.split('/').skip(1);
@@ -1697,6 +1705,81 @@ impl Detector for Cryptography {
         self.read += 1;
         Ok(())
     }
+}
+
+impl Detector for Cryptography {
+    fn name(&self) -> &'static str {
+        "cryptography"
+    }
+
+    fn version(&self) -> &'static str {
+        crate::WALKER
+    }
+
+    fn covers(&self) -> &'static [&'static str] {
+        &[
+            "go",
+            "java",
+            "android",
+            "dotnet",
+            "node",
+            "php",
+            "ruby",
+            "perl",
+            "lua",
+            "python",
+            "erlang",
+            "native",
+            "webassembly",
+            "rust",
+            "settings",
+            "shell",
+            "sql",
+            "certificates",
+            "keys",
+        ]
+    }
+
+    fn context(&self) -> Value {
+        if self.unread_paths.is_some() {
+            return json!({"packages": self.packages, "source": self.is_source,
+                "all": self.names_all, "unread_paths": true});
+        }
+        // Answers are kept by this too, and those of a checkout are others.
+        if self.is_source || self.names_all {
+            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
+        } else {
+            json!(self.packages)
+        }
+    }
+
+    fn begin(&mut self) {
+        let packages = std::mem::take(&mut self.packages);
+        *self = Self {
+            packages,
+            is_source: self.is_source,
+            names_all: self.names_all,
+            unread_paths: self.unread_paths.as_ref().map(|_| UnreadPaths::new()),
+            short_coverage_paths: self.short_coverage_paths,
+            ..Self::default()
+        };
+    }
+
+    fn file(&mut self, file: &File) -> Look {
+        let look = self.look(file);
+        if self.is_full {
+            self.missed(file.path, NO_ROOM);
+        }
+        look
+    }
+
+    fn unread(&mut self, path: &str, reason: &str) {
+        self.missed(path, reason.to_owned());
+    }
+
+    fn unread_fixed(&mut self, path: &str, reason: &'static str) {
+        self.missed(path, reason);
+    }
 
     fn finish(&mut self) -> Outcome {
         java::finish(self);
@@ -1720,6 +1803,11 @@ impl Detector for Cryptography {
         self.library_report = libraries;
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");
+        }
+        if self.is_full && !self.unread.entries.contains_key(NO_ROOM) {
+            let mut places = self.findings.values().flat_map(|one| one.places.all.keys());
+            let path = places.next().map(|(place, _)| place.location.clone());
+            self.missed(&path.unwrap_or_default(), NO_ROOM);
         }
         let parts = lines(&self.unread, self.short_coverage_paths);
         let (state, reason) = match (self.read, parts.is_empty()) {
