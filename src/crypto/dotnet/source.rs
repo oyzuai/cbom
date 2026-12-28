@@ -9,7 +9,7 @@ use super::{
     api::{self, Constant, Overload, API},
     basic, checks, cipher,
     commands::{Kind, Text, INTERACTION},
-    declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
+    declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written, MAX_TYPES},
     derives, implements, numbers, pages, password_work,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
@@ -563,6 +563,7 @@ struct Type {
     is: Is,
     arguments: Rc<[Type]>,
     arrays: u8,
+    depth: usize,
 }
 
 impl Type {
@@ -574,6 +575,7 @@ impl Type {
             is,
             arguments: NONE.with(Rc::clone),
             arrays: 0,
+            depth: 0,
         }
     }
 
@@ -1192,10 +1194,27 @@ impl<'a> Follower<'a> {
         // `global using Key = System.Security.Cryptography.RSA;`
         if !written.arguments.is_empty() {
             let arguments = written.arguments.iter();
-            out.arguments = arguments.map(|w| self.resolve(file, node, w)).collect();
+            out = self.with_arguments(out, arguments.map(|w| self.resolve(file, node, w)));
         }
         out.arrays = written.arrays;
         out
+    }
+
+    fn with_arguments(&self, mut of: Type, arguments: impl IntoIterator<Item = Type>) -> Type {
+        let arguments: Rc<[_]> = arguments.into_iter().collect();
+        let depth = arguments.iter().map(|of| of.depth + 1).max().unwrap_or(0);
+        if depth > MAX_TYPES {
+            self.is_deep.set(true);
+            return Type::unknown();
+        }
+        of.arguments = arguments;
+        of.depth = depth;
+        of
+    }
+
+    /// A list or task, or anything else that has this.
+    fn holding(&self, of: Type) -> Type {
+        self.with_arguments(Type::of(Is::Outside(EMPTY)), [of])
     }
 
     /// The last name of what a file calls so, for a type that isn't of interest by
@@ -2283,7 +2302,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         self.locals.restore(mark);
-        Some(Value::of(holding(of)))
+        Some(Value::of(self.all.holding(of)))
     }
 
     /// `RSA one = RSA.Create(), two;`, `var (a, b) = …`, `RSA Make() {…}`.
@@ -3024,8 +3043,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         self.returned = returned;
         self.locals.restore(mark);
         let given = std::mem::replace(&mut self.given, given);
-        let mut of = Type::of(Is::Outside(DELEGATE));
-        of.arguments = Rc::new([given]);
+        let of = self
+            .all
+            .with_arguments(Type::of(Is::Outside(DELEGATE)), [given]);
         Value::of(of)
     }
 
@@ -3848,10 +3868,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 (Is::Outside(_), "Value" | "Result" | "Current" | "Target") if !is_type => {
                     of.element()
                 }
-                (Is::Outside(_), "Values") if !is_type => holding(of.element()),
+                (Is::Outside(_), "Values") if !is_type => self.all.holding(of.element()),
                 (Is::Outside(_), "Key") if of.arguments.len() == 2 => of.arguments[0].clone(),
                 (Is::Outside(_), "Keys") if of.arguments.len() == 2 => {
-                    holding(of.arguments[0].clone())
+                    self.all.holding(of.arguments[0].clone())
                 }
                 _ => Type::unknown(),
             };
@@ -3967,8 +3987,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         // `keys.Select(key => key.SignData(…))`
         let element = one_of(of);
-        let mut function = Type::of(Is::Outside(DELEGATE));
-        function.arguments = Rc::new([element.clone(), element]);
+        let function =
+            all.with_arguments(Type::of(Is::Outside(DELEGATE)), [element.clone(), element]);
         let given = self.arguments_for(|_| Some(function.clone()));
         let noted = self.noted(on, text, &given, line);
         if let Some(value) = self.outside(on, text, &given, line) {
@@ -3986,7 +4006,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             | "ContinueWith" | "ToDictionary" | "AsTask" => {
                 let last = given.values.last().map(|value| value.of.clone());
                 let last = last.unwrap_or_else(Type::unknown);
-                holding(match last.is {
+                self.all.holding(match last.is {
                     Is::Outside(DELEGATE) => last.element(),
                     _ => last,
                 })
@@ -4420,13 +4440,6 @@ fn one_of(all: &Type) -> Type {
         true => all.clone(),
         false => all.element(),
     }
-}
-
-/// A list or task, or anything else that has this.
-fn holding(of: Type) -> Type {
-    let mut out = Type::of(Is::Outside(EMPTY));
-    out.arguments = Rc::new([of]);
-    out
 }
 
 /// Words of queries: `from key in keys where … select key`.
