@@ -1,5 +1,7 @@
 {
   "planted": {
+    "secret-generator-mt": [{"name": "MT19937", "kind": "generator"}],
+    "secret-generator-math": [{"name": "Math.random", "kind": "generator"}],
     "extension-script": [
       {"name": "SHA-256", "kind": "digest"}
     ],
@@ -32,6 +34,24 @@
     ],
     "lambda-layer-digest": [
       {"name": "SHA-512", "kind": "digest"}
+    ],
+    "key-identity": [
+      {"name": "CN=Key identity fixture", "kind": "certificate", "in": "a.crt"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "a.key"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "a-copy.key"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "a-copy.der"},
+      {"name": "RSA-2048 private key", "kind": "private key", "in": "b.key"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "ed.key"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "ed-copy.key"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "ssh.key"},
+      {"name": "EC-P-256 private key", "kind": "private key", "in": "ec.key"},
+      {"name": "EC-P-256 private key", "kind": "private key", "in": "ec-no-point.key"},
+      {"name": "DSA-2048 private key", "kind": "private key", "in": "dsa.key"},
+      {"name": "DH-2048 private key", "kind": "private key", "in": "dh.key"}
+    ],
+    "key-identity-published": [
+      {"name": "C=GB, ST=Greater Manchester, L=Salford, O=COMODO CA Limited, CN=COMODO ECC Certification Authority", "kind": "certificate", "in": "curl-one.pem"},
+      {"name": "Ed25519 private key", "kind": "private key", "in": "sshj-ed25519.ppk"}
     ],
     "package": [
       {
@@ -4057,6 +4077,47 @@
       }
     },
     {
+      "artifact": "key-identity.zip",
+      "stack": "Certificates and keys",
+      "shape": "Repeated and distinct keys, a matching certificate, and public-only exports",
+      "planted": ["key-identity"],
+      "coverage": "covered",
+      "also": {
+        "RSA-2048": "The RSA keys",
+        "RSASSA-PKCS1": "The certificate signature",
+        "SHA-256": "Part of the certificate signature",
+        "RSA-2048 public key": "The OpenSSH and DER public exports",
+        "Ed25519": "The Ed25519 keys",
+        "Ed25519 public key": "The OpenSSH public export",
+        "EC-P-256": "The EC keys",
+        "EC-P-256 public key": "The EC public export",
+        "DSA-2048": "The DSA key",
+        "DSA-2048 public key": "The DSA public export",
+        "DH-2048": "The DH key",
+        "DH-2048 public key": "The DH public export"
+      }
+    },
+    {
+      "artifact": "key-identity-clean.zip",
+      "stack": "Certificates and keys",
+      "shape": "ZIP without keys or certificates",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "key-identity-published.zip",
+      "stack": "Certificates and keys",
+      "shape": "Curl CA Extract certificate and sshj's PuTTYgen test key",
+      "planted": ["key-identity-published"],
+      "coverage": "covered",
+      "also": {
+        "EC-P-384": "The root certificate's public key",
+        "ECDSA": "The root certificate's signature",
+        "SHA-384": "Part of the certificate signature",
+        "Ed25519": "The public part of the PuTTYgen key"
+      }
+    },
+    {
       "artifact": "chrome-p256",
       "stack": "Chrome P-256 plan",
       "shape": "X.509 DER certificates",
@@ -6175,7 +6236,9 @@
         "SHA-256": "What the signature uses",
         "SHA-512": "What the signature uses"
       }
-    }
+    },
+    {"artifact": "secret-generators-planted.zip", "stack": "Generators used for secrets", "shape": "Source ZIP", "planted": ["secret-generator-mt@example.py", "secret-generator-math@example.js", "secret-generator-math@example.ts", "secret-generator-mt@example.php", "secret-generator-mt@example.rb"], "coverage": "covered"},
+    {"artifact": "secret-generators-clean.zip", "stack": "Generators used for secrets", "shape": "Clean source ZIP", "planted": [], "coverage": "covered"}
   ],
   "joined": [
     {

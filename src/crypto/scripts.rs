@@ -19,7 +19,7 @@ mod table;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{size, ssh, tls, Algorithm},
+    algorithms::{size, ssh, tls, Algorithm, MT19937},
     checks::{Checks, MAYBE},
     ended,
     material::Marks,
@@ -787,10 +787,25 @@ fn code(
         for found in uses {
             reader.used(&found);
         }
+        if program.reads_generators() {
+            if let Some((api, call)) = program.named_generator(index) {
+                reader.generator(api, call);
+            }
+        }
         reader.word(index);
         reader.checks(index);
         reader.quoted(index);
         reader.loads(index);
+    }
+    if language == Language::Ruby {
+        for index in 0..program.shape.functions.len() as u32 {
+            if budget.spend(1).is_none() {
+                break;
+            }
+            if let Some((api, call)) = program.ruby_returned_generator(index) {
+                reader.generator(api, call);
+            }
+        }
     }
     reader.modules();
     reader.constants();
@@ -817,6 +832,11 @@ struct Reader<'a, 'b> {
 }
 
 impl Reader<'_, '_> {
+    fn generator(&mut self, api: &str, call: u32) {
+        let place = self.place(call, api.to_owned());
+        self.into.found(MT19937, None, place);
+    }
+
     fn place(&self, token: u32, symbol: String) -> Occurrence {
         let line = self
             .lines
@@ -1013,6 +1033,41 @@ impl Reader<'_, '_> {
             }
             return;
         };
+        let inputs: &[Given] = match (self.program.language, class.as_str(), found.name.as_str()) {
+            (Language::Php, "", "openssl_encrypt" | "openssl_decrypt") => &[
+                Given::At(2),
+                Given::At(4),
+                Given::Key("passphrase"),
+                Given::Key("iv"),
+            ],
+            (Language::Php, "", "hash_hmac" | "hash_hmac_file") => {
+                &[Given::At(2), Given::Key("key")]
+            }
+            (Language::Php, "", "hash_pbkdf2") => &[
+                Given::At(1),
+                Given::At(2),
+                Given::Key("password"),
+                Given::Key("salt"),
+            ],
+            (Language::Ruby, "OpenSSL::HMAC", "digest" | "hexdigest" | "new") => &[Given::At(1)],
+            (Language::Ruby, "OpenSSL::PKCS5", "pbkdf2_hmac" | "pbkdf2_hmac_sha1") => {
+                &[Given::At(0), Given::At(1)]
+            }
+            (Language::Ruby, "OpenSSL::KDF", "pbkdf2_hmac" | "scrypt") => {
+                &[Given::At(0), Given::Key("salt")]
+            }
+            _ => &[],
+        };
+        for input in inputs {
+            if let Some((from, to)) = self.argument(*input, found, 0) {
+                if let Some((api, call)) = self
+                    .program
+                    .generator_reaches(self.program.value_of(from, to), found.token)
+                {
+                    self.generator(api, call);
+                }
+            }
+        }
         // A class that is only named says no more than its name.
         let is_told = matches!(
             row.2,
@@ -1692,7 +1747,7 @@ impl Reader<'_, '_> {
                 }
                 return is_open;
             }
-            Value::Object(_) | Value::List(..) | Value::Code => return true,
+            Value::Object(_) | Value::List(..) | Value::Code | Value::Random(..) => return true,
         }
         false
     }
@@ -2018,6 +2073,8 @@ pub(super) fn is_about(path: &str, name: &str) -> bool {
         _ => false,
     }
 }
+
+pub(super) use table::is_package as is_crypto_package;
 
 /// The files in which packages say what they are and need. They name packages for
 /// cryptography, which uses none. `true` for one of these.
