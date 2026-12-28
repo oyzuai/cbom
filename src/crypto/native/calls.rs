@@ -14,7 +14,7 @@ use object::{
     Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable, RelocationTarget,
     SectionKind, SymbolKind,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How far before a call its arguments are looked for.
 const REACH: usize = 160;
@@ -213,6 +213,72 @@ impl<'a> Code<'a> {
             });
         }
         Some(calls)
+    }
+
+    /// Whether the code takes the address of one of these functions, to call it later
+    /// from a register or from elsewhere. Such calls aren't among [`Self::calls`].
+    /// `None` if it takes too much work.
+    pub(super) fn keeps(&self, slots: &HashSet<u64>, budget: &Budget) -> Option<bool> {
+        let mut starts = HashSet::new();
+        for part in &self.code {
+            budget.spend(part.bytes.len())?;
+            self.jumps(part, |from, slot| {
+                if slots.contains(&slot) {
+                    starts.insert(from);
+                }
+            });
+        }
+        for part in &self.code {
+            budget.spend(part.bytes.len())?;
+            let is_kept = match self.machine {
+                Machine::Amd64 => part.bytes.windows(6).enumerate().any(|(at, code)| {
+                    let to = |far| (part.address + at as u64 + 6).wrapping_add_signed(far);
+                    let far = distance(code, 2).filter(|_| code[1] & 0xc7 == 0x05);
+                    far.is_some_and(|far| match code[0] {
+                        // mov register, [rip + distance], and push
+                        0x8b => slots.contains(&to(far)),
+                        0xff => code[1] == 0x35 && slots.contains(&to(far)),
+                        // lea register, [rip + distance]
+                        0x8d => starts.contains(&to(far)),
+                        _ => false,
+                    })
+                }),
+                Machine::Arm64 => self.arm64_keeps(part, slots, &starts),
+            };
+            if is_kept {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    fn arm64_keeps(&self, part: &Segment, slots: &HashSet<u64>, starts: &HashSet<u64>) -> bool {
+        let mut pages = [None; 32];
+        for at in (0..part.bytes.len().saturating_sub(3)).step_by(4) {
+            let word = u32_at(part.bytes, at).unwrap_or(0);
+            let (into, from) = ((word & 31) as usize, (word >> 5 & 31) as usize);
+            let rest = u64::from(word >> 10 & 0xfff);
+            let near = |page: Option<(usize, u64)>| {
+                page.filter(|(before, _)| at - before <= REACH)
+                    .map(|(_, page)| page)
+            };
+            if word & 0x9f00_0000 == 0x9000_0000 {
+                pages[into] = Some((at, arm_page(word, part.address + at as u64)));
+            } else if word & 0xffc0_0000 == 0xf940_0000 {
+                // ldr register, [page, rest]. The linker's own jumps use x16.
+                let slot = near(pages[from]).map(|page| page.wrapping_add(rest * 8));
+                if from != 16 && slot.is_some_and(|slot| slots.contains(&slot)) {
+                    return true;
+                }
+            } else if word & 0xffc0_0000 == 0x9100_0000 {
+                // add register, page, rest
+                let to = near(pages[from]).map(|page| page.wrapping_add(rest));
+                if to.is_some_and(|to| slots.contains(&to) || starts.contains(&to)) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Jumps through a slot, with where the code that does so begins.

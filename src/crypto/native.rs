@@ -490,8 +490,15 @@ fn found(
                 .map(|(offset, (name, ..))| (String::from(*name), called.len() + offset)),
         );
     }
+    // A lookup that is kept for later can be called where that isn't seen.
+    let mut keeps_lookups = false;
     let calls = code.as_ref().and_then(|code| {
         let slots = calls::slots(object, file.bytes, &index, file.budget)?;
+        if is_windows && !names.loaders.is_empty() {
+            let lookups = slots.iter().filter(|(_, index)| **index >= called.len());
+            let lookups = lookups.map(|(slot, _)| *slot).collect();
+            keeps_lookups = code.keeps(&lookups, file.budget)?;
+        }
         let starts = called.iter().enumerate().filter_map(|(index, (name, ..))| {
             let address = names.has.get(*name).filter(|address| **address != 0)?;
             Some((*address, index))
@@ -725,7 +732,7 @@ fn found(
     if is_windows {
         let (libraries, is_told) =
             windows_loads(into, file, code.as_ref(), names, &mut by_name, called.len());
-        if !is_told {
+        if !is_told || keeps_lookups {
             by_text(into, file, object, names, libraries);
         } else if !libraries.is_empty() {
             let libraries = libraries.into_iter().collect::<Vec<_>>().join(", ");
