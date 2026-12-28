@@ -700,6 +700,49 @@ pub(super) fn is_basic(path: &str) -> bool {
     )
 }
 
+/// Whether every Python has a module of that name, and it matters here. Where
+/// something is installed, Python's own comes first.
+pub(super) fn is_of_python(path: &str) -> bool {
+    let root = path.split('.').next().unwrap_or(path);
+    is_always_of_python(root)
+        || matches!(
+            root,
+            "_blake2"
+                | "_crypt"
+                | "_hashlib"
+                | "_md5"
+                | "_sha1"
+                | "_sha2"
+                | "_sha256"
+                | "_sha3"
+                | "_sha512"
+                | "_ssl"
+                | "asyncio"
+                | "crypt"
+                | "ftplib"
+                | "hashlib"
+                | "hmac"
+                | "http"
+                | "imaplib"
+                | "poplib"
+                | "pty"
+                | "secrets"
+                | "smtplib"
+                | "ssl"
+                | "subprocess"
+                | "urllib"
+                | "uuid"
+                | "xmlrpc"
+        )
+}
+
+/// Whether Python has it before it runs any program, so that no file can take
+/// its place.
+pub(super) fn is_always_of_python(path: &str) -> bool {
+    let root = path.split('.').next().unwrap_or(path);
+    matches!(root, "builtins" | "nt" | "os" | "posix" | "sys")
+}
+
 /// Whether the library is known to have it, and not just to exist.
 pub(super) fn is_listed(path: &str) -> bool {
     look_up(path).is_some_and(|(means, _)| !matches!(means, Quiet)) && path.contains('.')
