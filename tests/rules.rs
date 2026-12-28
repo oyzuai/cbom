@@ -740,6 +740,29 @@ fn live_and_saved_reports_use_the_same_tls_offer() {
 }
 
 #[test]
+fn numbered_tree_settings_keep_their_offer() {
+    let files = Files::new("numbered-tree");
+    let mut settings = [
+        offered_tls(&[2], &["X25519", "X25519MLKEM768"]),
+        offered_x25519(&[2]),
+        offered_modern("X25519 + ML-KEM-768", 2),
+    ];
+    for component in &mut settings {
+        component["evidence"]["occurrences"][0] = json!({
+            "location":"envoy.yaml","line":2,"symbol":"ecdh_curves",
+            "additionalContext":"config from setting 1"
+        });
+    }
+    let report = check_offered_tls(&files, &settings);
+    let row = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(report["status"], 0, "{report}");
+    assert_eq!(
+        row["unknown_at"],
+        json!(["envoy.yaml:2 (the setting offers both classical and hybrid or ML-KEM groups)"])
+    );
+}
+
+#[test]
 fn sarif_reports_a_classical_tls_offer_at_its_setting() {
     use oyzu_cbom::{cyclonedx::Artifact, rules::Rules, sarif};
 

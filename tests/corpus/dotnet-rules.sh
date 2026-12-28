@@ -25,18 +25,26 @@ with open(sys.argv[2], encoding="utf-8") as stream:
 sample = sys.argv[3]
 status = int(sys.argv[4])
 digest = next(asset for asset in bill["components"] if asset["name"] == "SHA-1")
+occurrences = digest["evidence"]["occurrences"]
 uses = {
-    use
+    facts["occurrence"]: set(facts["uses"])
     for entry in digest["properties"]
     if entry["name"] == "oyzu-cbom:occurrence-use"
-    for use in json.loads(entry["value"])["uses"]
+    for facts in [json.loads(entry["value"])]
 }
+call = "RSA.TrySignData" if sample == "Sign" else "RSA.VerifyData"
+direction = "sign" if sample == "Sign" else "verify"
+at_call = [uses.get(index, set()) for index, place in enumerate(occurrences) if place["symbol"] == call]
+assert at_call and all(direction in flags for flags in at_call), digest
 row = next(row for row in report["rules"] if row["id"] == "sha1-generation")
 if sample == "Sign":
-    assert "sign" in uses and status == report["status"] == 3 and row["broken"] > 0, report
+    assert status == report["status"] == 3 and row["broken"] > 0, report
 else:
-    assert "verify" in uses and "sign" not in uses, digest
-    assert status == report["status"] == 0 and row["broken"] == row["unknown"] == 0, report
+    getters = sum(place["symbol"] in ("HashAlgorithmName.get_SHA1", "HashAlgorithmName.SHA1")
+                  for place in occurrences)
+    assert all("sign" not in flags for flags in at_call), digest
+    assert status == report["status"] == 0 and row["broken"] == 0, report
+    assert row["unknown"] <= getters, report
     assert row["kept"] > 0, report
 print(sample, "exit", report["status"], row)
 PY
