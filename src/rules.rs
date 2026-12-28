@@ -1753,8 +1753,8 @@ struct OfferIndex<'a> {
     path_open: bool,
     unread_examples: BTreeSet<String>,
     cited_by_unread: BTreeSet<&'a str>,
-    cited_by_root: BTreeSet<&'a str>,
     roots: BTreeMap<&'a str, bool>,
+    nested_sites: BTreeSet<OfferKey<'a>>,
     direct_unread: BTreeSet<&'a str>,
     unscoped_unread: bool,
     unplaced_unread: bool,
@@ -1775,12 +1775,12 @@ fn visit_components<'a>(
 
 fn visit_coverage<'a>(
     components: impl IntoIterator<Item = &'a Value>,
-    parent_gap: bool,
-    visit: &mut impl FnMut(&'a Value, bool) -> Result<bool, String>,
+    parent_gap: Option<bool>,
+    visit: &mut impl FnMut(&'a Value, Option<bool>) -> Result<bool, String>,
 ) -> Result<(), String> {
     for component in components {
         let gap = visit(component, parent_gap)?;
-        visit_coverage(list(component, "components")?, gap, visit)?;
+        visit_coverage(list(component, "components")?, Some(gap), visit)?;
     }
     Ok(())
 }
@@ -1946,9 +1946,10 @@ impl<'a> OfferIndex<'a> {
                 self.unscoped_unread = true;
             }
         }
-        let mut owners = BTreeMap::new();
+        let mut owners = BTreeSet::new();
+        let subject = &document["metadata"]["component"];
         let mut locators = None;
-        visit_coverage(components, false, &mut |component, parent_gap| {
+        visit_coverage(components, None, &mut |component, parent_gap| {
             spend(16)?;
             let reference = component["bom-ref"]
                 .as_str()
@@ -2005,13 +2006,15 @@ impl<'a> OfferIndex<'a> {
                     gap = true;
                 }
             }
+            let affected = gap || parent_gap == Some(true);
             let root = if own { artifact_root(component) } else { None };
             if let Some(root) = root {
                 spend(16 + root.len())?;
-                *self.roots.entry(root).or_default() |= gap || parent_gap;
+                *self.roots.entry(root).or_default() |= affected;
             }
-            if (gap || parent_gap) && component["type"] == "cryptographic-asset" {
-                if let Some(reference) = reference.filter(|_| tls_component(component)) {
+            if (affected || parent_gap.is_some()) && component["type"] == "cryptographic-asset" {
+                let tls = tls_component(component);
+                if let Some(reference) = reference.filter(|_| affected && tls) {
                     spend(reference.len())?;
                     self.direct_unread.insert(reference);
                 }
@@ -2019,26 +2022,27 @@ impl<'a> OfferIndex<'a> {
                     spend(16)?;
                     if let Some(key) = offer_key(occurrence) {
                         spend(32 + key.0.len() + key.2.len())?;
-                        self.unread_examples.insert(setting_example(key));
+                        if affected {
+                            self.unread_examples.insert(setting_example(key));
+                        } else if tls && self.sites.contains_key(&key) {
+                            self.nested_sites.insert(key);
+                        }
                     }
                 }
             }
             if gap {
-                if let Some(reference) = reference {
-                    spend(reference.len())?;
-                    owners
-                        .entry(reference)
-                        .and_modify(|rooted| *rooted &= root.is_some())
-                        .or_insert(root.is_some());
-                } else {
+                if std::ptr::eq(component, subject) && component["type"] != "cryptographic-asset" {
                     self.unscoped_unread = true;
+                } else if let Some(reference) = reference {
+                    spend(reference.len())?;
+                    owners.insert(reference);
+                } else {
+                    self.unplaced_unread = true;
                 }
             }
-            Ok(gap || parent_gap)
+            Ok(affected)
         })?;
-        for reference in compositions {
-            owners.entry(reference).or_insert(false);
-        }
+        owners.extend(compositions);
         self.scoped_unread = !owners.is_empty();
         let mut resolved = BTreeSet::new();
         for dependency in list(document, "dependencies")? {
@@ -2047,9 +2051,9 @@ impl<'a> OfferIndex<'a> {
                 continue;
             };
             spend(owner.len())?;
-            let Some(&rooted) = owners.get(owner) else {
+            if !owners.contains(owner) {
                 continue;
-            };
+            }
             let Some(uses) = dependency["dependsOn"].as_array() else {
                 continue;
             };
@@ -2058,43 +2062,32 @@ impl<'a> OfferIndex<'a> {
                 .chain(dependency["provides"].as_array().into_iter().flatten())
             {
                 let Some(reference) = item.as_str() else {
-                    if rooted {
-                        self.unplaced_unread = true;
-                    } else {
-                        self.unscoped_unread = true;
-                    }
+                    self.unplaced_unread = true;
                     continue;
                 };
                 spend(16 + reference.len())?;
-                if rooted {
-                    self.cited_by_root.insert(reference);
-                } else {
-                    self.cited_by_unread.insert(reference);
-                }
+                self.cited_by_unread.insert(reference);
             }
             resolved.insert(owner);
         }
-        for (owner, rooted) in owners {
-            if !resolved.contains(owner) && !self.direct_unread.contains(owner) {
-                if rooted {
-                    self.unplaced_unread = true;
-                } else {
-                    self.unscoped_unread = true;
-                }
-            }
-        }
+        self.unplaced_unread |= owners
+            .iter()
+            .any(|owner| !resolved.contains(owner) && !self.direct_unread.contains(owner));
         Ok(())
     }
 
     fn coverage_open(&self, set: &OfferedSet<'_>, key: OfferKey<'_>) -> bool {
         if self.unscoped_unread
-            || set.reference.is_some_and(|reference| {
-                self.direct_unread.contains(reference) || self.cited_by_unread.contains(reference)
-            })
+            || set
+                .reference
+                .is_some_and(|reference| self.direct_unread.contains(reference))
             || !self.unread_examples.is_empty()
                 && self.unread_examples.contains(&setting_example(key))
         {
             return true;
+        }
+        if self.nested_sites.contains(&key) {
+            return false;
         }
         let (root, nested) = key
             .0
@@ -2113,7 +2106,7 @@ impl<'a> OfferIndex<'a> {
             || self.scoped_unread
                 && set
                     .reference
-                    .is_none_or(|reference| self.cited_by_root.contains(reference))
+                    .is_none_or(|reference| self.cited_by_unread.contains(reference))
     }
 
     fn may_be_setting(&self, occurrence: &Value) -> bool {
