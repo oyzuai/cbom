@@ -650,6 +650,9 @@ fn scheme(id: &str) -> Option<[Option<Algorithm>; 3]> {
         "1.2.840.113549.1.12.1.4" => ("SHA-1", "3DES-CBC", None),
         "1.2.840.113549.1.12.1.5" => ("SHA-1", "RC2-CBC", Some("128")),
         "1.2.840.113549.1.12.1.6" => ("SHA-1", "RC2-CBC", Some("40")),
+        _ if id.starts_with("1.2.840.113549.1.5.") || id.starts_with("1.2.840.113549.1.12.1.") => {
+            return Some([None; 3]);
+        }
         _ => return None,
     };
     let (base, mode) = cipher

@@ -298,7 +298,10 @@ impl TlsVersions {
             {
                 if min.is_some_and(|min| wanted < min) || max.is_some_and(|max| wanted > max) {
                     Some(false)
-                } else if min.is_some() || max == Some(wanted) {
+                } else if min == Some(wanted)
+                    || max == Some(wanted)
+                    || min.is_some() && max.is_some()
+                {
                     Some(true)
                 } else {
                     None

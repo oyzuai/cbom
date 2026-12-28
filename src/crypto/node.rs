@@ -2048,23 +2048,35 @@ impl Reader<'_> {
         if objects.next().is_some() {
             return TlsVersions::Unseen;
         }
+        let (context, open_context) = self.program.property(open, b"secureContext");
+        if matches!(
+            asked.symbol.as_str(),
+            "tls.connect" | "tls.TLSSocket" | "https.request" | "https.get" | "https.Agent"
+        ) && (context.is_some() || open_context)
+        {
+            self.missed
+                .insert("uses TLS options from a context that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
         let mut bound = |key: &[u8]| -> Result<Option<u8>, ()> {
             let (value, overwritten) = self.program.property(open, key);
-            let Some((start, end)) = value else {
+            if value.is_none() && !overwritten {
                 return Ok(None);
-            };
-            let values = self.program.value_of(start, end);
-            if !overwritten && !values.open && values.known.len() == 1 {
-                if let Some(Value::Text(text)) = values.known.first() {
-                    let version = match &**text {
-                        "TLSv1" => Some(2),
-                        "TLSv1.1" => Some(3),
-                        "TLSv1.2" => Some(4),
-                        "TLSv1.3" => Some(5),
-                        _ => None,
-                    };
-                    if version.is_some() {
-                        return Ok(version);
+            }
+            if let Some((start, end)) = value.filter(|_| !overwritten) {
+                let values = self.program.value_of(start, end);
+                if !values.open && values.known.len() == 1 {
+                    if let Some(Value::Text(text)) = values.known.first() {
+                        let version = match &**text {
+                            "TLSv1" => Some(2),
+                            "TLSv1.1" => Some(3),
+                            "TLSv1.2" => Some(4),
+                            "TLSv1.3" => Some(5),
+                            _ => None,
+                        };
+                        if version.is_some() {
+                            return Ok(version);
+                        }
                     }
                 }
             }

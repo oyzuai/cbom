@@ -68,11 +68,11 @@ algorithm rules open unless the spelling has an unambiguous mapping. A bare
 password-encryption scheme may also leave its constituent algorithms open.
 
 A complete TLS version list answers for the place that names it. A minimum
-excludes versions below it and allows versions from that endpoint through an
-explicit maximum. A maximum alone leaves earlier versions open. Defaults, partial
-lists and combined version summaries from older scans leave unspecified support
-open. Places omitted by the occurrence limit and absent coverage are reported
-alongside the gate.
+excludes lower versions and a maximum excludes higher versions. Each endpoint is
+allowed. Two bounds allow the range between them. A single bound leaves the
+unbounded side open. Defaults, partial lists and combined version summaries from
+older scans leave unspecified support open. Places omitted by the occurrence
+limit and absent coverage are reported alongside the gate.
 
 The signature rows inventory self-signed roots too. This records what the
 certificate says about its signature even when a client uses that certificate as a

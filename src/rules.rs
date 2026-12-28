@@ -205,7 +205,8 @@ fn rsa(name: &str) -> bool {
     .contains(&name)
 }
 
-fn variant(base: &str, name: &str) -> bool {
+fn variant(item: crypto::RuleAlgorithm, name: &str) -> bool {
+    let base = item.name;
     let Some(prefix) = name
         .get(..base.len())
         .filter(|prefix| prefix.eq_ignore_ascii_case(base))
@@ -219,18 +220,32 @@ fn variant(base: &str, name: &str) -> bool {
     let Some(suffix) = suffix.strip_prefix('-') else {
         return false;
     };
-    let suffix = if let Some((head, tail)) = suffix.split_once('-') {
-        if MODES.iter().any(|mode| mode.eq_ignore_ascii_case(head)) {
-            tail
-        } else {
-            suffix
-        }
-    } else {
-        suffix
+    let size = |parameter| {
+        item.parameter.is_none_or(|known| known == parameter)
+            && known_size(item, parameter).is_some()
     };
-    key_bits(suffix).is_some()
-        || crypto::rule_curve(suffix)
-        || MODES.iter().any(|mode| mode.eq_ignore_ascii_case(suffix))
+    let curve = crypto::rule_curve(suffix)
+        && item.parameter.is_none_or(|known| known == suffix)
+        && match (item.name, item.family) {
+            ("EC", _) | (_, Some("ECDH")) => !suffix.starts_with("Ed"),
+            (_, Some("ECDSA" | "SM2")) => !suffix.starts_with(['X', 'E']),
+            (_, Some("EdDSA")) => matches!(suffix, "Ed25519" | "Ed448"),
+            _ => false,
+        };
+    size(suffix)
+        || curve
+        || item.primitive == Some("block-cipher")
+            && item
+                .family
+                .is_some_and(|family| family.eq_ignore_ascii_case(base))
+            && MODES.iter().any(|mode| {
+                (base == "AES" || matches!(*mode, "cbc" | "cfb" | "ctr" | "cts" | "ecb" | "ofb"))
+                    && suffix
+                        .get(..mode.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(mode))
+                    && (suffix.len() == mode.len()
+                        || suffix[mode.len()..].strip_prefix('-').is_some_and(size))
+            })
 }
 
 fn algorithm_matches(wanted: &str, item: crypto::RuleAlgorithm) -> bool {
@@ -488,7 +503,7 @@ fn catalog_name(name: &str) -> Option<crypto::RuleAlgorithm> {
         return None;
     }
     crypto::rule_catalog()
-        .filter(|item| variant(item.name, name) || item.name == "PBKDF2" && pbkdf2_digest(name))
+        .filter(|item| variant(*item, name) || item.name == "PBKDF2" && pbkdf2_digest(name))
         .max_by_key(|item| item.name.len())
 }
 
@@ -693,10 +708,7 @@ impl Rule {
             || self.mode.is_some()
             || self.curve.is_some()
             || self.use_as.is_some();
-        if asks_algorithm && asset.algorithm.is_none() {
-            return Answer::Unknown;
-        }
-        if asset
+        let open_scheme = asset
             .algorithm
             .is_some_and(|item| matches!(item.name, "PBES1" | "PBES2"))
             && (self.family.is_some()
@@ -716,21 +728,20 @@ impl Rule {
                                     )
                                 )
                         })
-                }))
-        {
-            // A scheme name leaves its constituent algorithms open.
-            return Answer::Unknown;
-        }
-        let mut scope = self
-            .algorithm
-            .as_deref()
-            .map_or(Answer::Broken, |wanted| {
-                Answer::known(asset.algorithm.map(|item| {
-                    algorithm_matches(wanted, item)
-                        || asset.rsa_signature && matches!(wanted, "RSA" | "RSASSA-PKCS1")
-                }))
-            })
-            .and(test(self.family.as_deref(), asset.family, equal));
+                }));
+        let mut scope = if asks_algorithm && asset.algorithm.is_none() || open_scheme {
+            Answer::Unknown
+        } else {
+            self.algorithm
+                .as_deref()
+                .map_or(Answer::Broken, |wanted| {
+                    Answer::known(asset.algorithm.map(|item| {
+                        algorithm_matches(wanted, item)
+                            || asset.rsa_signature && matches!(wanted, "RSA" | "RSASSA-PKCS1")
+                    }))
+                })
+                .and(test(self.family.as_deref(), asset.family, equal))
+        };
         let is_tls_rule = self.protocol_version.is_some() || self.certificate_check.is_some();
         if is_tls_rule {
             scope = scope.and(Answer::known(asset.protocol.and_then(|protocol| {
@@ -1142,10 +1153,20 @@ impl Rules {
                 .as_array()
                 .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == crate::TOOL));
         for component in components {
-            evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
+            evaluation.component(
+                component,
+                own && component["type"] == "file",
+                &mut has_coverage,
+                &mut named_gaps,
+            )?;
         }
         if let Some(component) = document["metadata"].get("component") {
-            evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
+            evaluation.component(
+                component,
+                own && component["type"] == "file",
+                &mut has_coverage,
+                &mut named_gaps,
+            )?;
         }
         let compositions = list(document, "compositions")?;
         let mut inventory = BTreeSet::new();
@@ -1375,6 +1396,7 @@ impl Evaluation<'_> {
     fn component<'a>(
         &mut self,
         component: &'a Value,
+        require_coverage: bool,
         has_coverage: &mut bool,
         named_gaps: &mut BTreeSet<&'a str>,
     ) -> Result<(), String> {
@@ -1384,17 +1406,20 @@ impl Evaluation<'_> {
         }
         let fallback = component["name"].as_str().unwrap_or("unnamed component");
         let mut parts = properties(component, "oyzu-cbom:not-read").peekable();
-        let coverage = only(properties(component, "oyzu-cbom:coverage"));
-        if parts.peek().is_some() || coverage.is_some() {
+        let mut records = property_values(component, "oyzu-cbom:coverage");
+        let coverage = records.next();
+        let covered =
+            coverage.is_some_and(|record| record == "covered") && records.next().is_none();
+        if require_coverage || parts.peek().is_some() || coverage.is_some() {
             *has_coverage = true;
-            let has_gap = parts.peek().is_some() || coverage != Some("covered");
+            let has_gap = parts.peek().is_some() || !covered;
             if let Some(reference) = component["bom-ref"]
                 .as_str()
                 .filter(|reference| has_gap && reference.len() <= 1024)
             {
                 named_gaps.insert(reference);
             }
-            if parts.peek().is_none() && coverage != Some("covered") {
+            if parts.peek().is_none() && !covered {
                 self.missed(fallback);
             }
             for part in parts {
@@ -1411,6 +1436,7 @@ impl Evaluation<'_> {
             let places = list(&component["evidence"], "occurrences")?;
             let check = only(properties(component, "oyzu-cbom:certificate-check"));
             let aggregate = check
+                .filter(|_| asset.combined || places.is_empty())
                 .filter(|word| matches!(*word, "off" | "hostname-off"))
                 .map(|check| {
                     (
@@ -1465,7 +1491,7 @@ impl Evaluation<'_> {
             }
         }
         for inner in list(component, "components")? {
-            self.component(inner, has_coverage, named_gaps)?;
+            self.component(inner, false, has_coverage, named_gaps)?;
         }
         Ok(())
     }

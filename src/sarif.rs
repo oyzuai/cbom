@@ -32,23 +32,28 @@ pub fn log(artifacts: &[Artifact]) -> Value {
 /// The same with where each artifact is from the folder that the command is run in.
 /// That is what a path means to whoever shows the results beside a checkout.
 pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
-    log_with_rules(artifacts, None)
+    log_with_report(artifacts, None)
 }
 
-pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&Rules>) -> Value {
-    let mut report = checks.and_then(|checks| {
-        let artifacts: Vec<_> = artifacts
-            .iter()
-            .map(|(artifact, _)| Artifact {
-                name: artifact.name,
-                sha256: artifact.sha256,
-                answer: artifact.answer,
-                is_source: artifact.is_source,
-            })
-            .collect();
-        checks.scan_sarif(&artifacts, false).ok()
-    });
-    log_with_report(artifacts, report.as_mut())
+pub fn log_with_rules(
+    artifacts: &[(&Artifact, Option<&str>)],
+    checks: Option<&Rules>,
+) -> Result<Value, String> {
+    let mut report = checks
+        .map(|checks| {
+            let artifacts: Vec<_> = artifacts
+                .iter()
+                .map(|(artifact, _)| Artifact {
+                    name: artifact.name,
+                    sha256: artifact.sha256,
+                    answer: artifact.answer,
+                    is_source: artifact.is_source,
+                })
+                .collect();
+            checks.scan_sarif(&artifacts, false)
+        })
+        .transpose()?;
+    Ok(log_with_report(artifacts, report.as_mut()))
 }
 
 pub fn log_with_report(

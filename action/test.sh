@@ -60,9 +60,11 @@ run 1 '--help' ARTIFACT='--help'
 run 1 'output and sarif must name different files' ARTIFACT=clean.jar SARIF=./cbom.cdx.json
 mkdir output-directory
 run 1 'must name files' ARTIFACT=clean.jar OUTPUT=output-directory
-[ ! -s out ] && [ -z "$(ls -A output-directory)" ]
+[ ! -s out ]
+[ -z "$(ls -A output-directory)" ]
 run 1 'must name files' ARTIFACT=clean.jar SARIF=output-directory
-[ ! -s out ] && [ -z "$(ls -A output-directory)" ]
+[ ! -s out ]
+[ -z "$(ls -A output-directory)" ]
 cat >old-program <<'END'
 #!/usr/bin/env bash
 [ "$1" = --help ] || exit 88

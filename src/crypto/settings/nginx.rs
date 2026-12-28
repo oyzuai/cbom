@@ -2,7 +2,7 @@
 
 use super::{
     super::{checks::Checks, Evidence, TlsVersions},
-    meaning::{alone, low, names_any, Reader, Setting, BROKEN, OPEN, UNKNOWN},
+    meaning::{alone, is_open, low, names_any, Reader, Setting, BROKEN, CHOSEN, OPEN, UNKNOWN},
     names,
 };
 
@@ -191,18 +191,31 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
             }
         }
         "ssl_protocols" => {
-            let list: Option<Vec<_>> = values
-                .iter()
-                .map(|word| names::version(word, true))
-                .collect();
-            if let Some(list) = list.filter(|list| !list.is_empty()) {
-                reader
-                    .tls_versions(name, line, TlsVersions::list(list.iter().copied()))
-                    .versions
-                    .extend(list);
-            } else {
-                setting(name, &value);
+            let mut list = Vec::new();
+            let mut complete = !values.is_empty();
+            for word in values {
+                match word.to_ascii_lowercase().as_str() {
+                    "sslv2" => list.push("SSL 2.0"),
+                    "sslv3" => list.push("SSL 3.0"),
+                    "tlsv1" => list.push("1.0"),
+                    "tlsv1.1" => list.push("1.1"),
+                    "tlsv1.2" => list.push("1.2"),
+                    "tlsv1.3" => list.push("1.3"),
+                    _ => {
+                        complete = false;
+                        reader.missed(name, line, if is_open(word) { CHOSEN } else { UNKNOWN });
+                    }
+                }
             }
+            if values.is_empty() {
+                reader.missed(name, line, BROKEN);
+            }
+            let facts = if complete {
+                TlsVersions::list(list.iter().copied())
+            } else {
+                TlsVersions::Conflict
+            };
+            reader.tls_versions(name, line, facts).versions.extend(list);
         }
         "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
         "ssl_conf_command" => {
