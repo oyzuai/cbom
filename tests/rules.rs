@@ -727,6 +727,58 @@ fn live_and_saved_reports_use_the_same_tls_offer() {
 }
 
 #[test]
+fn sarif_reports_a_classical_tls_offer_at_its_setting() {
+    use oyzu_cbom::{cyclonedx::Artifact, rules::Rules, sarif};
+
+    let setting = |line| {
+        json!({"location":"nginx.conf","line":line,"symbol":"ssl_ecdh_curve",
+            "caller":"column 3","evidence":"config"})
+    };
+    let classical = setting(3);
+    let mixed = setting(9);
+    let answer = json!({"detectors":[{"name":"cryptography","state":"covered"}],
+    "findings":{"cryptography":[
+        {"name":"TLS","kind":"protocol","groups":["X25519","X25519MLKEM768"],
+            "groups_from":"config","groups_usage":"allowed","occurrences":[classical,mixed]},
+        {"name":"X25519","kind":"algorithm","primitive":"key-agree","family":"ECDH",
+            "parameter":"X25519","occurrences":[classical,mixed]},
+        {"name":"X25519 + ML-KEM-768","kind":"algorithm","primitive":"key-agree",
+            "occurrences":[mixed]}
+    ]}});
+    let artifacts = [Artifact {
+        name: "nginx.conf",
+        sha256: None,
+        answer: &answer,
+        is_source: true,
+    }];
+    let rules = Rules::load("nist-ir-8547".as_ref())
+        .unwrap()
+        .as_of(Some("2036-01-01".parse().unwrap()));
+    let report = rules.scan_sarif(&artifacts, false).unwrap();
+    assert_eq!(report.status(), 3);
+    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&report));
+    let results = output["runs"][0]["results"].as_array().unwrap();
+    let errors: Vec<_> = results
+        .iter()
+        .filter(|row| row["level"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{output}");
+    assert_eq!(
+        errors[0]["properties"]["brokenRule"],
+        "tls-key-exchange-transition"
+    );
+    assert_eq!(
+        errors[0]["locations"][0]["physicalLocation"]["region"]["startLine"],
+        3
+    );
+    assert!(
+        results.iter().any(|row| row["level"] == "note"
+            && row["locations"][0]["physicalLocation"]["region"]["startLine"] == 9),
+        "{output}"
+    );
+}
+
+#[test]
 fn saved_tls_hybrids_use_exact_aliases() {
     let files = Files::new("saved-tls-aliases");
     for (compact, expanded) in [
