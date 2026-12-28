@@ -563,7 +563,12 @@ impl<'a> Lower<'a> {
                     end,
                     Some("namespace" | "class" | "module" | "structure" | "interface" | "enum")
                 );
-                if !statement.is_empty() && (head || end.is_some())
+                // `<Serializable> _` goes on with what it is about.
+                let waits = head && groups.is_empty() && {
+                    self.budget.spend(statement.len()).ok_or(SPENT)?;
+                    behind_attributes(&statement).is_empty()
+                };
+                if !statement.is_empty() && (head && !waits || end.is_some())
                     || (head || closes_type) && self.has_method()
                 {
                     statement.clear();
@@ -1825,16 +1830,19 @@ fn member_head(parts: &[Part<'_>]) -> bool {
         "module",
         "enum",
     ];
-    let mut parts = parts;
-    while let Some(end) = attribute_end(parts) {
-        parts = &parts[end + 1..];
-    }
-    let mut head = parts
+    let mut head = behind_attributes(parts)
         .iter()
         .skip_while(|part| MODIFIERS.iter().any(|modifier| part.is(modifier)));
     head.next()
         .is_some_and(|part| HEADS.iter().any(|word| part.is(word)))
         && head.next().is_some_and(|part| part.named())
+}
+
+fn behind_attributes<'a, 'b>(mut parts: &'a [Part<'b>]) -> &'a [Part<'b>] {
+    while let Some(end) = attribute_end(parts) {
+        parts = &parts[end + 1..];
+    }
+    parts
 }
 
 fn attribute_end(parts: &[Part<'_>]) -> Option<usize> {
