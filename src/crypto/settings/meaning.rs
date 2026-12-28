@@ -852,6 +852,11 @@ impl Reader<'_, '_> {
         if signature_list(setting.name) || signature_list(setting.shown) {
             return self.schemes(&one, signature_excluded);
         }
+        if (one.is_cipher_list() || one.is_group_list())
+            && (self.by_own_name(&one) || self.by_name(&one))
+        {
+            return;
+        }
         let leaf = setting.name.rsplit('.').next().unwrap_or(setting.name);
         if !is_name(&low) && (signature_excluded || !ignored(leaf, &self::low(leaf))) {
             let lookup = |word| super::signature_names::lookup(word, setting.shown);
@@ -1058,25 +1063,9 @@ impl Reader<'_, '_> {
                 return true;
             }
         }
-        if ends(&[
-            "ciphers",
-            "ciphersuites",
-            "ciphersuite",
-            "cipherstring",
-            "cipherlist",
-        ]) || matches!(
-            low,
-            "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
-        ) {
+        if one.is_cipher_list() {
             self.ciphers(one);
-        } else if ends(&[
-            "ecdhcurve",
-            "ecdhcurves",
-            "curvepreferences",
-            "tlsgroups",
-            "sslgroups",
-        ]) || one.tls && (low.ends_with("curves") || low == "groups")
-        {
+        } else if one.is_group_list() {
             self.groups(one);
         } else if ends(&[
             "sslpolicy",
@@ -1537,6 +1526,35 @@ struct One<'a, 's> {
 }
 
 impl One<'_, '_> {
+    fn is_cipher_list(&self) -> bool {
+        [
+            "ciphers",
+            "ciphersuites",
+            "ciphersuite",
+            "cipherstring",
+            "cipherlist",
+        ]
+        .iter()
+        .any(|end| self.low.ends_with(end))
+            || matches!(
+                self.low,
+                "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
+            )
+    }
+
+    fn is_group_list(&self) -> bool {
+        [
+            "ecdhcurve",
+            "ecdhcurves",
+            "curvepreferences",
+            "tlsgroups",
+            "sslgroups",
+        ]
+        .iter()
+        .any(|end| self.low.ends_with(end))
+            || self.tls && (self.low.ends_with("curves") || self.low == "groups")
+    }
+
     /// In a group about cryptography, only what chooses something is about it too.
     fn is_crypto(&self) -> bool {
         self.of.named && CHOICES.iter().any(|end| self.low.ends_with(end))

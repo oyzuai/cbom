@@ -102,6 +102,10 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                 if parents.len() == MAX_DEPTH {
                     return reader.missed("", line, TOO_MUCH);
                 }
+                let mut names = HashSet::new();
+                if attributes.iter().any(|attr| !names.insert(attr.name)) {
+                    return reader.missed("", line, BROKEN);
+                }
                 for attr in &attributes {
                     if is_open(&attr.value) && (name != pin || attr.name.as_bytes() != digest) {
                         reader.missed("", attr.line, CHOSEN);
@@ -132,6 +136,9 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                         has_set: false,
                         has_anchors: false,
                     },
+                    Some(BaseConfig { .. }) if name == domain || name == config => {
+                        return reader.missed("base-config", line, BROKEN);
+                    }
                     Some(BaseConfig { has_anchors } | Config { has_anchors, .. })
                         if name == trust_anchors =>
                     {
@@ -162,14 +169,22 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                         }
                         if let Some(attr) = attr(&override_pins) {
                             let value = attr.value.trim();
-                            if matches!(value, "true" | "TRUE" | "True") {
-                                reader.missed(
+                            match pin_override(value) {
+                                Some(true) => reader.missed(
                                     "certificates.overridePins",
                                     attr.line,
                                     "can override public-key pins",
-                                );
-                            } else if value.starts_with(['@', '?']) || is_open(value) {
-                                reader.missed("certificates.overridePins", attr.line, CHOSEN);
+                                ),
+                                Some(false) => {}
+                                None => reader.missed(
+                                    "certificates.overridePins",
+                                    attr.line,
+                                    if value.starts_with(['@', '?']) || is_open(value) {
+                                        CHOSEN
+                                    } else {
+                                        UNKNOWN
+                                    },
+                                ),
                             }
                         }
                         Other
@@ -337,6 +352,21 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
             "pin.digest",
             line,
         );
+    }
+}
+
+fn pin_override(value: &str) -> Option<bool> {
+    match value {
+        "true" | "TRUE" | "True" => Some(true),
+        "false" | "FALSE" | "False" => Some(false),
+        _ if value.starts_with('+') => None,
+        _ => match value.strip_prefix("0x") {
+            Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u32::from_str_radix(hex, 16).ok().map(|number| number != 0)
+            }
+            Some(_) => None,
+            None => value.parse::<i32>().ok().map(|number| number != 0),
+        },
     }
 }
 

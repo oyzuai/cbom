@@ -118,9 +118,6 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
     let name = path.rsplit('/').next().unwrap_or(path);
     static NETWORK_SECURITY_CONFIG: [u8; 27] = crate::turned(b"network_security_config.xml");
-    if ipsec::is_config(name) {
-        return Some(Format::Ipsec);
-    }
     // `nginx.conf.j2` is what its name says before the end.
     let inner = without_template(name);
     if inner != name {
@@ -246,7 +243,8 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
                 Some(Format::Apache)
             } else if haproxy::is_haproxy(&text) {
                 Some(Format::Haproxy)
-            } else if extension == "inc" && ipsec::has_connections(&text) {
+            } else if ipsec::is_config(name) || extension == "inc" && ipsec::has_connections(&text)
+            {
                 Some(Format::Ipsec)
             } else if matches!(extension, "conf" | "cfg") {
                 Some(Format::Plain)

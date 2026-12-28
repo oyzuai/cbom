@@ -2,7 +2,7 @@
 
 use super::{
     super::{
-        algorithms::{named, size, Algorithm},
+        algorithms::{hash, named, size, Algorithm},
         material, Evidence,
     },
     meaning::{is_open, Reader, CHOSEN, TOO_MUCH, UNKNOWN},
@@ -14,6 +14,7 @@ static CONFIG: [u8; 10] = turned(b"ipsec.conf");
 static CONNECTION: [u8; 4] = turned(b"conn");
 static AUTH: [u8; 6] = turned(b"authby");
 static OWN_AUTH: [u8; 4] = turned(b"auth");
+static OWN_AUTH_SECOND: [u8; 5] = turned(b"auth2");
 static RSA: [u8; 9] = turned(b"rsasigkey");
 static SIG: [u8; 6] = turned(b"sigkey");
 static PUBLIC: [u8; 6] = turned(b"pubkey");
@@ -30,15 +31,34 @@ pub(super) fn is_connection(row: &str) -> bool {
     if row.starts_with([' ', '\t']) {
         return false;
     }
-    let mut words = row.split_whitespace();
-    words
-        .next()
-        .is_some_and(|word| word.as_bytes() == mark(&CONNECTION))
-        && words.next().is_some_and(|name| {
-            name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"%-_.".contains(&byte))
-        })
-        && words.next().is_none_or(|word| word.starts_with('#'))
+    let Some((word, name)) = row.split_once([' ', '\t']) else {
+        return false;
+    };
+    if word.as_bytes() != mark(&CONNECTION) {
+        return false;
+    }
+    let name = name.trim_start_matches([' ', '\t']);
+    if let Some(quoted) = name.strip_prefix('"') {
+        let mut letters = quoted.char_indices();
+        while let Some((at, letter)) = letters.next() {
+            match letter {
+                '\\' => {
+                    letters.next();
+                }
+                '"' => {
+                    let tail = quoted[at + 1..].trim_start();
+                    return at != 0 && (tail.is_empty() || tail.starts_with('#'));
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+    let mut words = name.split_whitespace();
+    words.next().is_some_and(|name| {
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"%-_.".contains(&byte))
+    }) && words.next().is_none_or(|word| word.starts_with('#'))
 }
 
 pub(super) fn has_connections(text: &str) -> bool {
@@ -69,6 +89,7 @@ fn field(name: &str) -> Option<Field> {
         })?;
     [
         (mark(&OWN_AUTH).as_slice(), Field::Auth),
+        (mark(&OWN_AUTH_SECOND).as_slice(), Field::Auth),
         (mark(&RSA).as_slice(), Field::Rsa),
         (mark(&SIG).as_slice(), Field::Signature),
         (mark(&PUBLIC).as_slice(), Field::Public),
@@ -104,26 +125,17 @@ pub(super) fn setting(reader: &mut Reader, name: &str, value: &str, line: u32) -
 }
 
 fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
+    let peer = !name.as_bytes().eq_ignore_ascii_case(&mark(&AUTH));
     for method in value.split(',').map(str::trim) {
-        if let Some(bits) = method
-            .strip_prefix("rsa-")
-            .filter(|tail| {
-                !name.as_bytes().eq_ignore_ascii_case(&mark(&AUTH))
-                    && tail.bytes().all(|byte| byte.is_ascii_digit())
-            })
-            .and_then(|tail| tail.parse().ok())
-            .and_then(size)
-        {
-            reader.set(
-                &[Algorithm {
-                    primitive: Some("signature"),
-                    ..named("RSA")
-                        .expect("known authentication algorithm")
-                        .with(Some(bits))
-                }],
-                name,
-                line,
-            );
+        if let Some((algorithm, digests)) = auth_constraint(method).filter(|_| peer) {
+            reader.set(&[algorithm], name, line);
+            for digest in digests
+                .into_iter()
+                .flat_map(|list| list.split('-'))
+                .filter_map(hash)
+            {
+                reader.set(&[digest], name, line);
+            }
             continue;
         }
         let (algorithm, digest) = match method {
@@ -160,6 +172,37 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
             reader.missed(name, line, UNKNOWN);
         }
     }
+}
+
+fn auth_constraint(method: &str) -> Option<(Algorithm, Option<&str>)> {
+    let (kind, constraint) = method.split_once('-')?;
+    let (strength, digests) = match constraint.split_once('-') {
+        Some((strength, digests)) => (strength, Some(digests)),
+        None => (constraint, None),
+    };
+    if !matches!(kind, "rsa" | "ecdsa")
+        || strength.is_empty()
+        || !strength.bytes().all(|b| b.is_ascii_digit())
+        || digests.is_some_and(|list| {
+            !list
+                .split('-')
+                .all(|name| matches!(name, "sha1" | "sha224" | "sha256" | "sha384" | "sha512"))
+        })
+    {
+        return None;
+    }
+    let key = &method[..kind.len() + 1 + strength.len()];
+    let algorithms = super::names::algorithms(key)?;
+    let [algorithm] = algorithms.as_slice() else {
+        return None;
+    };
+    Some((
+        Algorithm {
+            primitive: Some("signature"),
+            ..*algorithm
+        },
+        digests,
+    ))
 }
 
 fn key(reader: &mut Reader, field: Field, name: &str, value: &str, line: u32) {
