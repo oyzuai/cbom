@@ -611,6 +611,12 @@ fn named_tls_versions_break_rules_at_the_setting() {
             "broken",
             "kept",
         ),
+        (
+            "stdlib.py",
+            "import ssl\ncontext = ssl._create_stdlib_context(ssl.PROTOCOL_TLSv1)\n",
+            "broken",
+            "kept",
+        ),
         ("httpd.conf", "SSLProtocol TLSv1 TLSv1.1\n", "kept", "broken"),
         ("httpd.conf", "SSLProtocol TLSv1\n", "broken", "kept"),
         (
