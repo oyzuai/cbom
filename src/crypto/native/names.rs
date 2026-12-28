@@ -642,11 +642,19 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
+    system::function(name).or_else(|| exact(name)).or_else(|| {
+        // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
+        if name.starts_with("CRYPTO_") && name.contains("128_") {
+            Some(Meaning::Later)
+        } else {
+            start(name)
+        }
+    })
+}
+
+fn exact(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
-    if let Some(known) = system::function(name) {
-        return Some(known);
-    }
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
             let all = spelled(rest.strip_prefix("aead_").unwrap_or(rest));
@@ -654,10 +662,6 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
                 return Some(Meaning::Uses(all));
             }
         }
-    }
-    // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
-    if name.starts_with("CRYPTO_") && name.contains("128_") {
-        return Some(Later);
     }
     if let Some((_, version)) = VERSIONS.iter().find(|(start, _)| {
         name.strip_prefix(start)
@@ -791,7 +795,7 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
         "AcquireCredentialsHandleA" | "AcquireCredentialsHandleW" => {
             Unread("uses TLS or another protocol of Windows, which is not read yet")
         }
-        _ => return start(name),
+        _ => return None,
     })
 }
 
@@ -821,6 +825,10 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
 /// Whether a name is one that the tables here have, and not only the start of it.
 pub(super) fn is_whole(name: &str) -> bool {
     STARTS.iter().any(|row| row.0 == name) || start(name).is_none() && function(name).is_some()
+}
+
+pub(super) fn has_exact_name(name: &str) -> bool {
+    STARTS.iter().any(|row| row.0 == name) || system::exact(name).is_some() || exact(name).is_some()
 }
 
 /// Whether a name that is whole by itself is also what longer names begin with, and this

@@ -969,7 +969,11 @@ fn is_joined(text: &str, address: u64) -> bool {
         address.is_multiple_of(size.into())
             && text
                 .split_at_checked(size.into())
-                .is_some_and(|(first, rest)| names::is_whole(first) && !names::goes_on(first, rest))
+                .is_some_and(|(first, rest)| {
+                    names::is_whole(first)
+                        && !names::goes_on(first, rest)
+                        && (rest.is_empty() || !names::has_exact_name(text))
+                })
     })
 }
 
