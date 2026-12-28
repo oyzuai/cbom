@@ -723,11 +723,18 @@ fn export_can_exceed_the_gate_token_limit() {
             is_source: false,
         })
         .collect();
-    let bytes = cyclonedx::encode(&cyclonedx::bill(&artifacts)).unwrap();
     let rules = Rules::load("broken-today".as_ref()).unwrap();
+    let document = cyclonedx::bill(&artifacts);
+    let bytes = cyclonedx::encode(&document).unwrap();
+    let sarif_error = rules
+        .check_document_for_sarif(&document, false)
+        .err()
+        .unwrap();
+    drop(document);
     for error in [
         rules.check_bytes(&bytes, false).err().unwrap(),
         rules.scan(&artifacts, false).err().unwrap(),
+        sarif_error,
     ] {
         assert!(error.contains("CBOM asks for too much work"), "{error}");
     }

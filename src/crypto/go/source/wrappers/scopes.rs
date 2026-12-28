@@ -335,14 +335,37 @@ impl<'s, 'a> Syntax<'s, 'a> {
         let mut head = at + 1;
         let mut declaration = None;
         let mut receiver = None;
+        let mut type_params = Vec::new();
         if root {
             if self.name(head).is_some() {
                 declaration = Some(head);
                 head += 1;
+                if self.source.is(head, b'[') {
+                    let end = self.mate(head)?;
+                    type_params.extend(
+                        self.named(&self.split((head + 1, end), work)?)
+                            .into_iter()
+                            .map(|(name, _, _)| name),
+                    );
+                    head = end + 1;
+                }
             } else if self.source.is(head, b'(') {
                 if let Some(end) = self.mate(head) {
                     if self.name(end + 1).is_some() && self.source.is(end + 2, b'(') {
-                        receiver = (end > head + 2).then_some((head + 1, end));
+                        let start = head + 1;
+                        receiver = (self.name(start).is_some()
+                            && (self.name(start + 1).is_some() || self.source.is(start + 1, b'*')))
+                        .then_some((start, end));
+                        let ty = start + usize::from(receiver.is_some());
+                        let bracket = ty + usize::from(self.source.is(ty, b'*')) + 1;
+                        if self.source.is(bracket, b'[') {
+                            let close = self.mate(bracket)?;
+                            type_params.extend(
+                                self.split((bracket + 1, close), work)?
+                                    .into_iter()
+                                    .map(|(name, _)| name),
+                            );
+                        }
                         head = end + 2;
                     }
                 }
@@ -385,6 +408,8 @@ impl<'s, 'a> Syntax<'s, 'a> {
             result: (result, body),
             declaration,
             receiver,
+            type_params,
+            type_params_start: declaration.map_or(open, |name| name + 1),
             params,
             results,
         }))
@@ -403,6 +428,8 @@ pub(super) struct Signature {
     pub result: Span,
     pub declaration: Option<usize>,
     receiver: Option<Span>,
+    type_params: Vec<usize>,
+    type_params_start: usize,
     params: Vec<(usize, usize, Option<Span>)>,
     results: Vec<(usize, usize, Option<Span>)>,
 }
@@ -473,6 +500,20 @@ impl<'a> Scopes<'a> {
                     if let Some(declaration) = signature.declaration {
                         scopes.functions.push(declaration);
                         scopes.declarations.insert(declaration);
+                    }
+                    if !signature.type_params.is_empty() {
+                        let end = syntax.mate(signature.body)?;
+                        block = scopes.block(&mut stack, end, None)?;
+                        for &name in &signature.type_params {
+                            scopes.declare(
+                                syntax,
+                                block,
+                                name,
+                                signature.type_params_start,
+                                Value::NamedType,
+                                None,
+                            )?;
+                        }
                     }
                     signatures.entry(signature.body).or_insert(signature);
                 }

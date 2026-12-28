@@ -1,5 +1,5 @@
 //! Answers as SARIF 2.1.0, for tools that show findings by their place in
-//! files. Each algorithm is a rule and each place a result of the lowest level, a note.
+//! files. Each algorithm is a rule. Each place is a note or a build-rule error.
 //! (SARIF has a kind for what only informs, but then GitHub knows no level for it.) What
 //! couldn't be read is a notification of the run, where SARIF has a tool say
 //! what it didn't do.
@@ -145,14 +145,18 @@ pub fn log_with_report(
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
-                if let Some((id, because)) = checks
-                    .as_deref_mut()
-                    .and_then(|checks| checks.take_break(name, place))
-                {
-                    result["level"] = json!("error");
-                    result["message"]["text"] =
-                        json!(plain(&format!("{message}. Rule {id}: {because}")));
-                    result["properties"]["brokenRule"] = json!(id);
+                if let Some(checks) = checks.as_deref_mut() {
+                    let breaks = checks.take_breaks(name, place);
+                    if let Some((id, because)) = breaks.first() {
+                        result["level"] = json!("error");
+                        result["message"]["text"] =
+                            json!(plain(&format!("{message}. Rule {id}: {because}")));
+                        result["properties"]["brokenRule"] = json!(id);
+                        if breaks.len() > 1 {
+                            result["properties"]["brokenRules"] =
+                                json!(breaks.iter().map(|(id, _)| id).collect::<Vec<_>>());
+                        }
+                    }
                 }
                 if let Some(public) = public {
                     result["fingerprints"] = json!({"spkiSha256": public});
@@ -244,6 +248,13 @@ pub fn log_with_report(
     if left_out > 0 {
         let text = format!("{left_out} more places are not in this list, which is full.");
         notifications.push(json!({"level": "warning", "message": {"text": text}}));
+    }
+    if let Some(checks) = checks {
+        for (id, count) in checks.undisplayed_breaks() {
+            let noun = if count == 1 { "break" } else { "breaks" };
+            let text = format!("Rule {id}: {count} {noun} without a displayed place.");
+            notifications.push(json!({"level":"error", "message":{"text":text}}));
+        }
     }
     json!({"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": TOOL, "version": env!("CARGO_PKG_VERSION"),
