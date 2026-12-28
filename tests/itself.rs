@@ -37,6 +37,24 @@ fn finds_in_itself_what_it_uses_and_nothing_else() {
     assert!(found.iter().all(used), "{found:?} {said}");
 }
 
+/// The Windows runtime looks up functions by name. Other strings in the executable
+/// are not necessarily the names that it looks up.
+#[cfg(windows)]
+#[test]
+fn a_native_program_can_contain_a_name_as_text() {
+    let text = std::hint::black_box(b"\0EVP_PBE_scrypt\0");
+    let sample = std::env::current_exe().unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .arg("scan")
+        .arg(sample)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let bill = String::from_utf8(made.stdout).unwrap();
+    let name = std::str::from_utf8(&text[1..text.len() - 1]).unwrap();
+    assert!(!bill.contains(name), "{bill}");
+}
+
 /// A release has the licences of its libraries beside it, and those name what they do.
 #[test]
 fn takes_a_list_of_licences_for_no_setting() {
