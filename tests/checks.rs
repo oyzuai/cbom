@@ -1757,3 +1757,51 @@ fn no_comment_hides_java_behind_a_carriage_return() {
     assert_eq!(found["name"], "MD5", "{answer}");
     assert_eq!(found["occurrences"][0]["line"], 2, "{answer}");
 }
+
+#[test]
+fn go_named_configuration_fields() {
+    let report = scan(
+        "a.go",
+        r#"package p
+import "crypto/tls"
+type Options struct { Child *tls.Config; CipherSuites []uint16 }
+func set(o *Options) { o.CipherSuites = []uint16{1} }
+"#,
+    );
+    assert!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
+    assert!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
+}
+
+#[test]
+fn go_hash_method_expression() {
+    let report = scan(
+        "a.go",
+        r#"package p
+import "crypto"
+type H = crypto.Hash
+var _ = H.New(crypto.SHA256)
+"#,
+    );
+    assert!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|finding| finding["name"] == "SHA-256")),
+        "{report}"
+    );
+    assert!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{report}"
+    );
+}

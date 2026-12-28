@@ -640,7 +640,7 @@ runs out, the answer says that the reader could not follow every digest argument
 several files, it reports the possibility of other callers in that package. The
 reader does not check which of those files names the wrapper.
 
-Go source reads named cryptography settings in TLS configs and X.509 templates and lists choices it cannot resolve.
+Go source reads resolved settings in TLS and X.509 and marks open choices at their source lines.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have

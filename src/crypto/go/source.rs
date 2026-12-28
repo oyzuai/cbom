@@ -13,7 +13,7 @@ use crate::crypto::linux_kernel as kernel;
 use crate::crypto::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
-    name as short, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
+    name as short, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, MAX_KEPT,
     MORE_PLACES,
 };
 use crate::SPENT;
@@ -23,6 +23,7 @@ use std::{
     rc::Rc,
     sync::LazyLock,
 };
+use wrappers::settings::{self, Condition, Field as SettingField};
 use wrappers::{digest_argument, Flow, CHOSEN, NOT_FOLLOWED};
 
 /// Each token takes many times what the text of a short one does. The largest
@@ -143,6 +144,12 @@ struct PackageFiles {
     count: usize,
     #[serde(with = "crate::wire::path_pairs")]
     wrappers: Vec<(String, DigestCoverage)>,
+    #[serde(default)]
+    settings_imports: u8,
+    #[serde(default)]
+    declarations: u8,
+    #[serde(default, with = "crate::wire::path_pairs")]
+    settings: Vec<(String, Vec<(Condition, SettingField, u32)>)>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -187,10 +194,13 @@ impl Later {
         }
         for (folder, packages) in sources {
             let known = self.sources.entry(folder).or_default();
-            for (package, PackageFiles { count, wrappers }) in packages {
+            for (package, incoming) in packages {
                 let files = known.entry(package).or_default();
-                files.count += count;
-                files.wrappers.extend(wrappers);
+                files.count += incoming.count;
+                files.wrappers.extend(incoming.wrappers);
+                files.settings_imports |= incoming.settings_imports;
+                files.declarations |= incoming.declarations;
+                files.settings.extend(incoming.settings);
             }
         }
         duplicate
@@ -202,6 +212,8 @@ struct Pending {
     algorithm: Algorithm,
     function: Option<&'static str>,
     checks: Checks,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings_scope: Option<(String, u8)>,
     /// Its caller is still without its package.
     place: Occurrence,
     is_main: bool,
@@ -215,6 +227,8 @@ impl<'de> serde::Deserialize<'de> for Pending {
             algorithm: Algorithm,
             function: Option<crate::wire::Label>,
             checks: Checks,
+            #[serde(default)]
+            settings_scope: Option<(String, u8)>,
             place: Occurrence,
             is_main: bool,
             work: crate::crypto::SavedWork,
@@ -223,6 +237,7 @@ impl<'de> serde::Deserialize<'de> for Pending {
             algorithm,
             function,
             checks,
+            settings_scope,
             place,
             is_main,
             work,
@@ -231,6 +246,7 @@ impl<'de> serde::Deserialize<'de> for Pending {
             algorithm,
             function: function.map(|one| one.0),
             checks,
+            settings_scope,
             place,
             is_main,
             work: work.0,
@@ -266,6 +282,18 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
                 into.missed(path, reason);
             }
         }
+        for (path, settings) in &package.settings {
+            for &(condition, field, line) in settings {
+                let report = match condition {
+                    Condition::OtherFile => package.count > 1,
+                    Condition::PackageImport => package.settings_imports & field.import_bit() != 0,
+                    Condition::PackageAppend => package.declarations & 1 != 0,
+                };
+                if report {
+                    into.missed(path, format!("{} at line {line}", field.unread()));
+                }
+            }
+        }
     }
     let own: HashSet<&str> = later.modules.values().map(String::as_str).collect();
     for (path, file) in &later.unknown {
@@ -283,6 +311,18 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let mut last = (String::new(), None);
     for mut pending in later.uses {
         let own = folder(&pending.place.location);
+        if let Some((package, conditions)) = &pending.settings_scope {
+            let info = later
+                .sources
+                .get(own)
+                .and_then(|packages| packages.get(package));
+            if info.is_none_or(|info| {
+                conditions & 1 != 0 && info.count > 1
+                    || conditions & 2 != 0 && info.declarations & 1 != 0
+            }) {
+                continue;
+            }
+        }
         if last.1.is_none() || last.0 != own {
             last = (
                 own.to_owned(),
@@ -540,28 +580,89 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         into.keep(size + found.symbol.len() + caller + size_of_val(&*found.work))
     };
     let (mut found, coverage) = source.uses(file, &mut room)?;
-    let mut settings = wrappers::settings::read(&source, file, &mut room);
-    let already_read: HashSet<_> = found
-        .iter()
-        .filter(|item| {
-            item.symbol == "crypto/tls.Config" && !item.is_open
-                || item.symbol.starts_with("crypto/x509.")
-        })
-        .map(|item| item.at)
-        .collect();
-    found.retain(|item| {
-        item.symbol != "crypto/tls.Config"
-            || !(settings.unrelated.contains(&item.at)
-                || item.is_open && settings.checks.contains(&item.at))
-    });
-    settings
-        .found
-        .retain(|item| !already_read.contains(&item.at));
-    found.extend(settings.found);
-    for reason in settings.unread {
-        into.missed(file.path, reason);
+    let imports = settings::import_bits(&source);
+    let declarations = u8::from(source.tokens.windows(3).any(|tokens| {
+        tokens[0].what == What::Name("func")
+            && tokens[1].what == What::Name("append")
+            && tokens[2].what == What::Sign(b'(')
+    }));
+    let package = match source.what(1) {
+        Some(What::Name(package)) => Some(short(package)),
+        _ => None,
+    };
+    let mut settings_scope = HashMap::new();
+    if remember_source(into, file, &source, coverage, imports, declarations).is_err() {
+        into.missed(file.path, MORE_PLACES);
+    } else {
+        let mut retained = 0;
+        let mut settings = settings::read(&source, file, imports, &mut |found| {
+            let size = size
+                + found.symbol.len()
+                + found.caller.as_ref().map_or(0, |caller| caller.len())
+                + size_of_val(&*found.work)
+                + package.as_ref().map_or(0, String::len);
+            let next = retained + size + size_of::<String>();
+            if !into.has_room(next + MAX_KEPT / 8) {
+                return false;
+            }
+            retained = next;
+            true
+        });
+        if !settings.limited {
+            let already_read: HashSet<_> = found
+                .iter()
+                .filter(|item| item.symbol == "crypto/tls.Config" && !item.is_open)
+                .map(|item| item.at)
+                .collect();
+            found.retain(|item| {
+                item.symbol != "crypto/tls.Config"
+                    || !(settings.unrelated.contains(&item.at)
+                        || item.is_open && settings.checks.contains(&item.at))
+            });
+            settings
+                .found
+                .retain(|item| !already_read.contains(&item.at));
+        }
+        let conditions: Vec<_> = settings
+            .conditional
+            .into_iter()
+            .map(|((condition, field), line)| (condition, field, line))
+            .collect();
+        if let Some(package) = package.as_ref() {
+            let reserve = file.path.len() + size_of_val(conditions.as_slice());
+            if conditions.is_empty()
+                || into.has_room(retained + reserve + size_of::<String>() + MAX_KEPT / 8)
+            {
+                if !conditions.is_empty() && into.keep(reserve) {
+                    if let Some(info) = into
+                        .go
+                        .sources
+                        .get_mut(folder(file.path))
+                        .and_then(|packages| packages.get_mut(package))
+                    {
+                        info.settings.push((file.path.to_owned(), conditions));
+                    }
+                }
+                settings_scope = settings.package_values;
+            } else {
+                settings
+                    .found
+                    .retain(|item| !settings.package_values.contains_key(&item.at));
+                into.missed(file.path, MORE_PLACES);
+            }
+        } else {
+            settings
+                .found
+                .retain(|item| !settings.package_values.contains_key(&item.at));
+        }
+        if retained != 0 && into.has_room(retained + size_of::<String>()) {
+            into.keep(retained);
+            found.extend(settings.found);
+        }
+        for (reason, line) in settings.unread {
+            into.missed(file.path, format!("{reason} at line {line}"));
+        }
     }
-    remember_source(into, file, &source, coverage)?;
     if found.iter().any(|found| found.is_open) {
         into.missed(file.path, MAYBE);
     }
@@ -571,6 +672,9 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             algorithm: used.algorithm,
             function: used.function,
             checks: used.checks,
+            settings_scope: settings_scope
+                .get(&used.at)
+                .and_then(|&conditions| package.clone().map(|package| (package, conditions))),
             place: Occurrence {
                 evidence: match is_vendored {
                     true => Evidence::DependencyCall,
@@ -594,6 +698,8 @@ fn remember_source(
     file: &File,
     source: &Source<'_>,
     coverage: DigestCoverage,
+    imports: u8,
+    declarations: u8,
 ) -> Result<(), &'static str> {
     let Some(What::Name(package)) = source.what(1) else {
         if let Some(reason) = coverage.reason(false) {
@@ -609,9 +715,16 @@ fn remember_source(
         .get(folder)
         .is_some_and(|group| group.contains_key(&package));
     let report = coverage.forwarded || coverage.reason(false).is_some();
-    if !known && !into.keep(folder.len() + package.len() + size_of::<PackageFiles>())
-        || report && !into.keep(file.path.len() + size_of::<DigestCoverage>())
-    {
+    let reserve = if known {
+        0
+    } else {
+        folder.len() + package.len() + size_of::<PackageFiles>()
+    } + if report {
+        file.path.len() + size_of::<DigestCoverage>()
+    } else {
+        0
+    };
+    if reserve != 0 && (!into.has_room(reserve + size_of::<String>()) || !into.keep(reserve)) {
         return Err(MORE_PLACES);
     }
     let files = into
@@ -622,6 +735,8 @@ fn remember_source(
         .entry(package)
         .or_default();
     files.count += 1;
+    files.settings_imports |= imports;
+    files.declarations |= declarations;
     if report {
         files.wrappers.push((file.path.to_owned(), coverage));
     }
@@ -1133,7 +1248,6 @@ impl<'a> Source<'a> {
         let mut brackets: Vec<bool> = Vec::new();
         // Where the settings of a connection with TLS begin, and how deep.
         let mut configs: Vec<(usize, usize)> = Vec::new();
-        let mut certificates = Vec::new();
         let mut signature_open = false;
         // Qualified uses alone cannot declare a binding of the package name.
         file.budget.spend(self.tokens.len()).ok_or(SPENT)?;
@@ -1176,15 +1290,6 @@ impl<'a> Source<'a> {
                 What::Sign(b'(') => brackets.push(self.is_call(at)),
                 What::Sign(sign @ (b'[' | b'{')) => {
                     if sign == b'{' {
-                        if self
-                            .qualified(at.wrapping_sub(3), "crypto/x509")
-                            .is_some_and(|name| {
-                                matches!(name, "Certificate" | "CertificateRequest")
-                            })
-                            && binding(at - 3) == Some(true)
-                        {
-                            certificates.push(brackets.len() + 1);
-                        }
                         // `{` or `"name": {` in a list of them.
                         let item = lists.last().filter(|(depth, _)| *depth == brackets.len());
                         let within = match self.is_config(at) {
@@ -1201,7 +1306,6 @@ impl<'a> Source<'a> {
                 }
                 What::Sign(b')' | b']' | b'}') => {
                     brackets.pop();
-                    certificates.pop_if(|depth| *depth > brackets.len());
                     configs.pop_if(|(_, depth)| *depth >= brackets.len());
                     lists.pop_if(|(depth, _)| *depth > brackets.len());
                 }
@@ -1244,14 +1348,8 @@ impl<'a> Source<'a> {
                 }
                 _ => {}
             }
-            if let Some((scheme, digest, symbol, function)) = self
-                .signature_at(
-                    at,
-                    certificates.last() == Some(&brackets.len()),
-                    file,
-                    &binding,
-                )
-                .ok_or(SPENT)?
+            if let Some((scheme, digest, symbol, function)) =
+                self.signature_at(at, file, &binding).ok_or(SPENT)?
             {
                 for algorithm in [named(scheme), digest].into_iter().flatten() {
                     let found = Found {
@@ -1382,7 +1480,6 @@ impl<'a> Source<'a> {
     fn signature_at(
         &self,
         at: usize,
-        certificate: bool,
         file: &File,
         binding: &impl Fn(usize) -> Option<bool>,
     ) -> Option<Option<SignatureUse>> {
@@ -1415,26 +1512,6 @@ impl<'a> Source<'a> {
                     digest,
                     format!("crypto/rsa.{method}").into(),
                     Some(function),
-                )));
-            }
-        }
-        if certificate
-            && at >= 2
-            && self.is(at - 1, b':')
-            && self.what(at - 2) == Some(What::Name("SignatureAlgorithm"))
-        {
-            if let Some(member) = self.qualified(at, "crypto/x509") {
-                if binding(at) != Some(true) {
-                    return Some(None);
-                }
-                let Some((scheme, digest)) = wrappers::settings::signature(member) else {
-                    return Some(None);
-                };
-                return Some(Some((
-                    scheme,
-                    digest.and_then(hash),
-                    format!("crypto/x509.{member}").into(),
-                    None,
                 )));
             }
         }

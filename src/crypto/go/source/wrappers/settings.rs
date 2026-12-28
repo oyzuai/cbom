@@ -3,7 +3,7 @@ use crate::crypto::go::source::{hash, named, tls, Algorithm, Checks, File, Found
 use crate::crypto::settings::names::suite;
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -15,22 +15,43 @@ pub(in crate::crypto::go::source) struct Settings {
     pub found: Vec<Found>,
     pub checks: HashSet<usize>,
     pub unrelated: HashSet<usize>,
-    pub unread: BTreeSet<&'static str>,
+    pub unread: BTreeMap<&'static str, u32>,
+    pub limited: bool,
+    pub conditional: BTreeMap<(Condition, Field), u32>,
+    pub package_values: HashMap<usize, u8>,
+    line: u32,
+}
+
+impl Settings {
+    fn mark(&mut self, reason: &'static str, line: u32) {
+        self.unread.entry(reason).or_insert(line);
+    }
+
+    fn conditional(&mut self, when: Condition, field: Field, line: u32) {
+        self.conditional.entry((when, field)).or_insert(line);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Tls,
     Certificate,
-    Signature,
-    Uint16,
     Struct(Span),
     Text,
     Other,
 }
 
-#[derive(Clone, Copy)]
-enum Field {
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+pub(in crate::crypto::go::source) enum Condition {
+    OtherFile,
+    PackageAppend,
+    PackageImport,
+}
+
+#[derive(
+    Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub(in crate::crypto::go::source) enum Field {
     Checks,
     Suites,
     Signature,
@@ -61,11 +82,16 @@ impl Field {
         }
     }
 
-    fn unread(self) -> &'static str {
+    pub fn import_bit(self) -> u8 {
         match self {
-            Self::Checks => {
-                "Go cryptography settings: a TLS certificate check is chosen at runtime"
-            }
+            Self::Checks | Self::Suites => 1,
+            Self::Signature => 2,
+        }
+    }
+
+    pub fn unread(self) -> &'static str {
+        match self {
+            Self::Checks => super::super::MAYBE,
             Self::Suites => "Go cryptography settings: a TLS cipher suite choice could not be read",
             Self::Signature => {
                 "Go cryptography settings: an X.509 signature choice could not be read"
@@ -74,25 +100,37 @@ impl Field {
     }
 }
 
+pub(in crate::crypto::go::source) fn import_bits(source: &Source<'_>) -> u8 {
+    source.paths.iter().fold(0, |bits, path| {
+        bits | if is_tls(path) {
+            1
+        } else if *path == "crypto/x509" {
+            2
+        } else if *path == "reflect" {
+            4
+        } else {
+            0
+        }
+    })
+}
+
 pub(in crate::crypto::go::source) fn read(
     source: &Source<'_>,
     file: &File<'_>,
+    imports: u8,
     room: &mut dyn FnMut(&Found) -> bool,
 ) -> Settings {
     let mut report = Settings::default();
-    if !source
-        .paths
-        .iter()
-        .any(|path| *path == "crypto/x509" || is_tls(path))
-        || !source
-            .tokens
-            .iter()
-            .any(|token| matches!(token.what, What::Name(name) if Field::named(name).is_some()))
-    {
+    let has_field = source.tokens.iter().any(|token| {
+        matches!(token.what, What::Name(name) | What::Text(name) if Field::named(name).is_some())
+    });
+    let open_literal = imports & 3 != 0 && source.is(source.tokens.len().saturating_sub(1), b'{');
+    if !(has_field || open_literal) {
         return report;
     }
-    if walk(source, file, room, &mut report).is_none() {
-        report.unread.insert(UNREAD);
+    if walk(source, file, imports, room, &mut report).is_none() {
+        report.limited = true;
+        report.mark(UNREAD, report.line.max(1));
     }
     report
 }
@@ -100,6 +138,7 @@ pub(in crate::crypto::go::source) fn read(
 fn walk(
     source: &Source<'_>,
     file: &File<'_>,
+    imports: u8,
     room: &mut dyn FnMut(&Found) -> bool,
     report: &mut Settings,
 ) -> Option<()> {
@@ -117,27 +156,27 @@ fn walk(
         scopes,
         work,
         results,
-        copied: HashSet::new(),
+        changed: HashSet::new(),
+        indirect: HashSet::new(),
+        imports,
+        dots: source.open.iter().fold(0, |bits, import| {
+            bits | if is_tls(import.path) {
+                1
+            } else if import.path == "crypto/x509" {
+                2
+            } else {
+                0
+            }
+        }),
         most: source.tokens.len() * 4 + 256,
     };
-    for (at, token) in source.tokens.iter().enumerate() {
-        if token.what != What::Name("copy") {
-            continue;
-        }
-        if let Some(dest) = reader.copy_destination(at)? {
-            if let Some(target) = reader.target(dest, report)? {
-                if matches!(target.field, Field::Suites) {
-                    report.unread.insert(target.field.unread());
-                }
-            }
-            reader.record_copy(dest, 0)?;
-        }
-    }
+    reader.mutations(report)?;
     let mut stack = Vec::<(usize, Option<(Kind, usize)>)>::new();
     let mut caller = None;
     let mut start = 0;
     for at in 0..source.tokens.len() {
         reader.work.spend(1)?;
+        report.line = source.tokens[at].line;
         match source.what(at)? {
             What::Name("func" | "type" | "var" | "const") if stack.is_empty() => {
                 let next = (source.what(at) == Some(What::Name("func")))
@@ -161,6 +200,11 @@ fn walk(
                             shape.and_then(|(kind, depth)| Some((kind, depth.checked_sub(1)?)))
                         });
                     }
+                }
+                if matches!(literal, Some((Kind::Tls | Kind::Certificate, 0)))
+                    && reader.syntax.mate(at).is_none()
+                {
+                    report.mark(UNREAD, source.tokens[at].line);
                 }
                 stack.push((at, literal));
             }
@@ -195,20 +239,35 @@ fn walk(
                         file,
                         start,
                     };
-                    if target.known || !reader.is_other_value(value)? {
+                    if !target.known && !reader.has_import(target.field) {
+                        if matches!(target.field, Field::Checks) || !reader.is_other_value(value)? {
+                            report.conditional(
+                                Condition::PackageImport,
+                                target.field,
+                                source.tokens[target.at].line,
+                            );
+                        }
+                    } else if !target.known && matches!(target.field, Field::Checks) {
+                        report.unrelated.insert(target.at);
+                        reader.unresolved(report, target.field, target.at);
+                    } else if target.known || !reader.is_other_value(value)? {
                         reader.setting(target.field, value, target.indexed, &mut site)?;
                     }
-                }
-            }
-            What::Sign(b'&') if reader.unary_address(at) => {
-                if let Some(target) = reader.address_target(at, report)? {
-                    report.unread.insert(target.field.unread());
                 }
             }
             What::Sign(sign @ (b'+' | b'-')) if source.is(at + 1, sign) => {
                 let left = reader.syntax.left(at, &reader.work)?;
                 if let Some(target) = reader.target((left, at), report)? {
-                    report.unread.insert(target.field.unread());
+                    reader.unresolved(report, target.field, target.at);
+                }
+            }
+            What::Name(name) if Field::named(name).is_some() && source.what(at + 1).is_none() => {
+                if let Some((open, Some((kind, 0)))) = stack.last().copied() {
+                    if let Some(field) = Field::named(name) {
+                        if kind == field.kind() && reader.syntax.mate(open).is_none() {
+                            report.mark(field.unread(), source.tokens[at].line);
+                        }
+                    }
                 }
             }
             What::Name(name)
@@ -240,11 +299,7 @@ fn walk(
                     continue;
                 }
                 let mut site = Site {
-                    // Where the plain form of a signature is found as well.
-                    at: match field {
-                        Field::Signature => from,
-                        _ => at,
-                    },
+                    at,
                     caller: &caller,
                     room,
                     report,
@@ -257,6 +312,13 @@ fn walk(
         }
     }
     Some(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Other,
+    Known,
+    Open,
 }
 
 struct Target {
@@ -280,7 +342,10 @@ struct Reader<'s, 'a> {
     scopes: Scopes<'a>,
     work: Work<'s>,
     results: HashMap<&'a str, Span>,
-    copied: HashSet<Span>,
+    changed: HashSet<Span>,
+    indirect: HashSet<Field>,
+    imports: u8,
+    dots: u8,
     /// A list named at many places counts at each. This keeps the sum in
     /// proportion to the file.
     most: usize,
@@ -298,18 +363,21 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
-    fn member(&self, (from, to): Span, package: impl Fn(&str) -> bool) -> Option<Option<&'a str>> {
+    fn member(&self, (from, to): Span, field: Field) -> Option<Option<&'a str>> {
         let from_name = self.syntax.name(from);
         if from_name.is_none() || self.local(from)?.is_some() {
             return Some(None);
         }
         let source = self.source();
         Some(match to - from {
-            1 if source.open.iter().any(|import| package(import.path)) => from_name,
+            1 if self.dots & field.import_bit() != 0 => from_name,
             3 if source.is(from + 1, b'.')
                 && from_name
                     .and_then(|name| source.imports.get(name))
-                    .is_some_and(|import| package(import.path)) =>
+                    .is_some_and(|import| match field {
+                        Field::Suites | Field::Checks => is_tls(import.path),
+                        Field::Signature => import.path == "crypto/x509",
+                    }) =>
             {
                 self.syntax.name(from + 2)
             }
@@ -341,17 +409,16 @@ impl<'a> Reader<'_, 'a> {
                     .map(|(kind, depth)| (kind, depth + 1)),
             );
         }
-        match self.member((from, to), is_tls)? {
+        match self.member((from, to), Field::Suites)? {
             Some("Config") => return Some(Some((Kind::Tls, 0))),
             Some("ClientHelloInfo") => return Some(Some((Kind::Other, 0))),
             _ => {}
         }
-        match self.member((from, to), |path| path == "crypto/x509")? {
-            Some("Certificate" | "CertificateRequest" | "RevocationList") => {
-                return Some(Some((Kind::Certificate, 0)));
-            }
-            Some("SignatureAlgorithm") => return Some(Some((Kind::Signature, 0))),
-            _ => {}
+        if matches!(
+            self.member((from, to), Field::Signature)?,
+            Some("Certificate" | "CertificateRequest" | "RevocationList")
+        ) {
+            return Some(Some((Kind::Certificate, 0)));
         }
         if to == from + 1 {
             if let Some(local) = self.local(from)? {
@@ -360,10 +427,8 @@ impl<'a> Reader<'_, 'a> {
                     None => Some(None),
                 };
             }
-            match self.syntax.name(from) {
-                Some("string") => return Some(Some((Kind::Text, 0))),
-                Some("uint16") => return Some(Some((Kind::Uint16, 0))),
-                _ => {}
+            if self.syntax.name(from) == Some("string") {
+                return Some(Some((Kind::Text, 0)));
             }
             if matches!(
                 self.syntax.name(from),
@@ -378,6 +443,7 @@ impl<'a> Reader<'_, 'a> {
                         | "int64"
                         | "uint"
                         | "uint8"
+                        | "uint16"
                         | "uint32"
                         | "uint64"
                         | "uintptr"
@@ -427,21 +493,37 @@ impl<'a> Reader<'_, 'a> {
         Some(fields)
     }
 
-    fn unrelated(&self, kind: Kind, steps: usize) -> Option<bool> {
-        match kind {
-            Kind::Struct(body) if steps < STEPS => {
-                for (_, ty) in self.fields(body)? {
-                    let Some((kind, _)) = self.ty(ty, steps + 1)? else {
-                        return Some(false);
-                    };
-                    if !self.unrelated(kind, steps + 1)? {
-                        return Some(false);
+    fn selected(
+        &self,
+        shape: Option<(Kind, usize)>,
+        field: Field,
+        steps: usize,
+    ) -> Option<Selection> {
+        self.work.spend(1)?;
+        if steps == STEPS {
+            return Some(Selection::Open);
+        }
+        match shape {
+            Some((kind, 0)) if kind == field.kind() => Some(Selection::Known),
+            Some((Kind::Struct(body), 0)) => {
+                let members = self.fields(body)?;
+                if members.iter().any(|(name, _)| *name == Some(field.name())) {
+                    return Some(Selection::Other);
+                }
+                let mut selected = Selection::Other;
+                for (_, ty) in members.into_iter().filter(|(name, _)| name.is_none()) {
+                    match self.selected(self.ty(ty, steps + 1)?, field, steps + 1)? {
+                        Selection::Other => {}
+                        Selection::Known if selected == Selection::Other => {
+                            selected = Selection::Known
+                        }
+                        _ => return Some(Selection::Open),
                     }
                 }
-                Some(true)
+                Some(selected)
             }
-            Kind::Tls | Kind::Struct(_) => Some(false),
-            _ => Some(true),
+            None => Some(Selection::Open),
+            _ => Some(Selection::Other),
         }
     }
 
@@ -570,87 +652,181 @@ impl<'a> Reader<'_, 'a> {
             return Some(None);
         };
         let kind = self.receiver((from, to - 2), 0)?;
-        let known = kind == Some((field.kind(), 0));
-        let possible = if matches!(field, Field::Checks) {
-            if let Some((kind, 0)) = kind {
-                if self.unrelated(kind, 0)? {
-                    report.unrelated.insert(at);
-                }
-            }
-            false
-        } else {
-            self.possible(kind, field)?
-        };
-        Some((known || possible).then_some(Target {
-            at,
-            field,
-            indexed,
-            known,
-        }))
-    }
-
-    /// Whether a suite or signature field of this type could be the real one.
-    fn possible(&self, kind: Option<(Kind, usize)>, field: Field) -> Option<bool> {
-        let possible = match kind {
-            Some((kind @ Kind::Struct(_), 0)) if self.unrelated(kind, 0)? => false,
-            Some((Kind::Struct(body), 0)) => {
-                let declared = self.declared_field(body, field.name(), 0)?;
-                declared.is_none()
-                    || matches!(
-                        (field, declared),
-                        (Field::Suites, Some((Kind::Uint16, 1)))
-                            | (Field::Signature, Some((Kind::Signature, 0)))
-                    )
-            }
-            None => true,
-            _ => false,
-        };
-        Some(possible && self.has_import(field))
-    }
-
-    fn has_import(&self, field: Field) -> bool {
-        match field {
-            Field::Checks | Field::Suites => self.source().paths.iter().any(|path| is_tls(path)),
-            Field::Signature => self.source().paths.contains(&"crypto/x509"),
+        let selection = self.selected(kind, field, 0)?;
+        if matches!(field, Field::Checks) && selection == Selection::Other {
+            report.unrelated.insert(at);
         }
-    }
-
-    fn copy_destination(&self, at: usize) -> Option<Option<Span>> {
-        let source = self.source();
-        if at > 0 && source.is(at - 1, b'.')
-            || !source.is(at + 1, b'(')
-            || self.results.contains_key("copy")
-            || self.local(at)?.is_some()
+        if selection == Selection::Other {
+            return Some(None);
+        }
+        if selection == Selection::Open
+            && matches!(field, Field::Checks)
+            && self.has_import(field)
+            && kind.is_none()
+            && self.local(from)?.is_none()
         {
             return Some(None);
         }
-        let Some(end) = self.syntax.mate(at + 1) else {
-            return Some(None);
-        };
+        Some(Some(Target {
+            at,
+            field,
+            indexed,
+            known: selection == Selection::Known,
+        }))
+    }
+
+    fn possible(&self, kind: Option<(Kind, usize)>, field: Field) -> Option<bool> {
+        Some(self.has_import(field) && self.selected(kind, field, 0)? != Selection::Other)
+    }
+
+    fn has_import(&self, field: Field) -> bool {
+        self.imports & field.import_bit() != 0
+    }
+
+    fn unresolved(&self, report: &mut Settings, field: Field, at: usize) {
+        let line = self.source().tokens[at].line;
+        if self.has_import(field) {
+            report.mark(field.unread(), line);
+        } else {
+            report.conditional(Condition::PackageImport, field, line);
+        }
+    }
+
+    fn builtin(&self, at: usize, name: &str) -> Option<bool> {
         Some(
-            self.syntax
-                .split((at + 2, end), &self.work)?
-                .first()
-                .copied(),
+            self.syntax.name(at) == Some(name)
+                && !(at > 0 && self.source().is(at - 1, b'.'))
+                && !self.results.contains_key(name)
+                && self.local(at)?.is_none(),
         )
     }
 
-    fn record_copy(&mut self, span: Span, steps: usize) -> Option<()> {
+    fn mutations(&mut self, report: &mut Settings) -> Option<()> {
+        let source = self.syntax.source;
+        for (at, token) in source.tokens.iter().enumerate() {
+            self.work.spend(1)?;
+            match token.what {
+                What::Sign(b'=') if !source.is(at + 1, b'=') => {
+                    if let Some((operator, _)) = self.assignment(at) {
+                        let left = self.syntax.left(operator, &self.work)?;
+                        for target in self.syntax.split((left, operator), &self.work)? {
+                            let target = self.syntax.bare(target, &self.work)?;
+                            if target.0 < target.1 && source.is(target.1 - 1, b']') {
+                                self.record_mutation(target, 0)?;
+                            }
+                        }
+                    }
+                }
+                What::Sign(sign @ (b'+' | b'-'))
+                    if at > 0 && source.is(at - 1, b']') && source.is(at + 1, sign) =>
+                {
+                    let left = self.syntax.left(at, &self.work)?;
+                    self.record_mutation((left, at), 0)?;
+                }
+                What::Name("FieldByName")
+                    if self.imports & 4 != 0
+                        && at > 0
+                        && source.is(at - 1, b'.')
+                        && source.is(at + 1, b'(')
+                        && source.is(at + 3, b')') =>
+                {
+                    if let Some(What::Text(name)) = source.what(at + 2) {
+                        if let Some(field) = Field::named(name) {
+                            self.indirect.insert(field);
+                            self.unresolved(report, field, at);
+                        }
+                    }
+                }
+                What::Sign(b'&') if self.unary_address(at) => {
+                    let target = self.address_operand(at)?;
+                    if let Some(target) = self.target(target, report)? {
+                        self.indirect.insert(target.field);
+                        self.unresolved(report, target.field, target.at);
+                    }
+                    self.record_mutation(target, 0)?;
+                }
+                What::Sign(b'(') if at > 0 && source.is_call(at) => {
+                    let Some(end) = self.syntax.mate(at) else {
+                        continue;
+                    };
+                    let callee = at - 1;
+                    if self.builtin(callee, "append")? {
+                        let args = self.syntax.split((at + 1, end), &self.work)?;
+                        if let Some(&dest) = args.first() {
+                            if self.is_slice_expression(dest, 0)? {
+                                self.record_mutation(dest, 0)?;
+                            }
+                        }
+                        continue;
+                    }
+                    if self.builtin(callee, "len")? || self.builtin(callee, "cap")? {
+                        continue;
+                    }
+                    let args = self.syntax.split((at + 1, end), &self.work)?;
+                    if self.builtin(callee, "copy")? {
+                        if let Some(&dest) = args.first() {
+                            if let Some(target) = self.target(dest, report)? {
+                                if matches!(target.field, Field::Suites) {
+                                    self.indirect.insert(target.field);
+                                    self.unresolved(report, target.field, target.at);
+                                }
+                            }
+                            self.record_mutation(dest, 0)?;
+                        }
+                    } else {
+                        for (from, to) in args {
+                            let spread =
+                                to >= from + 3 && (to - 3..to).all(|one| source.is(one, b'.'));
+                            let arg = (from, to - 3 * usize::from(spread));
+                            if let Some(target) = self.target(arg, report)? {
+                                if matches!(target.field, Field::Suites) {
+                                    self.indirect.insert(target.field);
+                                    self.unresolved(report, target.field, target.at);
+                                }
+                            }
+                            self.record_mutation(arg, 0)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    fn is_slice_expression(&self, span: Span, steps: usize) -> Option<bool> {
+        self.work.spend(1)?;
+        let (from, to) = self.syntax.bare(span, &self.work)?;
+        if steps == STEPS || from >= to {
+            return Some(false);
+        }
+        if to == from + 1 {
+            if let Some(initial) = self.local(from)?.and_then(|local| local.initial) {
+                return self.is_slice_expression(initial, steps + 1);
+            }
+        }
+        Some(self.source().is(to - 1, b']'))
+    }
+
+    fn record_mutation(&mut self, span: Span, steps: usize) -> Option<()> {
         self.work.spend(1)?;
         let (from, mut to) = self.syntax.bare(span, &self.work)?;
         if steps == STEPS || from >= to {
             return Some(());
+        }
+        if matches!(self.source().what(from), Some(What::Sign(b'&' | b'*'))) {
+            return self.record_mutation((from + 1, to), steps + 1);
         }
         if self.source().is(to - 1, b']') {
             if let Some(bracket) = self.syntax.mate(to - 1) {
                 to = bracket;
             }
         }
-        if to == from + 1 {
+        if to == from + 1 && !self.scopes.declares(from) {
             if let Some(local) = self.local(from)? {
                 if let Some(initial) = local.initial {
-                    if self.copied.insert(initial) {
-                        self.record_copy(initial, steps + 1)?;
+                    if self.changed.insert(initial) {
+                        self.record_mutation(initial, steps + 1)?;
                     }
                 }
             }
@@ -668,7 +844,7 @@ impl<'a> Reader<'_, 'a> {
         )
     }
 
-    fn address_target(&self, at: usize, report: &mut Settings) -> Option<Option<Target>> {
+    fn address_operand(&self, at: usize) -> Option<Span> {
         let source = self.source();
         let from = at + 1;
         let mut to = self.syntax.next(from);
@@ -680,7 +856,7 @@ impl<'a> Reader<'_, 'a> {
                 _ => break,
             }
         }
-        self.target((from, to), report)
+        Some((from, to))
     }
 
     /// Whether this is a text or a plain `true`, which no suite or signature is.
@@ -723,6 +899,13 @@ impl<'a> Reader<'_, 'a> {
         indexed: bool,
         site: &mut Site<'_, '_>,
     ) -> Option<()> {
+        if self.indirect.contains(&field) {
+            if matches!(field, Field::Checks) {
+                site.report.unrelated.insert(site.at);
+            }
+            self.unresolved(site.report, field, site.at);
+            return Some(());
+        }
         if matches!(field, Field::Checks) {
             site.report.checks.insert(site.at);
         }
@@ -737,11 +920,8 @@ impl<'a> Reader<'_, 'a> {
             None => false,
         };
         if !complete {
-            if matches!(field, Field::Checks) {
-                self.emit(tls(), "crypto/tls.Config".into(), Checks::Off, true, site)?;
-            } else {
-                site.report.unread.insert(field.unread());
-            }
+            site.report
+                .mark(field.unread(), self.source().tokens[site.at].line);
         }
         Some(())
     }
@@ -763,7 +943,15 @@ impl<'a> Reader<'_, 'a> {
         if to == from + 1 {
             if let Some(local) = self.local(from)? {
                 if let Value::Alias(value) | Value::PackageVar(value) = local.value {
-                    if list && self.copied.contains(&value) {
+                    if matches!(local.value, Value::PackageVar(_)) {
+                        *site.report.package_values.entry(site.at).or_default() |= 1;
+                        site.report.conditional(
+                            Condition::OtherFile,
+                            field,
+                            source.tokens[site.at].line,
+                        );
+                    }
+                    if list && self.changed.contains(&value) {
                         return Some(false);
                     }
                     return self.value(field, value, list, steps + 1, site);
@@ -782,7 +970,7 @@ impl<'a> Reader<'_, 'a> {
                 match self.syntax.name(from) {
                     Some("false") => Some(true),
                     Some("true") if !source.has_own_check(site.start, site.file)? => {
-                        self.emit(tls(), "crypto/tls.Config".into(), Checks::Off, false, site)?;
+                        self.emit(tls(), "crypto/tls.Config".into(), Checks::Off, site)?;
                         Some(true)
                     }
                     _ => Some(false),
@@ -801,11 +989,16 @@ impl<'a> Reader<'_, 'a> {
                     }
                     return Some(complete);
                 }
-                if self.syntax.name(from) == Some("append")
-                    && self.local(from)?.is_none()
+                if self.builtin(from, "append")?
                     && source.is(from + 1, b'(')
                     && self.syntax.mate(from + 1) == Some(to - 1)
                 {
+                    *site.report.package_values.entry(site.at).or_default() |= 2;
+                    site.report.conditional(
+                        Condition::PackageAppend,
+                        field,
+                        source.tokens[site.at].line,
+                    );
                     let parts = self.syntax.split((from + 2, to - 1), &self.work)?;
                     for (index, (first, last)) in parts.into_iter().enumerate() {
                         let spread =
@@ -820,44 +1013,17 @@ impl<'a> Reader<'_, 'a> {
                     }
                     return Some(complete);
                 }
-                self.mention(field, (from, to), site)?;
                 Some(false)
             }
-            _ => {
-                if self.constant(field, (from, to), site)? {
-                    Some(true)
-                } else {
-                    self.mention(field, (from, to), site)?;
-                    Some(false)
-                }
-            }
+            _ => self.constant(field, (from, to), site),
         }
-    }
-
-    fn mention(&self, field: Field, (from, to): Span, site: &mut Site<'_, '_>) -> Option<()> {
-        for at in from..to {
-            self.work.spend(1)?;
-            if at > 0 && self.source().is(at - 1, b'.') {
-                continue;
-            }
-            if self.syntax.name(at).is_none() {
-                continue;
-            }
-            let end = if at + 3 <= to && self.source().is(at + 1, b'.') {
-                at + 3
-            } else {
-                at + 1
-            };
-            self.constant(field, (at, end), site)?;
-        }
-        Some(())
     }
 
     fn constant(&self, field: Field, (from, to): Span, site: &mut Site<'_, '_>) -> Option<bool> {
         match field {
             Field::Checks => Some(false),
             Field::Suites => {
-                let Some(name) = self.member((from, to), is_tls)? else {
+                let Some(name) = self.member((from, to), Field::Suites)? else {
                     return Some(false);
                 };
                 if !name.starts_with("TLS_") {
@@ -871,21 +1037,18 @@ impl<'a> Reader<'_, 'a> {
                 };
                 let symbol = format!("crypto/tls.{name}");
                 for algorithm in algorithms {
-                    self.emit(
-                        algorithm,
-                        Cow::from(symbol.clone()),
-                        Checks::Unseen,
-                        false,
-                        site,
-                    )?;
+                    self.emit(algorithm, Cow::from(symbol.clone()), Checks::Unseen, site)?;
                 }
                 Some(true)
             }
             Field::Signature => {
-                if to == from + 1 && super::super::zero_signature(self.source().what(from)) {
-                    return Some(true);
+                if let Some(What::Number(number)) =
+                    self.source().what(from).filter(|_| to == from + 1)
+                {
+                    self.work.spend(1 + number.len() / 16)?;
+                    return Some(super::super::zero_signature(Some(What::Number(number))));
                 }
-                let Some(name) = self.member((from, to), |path| path == "crypto/x509")? else {
+                let Some(name) = self.member((from, to), Field::Signature)? else {
                     return Some(false);
                 };
                 if name == "UnknownSignatureAlgorithm" {
@@ -897,13 +1060,7 @@ impl<'a> Reader<'_, 'a> {
                 let symbol = format!("crypto/x509.{name}");
                 for algorithm in [named(scheme), digest.and_then(hash)].into_iter().flatten() {
                     let algorithm = algorithm.for_signature();
-                    self.emit(
-                        algorithm,
-                        Cow::from(symbol.clone()),
-                        Checks::Unseen,
-                        false,
-                        site,
-                    )?;
+                    self.emit(algorithm, Cow::from(symbol.clone()), Checks::Unseen, site)?;
                 }
                 Some(true)
             }
@@ -915,7 +1072,6 @@ impl<'a> Reader<'_, 'a> {
         algorithm: Algorithm,
         symbol: Cow<'static, str>,
         checks: Checks,
-        is_open: bool,
         site: &mut Site<'_, '_>,
     ) -> Option<()> {
         self.work.spend(32)?;
@@ -937,7 +1093,7 @@ impl<'a> Reader<'_, 'a> {
             algorithm,
             function: None,
             checks,
-            is_open,
+            is_open: false,
             symbol,
             line: self.source().tokens[site.at].line,
             caller: site.caller.clone(),
@@ -951,9 +1107,7 @@ fn is_tls(path: &str) -> bool {
     path == "crypto/tls" || path.ends_with("/utls")
 }
 
-pub(in crate::crypto::go::source) fn signature(
-    name: &str,
-) -> Option<(&'static str, Option<&'static str>)> {
+fn signature(name: &str) -> Option<(&'static str, Option<&'static str>)> {
     let (scheme, digest) = match name {
         "MD5WithRSA" => ("RSASSA-PKCS1", "MD5"),
         "SHA1WithRSA" => ("RSASSA-PKCS1", "SHA-1"),

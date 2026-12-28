@@ -214,7 +214,7 @@ impl<'s, 'a> Flow<'s, 'a> {
                         Value::Parameter { function, index } => {
                             return self.given(function, index, number, depth + 1, answer);
                         }
-                        Value::Open | Value::Type | Value::PackageVar(_) => {}
+                        Value::Open | Value::Type | Value::NamedType | Value::PackageVar(_) => {}
                     }
                 }
             }

@@ -413,6 +413,7 @@ pub(super) enum Value {
     PackageVar(Span),
     Parameter { function: usize, index: usize },
     Type,
+    NamedType,
     Open,
 }
 
@@ -744,7 +745,8 @@ impl<'a> Scopes<'a> {
         self.locals.push(Local {
             start,
             value,
-            hash: ty.is_some_and(|span| syntax.hash_type(span)),
+            hash: !matches!(value, Value::Type | Value::NamedType)
+                && ty.is_some_and(|span| syntax.hash_type(span)),
             ty,
             initial,
         });
@@ -767,7 +769,7 @@ impl<'a> Scopes<'a> {
             let value = if syntax.factory_type((value_at, last)) {
                 Value::Type
             } else {
-                Value::Open
+                Value::NamedType
             };
             return self.declare(
                 syntax,
