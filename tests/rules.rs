@@ -65,6 +65,13 @@ fn bill(asset: Value) -> Value {
         "components":[asset],"compositions":[{"aggregate":"complete"}]})
 }
 
+fn complete_bill(mut asset: Value) -> Value {
+    asset["bom-ref"] = json!("sample");
+    let mut document = bill(asset);
+    document["compositions"][0]["assemblies"] = json!(["sample"]);
+    document
+}
+
 fn dated_check(path: &std::path::Path, set: &std::ffi::OsStr, date: Option<&str>) -> Value {
     let mut command = program();
     command.arg("check").arg(path).arg("--rules").arg(set);
@@ -108,7 +115,7 @@ fn nist_public_key_rows_follow_the_published_dates() {
         library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
         let forbidden = files.write(
             "observed.json",
-            bill(algorithm(name, properties)).to_string(),
+            complete_bill(algorithm(name, properties)).to_string(),
         );
         let no_parameters = if id == "ffdh-transition" { "DH" } else { name };
         let unknown = files.write(
@@ -910,7 +917,10 @@ fn show_round_trips_the_exact_rules_and_set_options() {
 #[test]
 fn dates_are_explicit_and_validate_the_calendar() {
     let files = Files::new("dates");
-    let input = files.write("bill.json", bill(algorithm("RC4", json!({}))).to_string());
+    let input = files.write(
+        "bill.json",
+        complete_bill(algorithm("RC4", json!({}))).to_string(),
+    );
     let path = files.write("dates.jsonl", r#"{"id":"scheduled","because":"Example.","algorithm":"RC4","disallowed_from":"2040-02-29"}"#);
     assert_eq!(dated_check(&input, path.as_os_str(), None)["status"], 0);
     for (date, status) in [("2040-02-28", 0), ("2040-02-29", 3), ("2040-03-01", 3)] {
@@ -921,7 +931,7 @@ fn dates_are_explicit_and_validate_the_calendar() {
     }
     let mut library = algorithm("RC4", json!({}));
     library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
-    let input_unknown = files.write("unknown.json", bill(library).to_string());
+    let input_unknown = files.write("unknown.json", complete_bill(library).to_string());
     let future = files.write("future.jsonl", concat!(
         "{\"unsure\":\"fail\",\"library_evidence\":\"unknown\"}\n",
         "{\"id\":\"future\",\"because\":\"Example.\",\"algorithm\":\"RC4\",\"disallowed_from\":\"2040-02-29\"}\n",
