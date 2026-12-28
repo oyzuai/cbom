@@ -9,6 +9,7 @@
 mod apple;
 mod calls;
 mod lines;
+mod linux_kernel;
 mod loaded;
 mod names;
 mod openssh;
@@ -683,6 +684,12 @@ fn found(
     }
     // A lookup that is kept for later can be called where that isn't seen.
     let mut keeps_lookups = false;
+    let socket = linux_kernel::socket_index(
+        object,
+        names,
+        &mut index,
+        called.len() + WINDOWS_LOADS.len(),
+    );
     let calls = code.as_ref().and_then(|code| {
         let slots = calls::slots(object, file.bytes, &index, file.budget)?;
         if is_windows && !names.loaders.is_empty() {
@@ -694,7 +701,15 @@ fn found(
             let address = names.has.get(*name).filter(|address| **address != 0)?;
             Some((*address, index))
         });
-        code.calls(&slots, starts.collect(), file.budget)
+        let mut starts: HashMap<_, _> = starts.collect();
+        if let Some(socket) = socket {
+            for (name, _) in index.iter().filter(|(_, number)| **number == socket) {
+                if let Some(address) = names.has.get(name).filter(|address| **address != 0) {
+                    starts.insert(*address, socket);
+                }
+            }
+        }
+        code.calls(&slots, starts, file.budget)
     });
     if code.is_some() && calls.is_none() {
         reasons.insert(WORK);
@@ -702,6 +717,14 @@ fn found(
     let mut by_name: BTreeMap<usize, Vec<calls::Call>> = BTreeMap::new();
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
+    }
+    if object.format() == object::BinaryFormat::Elf {
+        let calls = socket
+            .and_then(|index| by_name.remove(&index))
+            .unwrap_or_default();
+        if let Err(reason) = linux_kernel::read(into, file, object, &calls) {
+            reasons.insert(reason);
+        }
     }
     let at: Vec<_> = by_name
         .iter()

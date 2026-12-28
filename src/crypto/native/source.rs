@@ -27,6 +27,8 @@ use std::{
     rc::Rc,
 };
 
+mod linux_kernel;
+
 const DAMAGED: &str = "is source code that ends in the middle";
 /// How many values one name is followed to.
 const MAX_VALUES: usize = 8;
@@ -570,7 +572,10 @@ fn read_as(
         is_unclear: false,
         in_names: false,
     };
-    let whole = reader.go().filter(|()| all.len() < MAX_TOKENS);
+    let whole = reader
+        .go()
+        .and_then(|()| linux_kernel::read(reader.into, file, &all))
+        .filter(|()| all.len() < MAX_TOKENS);
     let (reasons, chooses) = (reader.reasons, reader.chooses);
     tables(into, file, &all);
     if chooses {

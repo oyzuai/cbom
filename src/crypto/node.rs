@@ -698,6 +698,24 @@ fn code(
     from: From,
 ) -> Result<(), &'static str> {
     let read = tokens::read(bytes, dialect, file.budget)?;
+    use super::linux_kernel::source_code as kernel;
+    if kernel::interested(bytes) {
+        let tokens = read.all.iter().map(|token| {
+            let Some(raw) = bytes
+                .get(token.start as usize..token.end as usize)
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+            else {
+                return kernel::Token::Other;
+            };
+            match token.kind {
+                Kind::Name => kernel::Token::Word(raw),
+                Kind::Number => kernel::number(raw),
+                Kind::Sign | Kind::Open | Kind::Close => kernel::Token::Sign(raw),
+                _ => kernel::Token::Other,
+            }
+        });
+        kernel::look(into, file, tokens, 0)?;
+    }
     let program = Program::new(bytes, &read.all, dialect, file.budget, MARKS).ok_or(SPENT)?;
     let mut reader = Reader {
         program,
