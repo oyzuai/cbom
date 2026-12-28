@@ -263,6 +263,21 @@ def contribution_change(files, trees, complete):
     return versions[0] != versions[1]
 
 
+def require_same_changes(files, old_tree, new_tree):
+    """The list is of the pull request and not of a commit, so it can be of another one."""
+    if old_tree["truncated"] or new_tree["truncated"]:
+        return  # That is a finding of its own.
+    old, new = ({entry["path"]: (entry["mode"], entry.get("sha")) for entry in tree["tree"]
+                 if entry.get("type") != "tree"} for tree in (old_tree, new_tree))
+    changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
+    listed = {file["filename"] for file in files}
+    listed |= {file["previous_filename"] for file in files if file["status"] == "renamed"}
+    if listed != changed or any(
+            file["filename"] in new if file["status"] == "removed"
+            else file["filename"] not in new or new[file["filename"]][1] != file.get("sha") for file in files):
+        raise Problem("GitHub listed the changed files of another commit.")
+
+
 def get_changes(api, pull):
     """Read patches, commit messages and Git modes without fetching PR code."""
     number = int(pull["number"])
@@ -284,10 +299,12 @@ def get_changes(api, pull):
     if pull["changed_files"] > 3000:
         unreadable.append("More than 3,000 files changed. GitHub lists at most 3,000.")
     elif len(listed) != pull["changed_files"]:
-        unreadable.append("GitHub did not list all changed files.")
+        raise Problem("GitHub did not list all changed files.")
     if old_tree["truncated"] or new_tree["truncated"]:
         unreadable.append("GitHub did not list all file modes.")
-    complete = len(files) == len(listed) == pull["changed_files"] <= 3000
+    complete = not unreadable and len(files) == len(listed)
+    if not unreadable:  # That is a finding of its own.
+        require_same_changes(files, old_tree, new_tree)
     return Changes(files, commits, {entry["path"]: entry["mode"] for entry in old_tree["tree"]},
                    {entry["path"]: entry["mode"] for entry in new_tree["tree"]}, unreadable,
                    contribution_change(files, (old_tree, new_tree), complete))
@@ -602,7 +619,7 @@ def read_reviews(api, target, pull):
         key=lambda item: item[0],
     )
     digest = hashlib.sha256(json.dumps([target.number, snapshot(pull), review_keys]).encode()).hexdigest()
-    return reviews, f"Checked PR {target.number} · {digest[:24]}"
+    return reviews, f"Checked PR {target.number} · {digest}"
 
 
 def run_check(api, target, url):

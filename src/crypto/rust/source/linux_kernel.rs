@@ -79,11 +79,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Opt
                 if let (Some(Text(kind)), Some(Sign(b',')), Some(Text(algorithm))) =
                     source.next(first)
                 {
-                    if let Some(class) = kernel::class(kind.as_bytes()) {
+                    if let Some(class) = kernel::class(kind) {
                         kernel::source(
                             into,
                             file,
-                            Some(algorithm),
+                            std::str::from_utf8(algorithm).ok(),
                             Some(class),
                             token.line,
                             "nix::AlgAddr::new",
@@ -173,6 +173,11 @@ fn value<'a>(source: &Source<'a>, mut at: usize) -> Option<&'a str> {
         }
         _ => return None,
     };
+    text_of(text)
+}
+
+fn text_of(text: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(text).ok()?;
     Some(text.strip_suffix("\\0").unwrap_or(text))
 }
 
@@ -196,9 +201,7 @@ fn copy<'a>(source: &Source<'a>, field: usize) -> Option<&'a str> {
     }
     for at in field + 1..(field + 32).min(source.tokens.len()) {
         match source.next(at) {
-            (Some(Sign(b',')), Some(Text(text)), _) => {
-                return Some(text.strip_suffix("\\0").unwrap_or(text))
-            }
+            (Some(Sign(b',')), Some(Text(text)), _) => return text_of(text),
             (Some(Sign(b';' | b'}')), ..) => return None,
             _ => {}
         }
