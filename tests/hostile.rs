@@ -8083,6 +8083,24 @@ fn image(layers: &[(&str, &[u8])], names: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn a_header_in_a_layer_says_whose_functions_its_source_calls() {
+    let source =
+        b"#include \"own.h\"\nvoid f(void) { sha256_init(&m); blake2bmac_init(&m, 32, k, 16); }";
+    let layer = tar(&[
+        ("app/a.c", b'0', source),
+        ("app/own.h", b'0', b"#include <tomcrypt.h>\n"),
+    ]);
+    let other = tar(&[("app/b.txt", b'0', b"b")]);
+    let bytes = image(
+        &[("a/layer.tar", &layer), ("b/layer.tar", &other)],
+        &["a/layer.tar", "b/layer.tar"],
+    );
+    let answer = scan("image.tar", &bytes, Limits::default());
+    assert_eq!(names(&answer), ["SHA-256"], "{answer}");
+    assert!(answer.to_string().contains("blake2bmac_init"), "{answer}");
+}
+
+#[test]
 fn a_layer_that_is_not_there_is_named() {
     let class = md5();
     let layer = tar(&[("app/A.class", b'0', &class)]);
@@ -8227,6 +8245,7 @@ fn asked(name: &str, source: &str) -> Vec<String> {
 fn source_of_c_is_read_as_a_compiler_would() {
     for (source, expected) in [
         ("int f() { return EVP_md5() != 0; }", &["MD5 f 1"][..]),
+        ("CryptoPP::SHA256 hash;", &["SHA-256 - 1"]),
         // Not code.
         ("// EVP_md5()\n/* EVP_md5()\n */ char *a = \"EVP_md5()\";", &[]),
         ("const EVP_MD *EVP_md5(void);", &[]),
@@ -8291,7 +8310,6 @@ fn source_of_c_is_read_as_a_compiler_would() {
             "when it runs",
         ),
         ("int f() { /* EVP_md5(); }", "ends in the middle"),
-        ("CryptoPP::SHA256 hash;", "Crypto++"),
     ] {
         let answer = scan("a.cpp", source.as_bytes(), Limits::default());
         assert!(unread(&answer).contains(reason), "{answer}");
@@ -10659,6 +10677,18 @@ fn quotes_that_start_elsewhere_hide_nothing() {
         };
         assert_eq!(said, expected, "{name}: {source}: {answer}");
     }
+}
+
+#[test]
+fn many_unresolved_system_library_calls_are_reported_once() {
+    let body = "botan_hash_init(&hash, choice, 0);".repeat(9_000);
+    let source = format!("#include <botan/ffi.h>\nvoid f(const char *choice) {{ {body} }}");
+    let said = is_cheap_as("a.c", source.as_bytes(), false);
+    assert_eq!(
+        said.matches("chooses an algorithm when it runs").count(),
+        1,
+        "{said}"
+    );
 }
 
 #[test]
