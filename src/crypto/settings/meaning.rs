@@ -93,6 +93,7 @@ pub(super) struct SettingPath<'a> {
     parents: [&'a str; 2],
     tls: bool,
     named: bool,
+    ignored: bool,
 }
 
 impl<'a> SettingPath<'a> {
@@ -101,6 +102,7 @@ impl<'a> SettingPath<'a> {
             parents: [self.parents[1], name],
             tls: self.tls || is_tls(name),
             named: self.named || is_crypto(name),
+            ignored: self.ignored || ignored(name, &low(name)),
         }
     }
 
@@ -218,7 +220,19 @@ pub(super) fn lists_packages<'n>(file: &str, path: impl Iterator<Item = &'n str>
 
 fn ignored(name: &str, low: &str) -> bool {
     const NEGATED: &[&str] = &[
-        "ignore", "exclude", "skip", "deny", "disallow", "banned", "disabled",
+        "ignore",
+        "ignored",
+        "exclude",
+        "excluded",
+        "skip",
+        "deny",
+        "disallow",
+        "banned",
+        "disabled",
+        "forbid",
+        "forbidden",
+        "example",
+        "examples",
     ];
     is_prose(low)
         || matches!(
@@ -226,9 +240,13 @@ fn ignored(name: &str, low: &str) -> bool {
             "features" | "keywords" | "select" | "example" | "examples" | "stopwords"
         )
         || NEGATED.iter().any(|word| low.starts_with(word))
-        || name
-            .split(|c: char| !c.is_ascii_alphanumeric())
+        || super::signature_names::words(name)
             .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
+}
+
+pub(super) fn ignored_signature_path(name: &str) -> bool {
+    name.split(['.', '/', ':'])
+        .any(|part| ignored(part, &low(part)))
 }
 
 fn name_of_choice<'a>(name: &'a str, low: &str) -> &'a str {
@@ -526,7 +544,7 @@ impl Reader<'_, '_> {
     pub(super) fn generic(&mut self, path: SettingPath<'_>, name: &str, value: &str, line: u32) {
         let leaf = low(name);
         // `skip_tls_verify` skips a check, and not a word in a list.
-        if ignored(name, &leaf) && !checks::is_setting(&leaf) {
+        if (ignored(name, &leaf) || path.ignored) && !checks::is_setting(&leaf) {
             return;
         }
         if is_secret(&leaf) {
@@ -551,7 +569,7 @@ impl Reader<'_, '_> {
         let purpose = choice
             || is_crypto(name)
             || chooses(name)
-            || signature_list(&leaf)
+            || signature_list(name)
             || checks::is_setting(&leaf)
             || path.tls
                 && matches!(
@@ -751,20 +769,19 @@ impl Reader<'_, '_> {
             is_any: mode != SettingMode::Known,
             of: setting,
         };
-        if signature_list(&low) && !ignored(setting.name, &low) {
+        let ignored_signature =
+            ignored_signature_path(setting.shown) || ignored(setting.name, &low);
+        if signature_list(setting.name) && !ignored_signature {
             return self.schemes(&one);
         }
-        if !ignored(setting.name, &low) && !is_name(&low) {
+        if !ignored_signature && !is_name(&low) {
             if let Some(found) = super::signature_names::lookup(value, setting.shown) {
                 let shown = super::super::name(setting.shown);
                 return match found {
                     Ok(algorithm) => self.set(&[algorithm], &shown, setting.line),
                     Err(())
                         if scheme_words(value).next().is_some_and(|first| {
-                            matches!(
-                                super::signature_names::lookup(first, setting.shown),
-                                Some(Ok(_))
-                            )
+                            super::signature_names::lookup(first, setting.shown).is_some()
                         }) && scheme_words(value).nth(1).is_some() =>
                     {
                         self.schemes(&one)
@@ -1384,10 +1401,19 @@ impl Reader<'_, '_> {
     }
 }
 
-fn signature_list(name: &str) -> bool {
+pub(super) fn signature_list(name: &str) -> bool {
+    let leaf = name.rsplit(['.', '/', ':']).next().unwrap_or(name);
+    let leaf = leaf.split_once('[').map_or(leaf, |(name, _)| name);
+    let (before, last) =
+        super::signature_names::words(leaf).fold(("", ""), |(_, last), next| (last, next));
     ["signaturealgorithms", "signatureschemes", "sigalgs"]
         .iter()
-        .any(|end| name.ends_with(end))
+        .any(|known| last.eq_ignore_ascii_case(known))
+        || before.eq_ignore_ascii_case("signature")
+            && ["algorithms", "schemes"]
+                .iter()
+                .any(|known| last.eq_ignore_ascii_case(known))
+        || before.eq_ignore_ascii_case("sig") && last.eq_ignore_ascii_case("algs")
 }
 
 fn scheme_words(value: &str) -> impl Iterator<Item = &str> {

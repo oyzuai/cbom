@@ -58,20 +58,97 @@ fn ambiguous(name: &str) -> bool {
     matches!(name, "Falcon" | "HSS" | "LMS")
 }
 
+pub(super) fn words(name: &str) -> impl Iterator<Item = &str> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .flat_map(|mut part| {
+            std::iter::from_fn(move || {
+                if part.is_empty() {
+                    return None;
+                }
+                let bytes = part.as_bytes();
+                let at = (1..bytes.len())
+                    .find(|&at| {
+                        bytes[at].is_ascii_uppercase()
+                            && (bytes[at - 1].is_ascii_lowercase()
+                                || bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase))
+                    })
+                    .unwrap_or(part.len());
+                let (word, rest) = part.split_at(at);
+                part = rest;
+                Some(word)
+            })
+        })
+}
+
+fn role(word: &str) -> bool {
+    [
+        "signature",
+        "signatures",
+        "signing",
+        "signer",
+        "sigalg",
+        "sigalgs",
+    ]
+    .iter()
+    .any(|role| word.eq_ignore_ascii_case(role))
+}
+
+fn choice(word: &str) -> bool {
+    [
+        "algorithm",
+        "algorithms",
+        "alg",
+        "algo",
+        "kind",
+        "type",
+        "scheme",
+        "schemes",
+        "parameter",
+        "parameters",
+        "parameterset",
+        "variant",
+        "spec",
+    ]
+    .iter()
+    .any(|choice| word.eq_ignore_ascii_case(choice))
+}
+
 fn in_signature_context(shown: &str) -> bool {
-    shown.split(['.', '/', ':']).any(|part| {
-        let part = low(part);
-        part.contains("signature")
-            || part.contains("signing")
-            || part == "signer"
-            || part.starts_with("sigalg")
-            || matches!(
-                part.as_str(),
-                "keyalg" | "keytype" | "keyalgorithm" | "keyspec" | "kty"
-            )
-            || part.starts_with("publickey")
-            || part.starts_with("privatekey")
-    })
+    let mut parts = shown.rsplit(['.', '/', ':']);
+    let leaf = parts.next().unwrap_or(shown);
+    let name = low(leaf);
+    if matches!(
+        name.as_str(),
+        "signaturealgorithm"
+            | "signaturealgorithms"
+            | "signaturescheme"
+            | "signatureschemes"
+            | "signingalgorithm"
+            | "signingalgorithms"
+            | "signingkey"
+            | "keyalg"
+            | "keytype"
+            | "keyalgorithm"
+            | "keyspec"
+            | "kty"
+            | "publickey"
+            | "privatekey"
+            | "publickeyalgorithm"
+            | "privatekeyalgorithm"
+    ) {
+        return true;
+    }
+    let tail = words(leaf).last().unwrap_or(leaf);
+    role(tail)
+        || choice(tail)
+            && (words(leaf).any(role)
+                || parts.any(|part| {
+                    words(part).last().is_some_and(role)
+                        || matches!(
+                            low(part).as_str(),
+                            "key" | "keys" | "publickey" | "privatekey"
+                        )
+                }))
 }
 
 fn is_parameter(name: &str, rest: &str) -> bool {
@@ -112,14 +189,20 @@ pub(super) fn lookup(value: &str, shown: &str) -> Option<Result<Algorithm, ()>> 
         if !bare_parameter(value) {
             return None;
         }
-        let shown = low(shown);
-        if shown.contains("slhdsa") {
-            Some((SLH, value))
-        } else if shown.contains("sphincs") {
-            Some((SPHINCS, value))
-        } else {
-            None
-        }
+        let mut parts = shown.rsplit(['.', '/', ':']);
+        let leaf = low(parts.next()?);
+        let family = |name: &str| match name {
+            "slhdsa" => Some(SLH),
+            "sphincs" | "sphincsplus" => Some(SPHINCS),
+            _ => None,
+        };
+        family(&leaf)
+            .or_else(|| {
+                choice(&leaf)
+                    .then(|| parts.find_map(|part| family(&low(part))))
+                    .flatten()
+            })
+            .map(|family| (family, value))
     })?;
     if ambiguous(name) && !is_parameter(name, rest) && !in_signature_context(shown) {
         return None;

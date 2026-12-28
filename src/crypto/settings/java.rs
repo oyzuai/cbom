@@ -66,11 +66,15 @@ const MAX_PARTS: usize = 20;
 pub(super) fn properties(reader: &mut Reader, text: &str) {
     let mut rows = rows(text);
     // What a program says to people names cryptography without using it.
-    let said = rows.iter().filter(|(_, _, value)| is_prose(value)).count();
+    let list = super::meaning::signature_list;
+    let said = rows
+        .iter()
+        .filter(|(_, name, value)| !list(name) && is_prose(value))
+        .count();
     if is_bundle(reader.file.path) {
-        rows.retain(|(_, _, value)| !is_prose(value) && !value.contains(' '));
+        rows.retain(|(_, name, value)| list(name) || !is_prose(value) && !value.contains(' '));
     } else if said >= MIN_SAID && said * 2 > rows.len() {
-        rows.retain(|(_, _, value)| !is_prose(value));
+        rows.retain(|(_, name, value)| list(name) || !is_prose(value));
     }
     // `server.ssl.enabled=false` is for all that begins like it.
     let off: HashSet<&str> = rows
@@ -138,7 +142,13 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         }
         return;
     }
-    if is_prose(value) {
+    let signature_list = super::meaning::signature_list(name);
+    if super::meaning::ignored_signature_path(name)
+        && (signature_list || super::signature_names::mentions(value, || name.to_owned()))
+    {
+        return;
+    }
+    if !signature_list && is_prose(value) {
         if names_any(name) || names_any(value) {
             reader.missed(name, line, UNKNOWN);
         }
