@@ -838,7 +838,8 @@ fn is_word(byte: u8) -> bool {
 }
 
 fn ends_word(rest: &[u8]) -> bool {
-    matches!(rest, [0x80.., ..]) && (csharp_space(rest) != 0 || LineEnds::Csharp.width(rest) != 0)
+    rest.first().is_some_and(|&byte| byte >= 0x80)
+        && (csharp_space(rest) != 0 || LineEnds::Csharp.width(rest) != 0)
 }
 
 fn memchr(byte: u8, bytes: &[u8]) -> Option<usize> {
