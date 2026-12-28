@@ -41,6 +41,7 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
         for finding in findings(artifact.answer) {
             let name = finding["name"].as_str().unwrap_or("?");
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
+            let description = finding["description"].as_str();
             let id = format!("{kind}/{name}");
             for place in shown(finding["occurrences"].as_array().into_iter().flatten()) {
                 if results.len() == MAX_RESULTS {
@@ -81,18 +82,44 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                         properties[key] = json!(value);
                     }
                 }
-                let print = fingerprint(&id, place, &mut prints);
-                results.push(json!({"ruleId": id, "level": "note",
-                    "message": {"text": plain(&format!("{name}: {symbol} ({evidence}{by})"))},
+                let mut message = format!("{name}: {symbol} ({evidence}{by})");
+                if let Some(description) = description {
+                    message = format!("{message}. {description}");
+                    properties["generator_for_secrets"] = json!(false);
+                }
+                let public = if kind == "key" {
+                    finding["public_fingerprint"].as_str()
+                } else {
+                    None
+                };
+                let print = match public {
+                    Some(public) => {
+                        unique_print(public.get(..16).unwrap_or(public).to_owned(), &mut prints)
+                    }
+                    None => fingerprint(&id, place, &mut prints),
+                };
+                let mut result = json!({"ruleId": id, "level": "note",
+                    "message": {"text": plain(&message)},
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
-                    "properties": properties}));
+                    "properties": properties});
+                if let Some(public) = public {
+                    result["fingerprints"] = json!({"spkiSha256": public});
+                }
+                if finding["with_certificate"] == true {
+                    result["properties"]["matching_certificate_in_artifact"] = json!(true);
+                }
+                if finding["public_half_missing"] == true {
+                    result["properties"]["public_half"] = json!("not in the file");
+                }
+                results.push(result);
             }
             rules.entry(id.clone()).or_insert_with(|| {
                 let short = plain(&format!("{name} ({kind})"));
-                let long = plain(&format!(
-                    "Uses {name}. This is a list of what is there, and doesn't say that it is wrong."
-                ));
+                let long = plain(&match description {
+                    Some(text) => format!("Uses {name} to supply a secret. {text}"),
+                    None => format!("Uses {name}. This is a list of what is there, and doesn't say that it is wrong."),
+                });
                 let mut rule = json!({"id": id, "name": name,
                     "shortDescription": {"text": cut(&short)},
                     "fullDescription": {"text": cut(&long)},
@@ -225,6 +252,10 @@ fn fingerprint(rule: &str, place: &Value, prints: &mut BTreeMap<String, usize>) 
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
+    unique_print(print, prints)
+}
+
+fn unique_print(print: String, prints: &mut BTreeMap<String, usize>) -> String {
     let seen = prints.entry(print.clone()).or_default();
     *seen += 1;
     format!("{print}:{seen}")
