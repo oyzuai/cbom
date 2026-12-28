@@ -11,6 +11,28 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
+| Rust | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Ruby | Source with OpenSSL KDF arguments and bcrypt cost | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
+| Ruby | Source with an unrelated function | Yes | – | – | – | – | – | – | – | – | – |
+| PHP | Source with bcrypt and Argon2 work options | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
+| PHP | Source with an unrelated function | Yes | – | – | – | – | – | – | – | – | – |
+| Server settings | Stored password schemes with synthetic fields made from made-up words | Yes | – | 1 of 1 | – | – | 2 of 2 | – | – | – | – |
+| Server settings | Password file with a locked account | Yes | – | – | – | – | – | – | – | – | – |
+| C and C++ | Source calling OpenSSL PBKDF2 | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| C and C++ | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Go | Source with PBKDF2, scrypt, Argon2 and bcrypt arguments | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
+| Go | Source with an unrelated number | Yes | – | – | – | – | – | – | – | – | – |
+| C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
+| C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Java | Source with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Java | Classes with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| .NET | Assembly with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
+| Java | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – | – |
+| Node.js | Source with PBKDF2 iterations and scrypt and Argon2 options | Yes | – | 1 of 1 | – | – | 3 of 3 | – | – | – | – |
+| Node.js | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – | – |
+| Python | Source with PBKDF2 iterations and scrypt parameters | Yes | – | 1 of 1 | – | – | 2 of 2 | – | – | – | – |
+| Python | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – | – |
 | Browser and editor extensions | CRX2, RSA/SHA-1 header and minified Web Crypto without a source map | Yes | – | 2 of 2 | 2 of 2 | – | – | – | – | – | – |
 | Browser and editor extensions | CRX3, RSA/SHA-256 and P-256/SHA-256 proofs and minified Web Crypto | Yes | – | 3 of 3 | 4 of 4 | – | – | – | – | – | – |
 | Browser and editor extensions | Unsigned CRX3 fixture with a clean payload | In part, and it says so | – | – | – | – | – | – | – | – | – |
@@ -64,6 +86,9 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – | – |
 | .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
+| Certificates and keys | Repeated and distinct keys, a matching certificate, and public-only exports | Yes | – | – | – | – | – | – | 1 of 1 | 11 of 11 | – |
+| Certificates and keys | ZIP without keys or certificates | Yes | – | – | – | – | – | – | – | – | – |
+| Certificates and keys | Curl CA Extract certificate and sshj's PuTTYgen test key | Yes | – | – | – | – | – | – | 1 of 1 | 1 of 1 | – |
 | Chrome P-256 plan | X.509 DER certificates | Yes | – | – | – | – | – | – | 12 of 12 | – | – |
 | Certificates and keys | PEM, DER, OpenSSH, PKCS#12 and JKS files | In part, and it says so | – | – | – | – | – | – | 5 of 6 | 4 of 6, 1 in part | – |
 | Container image | Go program, jar and certificate in gzip and zstd layers | In part, and it says so | 11 of 11 | 12 of 12 | 11 of 12, 1 in part | 3 of 3 | 6 of 6 | 1 of 1 | 1 of 1 | – | – |
@@ -300,8 +325,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs | **Started** | **Started** |
-| Java | Classes, jar, war, ear | **Started** | **Started** |
+| Go | Programs, source ZIPs | **Started** | **Started** |
+| Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
@@ -309,10 +334,10 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
 | Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | **Started** |
+| JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
+| Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
-| C, C++ | Programs, libraries, archives | **Started** | **Started** |
+| C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
@@ -352,7 +377,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Generators used for secrets | Python, JavaScript, TypeScript, PHP and Ruby source | **Started** | – |
-| Certificates and keys | PEM, DER, OpenSSH, PKCS#12, JKS | **Started** | – |
+| Certificates and keys | PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity | **Started** | – |
 | Chrome P-256 plan | X.509 certificates and issuer keys | **Started** | – |
 | Helm charts, Kubernetes | Charts, manifests | **Started** | **Started** |
 | Terraform, OpenTofu | Plans, modules | **Started** | **Started** |

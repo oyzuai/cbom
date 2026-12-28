@@ -12,11 +12,11 @@ use super::{
     is_key_builder, is_name, is_piece, is_text, keep_command, kotlin, libraries, library, modes,
     names, numbers, opened, parse,
     parse::{is_named, Id, Node, Type, Unit},
-    passes, plain_tls,
+    passes, password_derivation, password_use, pbe_spec, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
     says_enough, size, Asked, KeyKind, ADDRESS, ADDRESS_BUILDERS, COMPARES, CONNECTION,
     CRYPTOGRAPHY, CURVE, HASHES, LIBRARY, LOOKED_UP, MAC, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN,
-    TEXT, TEXTS, UNTOLD, WEB_CLIENT,
+    SECRET_FACTORY, TEXT, TEXTS, UNTOLD, WEB_CLIENT,
 };
 use crate::{
     crypto::{
@@ -1230,16 +1230,18 @@ impl<'a> Follower<'a> {
         if let Some(found) = is_known(program, &local) {
             return Some(below(program, found));
         }
-        let type_is_known = |path: &str| {
+        let on_platform = |path: &str| {
             PLATFORM.contains(&path)
                 || path.starts_with(KEY_STORE)
                 || is_to_connect(path)
-                || library_type(path)
                 || commands::STARTERS.contains(&path)
         };
-        let mut external =
-            (!unit.package.is_empty() && external_type(&local)).then(|| local.clone());
-        let mut outside = (!unit.package.is_empty() && type_is_known(&local)).then_some(local);
+        let is_named = !unit.package.is_empty();
+        let mut external = (is_named && external_type(&local)).then(|| local.clone());
+        // Some libraries are listed by package, so any name can seem to be theirs. What the
+        // platform has comes first.
+        let mut library = (is_named && library_type(&local)).then(|| local.clone());
+        let mut outside = (is_named && on_platform(&local)).then_some(local);
         for import in unit.imports.iter().filter(|import| import.is_all) {
             let path = program.name(import.path).to_owned();
             self.budget.spend(path.len() + first.len() + 64)?;
@@ -1251,8 +1253,10 @@ impl<'a> Follower<'a> {
                     return Some(below(program, found));
                 }
             }
-            if outside.is_none() && type_is_known(&package) {
+            if outside.is_none() && on_platform(&package) {
                 outside = Some(package);
+            } else if library.is_none() && library_type(&package) {
+                library = Some(package);
             } else if external.is_none() && external_type(&package) {
                 external = Some(package);
             }
@@ -1280,7 +1284,7 @@ impl<'a> Follower<'a> {
             return Some(name);
         }
         if !is_whole {
-            if let Some(path) = external {
+            if let Some(path) = library.or(external) {
                 let found = program.number(&path);
                 return Some(below(program, found));
             }
@@ -3342,6 +3346,15 @@ impl<'a> Follower<'a> {
                     return;
                 }
                 let called = program.name(name);
+                if (path, called) == (SECRET_FACTORY, "generateSecret") {
+                    let place = self.seen(program, "SecretKeyFactory.generateSecret", spot);
+                    if let Some((algorithm, rounds)) =
+                        self.password_arguments(&mut into.java.program, (file, call))
+                    {
+                        password_use(into, algorithm, place, rounds);
+                    }
+                    return;
+                }
                 let does = libraries::by_call(path, called).unwrap_or_default();
                 if !does.is_empty() {
                     let place = self.seen(program, &libraries::symbol(path, called), spot);
@@ -4481,6 +4494,61 @@ impl<'a> Follower<'a> {
             }
         }
         key
+    }
+
+    fn password_arguments(
+        &self,
+        program: &mut Program,
+        (file, call): At,
+    ) -> Option<(super::Algorithm, Option<i32>)> {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        let single = |mut value, mut left: usize| {
+            while let Node::Local(local) = unit.node(value) {
+                self.budget.spend(1)?;
+                left = left.checked_sub(1)?;
+                let [given] = unit.variables[local as usize].values.as_slice() else {
+                    break;
+                };
+                value = *given;
+            }
+            Some(value)
+        };
+        let Node::Call(factory) = unit.node(single(about.on?, MAX_CONSTANTS)?) else {
+            return None;
+        };
+        let made = &unit.calls[factory as usize];
+        if program.name(made.name) != "getInstance"
+            || !matches!(self.target(program, &self.known[file], file, factory),
+                Target::Outside(owner) if program.name(owner) == SECRET_FACTORY)
+        {
+            return None;
+        }
+        let name = *unit.list(made.arguments).first()?;
+        let Constant::Text(name) =
+            self.constant(program, (file, single(name, MAX_CONSTANTS)?), MAX_CONSTANTS)?
+        else {
+            return None;
+        };
+        let algorithm = password_derivation(&name)?;
+        let rounds = (|| {
+            let spec = *unit.list(about.arguments).first()?;
+            let Node::Call(spec) = unit.node(single(spec, MAX_CONSTANTS)?) else {
+                return None;
+            };
+            if !matches!(self.target(program, &self.known[file], file, spec),
+                Target::Outside(owner) if pbe_spec(program.name(owner)))
+            {
+                return None;
+            }
+            let args = unit.list(unit.calls[spec as usize].arguments);
+            let rounds = single(*args.get(2)?, MAX_CONSTANTS)?;
+            match self.constant(program, (file, rounds), MAX_CONSTANTS)? {
+                Constant::Number(rounds) => Some(rounds),
+                _ => None,
+            }
+        })();
+        Some((algorithm, rounds))
     }
 
     /// The call that a value comes from.

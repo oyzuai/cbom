@@ -95,7 +95,10 @@ it is, and has a reader for each:
   traces, also when it was stripped. Its tables say which function each piece of
   code came from, also after inlining, so calls are followed back to who makes them,
   with the file and line. HMAC, HKDF and PBKDF2 are given the digest that is named on
-  the same line.
+  the same line. In Go source the resolved package determines the argument
+  positions for PBKDF2, bcrypt, scrypt and Argon2. The reader follows their
+  literal work factors, simple shifts and the numbers it can follow by name.
+  A compiled Go call has no corresponding source expression available.
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
@@ -107,7 +110,10 @@ it is, and has a reader for each:
   A program that it starts, as in `new ProcessBuilder("openssl", …)`, is put together
   word by word (`java/commands.rs`) and goes to the reader for shell scripts.
   Algorithms that a class does itself are told by the numbers in its code
-  (`java/numbers.rs`), with the same list as for programs. HKDF and its like have no
+  (`java/numbers.rs`), with the same list as for programs. At a PBKDF2
+  factory's `generateSecret` call, a `PBEKeySpec` built in the same method
+  supplies the iteration count. The factory type and its algorithm must resolve.
+  A spec from elsewhere gives an open iteration count. HKDF and its like have no
   such numbers. A class that takes a hash or HMAC of Java is known as one by what it or
   a method of it is called (`crypto/derivations.rs`), so not when names were shortened.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
@@ -116,7 +122,11 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher. The addresses that it connects to are followed through all of the
-  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  assembly (`crypto/dotnet/addresses.rs`). The instruction reader uses the call
+  stack to read PBKDF2 iteration arguments. The C# reader uses the resolved
+  overload and the argument expression. A legacy two-argument constructor uses
+  the default, which is only numbered for a documented .NET target.
+  Only `https:` in an address says that
   `HttpClient` uses TLS. Algorithms that a type does itself are told by its numbers
   (`crypto/dotnet/numbers.rs`), and HKDF and its like as in Java
   (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put
@@ -124,6 +134,10 @@ it is, and has a reader for each:
   reader for shell scripts.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
+  In C source that includes OpenSSL's EVP header, the reader takes PBKDF2
+  and scrypt work factors from direct calls. It follows single-valued
+  assignments and macros within the same file. Calls through pointers and
+  imported values held elsewhere have no static work factor.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
   into a script. They are read like native programs, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
@@ -132,13 +146,31 @@ it is, and has a reader for each:
   around a module (see below).
 - *Rust* (`crypto/rust.rs`): the names of functions carry the types they were made
   for, and most releases have none (see below).
+  The Rust source reader takes work factors from known PBKDF2 and bcrypt
+  calls and from scrypt and Argon2 parameter constructors. A single literal
+  shift and a numeric constant in the same file can supply an argument.
+  A builder or wrapper that the source reader can't follow leaves the value open.
 - *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
   names are followed through the whole program (see below). A table of libraries
   (`crypto/python/libraries.rs`) says what each call uses.
   A function or class that does HKDF, PBKDF2 or the like itself is known by its name,
   where it or a helper of it takes a hash (`crypto/python/derives.rs`).
+  Password-stretching arguments come from the same call and name reader.
+  It follows positional and keyword arguments of resolved PBKDF2, scrypt,
+  bcrypt salt generation and Argon2 calls. It reads integer literals,
+  including small literal left shifts, and names with one known value.
+  Calculated or spread arguments with no known value are open on the occurrence.
+  Calls whose library or algorithm can't be resolved keep the existing
+  incomplete-read reporting.
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
+  PHP's `password_hash` takes its work parameters from the options array,
+  including named options and values followed in the same file. An omitted
+  option uses the library default. When the array comes from code the reader
+  can't follow, the work parameters are open on the call.
+  Ruby reads the positional count in OpenSSL's PKCS5 module and keyword
+  work parameters in its KDF module, plus the cost of a bcrypt creation
+  call. A spread that can supply a work parameter leaves it open.
 - *Elixir and Erlang* (`crypto/beam.rs`): BEAM modules are read in releases,
   `.ez` archives and the `contents.tar.gz` in Hex packages. Source-only Hex
   packages, `.ex`, `.exs`, `.erl` and `.hrl` files are reported as unread.
@@ -146,7 +178,7 @@ it is, and has a reader for each:
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
-  text inside any other file. Only the kind of a private key is ever kept.
+  text inside any other file. They are indexed by public key when it can be read.
   For the Chrome plan, the X.509 reader takes the CA flag from basic constraints,
   the key identifiers from SKI and AKI, and the allowed purposes from EKU. It
   checks the lengths of the signature and those extensions. Unread fields are
@@ -167,6 +199,9 @@ it is, and has a reader for each:
   [settings.md](settings.md) describes it, and lists which are still missing.
   A long value of a TLS setting is reported as not read. The same rule applies
   when the file reaches its settings budget.
+  The stored password reader takes numbers from the bcrypt, Argon2 and
+  SHA-crypt headers. It recognizes the modular fields before the opaque
+  payload. Other encodings give the algorithm where the setting identifies it.
 - *Any other text* that names cryptography is reported as not read.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
@@ -284,7 +319,11 @@ texts, patterns and markup, and `crypto/node/program.rs` finds what each name wa
 given. A name that can be something else too is open. An open name for the algorithm
 is reported as chosen when the program runs, and code that can't be taken apart is
 reported as not read. There is no full parser: only calls, names and values matter,
-so new syntax seldom gets in the way. A library bundled into an app loses its name
+so new syntax seldom gets in the way. Password stretching uses arguments of
+resolved Node crypto calls and selected package calls. It reads literal
+numbers, a single literal left shift, names with a known value, and named
+properties in known option objects. Unresolved options stay open at the call.
+A library bundled into an app loses its name
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
 
@@ -460,7 +499,11 @@ itself is known by the names of its functions, or by the numbers and tables that
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
 Libraries that a program needs and that aren't in the artifact are named, and so are
-those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+those that it can load while it runs (`dlopen`, `LoadLibrary`). For a
+program for Windows, the reader follows the names that its code hands to `LoadLibrary`
+and `GetProcAddress`, and when it can follow each of them, only those count. When one
+is made while the program runs, every such name among its texts counts, as for the
+other systems. A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
@@ -699,6 +742,26 @@ and upgrade metadata still leave an unread reason.
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Key identity
+
+![Certificate and key readers pass public fields to the SPKI encoder. Its digest joins certificates and key entries. Keys without public fields use their locations.](key-identity.svg)
+
+The material reader writes public fields as DER SubjectPublicKeyInfo (SPKI) and
+takes their SHA-256. It takes the RSA modulus and public exponent from PKCS #1
+and PKCS #8. For DSA it uses the public integer in the older encoding. For DSA
+and DH in PKCS #8 it computes the public integer from the group and exponent,
+with a modulus limit and a charge to the file's work budget. For EC it takes
+the point from SEC 1 or PKCS #8, and for OpenSSH and PuTTY PPK v2/v3 it reads
+the public fields outside the private payload. RFC 5958 private keys can also
+carry an explicit public field.
+
+When the file holds only private values, as with PKCS #8 Ed25519 and EC without
+its point, the key is indexed by its file and entry. The same applies to each
+locked private key in a Java key store and to symmetric keys named by settings.
+The scanner reports unread public records, wholly encrypted key blocks, unknown
+formats, and files that exceed its limits as incomplete. Key identities never
+use private or symmetric key fields or passwords as hash input.
 
 **Library attribution** (`src/crypto/libraries.rs`) matches the detector's
 existing findings to metadata in the scope of the finding. A nested

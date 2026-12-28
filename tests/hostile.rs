@@ -166,6 +166,413 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+fn identity_fixture(name: &str) -> Vec<u8> {
+    let mut archive = ::zip::ZipArchive::new(Cursor::new(built("key-identity.zip"))).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn a_key_is_known_across_its_public_encodings_and_places() {
+    let bytes = built("key-identity.zip");
+    let answer = scan("keys.zip", &bytes, Limits::default());
+    let artifact = Artifact {
+        name: "keys.zip",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    };
+    let bill = cyclonedx::bill(&[artifact]);
+    let components = bill["components"].as_array().unwrap();
+    let keys = |name: &str| {
+        let name = name.to_owned();
+        components.iter().filter(move |one| one["name"] == name)
+    };
+    let rsa: Vec<_> = keys("RSA-2048 private key").collect();
+    assert_eq!(rsa.len(), 2, "{rsa:?}");
+    let material = |key: &Value| key["cryptoProperties"]["relatedCryptoMaterialProperties"].clone();
+    for (name, file) in [
+        ("RSA-2048", "a"),
+        ("EC-P-256", "ec"),
+        ("DSA-2048", "dsa"),
+        ("DH-2048", "dh"),
+    ] {
+        let digest: String = Sha256::digest(identity_fixture(&format!("{file}.spki.der")))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let public = keys(&format!("{name} public key"))
+            .find(|one| material(one)["fingerprint"]["content"] == digest)
+            .unwrap();
+        let private = keys(&format!("{name} private key"))
+            .find(|one| material(one)["fingerprint"]["content"] == digest)
+            .unwrap();
+        let related = material(private)["relatedCryptographicAssets"].clone();
+        assert!(related
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| asset["ref"] == public["bom-ref"]));
+        if file == "a" {
+            assert_eq!(
+                private["evidence"]["occurrences"].as_array().unwrap().len(),
+                3
+            );
+            let locations: Vec<_> = public["evidence"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|one| one["location"].as_str())
+                .collect();
+            assert!(
+                locations.iter().any(|one| one.ends_with("a.pub")),
+                "{locations:?}"
+            );
+            assert!(
+                locations.iter().any(|one| one.ends_with("a.spki.der")),
+                "{locations:?}"
+            );
+            let cert = keys("CN=Key identity fixture").next().unwrap();
+            let related =
+                &cert["cryptoProperties"]["certificateProperties"]["relatedCryptographicAssets"];
+            assert!(related
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|asset| asset["ref"] == public["bom-ref"]));
+            assert!(bill
+                .to_string()
+                .contains("private key and matching certificate"));
+        }
+    }
+    let ed: Vec<_> = keys("Ed25519 private key").collect();
+    assert_eq!(ed.len(), 3);
+    assert_eq!(
+        ed.iter()
+            .filter(|one| material(one)["fingerprint"].is_null())
+            .count(),
+        2
+    );
+    let ssh = ed
+        .iter()
+        .find(|one| !material(one)["fingerprint"].is_null())
+        .unwrap();
+    let public = keys("Ed25519 public key").next().unwrap();
+    assert_eq!(
+        material(ssh)["fingerprint"],
+        material(public)["fingerprint"]
+    );
+    assert_ne!(ed[0]["bom-ref"], ed[1]["bom-ref"]);
+    let clean = scan(
+        "keys-clean.zip",
+        &built("key-identity-clean.zip"),
+        Limits::default(),
+    );
+    assert_eq!(state(&clean), "covered");
+    assert_eq!(clean["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn key_fingerprints_survive_a_move() {
+    let bytes = identity_fixture("a.key");
+    let scan_at = |name| {
+        let answer = scan(name, &bytes, Limits::default());
+        assert!(answer["artifact_sha256"].is_null());
+        let log = sarif::log(&[Artifact {
+            name,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }]);
+        let result = log["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["ruleId"] == "key/RSA-2048 private key")
+            .unwrap();
+        (
+            result["fingerprints"].clone(),
+            result["partialFingerprints"].clone(),
+        )
+    };
+    let first = scan_at("first.pem");
+    let full = first.0["spkiSha256"].as_str().unwrap();
+    assert_eq!(full.len(), 64);
+    assert_eq!(
+        first.1["primaryLocationLineHash"],
+        format!("{}:1", &full[..16])
+    );
+    assert_eq!(first, scan_at("moved.pem"));
+
+    let compressed = scan("only-a-key.pem.gz", &gzip(&bytes), Limits::default());
+    assert!(compressed["artifact_sha256"].is_null());
+    assert!(compressed["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|one| one["kind"] == "key"));
+}
+
+/// OpenSSL reads a certificate in PEM and passes over what is behind it.
+#[test]
+fn a_certificate_with_more_behind_it_is_read_and_the_rest_is_reported() {
+    // One more byte, where the last group of its base64 has none.
+    let text = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let text = text.replace("=\r\n-----END", "A\r\n-----END");
+    let answer = scan("a.pem", text.as_bytes(), Limits::default());
+    assert!(answer.to_string().contains(r#""kind":"certificate""#));
+    assert!(unread(&answer).contains("behind a certificate"), "{answer}");
+}
+
+/// A PuTTY key with another key written into it isn't read completely.
+#[test]
+fn what_else_is_in_a_putty_file_is_found() {
+    let mac = "Private-MAC: 00\n";
+    let public = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+    let (first, last) = public.split_at(64);
+    let start = format!(
+        "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: a\n\
+         Public-Lines: 2\n{first}\n{last}\n"
+    );
+    let private = "Private-Lines: 1\nAAAAIAAA\n";
+    let key = String::from_utf8(identity_fixture("a.key")).unwrap();
+    let whole = scan(
+        "a.ppk",
+        (start.clone() + private + mac).as_bytes(),
+        Limits::default(),
+    );
+    assert_eq!(state(&whole), "covered", "{whole}");
+    assert!(whole.to_string().contains("Ed25519 private key"));
+    for text in [
+        format!("{start}{key}{private}{mac}"),
+        format!("{start}{private}{key}{mac}"),
+        format!("{start}{private}{mac}{key}"),
+    ] {
+        let answer = scan("a.ppk", text.as_bytes(), Limits::default());
+        assert!(
+            answer.to_string().contains("RSA-2048 private key"),
+            "{answer}"
+        );
+        assert_ne!(state(&answer), "covered");
+    }
+}
+
+/// What only looks like the start of a huge key doesn't hide the one behind it.
+#[test]
+fn a_key_behind_a_block_that_is_too_large_is_found() {
+    let edge = |word: &str| format!("-----{word} PRIVATE KEY-----\n");
+    let mut bytes = edge("BEGIN").into_bytes();
+    bytes.resize(17 << 20, b'A');
+    bytes.push(b'\n');
+    bytes.extend(edge("END").bytes());
+    bytes.extend(identity_fixture("a.key"));
+    let answer = scan("a.pem", &bytes, Limits::default());
+    assert!(answer.to_string().contains("RSA-2048 private key"));
+    assert!(unread(&answer).contains("too large"), "{answer}");
+}
+
+#[test]
+fn a_file_has_its_digest_unless_it_holds_a_secret_key() {
+    let folder = folder("digest-of-a-file");
+    let mut cut = identity_fixture("a.key");
+    cut.truncate(200);
+    cut.extend(b"\n-----END RSA PRIVATE KEY-----\n");
+    for (name, bytes, is_given) in [
+        ("a.py", b"import hashlib\nhashlib.md5(b'')\n".to_vec(), true),
+        ("a.pub", identity_fixture("a.pub"), true),
+        ("a.key", identity_fixture("a.key"), false),
+        ("a.key.gz", gzip(&identity_fixture("a.key")), false),
+        ("cut.key", cut, false),
+    ] {
+        let path = folder.join(name);
+        fs::write(&path, &bytes).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        let ran = command.arg("scan").arg(&path).output().unwrap();
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert_eq!(said.contains(&digest(&bytes)), is_given, "{name}: {said}");
+    }
+}
+
+#[test]
+fn published_key_files_have_the_public_spki_openssl_reports() {
+    let answer = scan(
+        "key-identity-published.zip",
+        &built("key-identity-published.zip"),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "covered");
+    let all = answer["findings"]["cryptography"].as_array().unwrap();
+    for (name, public) in [
+        (
+            "EC-P-384 public key",
+            "e7ca91bbfbb18788057b3a8070446ea5291160194102f7dcc3b9848c63cb9cd5",
+        ),
+        (
+            "Ed25519 private key",
+            "086da12c74d0868aa156dbe588ea9e7c7408c26d70a257f4c5cb3ac66eb0b2d5",
+        ),
+    ] {
+        assert!(all
+            .iter()
+            .any(|one| one["name"] == name && one["public_fingerprint"] == public));
+    }
+    let certificate = all
+        .iter()
+        .filter(|one| one["kind"] == "certificate")
+        .count();
+    let private = all
+        .iter()
+        .filter(|one| one["type"] == "private-key" && one["encrypted"] == true)
+        .count();
+    assert_eq!((certificate, private), (1, 1));
+}
+
+#[test]
+fn missing_putty_public_lines_are_reported() {
+    let bytes = b"PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: test\nPublic-Lines: 5000\n";
+    let answer = scan("short.ppk", bytes, Limits::default());
+    assert!(unread(&answer).contains("PuTTY key whose public part could not be read"));
+}
+
+#[test]
+fn a_key_matches_a_certificate_in_another_layer() {
+    let key = tar(&[("a.key", b'0', &identity_fixture("a.key"))]);
+    let public = tar(&[
+        ("a.pub", b'0', &identity_fixture("a.pub")),
+        ("a.crt", b'0', &identity_fixture("a.crt")),
+    ]);
+    let bytes = image(
+        &[("key.tar", &key), ("public.tar", &public)],
+        &["key.tar", "public.tar"],
+    );
+    let answer = scan("image.tar", &bytes, Limits::default());
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "image.tar",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let public: Vec<_> = bill["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["name"] == "RSA-2048 public key")
+        .collect();
+    assert_eq!(public.len(), 1);
+    assert!(bill
+        .to_string()
+        .contains("private key and matching certificate"));
+    let dependencies = bill["dependencies"].as_array().unwrap();
+    assert!(dependencies.iter().any(|one| one["dependsOn"]
+        .as_array()
+        .is_some_and(|assets| assets.contains(&public[0]["bom-ref"]))));
+}
+
+#[test]
+fn keys_in_kept_image_layers_give_the_same_report() {
+    let files: Vec<_> = [
+        "a.crt",
+        "a.key",
+        "a.pub",
+        "ec-no-point.key",
+        "ec.key",
+        "ed.key",
+        "a-copy.key",
+        "a.spki.der",
+        "b.key",
+        "ec.spki.der",
+        "ssh.key",
+        "ssh.key.pub",
+    ]
+    .into_iter()
+    .map(|name| (name, identity_fixture(name)))
+    .collect();
+    let setting = format!(
+        "<configuration><system.web><machineKey validationKey=\"{0}\" decryptionKey=\"{0}\" \
+         validation=\"HMACSHA256\" decryption=\"AES\" /></system.web></configuration>",
+        "AB".repeat(32),
+    );
+    let layer = |files: &[(&str, Vec<u8>)]| {
+        let mut entries: Vec<_> = files
+            .iter()
+            .map(|(name, bytes)| (*name, b'0', bytes.as_slice()))
+            .collect();
+        entries.push(("web.config", b'0', setting.as_bytes()));
+        tar(&entries)
+    };
+    let (one, other) = (layer(&files[..6]), layer(&files[6..]));
+    let folder = std::env::temp_dir().join(format!("cbom-kept-keys-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    // Only a layer that is named after its digest is kept.
+    let blob = |layer: &[u8]| {
+        let digest = Sha256::digest(layer);
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("blobs/sha256/{digest}")
+    };
+    let (first, second) = (blob(&one), blob(&other));
+    for order in [[&*first, &*second], [&*second, &*first]] {
+        let bytes = image(&[(&first, &one), (&second, &other)], &order);
+        let old = scan("image.tar", &bytes, Limits::default());
+        let mut detector = Cryptography::new([]);
+        let layers = walk::bytes_layers(&bytes, "image.tar", &mut detector, Limits::default());
+        assert_eq!(layers, old);
+
+        let path = folder.join("image.tar");
+        std::fs::write(&path, &bytes).unwrap();
+        let report = |kept: bool| {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+            command.arg("scan").arg(&path);
+            if kept {
+                command.arg("--kept").arg(folder.join("kept"));
+            }
+            let output = command.output().unwrap();
+            assert!(output.status.success());
+            let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let reused = report.as_object_mut().unwrap().remove("properties");
+            (report, reused.is_some())
+        };
+        let (fresh, _) = report(false);
+        assert!(fresh.to_string().contains("crypto:key:secret-key"));
+        assert_eq!(report(true).0, fresh);
+        assert_eq!(report(true), (fresh, true));
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn many_copies_in_one_file_have_one_key_entry() {
+    let bytes = identity_fixture("a.key").repeat(10_000);
+    let answer = scan("bundle.pem", &bytes, Limits::default());
+    let keys = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["type"] == "private-key")
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0]["public_fingerprint"].is_string());
+    assert_eq!(state(&answer), "covered");
+}
+
+#[test]
+fn two_entries_without_a_public_half_in_one_bundle_have_two_places() {
+    let bytes = identity_fixture("ed.key").repeat(2);
+    let answer = scan("bundle.pem", &bytes, Limits::default());
+    let keys = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["type"] == "private-key")
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().all(|one| one["public_fingerprint"].is_null()));
+}
+
 #[test]
 fn secret_generator_in_a_literal_subscript_is_reported() {
     let bytes = br#"const resetToken = Math["ran" + "dom"]();"#;
@@ -556,7 +963,7 @@ fn pem_at_extension_signature_paths_is_read_once() {
         let artifact = zip(&[(entry, pem.as_bytes())]);
         let answer = scan(package, &artifact, Limits::default());
         let findings = answer["findings"]["cryptography"].as_array().unwrap();
-        assert_eq!(findings.len(), 4, "{package}: {answer}");
+        assert_eq!(findings.len(), 5, "{package}: {answer}");
         for name in [
             "CN=Extension fixture",
             "RSA-2048",
@@ -568,6 +975,19 @@ fn pem_at_extension_signature_paths_is_read_once() {
             assert_eq!(places.len(), 1, "{package}: {finding}");
             assert_eq!(places[0]["location"], format!("{package}!/{entry}"));
         }
+        let certificate = findings
+            .iter()
+            .find(|one| one["kind"] == "certificate")
+            .unwrap();
+        let public = findings
+            .iter()
+            .find(|one| one["name"] == "RSA-2048 public key")
+            .unwrap();
+        assert!(public["public_fingerprint"].is_string());
+        assert_eq!(
+            certificate["public_fingerprint"],
+            public["public_fingerprint"]
+        );
         assert_eq!(state(&answer), "covered", "{package}: {answer}");
     }
 }
@@ -762,6 +1182,111 @@ fn beam_compiled_capture_names_the_algorithm() {
         .iter()
         .any(|place| place["symbol"] == "crypto:md5/1" && place["evidence"] == "own-call"));
     assert!(!unread(&answer).contains("target is chosen when it runs"));
+}
+
+/// Modules that `erlc` of OTP 25 made of the file beside each.
+fn beam(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/beam/{name}.beam"));
+    scan("m.beam", &fs::read(path).unwrap(), Limits::default())
+}
+
+#[test]
+fn beam_calls_that_are_handed_on_are_not_overlooked() {
+    for name in [
+        "phi", "phi2", "phi3", "mapup", "mapup2", "mapup3", "funarg", "funarg2", "dynarg", "timer",
+        "tc", "rpc", "proc", "erpc", "later",
+    ] {
+        let answer = beam(name);
+        assert!(
+            unread(&answer).contains("external BEAM fun"),
+            "{name}: {answer}"
+        );
+    }
+    for name in ["clean", "cleanM", "rand", "httpc5"] {
+        let answer = beam(name);
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+        assert_eq!(names(&answer), [""; 0], "{name}: {answer}");
+    }
+}
+
+#[test]
+fn beam_calls_are_named() {
+    for (name, expected) in [
+        ("md5bif", "MD5"),
+        ("md5cap", "MD5"),
+        ("closure", "MD5"),
+        ("try2", "MD5"),
+        ("trim", "MD5"),
+        ("des", "3DES-CBC"),
+        ("mlkem", "ML-KEM-768"),
+        ("ssl9", "TLS"),
+        ("sshc", "SSH"),
+    ] {
+        let answer = beam(name);
+        assert_eq!(names(&answer), [expected], "{name}: {answer}");
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+    }
+    assert_eq!(
+        beam("ssl9")["findings"]["cryptography"][0]["certificate_check"],
+        "off"
+    );
+}
+
+#[test]
+fn a_key_among_the_constants_of_a_beam_module_is_found() {
+    let mut keys = Vec::new();
+    flate2::read::GzDecoder::new(&*built("keys.tar.gz"))
+        .read_to_end(&mut keys)
+        .unwrap();
+    let text = String::from_utf8_lossy(&keys);
+    let line = |word: &str| format!("-----{word} PRIVATE KEY-----\n");
+    let (start, end) = (text.find(&line("BEGIN")).unwrap(), line("END"));
+    let key = &text[start..start + text[start..].find(&end).unwrap() + end.len()];
+
+    // One text is all that the packed table of this module holds.
+    let long = |length: usize| u32::try_from(length).unwrap().to_be_bytes();
+    let term = [&[131, 109][..], &long(key.len()), key.as_bytes()].concat();
+    let table = [&long(1)[..], &long(term.len()), &term].concat();
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    packed.write_all(&table).unwrap();
+    let packed = [&long(table.len())[..], &packed.finish().unwrap()].concat();
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/beam/text.beam");
+    let module = fs::read(path).unwrap();
+    let at = module.windows(4).position(|word| word == b"LitT").unwrap() + 4;
+    let old = u32::from_be_bytes(module[at..at + 4].try_into().unwrap()) as usize;
+    let mut made = [&module[..at], &long(packed.len()), &packed].concat();
+    made.resize(made.len().next_multiple_of(4), 0);
+    made.extend_from_slice(&module[at + 4 + old.next_multiple_of(4)..]);
+    let size = long(made.len() - 8);
+    made[4..8].copy_from_slice(&size);
+
+    let answer = scan("m.beam", &made, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(
+        answer["findings"].to_string().contains("private-key"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn settings_in_an_erlang_application_are_not_overlooked() {
+    let app = |env: &str| {
+        format!("{{application, x, [{{applications, [ssl]}}, {{env ,\n [{env}]}}]}}.\n")
+    };
+    let answer = scan("x.app", app("").as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    is_reported(
+        "x.app",
+        app("{ssl_options, [{verify, verify_none}]}").as_bytes(),
+        "names cryptography",
+    );
+    for env in ["'env'", "% settings\n env"] {
+        let app = format!(
+            "{{application, x, [{{applications, [ssl]}}, {{{env}, [{{verify, verify_none}}]}}]}}.\n"
+        );
+        is_reported("x.app", app.as_bytes(), "names cryptography");
+    }
 }
 
 #[test]
@@ -2810,6 +3335,41 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
         let found = answer["findings"].to_string();
         assert!(found.contains(r#""evidence":"source""#), "{found}");
         assert!(!found.contains("own-call"), "{found}");
+    }
+}
+
+#[test]
+fn a_country_is_not_a_kind_of_key() {
+    // Asks for a kind of key that is only known when it runs, so that the names in
+    // the same archive are told as what it can be.
+    let mut open = made::Class::default();
+    let kind = "(Ljava/lang/String;)V";
+    let mut code = vec![0x2a];
+    code.extend(open.call("java/security/KeyPairGenerator", "getInstance", kind));
+    code.push(0xb1);
+    let open = open.build_with("a/Open", kind, 4, &[], &[code]);
+    let names = |texts: &str| {
+        let mut class = made::Class::default();
+        let mut code = Vec::new();
+        for text in texts.split(' ') {
+            code.extend(class.load(text));
+            code.push(0x57);
+        }
+        code.push(0xb1);
+        class.build("a/Names", &[code])
+    };
+    let countries = "US FR BG SI HR BA DE JP RU TW EE LV AZ LT UZ LK PH BY UA MD PE BO CL PY";
+    for (texts, expected) in [
+        (format!("{countries} EC"), false),
+        (format!("{countries} RSA"), true),
+        ("RSA DSA DH EC".to_owned(), true),
+    ] {
+        let jar = zip(&[("a/Open.class", &open), ("a/Names.class", &names(&texts))]);
+        let answer = scan("a.jar", &jar, Limits::default());
+        let name = texts.rsplit(' ').next().unwrap();
+        assert_eq!(finds(&answer, name), expected, "{texts}: {answer}");
+        // What it chooses isn't known either way.
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
     }
 }
 
@@ -7985,6 +8545,18 @@ fn libraries_that_a_program_loads_itself_are_named() {
         unread(&answer).contains("can load libcrypto.so.3 when it runs"),
         "{answer}"
     );
+    // Rust and Go write texts without an end between them.
+    for (text, found) in [
+        (&b"crypto_sign_open\0"[..], true),
+        (&b"crypto_sign_openis_used_elsewhere\0"[..], false),
+    ] {
+        let answer = scan(
+            "tool",
+            &with_names(&["dlopen", "dlsym"], &[], text),
+            Limits::default(),
+        );
+        assert_eq!(finds(&answer, "Ed25519"), found, "{answer}");
+    }
     // The same texts in one that can't load anything say nothing.
     let answer = scan(
         "tool",
@@ -9901,6 +10473,46 @@ fn quotes_that_start_elsewhere_hide_nothing() {
 }
 
 #[test]
+fn password_parameters_do_not_expand_repeated_calls() {
+    let mut source = String::from("from hashlib import pbkdf2_hmac as derive\n");
+    source.push_str(&"derive('sha256', b'a', b'b', 1 << 2000000000)\n".repeat(20_000));
+    let answer = scan(
+        "work.py",
+        source.as_bytes(),
+        Limits {
+            work: 80_000,
+            ..Limits::default()
+        },
+    );
+    // The input exhausts the budget before the first file can be parsed.
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains(oyzu_cbom::SPENT));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn password_work_follows_a_resolved_call_and_reports_open_dispatch() {
+    let source = br#"import hashlib
+derive = getattr(hashlib, 'pbkdf2_' + 'hmac')
+derive("sha256", b"word", b"material", 0x2710)
+def pick(name):
+    return getattr(hashlib, name)("sha256", b"word", b"material", 10000)
+"#;
+    let answer = scan("dispatch.py", source, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("chosen when it runs"));
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.iter().any(|finding| {
+        finding["name"] == "PBKDF2"
+            && finding["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|place| place["password_stretching"]["iterations"] == 10000)
+    }));
+}
+
+#[test]
 fn go_declaration_lifetimes_in_expressions() {
     for expression in [
         "keep(1, hmac.New(sha256.New, nil))",
@@ -10188,4 +10800,51 @@ func Tag(x any) {{ tag(sha256.New, x) }}
             "{subject}: {answer}"
         );
     }
+}
+
+/// A text is a `java.lang.String` in the code of a library as well, and a class of the
+/// platform is what a whole package that is imported has.
+#[test]
+fn the_code_of_a_library_uses_the_types_of_the_platform() {
+    for package in ["com.google.common.hash", "com.auth0.jwt.algorithms"] {
+        let answer = java_source(&format!(
+            "package {package}; import javax.crypto.*;\n\
+             class A {{ static Mac made(String name) throws Exception {{\n\
+               return Mac.getInstance(name); }}\n\
+             Mac used() throws Exception {{ return made(\"HmacSHA256\"); }} }}"
+        ));
+        let found = &answer["findings"]["cryptography"];
+        let found = found.as_array().unwrap().iter();
+        let calls = found.filter(|finding| {
+            finding["name"] == "HMAC-SHA-256"
+                && finding["occurrences"]
+                    .to_string()
+                    .contains("Mac.getInstance")
+        });
+        assert_eq!(calls.count(), 1, "{package}: {answer}");
+    }
+}
+
+/// `clang --target=x86_64-pc-windows-msvc -O2`, or aarch64, and lld-link without a
+/// library. One asks `GetProcAddress` for `Beep` alone and has `MD5_Init` as a text. The
+/// others also keep the address of `GetProcAddress` in a register and ask it for that.
+#[test]
+fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
+    let told = |bytes: &[u8]| {
+        let answer = scan("a.exe", bytes, Limits::default());
+        unread(&answer).contains("MD5_Init")
+            || answer["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["name"] == "MD5")
+    };
+    assert!(!told(include_bytes!("made/lookup-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-arm64.exe")));
+    // `GP keep = GetProcAddress;` outside of a function, as in SQLite's table.
+    assert!(told(include_bytes!("made/lookups-table-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
+    // `ask(&__imp_GetProcAddress)`, which calls it from there.
+    assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
 }

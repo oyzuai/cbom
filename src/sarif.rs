@@ -33,7 +33,10 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
     let mut left_out = 0;
     let mut prints: BTreeMap<String, usize> = BTreeMap::new();
     for (artifact, path) in artifacts {
-        let location = |place: &str| location(&from_here(place, artifact.name, *path));
+        let location = |place: &str| {
+            let place = from_here(place, artifact.name, *path);
+            location(&place, path.is_some_and(is_absolute))
+        };
         let layers = Layers::of(artifact.answer);
         for finding in findings(artifact.answer) {
             let name = finding["name"].as_str().unwrap_or("?");
@@ -79,17 +82,40 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                         properties[key] = json!(value);
                     }
                 }
+                if place["password_stretching"].is_object() {
+                    properties["password_stretching"] = place["password_stretching"].clone();
+                }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
                 if let Some(description) = description {
                     message = format!("{message}. {description}");
                     properties["generator_for_secrets"] = json!(false);
                 }
-                let print = fingerprint(&id, place, &mut prints);
-                results.push(json!({"ruleId": id, "level": "note",
+                let public = if kind == "key" {
+                    finding["public_fingerprint"].as_str()
+                } else {
+                    None
+                };
+                let print = match public {
+                    Some(public) => {
+                        unique_print(public.get(..16).unwrap_or(public).to_owned(), &mut prints)
+                    }
+                    None => fingerprint(&id, place, &mut prints),
+                };
+                let mut result = json!({"ruleId": id, "level": "note",
                     "message": {"text": plain(&message)},
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
-                    "properties": properties}));
+                    "properties": properties});
+                if let Some(public) = public {
+                    result["fingerprints"] = json!({"spkiSha256": public});
+                }
+                if finding["with_certificate"] == true {
+                    result["properties"]["matching_certificate_in_artifact"] = json!(true);
+                }
+                if finding["public_half_missing"] == true {
+                    result["properties"]["public_half"] = json!("not in the file");
+                }
+                results.push(result);
             }
             rules.entry(id.clone()).or_insert_with(|| {
                 let short = plain(&format!("{name} ({kind})"));
@@ -153,7 +179,10 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
             })
             .collect::<Vec<_>>()
             .join(", ");
-            let mut at = location(&from_here(place, artifact.name, *path));
+            let mut at = location(
+                &from_here(place, artifact.name, *path),
+                path.is_some_and(is_absolute),
+            );
             at["physicalLocation"]["region"] = json!({"startLine": 1});
             let print = fingerprint(chrome::RULE, &json!({"location": place}), &mut prints);
             let mut properties = json!(counts);
@@ -226,6 +255,10 @@ fn fingerprint(rule: &str, place: &Value, prints: &mut BTreeMap<String, usize>) 
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
+    unique_print(print, prints)
+}
+
+fn unique_print(print: String, prints: &mut BTreeMap<String, usize>) -> String {
     let seen = prints.entry(print.clone()).or_default();
     *seen += 1;
     format!("{print}:{seen}")
@@ -252,8 +285,8 @@ fn from_here(place: &str, name: &str, path: Option<&str>) -> String {
     }
 }
 
-fn location(path: &str) -> Value {
-    json!({"physicalLocation": {"artifactLocation": {"uri": uri(path)}}})
+fn location(path: &str, absolute: bool) -> Value {
+    json!({"physicalLocation": {"artifactLocation": {"uri": uri(path, absolute)}}})
 }
 
 /// A text that shows as it is: brackets would make a link of it (SARIF 3.11.6)
@@ -274,19 +307,51 @@ fn plain(text: &str) -> String {
 
 /// A path as a reference: everything but the plainest characters is escaped, and
 /// no part of it leads anywhere else.
-fn uri(path: &str) -> String {
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || has_drive(path)
+}
+
+fn has_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+fn uri(path: &str, absolute: bool) -> String {
     let parts = path.split('/').map(|part| match part {
         "." => "(dot)",
         ".." => "(up)",
         part => part,
     });
     let path = parts.collect::<Vec<_>>().join("/");
-    path.bytes().fold(String::new(), |mut out, byte| {
+    let (mut out, rest) = match absolute {
+        true if has_drive(&path) => (format!("file:///{}", &path[..2]), &path[2..]),
+        true if path.starts_with("//") => (String::from("file:"), path.as_str()),
+        true => (String::from("file://"), path.as_str()),
+        false => (String::new(), path.as_str()),
+    };
+    for byte in rest.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/!$@+()".contains(&byte) {
             out.push(char::from(byte));
         } else {
             out.push_str(&format!("%{byte:02X}"));
         }
-        out
-    })
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uri;
+    use crate::windows_path_text;
+
+    #[test]
+    fn drive_and_share_roots_have_file_uris() {
+        for (native, expected) in [
+            (r"\\?\C:\a folder", "file:///C:/a%20folder"),
+            (r"\\server\share\a folder", "file://server/share/a%20folder"),
+            (r"\\?\UNC\server\share\a#b", "file://server/share/a%23b"),
+        ] {
+            assert_eq!(uri(&windows_path_text(native), true), expected);
+        }
+        assert_eq!(uri(r"app.zip!/a\b", false), "app.zip!/a%5Cb");
+    }
 }
