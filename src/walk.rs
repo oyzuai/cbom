@@ -27,6 +27,7 @@ use kept::Kept;
 use layers::{Held, Layer, Pending, Pool};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
@@ -214,6 +215,13 @@ impl Readers<'_, '_> {
     }
 }
 
+fn unread(detector: &mut dyn Detector, path: &str, reason: &Cow<'static, str>) {
+    match reason {
+        Cow::Borrowed(text) => detector.unread_fixed(path, text),
+        Cow::Owned(text) => detector.unread(path, text),
+    }
+}
+
 fn run_mode(
     name: &str,
     detectors: Readers<'_, '_>,
@@ -379,7 +387,7 @@ impl unpack::Out for Files<'_, '_, '_> {
         }
     }
 
-    fn missed(&mut self, name: &str, reason: &str) {
+    fn missed(&mut self, name: &str, reason: &'static str) {
         let none = &mut io::empty();
         self.walk
             .inner(self.path, name, Some(reason), none, self.depth);
@@ -513,10 +521,12 @@ impl Walk<'_, '_> {
         let out = self.links.leading_out(|work| budget.unpack(work).is_some());
         for (archive, count) in out {
             let reason = match count {
-                1 => "has a link to something that is not in the artifact".to_owned(),
-                _ => format!("has {count} links to something that is not in the artifact"),
+                1 => Cow::Borrowed("has a link to something that is not in the artifact"),
+                _ => Cow::Owned(format!(
+                    "has {count} links to something that is not in the artifact"
+                )),
             };
-            self.unread(&archive, &reason);
+            self.unread(&archive, reason);
         }
     }
 
@@ -537,7 +547,7 @@ impl Walk<'_, '_> {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
         let mut images = std::mem::take(&mut self.images);
         for (path, reason) in images.resolve(&self.contents) {
-            self.unread(&path, &reason);
+            self.unread(&path, reason);
         }
         let files = self.files;
         self.detectors.each(|detector| {
@@ -576,9 +586,10 @@ impl Walk<'_, '_> {
         answer
     }
 
-    fn unread(&mut self, path: &str, reason: &str) {
+    fn unread(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
+        let reason = reason.into();
         self.detectors
-            .each(|detector| detector.unread(path, reason));
+            .each(|detector| unread(detector, path, &reason));
     }
 
     /// Why reading failed: the limit, or else this.
@@ -899,7 +910,8 @@ impl Walk<'_, '_> {
         }
         // The files that an Electron archive leaves out are in a folder beside it.
         let is_alone = !path.contains('/');
-        let mut each = |name: &str, file: Result<&[u8], &str>| self.packed(path, name, file, depth);
+        let mut each =
+            |name: &str, file: Result<&[u8], &'static str>| self.packed(path, name, file, depth);
         if let Some(wrong) = packed::asar(bytes, is_alone, &mut each) {
             if let Some(wrong) = wrong {
                 self.unread(path, wrong);
@@ -941,7 +953,13 @@ impl Walk<'_, '_> {
     }
 
     /// Returns whether more files may follow.
-    fn packed(&mut self, path: &str, name: &str, file: Result<&[u8], &str>, depth: usize) -> bool {
+    fn packed(
+        &mut self,
+        path: &str,
+        name: &str,
+        file: Result<&[u8], &'static str>,
+        depth: usize,
+    ) -> bool {
         let skipped = file.err();
         let mut bytes = Cursor::new(file.unwrap_or_default());
         self.inner(path, name, skipped, &mut bytes, depth);
@@ -966,7 +984,7 @@ impl Walk<'_, '_> {
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
             let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
-                detector.unread(path, &reason);
+                unread(detector, path, &reason);
             }
         });
     }
@@ -1181,7 +1199,7 @@ impl Walk<'_, '_> {
         &mut self,
         archive: &str,
         name: &str,
-        skipped: Option<&str>,
+        skipped: Option<&'static str>,
         input: &mut dyn Read,
         depth: usize,
     ) {

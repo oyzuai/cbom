@@ -44,6 +44,8 @@ use algorithms::Algorithm;
 use checks::Checks;
 pub(crate) use material::chrome as chrome_p256;
 use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many places of one finding are named. `seen` counts them all.
@@ -763,49 +765,103 @@ impl Cryptography {
         other.unread.is_empty() && other.findings.iter().all(has)
     }
 
-    fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
+    fn missed(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
         self.libraries.partial_source(path);
-        add(&mut self.unread, path, reason.as_ref());
+        self.unread.record(path, reason.into(), false);
     }
 
-    fn note(&mut self, path: &str, note: impl AsRef<str>) {
-        if self.notes.len() < MAX_REASONS {
-            add(&mut self.notes, path, note.as_ref());
-        }
+    fn note(&mut self, path: &str, note: impl Into<Cow<'static, str>>) {
+        self.notes.record(path, note.into(), true);
     }
 }
 
-/// Something about files, how many there are, and the first one.
-type Reasons = BTreeMap<String, (usize, String)>;
+#[derive(Default)]
+struct Reasons {
+    entries: BTreeMap<String, Reason>,
+    free: usize,
+}
 
-fn add(reasons: &mut Reasons, path: &str, reason: &str) {
-    let mut reason = shortened(reason, MAX_NAME);
-    if !reasons.contains_key(&*reason) && reasons.len() >= MAX_REASONS {
-        reason = "could not be read for yet other reasons".into();
+struct Reason {
+    count: usize,
+    first: String,
+    fixed: Option<&'static str>,
+}
+
+const OTHER_REASONS: &str = "could not be read for yet other reasons";
+
+impl Reasons {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
-    let entry = reasons.entry(reason.into_owned());
-    entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
+
+    fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool) {
+        let fixed = match reason {
+            Cow::Borrowed(text) => Some(text),
+            Cow::Owned(_) => None,
+        };
+        let mut text = shortened(&reason, MAX_NAME);
+        if fixed.is_none() && self.free >= MAX_REASONS {
+            let known = self.entries.get(text.as_ref());
+            if note && known.is_none_or(|reason| reason.fixed.is_none()) {
+                return;
+            }
+            if known.is_none() {
+                text = OTHER_REASONS.into();
+            }
+        }
+        self.add(text.into_owned(), fixed, 1, || path.to_owned());
+    }
+
+    fn add(
+        &mut self,
+        text: String,
+        fixed: Option<&'static str>,
+        count: usize,
+        path: impl FnOnce() -> String,
+    ) {
+        match self.entries.entry(text) {
+            Entry::Occupied(mut entry) => {
+                let reason = entry.get_mut();
+                reason.count = reason.count.saturating_add(count);
+                if reason.fixed.is_none() && fixed.is_some() {
+                    reason.fixed = fixed;
+                    self.free -= usize::from(entry.key() != OTHER_REASONS);
+                }
+            }
+            Entry::Vacant(entry) => {
+                self.free += usize::from(fixed.is_none() && entry.key() != OTHER_REASONS);
+                entry.insert(Reason {
+                    count,
+                    first: path(),
+                    fixed,
+                });
+            }
+        }
+    }
 }
 
 fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
-    let lines = reasons.iter().map(|(reason, (count, first))| {
-        let prefix = if *count == 1 {
-            String::new()
-        } else {
-            format!("{count} times, such as in ")
-        };
-        if short_paths {
-            let path = crate::text::coverage_path(first, &prefix, reason);
-            if path.is_empty() {
-                return match count {
-                    1 => reason.clone(),
-                    _ => format!("{count} times: {reason}"),
-                };
+    let lines = reasons
+        .entries
+        .iter()
+        .map(|(reason, Reason { count, first, .. })| {
+            let prefix = if *count == 1 {
+                String::new()
+            } else {
+                format!("{count} times, such as in ")
+            };
+            if short_paths {
+                let path = crate::text::coverage_path(first, &prefix, reason);
+                if path.is_empty() {
+                    return match count {
+                        1 => reason.clone(),
+                        _ => format!("{count} times: {reason}"),
+                    };
+                }
+                return format!("{prefix}{path}: {reason}");
             }
-            return format!("{prefix}{path}: {reason}");
-        }
-        format!("{prefix}{first}: {reason}")
-    });
+            format!("{prefix}{first}: {reason}")
+        });
     lines.collect()
 }
 
@@ -1023,6 +1079,10 @@ impl Detector for Cryptography {
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
+        self.missed(path, reason.to_owned());
+    }
+
+    fn unread_fixed(&mut self, path: &str, reason: &'static str) {
         self.missed(path, reason);
     }
 

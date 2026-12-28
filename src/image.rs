@@ -9,6 +9,7 @@
 use crate::{
     contents::{self, Contents},
     shortened,
+    wire::Reason,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -163,7 +164,8 @@ pub(crate) struct Images {
     parsed: usize,
     /// How many layers the images have.
     count: usize,
-    unread: BTreeSet<(String, Cow<'static, str>)>,
+    #[serde(with = "crate::wire::path_set_pairs")]
+    unread: BTreeSet<(Reason, String)>,
     images: Vec<Value>,
 }
 
@@ -374,7 +376,7 @@ impl Images {
     }
 
     fn missed(&mut self, path: impl Into<String>, reason: &'static str) {
-        self.unread.insert((path.into(), reason.into()));
+        self.unread.insert((Reason(reason.into()), path.into()));
     }
 
     /// Whether this is what the image says it is, by a digest in hexadecimal
@@ -472,7 +474,12 @@ impl Images {
             let path = image["path"].as_str().unwrap_or_default().to_owned();
             self.missed(path, TOO_MANY);
         }
-        std::mem::take(&mut self.unread).into_iter().collect()
+        let mut unread: Vec<_> = std::mem::take(&mut self.unread)
+            .into_iter()
+            .map(|(Reason(reason), path)| (path, reason))
+            .collect();
+        unread.sort_unstable();
+        unread
     }
 
     /// The images. The findings say which files matter: only for those it is
@@ -624,14 +631,14 @@ impl Images {
             layers.push(layer);
         }
         if let Some((first, count)) = missing {
-            let more = match count {
-                1 => String::new(),
-                _ => format!(", like {} more", count - 1),
-            };
-            self.unread.insert((
-                first.to_owned(),
-                format!("is a layer of an image and is not in it{more}").into(),
-            ));
+            const MISSING: &str = "is a layer of an image and is not in it";
+            if count == 1 {
+                self.missed(first, MISSING);
+            } else {
+                let reason = format!("{MISSING}, like {} more", count - 1);
+                self.unread
+                    .insert((Reason(reason.into()), first.to_owned()));
+            }
         }
         let mut out = json!({"path": path, "layers": layers});
         let word = |key: &str| config[key].as_str();

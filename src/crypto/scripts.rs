@@ -766,7 +766,7 @@ fn code(
     };
     let bytes = &*ended;
     let code = code::read(bytes, language, is_page, budget)?;
-    for reason in &code.missed {
+    for &reason in &code.missed {
         into.missed(path, reason);
     }
     if is_page {

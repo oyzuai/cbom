@@ -1702,7 +1702,7 @@ impl Call {
         }
     }
 
-    fn missed(&self, reader: &mut Reader, reason: &str) {
+    fn missed(&self, reader: &mut Reader, reason: &'static str) {
         reader.missed(&self.shown, self.line, reason);
     }
 
