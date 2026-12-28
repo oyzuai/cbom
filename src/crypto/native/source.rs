@@ -567,7 +567,8 @@ fn read_as(
         file,
         values,
         all: &all,
-        nettle: source.contains("<nettle/"),
+        // The second is a header of Nettle's own, for those who name its folder elsewhere.
+        nettle: source.contains("<nettle/") || source.contains("\"dsa-compat.h\""),
         headers,
         local,
         changed,

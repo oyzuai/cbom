@@ -1641,47 +1641,70 @@ fn line_count(text: &[u8]) -> Option<usize> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-/// A line of authorized_keys or a .pub file.
+/// Whether each line of a file is a public key, with a comment behind it. In any
+/// other file what follows a key can be anything, also a password.
+fn has_ssh_keys(name: &str) -> bool {
+    name.starts_with("authorized_keys") || name == "known_hosts" || name.ends_with(".pub")
+}
+
+/// A line of `authorized_keys`, a `.pub` file or a setting.
 pub(super) fn ssh_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool {
+    // No key is as short as most lines.
     if line.len() < 40 || line.trim_ascii_start().starts_with(b"#") {
         return false;
     }
     let Ok(line) = std::str::from_utf8(line) else {
         return false;
     };
-    let mut words = line.split_ascii_whitespace();
-    let Some(kind) = words.find(|word| {
-        ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
+    let is_end = |c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'');
+    let mut words = line.split(is_end).filter(|word| !word.is_empty());
+    let has_keys = file.name() == "authorized_keys" || file.name().ends_with(".pub");
+    let (mut is_broken, mut is_damaged) = (false, false);
+    while let Some(word) = words.next() {
+        // `key=ssh-ed25519 AAAA...`
+        let kind = word.rsplit('=').next().unwrap_or(word);
+        let is_kind = ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
             .iter()
-            .any(|start| word.starts_with(start))
-    }) else {
-        return false;
-    };
-    let Some(blob) = words.next() else {
-        return false;
-    };
-    if blob.len() > MAX_BLOCK || file.budget.spend(blob.len()).is_none() {
-        into.missed(file.path, crate::SPENT);
-        return true;
-    }
-    let Some((algorithm, fingerprint)) =
-        base64(blob.as_bytes()).and_then(|public| ssh_public(&public, Some(kind.as_bytes())))
-    else {
-        if file.name() == "authorized_keys" || file.name().ends_with(".pub") {
+            .any(|start| kind.starts_with(start));
+        if !is_kind {
+            continue;
+        }
+        // Options before a key can begin with the same letters.
+        let mut next = words.clone();
+        let Some(blob) = next.next() else { break };
+        if blob.len() > MAX_BLOCK || file.budget.spend(blob.len()).is_none() {
+            into.missed(file.path, crate::SPENT);
+            return true;
+        }
+        let Some((algorithm, fingerprint)) =
+            base64(blob.as_bytes()).and_then(|public| ssh_public(&public, Some(kind.as_bytes())))
+        else {
+            is_broken = true;
+            // Every key begins like this, and nothing in an option does.
+            is_damaged |= blob.starts_with("AAAA");
+            continue;
+        };
+        if is_damaged && has_keys {
             into.missed(file.path, "has an SSH public key that could not be read");
         }
-        return false;
-    };
-    let comment = words.next().unwrap_or("public-key");
-    into.found(algorithm, None, place(file, &name(comment)));
-    key(
-        into,
-        file,
-        &algorithm.full_name(),
-        "public-key",
-        false,
-        Some(fingerprint),
-        Position::default(),
-    );
-    true
+        let behind = blob.as_ptr() as usize + blob.len() - line.as_ptr() as usize;
+        let is_comment =
+            has_ssh_keys(file.name()) && kind == word && !line[behind..].contains(['"', '\'']);
+        let comment = next.next().filter(|_| is_comment).unwrap_or("public-key");
+        into.found(algorithm, None, place(file, &name(comment)));
+        key(
+            into,
+            file,
+            &algorithm.full_name(),
+            "public-key",
+            false,
+            Some(fingerprint),
+            Position::default(),
+        );
+        return true;
+    }
+    if is_broken && has_keys {
+        into.missed(file.path, "has an SSH public key that could not be read");
+    }
+    false
 }
