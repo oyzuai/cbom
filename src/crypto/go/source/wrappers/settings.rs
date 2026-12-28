@@ -275,9 +275,9 @@ fn walk(
                     };
                     if let Some(owner) = target.owner {
                         reader.setting(target.field, owner, value, target.indexed, &mut site)?;
-                    } else if matches!(target.field, Field::Checks)
-                        || !reader.is_other_value(value)?
-                    {
+                    } else if matches!(target.field, Field::Checks) {
+                        reader.check_assignment(value, &mut site)?;
+                    } else if !reader.is_other_value(value)? {
                         reader.unresolved(report, target.field, target.at);
                     }
                 }
@@ -314,6 +314,7 @@ fn walk(
                     .and_then(|(kind, depth)| (depth == 0 && field.belongs(kind)).then_some(kind));
                 if owner.is_none()
                     && (shape.is_some()
+                        || matches!(field, Field::Checks)
                         || !reader
                             .literal_head(open)
                             .is_some_and(|from| reader.literal_context(from)))
@@ -328,10 +329,7 @@ fn walk(
                     end = reader.syntax.next(end);
                 }
                 let value = Some((from, end));
-                if owner.is_none()
-                    && !matches!(field, Field::Checks)
-                    && reader.is_other_value(value)?
-                {
+                if owner.is_none() && reader.is_other_value(value)? {
                     continue;
                 }
                 let mut site = Site {
@@ -729,6 +727,32 @@ impl<'a> Reader<'_, 'a> {
         report.mark(field.unread(), self.source().tokens[at].line);
     }
 
+    fn check_assignment(&self, value: Option<Span>, site: &mut Site<'_, '_>) -> Option<()> {
+        let source = self.source();
+        let tls_context = self.imports & Field::Checks.import_bit() != 0
+            || site.at.checked_sub(2).is_some_and(|at| {
+                matches!(
+                    source.what(at),
+                    Some(What::Name("TLSClientConfig" | "TLSConfig"))
+                )
+            });
+        if let Some((from, to)) = value {
+            if to == from + 1 && self.local(from)?.is_none() {
+                match self.syntax.name(from) {
+                    Some("false") => return Some(()),
+                    Some("true")
+                        if tls_context && !source.has_own_check(site.start, site.file)? =>
+                    {
+                        return self.emit(tls(), "crypto/tls.Config".into(), Checks::Off, site);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.unresolved(site.report, Field::Checks, site.at);
+        Some(())
+    }
+
     fn builtin(&self, at: usize, name: &str) -> Option<bool> {
         Some(
             self.syntax.name(at) == Some(name)
@@ -1066,7 +1090,9 @@ impl<'a> Reader<'_, 'a> {
             if let Some(local) = self.local(from)? {
                 if let Value::Alias(value) | Value::PackageVar(value) = local.value {
                     if matches!(local.value, Value::PackageVar(_)) {
-                        *site.report.package_values.entry(site.at).or_default() |= 1;
+                        if field != Field::Suites {
+                            *site.report.package_values.entry(site.at).or_default() |= 1;
+                        }
                         site.report.conditional(
                             Condition::OtherFile,
                             field,

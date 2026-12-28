@@ -668,10 +668,12 @@ several files, it reports the possibility of other callers in that package. The
 reader does not check which of those files names the wrapper.
 
 Go source reads certificate-check flags, cipher suites and signature algorithms on resolved
-TLS, uTLS and X.509 types. It follows known constants, slice literals and built-in append
-calls with resolved inputs. Unresolved owners and values, mutable lists and ambiguous
-promoted fields stay open. Coverage reasons give the source line when the reader can locate
-the setting.
+TLS, uTLS and X.509 types. For an unresolved certificate-check receiver, a direct assignment
+of true is recognized from a TLS or uTLS import or a TLS configuration field selector when
+there is no custom check. The reader follows known constants, slice literals and built-in
+append calls, and names suites read from package lists alongside a coverage note when other
+files may affect the choice. Other unresolved settings stay open, with a source line where
+the reader can locate the setting.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
