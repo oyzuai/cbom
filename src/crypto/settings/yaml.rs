@@ -29,22 +29,41 @@ struct Entry {
     own: Option<Option<usize>>,
 }
 
-struct EnvoyList {
-    name: &'static str,
+#[derive(Clone, Copy, Default)]
+struct Properties<'t> {
+    function: Option<&'static str>,
+    anchor: Option<&'t str>,
+    tag: Option<&'t str>,
+}
+
+struct CheckedList {
+    field: bool,
     line: u32,
     sequence: bool,
     items: usize,
     texts: usize,
+    saved: Option<Vec<String>>,
+    cost: usize,
 }
 
-impl EnvoyList {
-    fn new(name: &'static str, line: u32) -> Self {
+impl CheckedList {
+    fn new(field: bool, line: u32, anchored: bool) -> Self {
         Self {
-            name,
+            field,
             line,
             sequence: false,
             items: 0,
             texts: 0,
+            saved: anchored.then(Vec::new),
+            cost: 0,
+        }
+    }
+
+    fn text(&mut self, value: &str) {
+        self.texts += 1;
+        if let Some(saved) = &mut self.saved {
+            self.cost += value.len() + size_of::<String>();
+            saved.push(value.trim_end().to_owned());
         }
     }
 }
@@ -61,10 +80,10 @@ struct Yaml<'t> {
     filled: Vec<u32>,
     /// Lines that are neither, which only templates have.
     odd: Vec<u32>,
-    envoy_lists: BTreeMap<usize, EnvoyList>,
-    envoy_scalars: Vec<(&'static str, u32)>,
+    lists: BTreeMap<usize, CheckedList>,
+    anchors: BTreeMap<&'t str, usize>,
+    envoy_scalars: Vec<(usize, u32)>,
     is_template: bool,
-    envoy_file: bool,
     budget: &'t Budget,
     /// Brackets in brackets.
     deep: u16,
@@ -86,10 +105,6 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     };
     let is_template = is_template || text.contains([OPEN, OPEN_NAMED]);
     let mut yaml = Yaml::new(reader.file.budget, text, is_template);
-    yaml.envoy_file = matches!(
-        reader.file.name(),
-        "envoy.yaml" | "envoy.yml" | "envoy.json"
-    );
     match yaml.all() {
         Ok(()) => {}
         Err(Stop::Broken(line)) => reader.missed("", line, BROKEN),
@@ -101,22 +116,28 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     for line in yaml.odd {
         reader.missed("template", line, UNKNOWN);
     }
-    for (level, list) in yaml.envoy_lists {
-        if !list.sequence || list.items != list.texts {
-            yaml.tree.skip_level(level);
-            reader.missed(
-                list.name,
+    for (level, list) in yaml.lists {
+        if list.field && (!list.sequence || list.items != list.texts) {
+            reader.missed_at(
+                &yaml.tree.field_location(level),
                 list.line,
-                "must be a list of strings in Envoy TLS parameters",
+                "has a TLS list that could not be read completely",
             );
         }
     }
-    for (name, line) in yaml.envoy_scalars {
-        reader.missed(
-            name,
-            line,
-            "must be a list of strings in Envoy TLS parameters",
-        );
+    if matches!(
+        reader.file.name(),
+        "envoy.yaml" | "envoy.yml" | "envoy.json"
+    ) || yaml.tree.names_envoy()
+    {
+        for (level, line) in yaml.envoy_scalars {
+            yaml.tree.skip_level(level);
+            reader.missed_at(
+                &yaml.tree.field_location(level),
+                line,
+                "must be a list of strings in Envoy TLS parameters",
+            );
+        }
     }
     yaml.tree.documents(&yaml.documents);
     yaml.tree.cloudformation(&yaml.documents);
@@ -143,10 +164,10 @@ impl<'t> Yaml<'t> {
             documents: Vec::new(),
             filled: Vec::new(),
             odd: Vec::new(),
-            envoy_lists: BTreeMap::new(),
+            lists: BTreeMap::new(),
+            anchors: BTreeMap::new(),
             envoy_scalars: Vec::new(),
             is_template,
-            envoy_file: false,
             budget,
             deep: 0,
         }
@@ -190,6 +211,7 @@ impl<'t> Yaml<'t> {
         let level = self.full(level)?;
         self.documents.push((level, self.tree.len()));
         self.open.clear();
+        self.anchors.clear();
         Ok(())
     }
 
@@ -237,7 +259,7 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
-            if let Some(list) = self.envoy_lists.get_mut(&level) {
+            if let Some(list) = self.lists.get_mut(&level) {
                 list.sequence = true;
                 list.items += 1;
             }
@@ -255,8 +277,7 @@ impl<'t> Yaml<'t> {
                 return Ok(());
             }
         }
-        let tagged = matches!(self.peek(), Some(b'!' | b'&'));
-        let made = self.properties()?;
+        let properties = self.properties()?;
         let start = self.at;
         if self.row().starts_with("? ") {
             return self.broken();
@@ -266,18 +287,16 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
-            return self.value(level, Some(&key), column, None, false);
+            return self.value(level, Some(&key), column, Properties::default());
         }
         self.at = start;
         let item = self.open.last().filter(|top| top.own.is_some());
         match item.map(|item| (item.level, item.indent)) {
-            Some((level, indent)) if indent < column => {
-                self.value(level, None, indent, made, tagged)
-            }
+            Some((level, indent)) if indent < column => self.value(level, None, indent, properties),
             // JSON begins without any name.
             _ if matches!(self.peek(), Some(b'{' | b'[')) && self.open.is_empty() => {
                 let level = self.documents.last().expect("one was begun").0;
-                self.flow(level, None, tagged)?;
+                self.flow(level, None, properties)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -291,7 +310,7 @@ impl<'t> Yaml<'t> {
                 else {
                     return self.broken();
                 };
-                self.flow(level, None, tagged)?;
+                self.flow(level, None, properties)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -310,7 +329,7 @@ impl<'t> Yaml<'t> {
                 let above = self.open.last().filter(|top| top.own.is_none());
                 match above.filter(|top| top.indent < column) {
                     Some(&Entry { level, indent, .. }) => {
-                        self.value(level, None, indent, made, tagged)
+                        self.value(level, None, indent, properties)
                     }
                     None => self.broken(),
                 }
@@ -329,6 +348,11 @@ impl<'t> Yaml<'t> {
             Some(Some(own)) => Ok(*own),
             Some(own) => {
                 let made = self.tree.inside(top.level, None);
+                if let Some(level) =
+                    made.filter(|_| self.lists.get(&top.level).is_some_and(|list| list.field))
+                {
+                    self.tree.skip_level(level);
+                }
                 *own = made;
                 made.ok_or(Stop::TooMuch(self.line))
             }
@@ -337,17 +361,26 @@ impl<'t> Yaml<'t> {
 
     /// Goes past anchors and types. A function that makes the value is written
     /// like a type.
-    fn properties(&mut self) -> Read<Option<&'static str>> {
-        let mut made = None;
+    fn properties(&mut self) -> Read<Properties<'t>> {
+        let mut properties = Properties::default();
         while matches!(self.peek(), Some(b'&' | b'!')) {
             let row = self.row();
             self.full(self.budget.spend(row.len()))?;
-            let end = row.find([' ', ',', ']', '}']).unwrap_or(row.len());
-            made = made.or_else(|| function(&row[..end]));
+            let end = row
+                .find([' ', '\t', ',', '[', ']', '{', '}'])
+                .unwrap_or(row.len());
+            let token = &row[..end];
+            if let Some(anchor) = token.strip_prefix('&').filter(|name| !name.is_empty()) {
+                self.anchors.remove(anchor);
+                properties.anchor = Some(anchor);
+            } else {
+                properties.tag = Some(token);
+                properties.function = function(token);
+            }
             self.at += end;
-            self.at += self.row().len() - self.row().trim_start_matches(' ').len();
+            self.at += self.row().len() - self.row().trim_start_matches([' ', '\t']).len();
         }
-        Ok(made)
+        Ok(properties)
     }
 
     /// The key that begins here, and goes behind its colon. The place is not
@@ -391,18 +424,21 @@ impl<'t> Yaml<'t> {
         level: usize,
         key: Option<&str>,
         indent: usize,
-        made: Option<&'static str>,
-        tagged: bool,
+        before: Properties<'t>,
     ) -> Read<()> {
         self.at += self.row().len() - self.row().trim_start().len();
-        let field = self.tree.envoy_list(level, key, self.envoy_file);
+        let field = self.tree.envoy_list(level, key);
         let field_line = self.line;
-        let tagged = tagged || matches!(self.peek(), Some(b'!' | b'&'));
-        let made = made.or(self.properties()?);
-        let (level, key) = if field.is_some() || self.envoy_lists.contains_key(&level) {
+        let after = self.properties()?;
+        let properties = Properties {
+            function: before.function.or(after.function),
+            anchor: after.anchor.or(before.anchor),
+            tag: after.tag.or(before.tag),
+        };
+        let (level, key) = if field || self.lists.get(&level).is_some_and(|list| list.field) {
             (level, key)
         } else {
-            self.made(level, key, made)?
+            self.made(level, key, properties.function)?
         };
         let row = self.row();
         let line = self.line;
@@ -411,10 +447,9 @@ impl<'t> Yaml<'t> {
             if let Some(key) = key {
                 let made = self.tree.inside(level, Some(key));
                 let inner = self.full(made)?;
-                if let Some(name) = field {
-                    let mut list = EnvoyList::new(name, field_line);
-                    list.items += usize::from(tagged);
-                    self.envoy_lists.insert(inner, list);
+                self.start_list(inner, field, field_line, properties);
+                if self.lists.get(&level).is_some_and(|list| list.field) {
+                    self.tree.skip_level(inner);
                 }
                 self.open.push(Entry {
                     indent,
@@ -425,6 +460,7 @@ impl<'t> Yaml<'t> {
             self.next_line();
             return Ok(());
         }
+        let alias = uncommented(row).trim().strip_prefix('*');
         let quoted = matches!(row.as_bytes()[0], b'"' | b'\'' | b'|' | b'>');
         let (mut value, line, flat) = match row.as_bytes()[0] {
             b'|' | b'>' if is_header(row) => {
@@ -433,7 +469,7 @@ impl<'t> Yaml<'t> {
                 (self.block(indent), line, false)
             }
             b'{' | b'[' => {
-                self.flow(level, key, tagged)?;
+                self.flow(level, key, properties)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -463,21 +499,40 @@ impl<'t> Yaml<'t> {
             }
             _ => (self.plain(indent), line, false),
         };
-        if let Some(name) = field {
-            self.envoy_scalars.push((name, field_line));
-            return Ok(());
+        if field {
+            let inner = self.tree.inside(level, key);
+            let inner = self.full(inner)?;
+            return self.field_value(inner, alias, value, field_line, flat);
         }
-        if let Some(list) = self.envoy_lists.get_mut(&level) {
-            let item = key.is_none()
-                && self
-                    .open
-                    .last()
-                    .is_some_and(|item| item.own.is_some() && item.level == level);
-            if !item {
+        let item = key.is_none()
+            && self
+                .open
+                .last()
+                .is_some_and(|item| item.own.is_some() && item.level == level);
+        if key.is_none()
+            && !item
+            && self
+                .lists
+                .get(&level)
+                .is_some_and(|list| list.field && !list.sequence)
+        {
+            let line = self.lists.remove(&level).map_or(line, |list| list.line);
+            return self.field_value(level, alias, value, line, flat);
+        }
+        let mut line = line;
+        if let Some(list) = self.lists.get_mut(&level) {
+            let readable = item && envoy_text(&value, quoted, properties.tag);
+            if readable {
+                list.text(&value);
+                if list.field {
+                    value.truncate(value.trim_end().len());
+                    line = list.line;
+                }
+            } else if list.field {
+                list.items += usize::from(!item);
+                return Ok(());
+            } else if !item {
                 list.items += 1;
-            } else if !tagged && envoy_text(&value, quoted) {
-                list.texts += 1;
-                value.truncate(value.trim_end().len());
             }
         }
         let added = self.tree.add(level, key, value, line, flat);
@@ -627,14 +682,60 @@ impl<'t> Yaml<'t> {
         }
     }
 
+    fn start_list(&mut self, level: usize, field: bool, line: u32, properties: Properties<'t>) {
+        if field || properties.anchor.is_some() || self.lists.contains_key(&level) {
+            let list = self
+                .lists
+                .entry(level)
+                .or_insert_with(|| CheckedList::new(field, line, properties.anchor.is_some()));
+            if let Some(anchor) = properties.anchor {
+                self.anchors.insert(anchor, level);
+                list.saved.get_or_insert_with(Vec::new);
+            }
+            list.items += usize::from(properties.tag.is_some_and(|tag| tag != "!!seq"));
+        }
+    }
+
+    fn field_value(
+        &mut self,
+        level: usize,
+        alias: Option<&str>,
+        value: String,
+        line: u32,
+        flat: bool,
+    ) -> Read<()> {
+        let Some(alias) = alias else {
+            self.envoy_scalars.push((level, line));
+            let added = self.tree.add(level, None, value, line, flat);
+            return self.full(added);
+        };
+        let mut list = CheckedList::new(true, line, false);
+        list.sequence = true;
+        list.items = 1;
+        if let Some(found) = self
+            .anchors
+            .get(alias)
+            .and_then(|level| self.lists.get(level))
+            .filter(|list| list.sequence)
+        {
+            if let Some(words) = &found.saved {
+                self.full(self.budget.spend(found.cost))?;
+                list.items = found.items;
+                list.texts = found.texts;
+                for word in words {
+                    let added = self.tree.add(level, None, word.clone(), line, false);
+                    self.full(added)?;
+                }
+            }
+        }
+        self.lists.insert(level, list);
+        Ok(())
+    }
+
     /// `[a, b]` or `{a: b}` as the value of a key or an item.
-    fn flow(&mut self, level: usize, key: Option<&str>, tagged: bool) -> Read<()> {
+    fn flow(&mut self, level: usize, key: Option<&str>, properties: Properties<'t>) -> Read<()> {
         let is_list = self.peek() == Some(b'[');
-        let deferred = key.is_none()
-            && self
-                .envoy_lists
-                .get(&level)
-                .is_some_and(|list| !list.sequence);
+        let deferred = key.is_none() && self.lists.get(&level).is_some_and(|list| !list.sequence);
         self.deep += 1;
         if self.deep > MAX_DEEP {
             return Err(Stop::TooMuch(self.line));
@@ -646,13 +747,13 @@ impl<'t> Yaml<'t> {
             _ => self.tree.inside(level, key),
         };
         let inner = self.full(inner)?;
-        if let Some(name) = self.tree.envoy_list(level, key, self.envoy_file) {
-            self.envoy_lists
-                .insert(inner, EnvoyList::new(name, self.line));
+        let field = self.tree.envoy_list(level, key);
+        if inner != level && self.lists.get(&level).is_some_and(|list| list.field) {
+            self.tree.skip_level(inner);
         }
-        if let Some(list) = self.envoy_lists.get_mut(&inner) {
+        self.start_list(inner, field, self.line, properties);
+        if let Some(list) = self.lists.get_mut(&inner) {
             list.sequence = is_list;
-            list.items += usize::from(tagged);
         }
         self.at += 1;
         loop {
@@ -664,7 +765,7 @@ impl<'t> Yaml<'t> {
                 Some(b'}') if !is_list => break,
                 Some(b']' | b'}') => return self.broken(),
                 _ if is_list => {
-                    if let Some(list) = self.envoy_lists.get_mut(&inner) {
+                    if let Some(list) = self.lists.get_mut(&inner) {
                         list.items += 1;
                     }
                     self.part(inner, None)?;
@@ -691,21 +792,17 @@ impl<'t> Yaml<'t> {
     }
 
     fn part(&mut self, level: usize, key: Option<&str>) -> Read<()> {
-        let field = self.tree.envoy_list(level, key, self.envoy_file);
-        let tagged = self.peek() == Some(b'!');
-        let made = match self.peek() {
-            Some(b'!') => self.properties()?,
-            _ => None,
-        };
-        let (level, key) = if field.is_some() || self.envoy_lists.contains_key(&level) {
+        let field = self.tree.envoy_list(level, key);
+        let properties = self.properties()?;
+        let (level, key) = if field || self.lists.get(&level).is_some_and(|list| list.field) {
             (level, key)
         } else {
-            self.made(level, key, made)?
+            self.made(level, key, properties.function)?
         };
         let line = self.line;
         let quoted = matches!(self.peek(), Some(b'"' | b'\''));
         let (value, flat) = match self.peek() {
-            Some(b'{' | b'[') => return self.flow(level, key, tagged),
+            Some(b'{' | b'[') => return self.flow(level, key, properties),
             Some(quote @ (b'"' | b'\'')) => self.quoted(quote)?,
             Some(b',' | b'}' | b']') | None => return Ok(()),
             _ => {
@@ -716,17 +813,32 @@ impl<'t> Yaml<'t> {
                 (word, false)
             }
         };
-        if let Some(name) = field {
-            self.envoy_scalars.push((name, line));
-            return Ok(());
+        if field {
+            let alias = if quoted {
+                None
+            } else {
+                value.strip_prefix('*')
+            };
+            let inner = self.tree.inside(level, key);
+            let inner = self.full(inner)?;
+            if let Some(alias) = alias {
+                return self.field_value(inner, Some(alias), String::new(), line, flat);
+            }
+            return self.field_value(inner, None, value, line, flat);
         }
         let mapping = self.rest().trim_start().starts_with(':');
-        if let Some(list) = self
-            .envoy_lists
-            .get_mut(&level)
-            .filter(|_| key.is_none() && !tagged && !mapping && envoy_text(&value, quoted))
-        {
-            list.texts += 1;
+        let mut line = line;
+        if let Some(list) = self.lists.get_mut(&level) {
+            let readable = key.is_none() && !mapping && envoy_text(&value, quoted, properties.tag);
+            if readable {
+                list.text(&value);
+                if list.field {
+                    line = list.line;
+                }
+            } else if list.field {
+                list.items += usize::from(key.is_some());
+                return Ok(());
+            }
         }
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
@@ -748,16 +860,19 @@ impl<'t> Yaml<'t> {
     }
 }
 
-fn envoy_text(value: &str, quoted: bool) -> bool {
+fn envoy_text(value: &str, quoted: bool, tag: Option<&str>) -> bool {
     if value.contains([OPEN, OPEN_NAMED]) {
         return false;
+    }
+    if let Some(tag) = tag {
+        return tag == "!!str";
     }
     if quoted {
         return true;
     }
     let value = value.trim();
     if value.is_empty()
-        || value.starts_with(['*', '&', '!'])
+        || value.starts_with(['*', '&', '!', ':'])
         || value.ends_with(':')
         || value
             .as_bytes()

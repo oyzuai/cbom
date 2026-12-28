@@ -113,21 +113,26 @@ impl Tree {
         self.levels[level].is_label = true;
     }
 
-    pub(super) fn envoy_list(
-        &self,
-        level: usize,
-        name: Option<&str>,
-        envoy_file: bool,
-    ) -> Option<&'static str> {
+    pub(super) fn envoy_list(&self, level: usize, name: Option<&str>) -> bool {
         let scope = &*self.levels[level].name;
-        if !(matches!(scope, "tls_params" | "tlsParams") || envoy_file && scope.is_empty()) {
-            return None;
-        }
-        match name {
-            Some("ecdh_curves" | "ecdhCurves") => Some("ecdh_curves"),
-            Some("cipher_suites" | "cipherSuites") => Some("cipher_suites"),
-            _ => None,
-        }
+        matches!(scope, "" | "tls_params" | "tlsParams")
+            && matches!(
+                name,
+                Some("ecdh_curves" | "ecdhCurves" | "cipher_suites" | "cipherSuites")
+            )
+    }
+
+    pub(super) fn names_envoy(&self) -> bool {
+        self.leaves.iter().any(|leaf| {
+            &*leaf.name == "@type"
+                && leaf
+                    .value
+                    .starts_with("type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.")
+        })
+    }
+
+    pub(super) fn field_location(&self, level: usize) -> String {
+        self.shown_name(level, &self.levels[level].name)
     }
 
     /// A new group of settings in another. An item of a list has the name of the
@@ -292,8 +297,11 @@ impl Tree {
 
     /// The names that lead to a setting, without the ones furthest out.
     fn shown(&self, leaf: &Leaf) -> String {
-        let mut names = vec![&*leaf.name];
-        let mut level = leaf.level;
+        self.shown_name(leaf.level, &leaf.name)
+    }
+
+    fn shown_name(&self, mut level: usize, name: &str) -> String {
+        let mut names = vec![name];
         while level != 0 && names.len() < SHOWN {
             let name = &*self.levels[level].name;
             if !name.is_empty() && names.last() != Some(&name) {
