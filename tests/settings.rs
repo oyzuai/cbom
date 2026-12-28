@@ -74,7 +74,11 @@ fn ipsec_reports_configured_public_keys() {
         .collect();
     lines.sort_unstable();
     assert_eq!(lines, [4, 5]);
-    assert!(unread(&answer).is_empty(), "{answer}");
+    assert!(findings
+        .iter()
+        .any(|finding| finding["name"] == "RSA" && finding["primitive"] == "signature"));
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(answer["detectors"][0]["parts"].is_null(), "{answer}");
 }
 
 /// Everything that this tool can write about a file.
