@@ -2,9 +2,9 @@
 
 use super::{
     hash, known_key, message, named, oid, place, plain, public_key, signature, Algorithm,
-    Certificate, Cryptography, Der, File, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
+    Certificate, Cryptography, Der, File, Position, INTEGER, MAX_BLOCK, OCTETS, OID, SEQUENCE,
 };
-use crate::{archive, archive::Crx, Budget};
+use crate::{archive, archive::Crx, Budget, SPENT};
 
 pub(in crate::crypto) enum Format {
     Crx,
@@ -50,11 +50,15 @@ pub(in crate::crypto) fn read(
     if file.bytes.len() > MAX_BLOCK {
         return Err("has extension signing metadata that is too large to be read");
     }
-    match format {
+    let read = match format {
         Format::Crx => crx(into, file),
         Format::Pkcs7 => pkcs7(into, file).ok_or("has a PKCS #7 signature that could not be read"),
         Format::Cose => cose(into, file).ok_or("has a COSE signature that could not be read"),
-    }
+    };
+    read.map_err(|reason| match file.budget.is_spent() {
+        true => SPENT,
+        false => reason,
+    })
 }
 
 fn signed(into: &mut Cryptography, file: &File, algorithm: Algorithm, symbol: &str) {
@@ -86,7 +90,8 @@ fn crx_proof(
     symbol: &str,
 ) -> Option<()> {
     file.budget.spend(key.len())?;
-    let key = public_key(one(key, SEQUENCE)?)?.ok()?;
+    let info = public_key(one(key, SEQUENCE)?)?;
+    let key = info.algorithm.as_ref().ok().copied()?;
     let (family, scheme) = if rsa {
         ("RSA", "RSASSA-PKCS1")
     } else {
@@ -95,7 +100,7 @@ fn crx_proof(
     if signature.is_empty() || key.name != family {
         return None;
     }
-    known_key(into, file, Ok(key), "public-key");
+    known_key(into, file, info, "public-key", Position::default());
     let scheme = named(scheme)?.with(if rsa { None } else { key.parameter });
     signed(into, file, scheme, symbol);
     signed(into, file, hash(digest)?, symbol);
@@ -279,8 +284,11 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
         let mut certificates = Der(message.of(0xa0)?);
         while !certificates.0.is_empty() {
             let item = certificates.item()?;
-            file.budget.spend(item.whole.len())?;
-            if item.tag != SEQUENCE || Certificate::read(item.whole).is_none() {
+            let is_read = item.tag == SEQUENCE
+                && matches!(Certificate::read(item.whole, file.budget), Some(Ok(_)));
+            // Reading a certificate is paid for there.
+            file.budget.spend(8)?;
+            if !is_read {
                 into.missed(
                     file.path,
                     "has a PKCS #7 certificate that could not be read",
@@ -370,3 +378,43 @@ fn pkcs7_signer(into: &mut Cryptography, file: &File, mut signer: Der<'_>) -> Op
 
 mod cbor;
 use cbor::cose;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Read};
+
+    #[test]
+    fn a_signature_that_costs_too_much_is_not_called_unreadable() {
+        let package = include_bytes!("../../../tests/corpus/built/extension.vsix");
+        let mut package = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+        let mut bytes = Vec::new();
+        let mut signature = package.by_name(".signature.p7s").unwrap();
+        signature.read_to_end(&mut bytes).unwrap();
+
+        let read = |work| {
+            let budget = Budget::of(work);
+            let file = File {
+                path: "extension.vsix!/.signature.p7s",
+                bytes: &bytes,
+                budget: &budget,
+            };
+            let mut into = Cryptography::new([]);
+            let result = super::read(&mut into, &file, Format::Pkcs7);
+            let said: Vec<_> = into.unread.keys().cloned().collect();
+            (result, said)
+        };
+        let enough = (0..100 * bytes.len()).find(|work| read(*work).0.is_ok());
+        let enough = enough.expect("it can be read");
+        assert!(read(enough).1.is_empty());
+        for work in 0..enough {
+            let (result, said) = read(work);
+            assert_eq!(result, Err(SPENT), "{work}");
+            let certificate = "has a PKCS #7 certificate that could not be read";
+            assert!(
+                !said.iter().any(|reason| reason.contains(certificate)),
+                "{work}"
+            );
+        }
+    }
+}

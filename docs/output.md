@@ -1,7 +1,52 @@
 # Reading the output
 
-oyzu-cbom writes CycloneDX 1.7 by default, and SARIF 2.1.0 with `--format sarif`. This page
-explains what it adds to them.
+When standard output is a terminal, `oyzu-cbom scan ARTIFACT` shows a short text report.
+Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a file,
+or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
+`--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
+
+## Reading the text report
+
+For each artifact, the first line says how much was read. Each reason that kept
+parts from being read appears once with its count. Reasons and notes wrap with a
+hanging indent. For a long entry the path is shortened first, with a limit of 600
+display characters per reason or note. A TLS certificate or host name check that
+is off comes next.
+
+Algorithms are grouped by kind. Calls in the artifact's own code or its dependencies,
+and choices in settings, come first. Within each group, MD2, MD4, MD5, SHA-1, DES,
+3DES, RC2, RC4, ECB modes, and RSA and DSA below 2048 bits appear before the other
+names. Ties are ordered by name. The evidence describes the first listed place,
+and the count includes every place the detector recorded.
+
+Protocols show the versions the artifact names. Certificates show their end dates
+and locations. Keys show their kinds, how many different ones there are of each,
+and the location of one. Private keys come first. A scan with `--source` also
+lists findings with source places that the comparison could not find in what ships.
+
+The report gives details for up to five findings per kind and lists up to 100 more
+names for algorithms, protocols, and keys. Long lines and lists show how much was
+omitted. Names are escaped for an 80-column display. Windows consoles use plain
+text. Set `NO_COLOR` to disable styling in other terminals.
+
+This example scans a shell script containing one hash command. The script is only read.
+
+```sh
+printf '#!/bin/sh\nsha256sum input.txt\n' > demo.sh
+NO_COLOR=1 oyzu-cbom scan --format text demo.sh
+```
+
+```text
+demo.sh: read completely
+Hashes
+  SHA-256 | used by its own code | 1 place
+    First: demo.sh:2
+
+For the full CycloneDX document, run the scan with --format cyclonedx.
+```
+
+A scan of a script that uses more than five hashes continues the section with a
+line such as `Also there: SHA-384, SHA-512`.
 
 ## How sure a finding is
 
@@ -39,6 +84,102 @@ there. It never says whether an algorithm is good or bad: that is for the reader
 Each find also says what it is inside of. An image's layers, and the jars and programs
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
+
+## Keys and certificates
+
+A key entry with a known public half has a `bom-ref` of
+`crypto:key:<type>:<digest>`. The digest is SHA-256 of its public
+SubjectPublicKeyInfo in DER. Private and public entries have different types.
+Copies of a key of the same type share one entry, including when they are in
+different image layers. CycloneDX 1.7 writes the digest in
+`relatedCryptoMaterialProperties.fingerprint`. A certificate and a private
+key each link to the corresponding public key in `relatedCryptographicAssets`.
+A public key may be present only through one of those links. The certificate
+still has its own `bom-ref` and certificate fingerprint.
+
+Keys without a readable public half have a `bom-ref` scoped to their artifact
+and place. For private keys the `oyzu-cbom:public-half` property says `not in
+the file`. An artifact with a private key and its matching certificate has an
+`oyzu-cbom:key-and-certificate` property with the public digest. An artifact that
+is one file has its SHA-256, unless it holds a private or symmetric key, or may
+hold one that could not be read. Archives, programs and image layers always
+have theirs, since it is what bills are joined by.
+
+SARIF records the public digest as `fingerprints.spkiSha256` and uses it in the
+key's `primaryLocationLineHash`, so moving the key keeps its identity. A
+private key result with a matching certificate in the artifact has the
+`matching_certificate_in_artifact` property.
+
+## Libraries that supply algorithms
+
+When the scanner can identify a cryptography library, CycloneDX gives it a
+`library` component. The artifact's `dependsOn` includes that library and the
+library's `provides` points to the reported algorithms. The existing artifact
+edges and occurrence evidence still tell whether the program uses an
+algorithm or only carries it.
+
+```json
+{
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "library:1:1",
+      "name": "crypto-js",
+      "version": "4.2.0",
+      "purl": "pkg:npm/crypto-js@4.2.0",
+      "properties": [
+        {"name": "oyzu-cbom:version-from", "value": "app.zip!/node_modules/crypto-js/package.json"}
+      ]
+    }
+  ],
+  "dependencies": [
+    {"ref": "artifact:1:app.zip", "dependsOn": ["crypto:algorithm:sha-256", "library:1:1"]},
+    {"ref": "library:1:1", "provides": ["crypto:algorithm:sha-256"]}
+  ]
+}
+```
+
+Package metadata is a claim made by the artifact. The
+`oyzu-cbom:version-from` property names the manifest, executable, or other
+file that supplies it. Separate installed versions can supply separate
+findings. Package URLs identify a concrete version in a known package
+ecosystem. An assembly version, an OpenSSL version text, and a dependency
+requirement by themselves leave the package URL absent.
+
+A known crypto dependency declared by the project or a workspace member can
+also appear as a library. The `oyzu-cbom:declared-as` property preserves the
+requirement, including ranges and tags. When the source reader completed its
+read and saw no import of the library, the component can carry
+`oyzu-cbom:usage` set to `declared-no-use-seen`. An import counts even when it
+produces no algorithm finding. A declaration alone has a dependency edge
+and supplies no algorithm.
+When assembly metadata supplies the only .NET version, look for
+`oyzu-cbom:assembly-version`.
+Use an SBOM for the full package inventory.
+
+## Chrome's P-256 plan
+
+Chrome plans to stop trusting ECDSA P-256 CA keys on March 15, 2027, in chains that end
+in the Chrome Root Store. Locally trusted private CAs are outside the plan.
+
+CycloneDX puts `oyzu-cbom:chrome-p256-plan` on each relevant certificate component.
+It also gives the date in `oyzu-cbom:chrome-p256-plan-date` and links to Google's post,
+read December 27, 2026. A certificate can have more than one role.
+
+| Value | What the scan found |
+| --- | --- |
+| `authority` | A CA certificate with a P-256 public key. |
+| `issued-by-authority` | An issuer with a P-256 key matched by its name and key identifier in the scanned artifact. |
+| `may-be-issued-by-authority` | There is no matching P-256 issuer key. The ECDSA signature is short enough for P-256. It could also be from secp256k1, brainpoolP256 or a smaller curve. |
+| `server-key` | A possible TLS server certificate with a P-256 key. This corresponds to Google's separate server-key migration advice. |
+
+SARIF uses the `chrome-p256-plan` rule at level `note`. Each file gets one note with
+counts by role. Cross-signed copies of the same CA key count once in a file.
+Extended key usage restricted to code signing, email, or another purpose is left out.
+
+The scan cannot tell whether a chain ends in the Chrome Root Store, which certificate
+a server sends, or whether a file is used. [Chrome's March 2027 plan](chrome-p256.md)
+shows how to run the scan.
 
 ## Algorithm strength and identifiers
 
@@ -109,13 +250,32 @@ For example, these are the `cryptoProperties` of an AES-128-GCM finding.
 The CycloneDX serial number includes the published levels and OIDs. A different
 value changes the serial number used by BOM-Link.
 
+## Password stretching
+
+Each `oyzu-cbom:password-stretching` property is a JSON string with an
+`occurrence` index into the asset's zero-based `evidence.occurrences` array
+and a `parameters` object. SARIF puts that object in the result's
+`password_stretching` property. The numbers describe that occurrence.
+`memory-kib` is in KiB. A parameter chosen by the program at runtime is
+`chosen when it runs`. An omitted argument with a library default is
+`default applies` when the library version is unknown. A documented numeric default has
+`default` and `source` members.
+
+Stored password settings can also carry a scheme and the numbers written in
+its header. BCrypt's `cost` is the written logarithmic cost. Argon2 records
+its version, KiB, passes and lanes. SHA-crypt records `iterations`.
+
+When every recorded occurrence has the same explicit parameter set, it also
+appears in `algorithmProperties.parameterSetIdentifier`, unless the
+algorithm already has a parameter set identifier.
+
 ## What wasn't read
 
-Finding nothing in a file that wasn't read must never look like finding nothing. So what
-can't be read is said each time, on standard error and in the document. The exceptions we
-know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the
-artifact is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and
-each part that wasn't read is a property `oyzu-cbom:not-read`.
+Finding nothing in a file that wasn't read must never look like finding nothing. Unread
+parts appear first in the text report, and on standard error when writing a document.
+The exceptions we know of are in [COVERAGE.md](../COVERAGE.md). In CycloneDX the artifact
+is then in a `compositions` entry with the aggregate `incomplete` or `unknown`, and each
+part that wasn't read is a property `oyzu-cbom:not-read`.
 
 What was looked for at all is one property `oyzu-cbom:covers` for each kind, such as `java`
 or `certificates`.

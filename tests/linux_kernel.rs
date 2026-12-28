@@ -93,3 +93,50 @@ fn linux_kernel_control_arguments() {
         "{helper}"
     );
 }
+
+#[test]
+fn the_name_in_a_member_of_something_else_is_read() {
+    let answer = scan(
+        "member.c",
+        "#include <linux/if_alg.h>\nstruct cipher { struct sockaddr_alg address; };\nvoid name(struct cipher *cipher) { strcpy(cipher->address.salg_name, \"cbc(aes)\"); }\n",
+    );
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["name"], "AES-CBC",
+        "{answer}"
+    );
+}
+
+#[test]
+fn socket_calls_without_brackets_are_seen() {
+    for (path, source) in [
+        (
+            "kernel.rb",
+            "require 'socket'\ns = Socket.new :ALG, :SEQPACKET, 0\n",
+        ),
+        ("kernel.pl", "use Socket; socket my $s, 38, 5, 0;\n"),
+    ] {
+        let answer = scan(path, source);
+        assert_eq!(
+            answer["detectors"][0]["state"], "partial",
+            "{path}: {answer}"
+        );
+    }
+    let ordinary = scan(
+        "ordinary.rb",
+        "require 'socket'\ns = Socket.new :INET, :STREAM, 38\n",
+    );
+    assert_eq!(ordinary["detectors"][0]["state"], "covered", "{ordinary}");
+}
+
+#[test]
+fn a_large_script_that_names_a_socket_is_still_read() {
+    let source = format!(
+        "socket;{}require('crypto').createHash('md5');",
+        "a;".repeat(600_000)
+    );
+    let answer = scan("large.js", &source);
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["name"], "MD5",
+        "{answer}"
+    );
+}

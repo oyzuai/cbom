@@ -2,12 +2,13 @@
 
 use super::{Kind::*, Source};
 use crate::crypto::{linux_kernel as kernel, Cryptography, File};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Option<()> {
     let kind = |at| source.kind(at);
-    let mut addresses = HashSet::new();
-    let (mut uses, mut read) = (false, false);
+    // Whether the name in each of them was read.
+    let mut addresses = HashMap::new();
+    let (mut uses, mut read, mut open) = (false, false, false);
     let mut import_end = 0;
     file.budget.spend(source.tokens.len())?;
     for (at, token) in source.tokens.iter().enumerate() {
@@ -23,9 +24,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Opt
             let Some(Word(address)) = kind(at - 2) else {
                 continue;
             };
-            if addresses.contains(address) {
+            if let Some(written) = addresses.get_mut(address) {
                 let name = value(source, at + 1).or_else(|| copy(source, at));
-                kernel::source(
+                *written |= kernel::source(
                     into,
                     file,
                     name,
@@ -89,8 +90,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Opt
                         )
                         .ok()?;
                         read = true;
+                        continue;
                     }
                 }
+                open = true;
                 continue;
             }
             if path == "libc::socket" && kind(written.end) == Some(Sign(b'(')) {
@@ -139,13 +142,16 @@ pub(super) fn read(into: &mut Cryptography, file: &File, source: &Source) -> Opt
                 if let Some(colon) = before.filter(|at| kind(*at) == Some(Sign(b':'))) {
                     if let Some(Word(address)) = colon.checked_sub(1).and_then(kind) {
                         file.budget.spend(32 + address.len())?;
-                        addresses.insert(address);
+                        // What is only borrowed to be read was made elsewhere.
+                        let is_read = kind(colon + 1) == Some(Sign(b'&'))
+                            && kind(colon + 2) != Some(Word("mut"));
+                        open |= addresses.insert(address, is_read) == Some(false);
                     }
                 }
             }
         }
     }
-    if uses && !read {
+    if open || uses && !read || addresses.values().any(|read| !read) {
         kernel::source_code::handled(into, file.path);
         into.missed(file.path, kernel::CHOSEN);
     }

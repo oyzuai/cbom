@@ -6,7 +6,8 @@ use crate::{Budget, SPENT};
 use aho_corasick::AhoCorasick;
 use std::{collections::HashSet, sync::LazyLock};
 
-const MAX_TOKENS: usize = 1 << 20;
+/// As many as any of the readers of source takes.
+const MAX_TOKENS: usize = 12_000_000;
 const MAX_ARGUMENT: usize = 64;
 const MAX_ALIASES: usize = 8;
 
@@ -31,6 +32,9 @@ pub(in crate::crypto) fn interested(bytes: &[u8]) -> bool {
             "Socket",
             "SOCKET",
             "open_alg",
+            "AlgAddr",
+            "SockaddrALG",
+            "AddressFamily",
         ])
     });
     WORDS.is_match(bytes)
@@ -73,7 +77,9 @@ pub(in crate::crypto) fn look<'a>(
     let tokens: Vec<_> = tokens.take(MAX_TOKENS + 1).collect();
     file.budget.spend(tokens.len() * 8).ok_or(SPENT)?;
     if tokens.len() > MAX_TOKENS {
-        return Err(SPENT);
+        // The rest is still read for everything else.
+        into.missed(file.path, SPENT);
+        return Ok(());
     }
     if uses(&tokens, family_index, file.budget).ok_or(SPENT)? {
         let path = name(file.path);
@@ -359,13 +365,35 @@ fn uses(tokens: &[Token], family_index: usize, budget: &Budget) -> Option<bool> 
                     return Some(true);
                 }
             }
+            // The types of nix and of Go for the address.
+            Word("AlgAddr" | "SockaddrALG") => {
+                let declaration = matches!(prev, Word("struct" | "type" | "impl" | "for"))
+                    || declaration_line(before, budget)?;
+                if !declaration {
+                    return Some(true);
+                }
+            }
+            Word("AddressFamily")
+                if matches!(
+                    tokens.get(at + 1..at + 3),
+                    Some([Sign("::" | "."), Word("ALG" | "Alg")])
+                ) && !declaration_line(before, budget)? =>
+            {
+                return Some(true);
+            }
             Word("socket" | "Socket" | "SOCKET" | "socket_create") if next == Some(&Sign("(")) => {
                 calls.push(at + 1);
             }
+            // Perl and Ruby can leave the brackets out.
+            Word("socket") if family_index == 1 => calls.push(at),
             Word("Socket")
-                if tokens.get(at + 1..at + 4) == Some(&[Sign("."), Word("new"), Sign("(")]) =>
+                if matches!(
+                    tokens.get(at + 1..at + 3),
+                    Some([Sign("."), Word("new" | "open" | "pair" | "socketpair")])
+                ) =>
             {
-                calls.push(at + 3);
+                let bracket = tokens.get(at + 3) == Some(&Sign("("));
+                calls.push(at + 2 + usize::from(bracket));
             }
             Word("open_alg") if tokens.get(at + 1) == Some(&Sign("(")) => {
                 if let [Sign("("), Text(kind), Sign(","), Text(algorithm), Sign(")" | ","), ..] =
@@ -385,6 +413,10 @@ fn uses(tokens: &[Token], family_index: usize, budget: &Budget) -> Option<bool> 
     let mut values = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
         if let Word(word) = token {
+            // The type in `const FAMILY: i32 = 38`.
+            if at > 0 && tokens[at - 1] == Sign(":") {
+                continue;
+            }
             if let Some(value @ (Number(_) | Word(_))) = assignment(tokens, at) {
                 values.push((*word, value));
             }
@@ -405,9 +437,9 @@ fn uses(tokens: &[Token], family_index: usize, budget: &Budget) -> Option<bool> 
     }
     for at in calls {
         budget.spend(MAX_ARGUMENT)?;
+        // In a cast or a choice, too.
         if argument(tokens, at, family_index)
-            .and_then(scalar)
-            .is_some_and(|value| is_family(value, &families))
+            .is_some_and(|tokens| tokens.iter().any(|token| is_family(*token, &families)))
         {
             return Some(true);
         }
@@ -470,12 +502,19 @@ fn is_family(token: Token, families: &HashSet<&str>) -> bool {
         Word(word) => {
             matches!(word, "AF_ALG" | "PF_ALG" | "$AF_ALG" | "$PF_ALG") || families.contains(word)
         }
+        // Ruby takes the family as a text or a symbol.
+        Text(text) => matches!(
+            text.trim_matches([':', '\'', '"']),
+            "ALG" | "AF_ALG" | "PF_ALG"
+        ),
         _ => false,
     }
 }
 
 fn argument<'a, 'b>(tokens: &'b [Token<'a>], open: usize, index: usize) -> Option<&'b [Token<'a>]> {
     let (mut depth, mut number, mut start) = (0_usize, 0_usize, open + 1);
+    // Without brackets the statement ends them.
+    let bare = tokens.get(open) != Some(&Sign("("));
     for (at, token) in tokens
         .iter()
         .enumerate()
@@ -485,11 +524,12 @@ fn argument<'a, 'b>(tokens: &'b [Token<'a>], open: usize, index: usize) -> Optio
         match token {
             Sign("(" | "[" | "{") => depth += 1,
             Sign(")" | "]" | "}") if depth > 0 => depth -= 1,
-            Sign("," | ")") if depth == 0 => {
+            End if !bare => {}
+            Sign("," | ")" | ";") | End if depth == 0 => {
                 if number == index {
                     return Some(&tokens[start..at]);
                 }
-                if *token == Sign(")") {
+                if *token != Sign(",") {
                     return None;
                 }
                 number += 1;

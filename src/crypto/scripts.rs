@@ -19,11 +19,11 @@ mod table;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{size, ssh, tls, Algorithm},
+    algorithms::{size, ssh, tls, Algorithm, MT19937},
     checks::{Checks, MAYBE},
     ended,
     material::Marks,
-    node, settings, Cryptography, Evidence, File, Occurrence, LIBRARY,
+    node, settings, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, LIBRARY,
 };
 use crate::{contains, phar, Look, SPENT};
 use code::{Kind, HOLE};
@@ -35,7 +35,9 @@ use std::{
 };
 use table::{Ask, Given, Row};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(super) enum Language {
     Php,
     Ruby,
@@ -146,7 +148,7 @@ pub(super) fn compiled(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// What is asked for by a text.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 enum What {
     Digest,
     Mac,
@@ -164,11 +166,53 @@ enum What {
     /// The mode of this cipher, and its number of bits.
     Mode(&'static str, Option<&'static str>),
     /// This with a digest.
-    With(&'static str),
+    With(&'static str, Option<WorkValue>),
     /// The same, where both are found by themselves.
     And(&'static str),
     /// This with so many bits.
     Bits(&'static str),
+}
+
+impl<'de> serde::Deserialize<'de> for What {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        enum Saved {
+            Digest,
+            Mac,
+            Cipher,
+            Token,
+            Key,
+            Curve,
+            Password,
+            Padding,
+            Bare,
+            In(Label),
+            Session,
+            Mode(Label, Option<Label>),
+            With(Label, Option<WorkValue>),
+            And(Label),
+            Bits(Label),
+        }
+        let saved: Saved = serde::Deserialize::deserialize(deserializer)?;
+        Ok(match saved {
+            Saved::Digest => Self::Digest,
+            Saved::Mac => Self::Mac,
+            Saved::Cipher => Self::Cipher,
+            Saved::Token => Self::Token,
+            Saved::Key => Self::Key,
+            Saved::Curve => Self::Curve,
+            Saved::Password => Self::Password,
+            Saved::Padding => Self::Padding,
+            Saved::Bare => Self::Bare,
+            Saved::In(mode) => Self::In(mode.0),
+            Saved::Session => Self::Session,
+            Saved::Mode(mode, bits) => Self::Mode(mode.0, bits.map(|one| one.0)),
+            Saved::With(digest, work) => Self::With(digest.0, work),
+            Saved::And(digest) => Self::And(digest.0),
+            Saved::Bits(bits) => Self::Bits(bits.0),
+        })
+    }
 }
 
 impl What {
@@ -197,7 +241,7 @@ impl What {
                 let all = names::bare_cipher(cipher)?.into_iter();
                 Some(all.map(|cipher| cipher.in_mode(mode).with(bits)).collect())
             }
-            Self::With(of) => {
+            Self::With(of, _) => {
                 let known = names::digest(name)?;
                 let digest = known.first().map(|digest| digest.name);
                 Some(vec![one(of).with(digest)])
@@ -217,7 +261,7 @@ impl What {
     /// What is certain when the text isn't known.
     fn at_least(self) -> Option<Algorithm> {
         match self {
-            Self::With(of) | Self::And(of) | Self::Bits(of) => Some(one(of)),
+            Self::With(of, _) | Self::And(of) | Self::Bits(of) => Some(one(of)),
             Self::Mode(of, bits) => Some(names::bare_cipher(of)?.into_iter().next()?.with(bits)),
             Self::Mac => Some(one("HMAC")),
             _ => None,
@@ -231,22 +275,105 @@ fn one(name: &str) -> Algorithm {
 
 /// What waits until all files are known: the constants of each, and who asks for
 /// one of another file.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// By language and whole name, and whether it can be something else.
+    #[serde(with = "crate::wire::pairs")]
     constants: BTreeMap<(Language, String), (BTreeSet<String>, bool)>,
     waiting: Vec<Waiting>,
     /// What known libraries have and the tables don't, by language and library,
     /// and the first file that uses any of it.
+    #[serde(with = "strange_paths")]
     strange: BTreeMap<(Language, String), (BTreeSet<String>, String)>,
 }
 
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) {
+        let Self {
+            constants,
+            waiting,
+            strange,
+        } = other;
+        for (name, (texts, open)) in constants {
+            let known = self.constants.entry(name).or_default();
+            known.0.extend(texts);
+            known.1 |= open;
+        }
+        self.waiting.extend(waiting);
+        for (name, (symbols, path)) in strange {
+            self.strange
+                .entry(name)
+                .or_insert_with(|| (BTreeSet::new(), path))
+                .0
+                .extend(symbols);
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
 struct Waiting {
     language: Language,
     what: What,
     name: String,
     function: Option<&'static str>,
     place: Occurrence,
+}
+
+impl<'de> serde::Deserialize<'de> for Waiting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            language: Language,
+            what: What,
+            name: String,
+            function: Option<crate::wire::Label>,
+            place: Occurrence,
+        }
+        let Saved {
+            language,
+            what,
+            name,
+            function,
+            place,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            language,
+            what,
+            name,
+            function: function.map(|one| one.0),
+            place,
+        })
+    }
+}
+
+mod strange_paths {
+    use super::Language;
+    use crate::wire::{Path, Relative};
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    type Strange = BTreeMap<(Language, String), (BTreeSet<String>, String)>;
+    type Entry = ((Language, String), (BTreeSet<String>, Path));
+
+    pub(super) fn serialize<S: Serializer>(
+        strange: &Strange,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            strange
+                .iter()
+                .map(|(kind, (symbols, path))| (kind, (symbols, Relative(path)))),
+        )
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Strange, D::Error> {
+        Ok(Vec::<Entry>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(kind, (symbols, path))| (kind, (symbols, path.0)))
+            .collect())
+    }
 }
 
 pub(super) fn finish(into: &mut Cryptography) {
@@ -310,7 +437,7 @@ fn told(
         _ if text.is_empty() => unknown(into, what, function, place),
         Some(all) => {
             for algorithm in all {
-                report(into, algorithm, function, place.clone());
+                report_derived(into, what, algorithm, function, place.clone());
             }
         }
         None if text.contains(HOLE) => unknown(into, what, function, place),
@@ -334,6 +461,26 @@ fn unknown(into: &mut Cryptography, what: What, function: Option<&'static str>, 
 
 fn least(into: &mut Cryptography, what: What, function: Option<&'static str>, place: Occurrence) {
     if let Some(algorithm) = what.at_least() {
+        report_derived(into, what, algorithm, function, place);
+    }
+}
+
+fn report_derived(
+    into: &mut Cryptography,
+    what: What,
+    algorithm: Algorithm,
+    function: Option<&'static str>,
+    place: Occurrence,
+) {
+    if let What::With(_, Some(iterations)) = what {
+        let own = algorithm.only_function();
+        into.found_with_work(
+            algorithm,
+            own.or(function),
+            place,
+            Box::new([("iterations", iterations)]),
+        );
+    } else {
         report(into, algorithm, function, place);
     }
 }
@@ -633,6 +780,7 @@ fn code(
                 code::Kind::Number => kernel::number(raw),
                 code::Kind::Sign | code::Kind::Open | code::Kind::Close => kernel::Token::Sign(raw),
                 code::Kind::End => kernel::Token::End,
+                code::Kind::Text => kernel::Token::Text(raw),
                 _ => kernel::Token::Other,
             }
         });
@@ -679,10 +827,25 @@ fn code(
         for found in uses {
             reader.used(&found);
         }
+        if program.reads_generators() {
+            if let Some((api, call)) = program.named_generator(index) {
+                reader.generator(api, call);
+            }
+        }
         reader.word(index);
         reader.checks(index);
         reader.quoted(index);
         reader.loads(index);
+    }
+    if language == Language::Ruby {
+        for index in 0..program.shape.functions.len() as u32 {
+            if budget.spend(1).is_none() {
+                break;
+            }
+            if let Some((api, call)) = program.ruby_returned_generator(index) {
+                reader.generator(api, call);
+            }
+        }
     }
     reader.modules();
     reader.constants();
@@ -709,6 +872,11 @@ struct Reader<'a, 'b> {
 }
 
 impl Reader<'_, '_> {
+    fn generator(&mut self, api: &str, call: u32) {
+        let place = self.place(call, api.to_owned());
+        self.into.found(MT19937, None, place);
+    }
+
     fn place(&self, token: u32, symbol: String) -> Occurrence {
         let line = self
             .lines
@@ -905,6 +1073,41 @@ impl Reader<'_, '_> {
             }
             return;
         };
+        let inputs: &[Given] = match (self.program.language, class.as_str(), found.name.as_str()) {
+            (Language::Php, "", "openssl_encrypt" | "openssl_decrypt") => &[
+                Given::At(2),
+                Given::At(4),
+                Given::Key("passphrase"),
+                Given::Key("iv"),
+            ],
+            (Language::Php, "", "hash_hmac" | "hash_hmac_file") => {
+                &[Given::At(2), Given::Key("key")]
+            }
+            (Language::Php, "", "hash_pbkdf2") => &[
+                Given::At(1),
+                Given::At(2),
+                Given::Key("password"),
+                Given::Key("salt"),
+            ],
+            (Language::Ruby, "OpenSSL::HMAC", "digest" | "hexdigest" | "new") => &[Given::At(1)],
+            (Language::Ruby, "OpenSSL::PKCS5", "pbkdf2_hmac" | "pbkdf2_hmac_sha1") => {
+                &[Given::At(0), Given::At(1)]
+            }
+            (Language::Ruby, "OpenSSL::KDF", "pbkdf2_hmac" | "scrypt") => {
+                &[Given::At(0), Given::Key("salt")]
+            }
+            _ => &[],
+        };
+        for input in inputs {
+            if let Some((from, to)) = self.argument(*input, found, 0) {
+                if let Some((api, call)) = self
+                    .program
+                    .generator_reaches(self.program.value_of(from, to), found.token)
+                {
+                    self.generator(api, call);
+                }
+            }
+        }
         // A class that is only named says no more than its name.
         let is_told = matches!(
             row.2,
@@ -1118,6 +1321,33 @@ impl Reader<'_, '_> {
         skip: usize,
         place: Occurrence,
     ) {
+        let iterations = match (self.program.language, place.symbol.as_str()) {
+            (Language::Php, "hash_pbkdf2" | "openssl_pbkdf2") => Some(Given::At(3)),
+            (Language::Ruby, "OpenSSL::PKCS5.pbkdf2_hmac" | "OpenSSL::PKCS5.pbkdf2_hmac_sha1") => {
+                Some(Given::At(2))
+            }
+            (Language::Ruby, "OpenSSL::KDF.pbkdf2_hmac") => Some(Given::Key("iterations")),
+            _ => None,
+        }
+        .map(|given| {
+            if self.has_spread(found) {
+                WorkValue::AtRuntime
+            } else {
+                let range = if self.program.language == Language::Php {
+                    self.argument(Given::Key("iterations"), found, skip)
+                        .or_else(|| {
+                            found
+                                .arguments
+                                .get(3 + skip)
+                                .copied()
+                                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                        })
+                } else {
+                    self.argument(given, found, skip)
+                };
+                self.work_number(range)
+            }
+        });
         let mut look = |what: What, given: Given, usual: Option<&str>| {
             let range = self.argument(given, found, skip);
             // One in options that come from elsewhere isn't the usual one.
@@ -1127,16 +1357,31 @@ impl Reader<'_, '_> {
         };
         match ask {
             Ask::Nothing => {}
-            Ask::Is(name) => report(self.into, one(name), function, place),
+            Ask::Is(name) => {
+                let work = self.ruby_work(&place.symbol, found, skip);
+                let algorithm = one(name);
+                self.into.found_with_work(
+                    algorithm,
+                    algorithm.only_function().or(function),
+                    place,
+                    work,
+                );
+            }
             Ask::All(names) => {
                 for name in names {
-                    report(self.into, one(name), function, place.clone());
+                    report_derived(
+                        self.into,
+                        What::With(name, iterations.filter(|_| *name == "PBKDF2")),
+                        one(name),
+                        function,
+                        place.clone(),
+                    );
                 }
             }
             Ask::Hash(given, usual) => look(What::Digest, given, usual),
             Ask::Hmac(given, usual) => look(What::Mac, given, usual),
             Ask::Cipher(given, usual) => look(What::Cipher, given, usual),
-            Ask::Derive(name, given, usual) => look(What::With(name), given, usual),
+            Ask::Derive(name, given, usual) => look(What::With(name, iterations), given, usual),
             Ask::SignedBy(name, given, usual) => look(What::And(name), given, usual),
             Ask::Signature(given, usual) => {
                 look(What::Digest, given, usual);
@@ -1584,14 +1829,30 @@ impl Reader<'_, '_> {
                 }
                 return is_open;
             }
-            Value::Object(_) | Value::List(..) | Value::Code => return true,
+            Value::Object(_) | Value::List(..) | Value::Code | Value::Random(..) => return true,
         }
         false
     }
 
     /// PHP has a constant for what it takes for the best at the time.
     fn password(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
-        let range = self.argument(given, found, skip);
+        let position = |index, key| {
+            found
+                .arguments
+                .get(index + skip)
+                .copied()
+                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                .or_else(|| self.argument(Given::Key(key), found, skip))
+        };
+        let range = match given {
+            Given::At(index) => position(index, "algo"),
+            Given::Key(_) => self.argument(given, found, skip),
+        };
+        let options = position(2, "options").map(|(from, to)| self.program.value_of(from, to));
+        let is_spread = found
+            .arguments
+            .iter()
+            .any(|&(from, _)| self.program.text(from) == b"...");
         let values = range.map(|(from, to)| self.program.value_of(from, to));
         let is_default = |value: &Value| {
             matches!(value, Value::Null)
@@ -1602,16 +1863,122 @@ impl Reader<'_, '_> {
             .is_none_or(|values| values.known.iter().any(is_default));
         if usual {
             // In every PHP that there is so far.
-            report(self.into, one("bcrypt"), None, place.clone());
+            let work = self.php_work("bcrypt", options.as_ref(), is_spread);
+            self.into
+                .found_with_work(one("bcrypt"), None, place.clone(), work);
         }
-        let Some(values) = values else { return };
+        let Some(values) = values else {
+            if is_spread {
+                self.into.missed(self.path, CHOSEN);
+            }
+            return;
+        };
         let (mut is_open, mut other) = (values.open, false);
         for value in values.known.into_iter().filter(|value| !is_default(value)) {
-            is_open |= self.value(What::Password, value, None, &place, &mut other, 1);
+            let algorithms = match &value {
+                Value::Text(name)
+                | Value::Name(name)
+                | Value::Object(name)
+                | Value::Made(_, name) => names::password(name),
+                Value::Number(number) => names::password(&number.to_string()),
+                _ => None,
+            };
+            if let Some(algorithms) = algorithms {
+                for algorithm in algorithms {
+                    let work = self.php_work(algorithm.name, options.as_ref(), is_spread);
+                    self.into
+                        .found_with_work(algorithm, None, place.clone(), work);
+                }
+            } else {
+                is_open |= self.value(What::Password, value, None, &place, &mut other, 1);
+            }
         }
         if is_open {
             self.into.missed(self.path, CHOSEN);
         }
+    }
+
+    fn php_work(
+        &self,
+        algorithm: &str,
+        options: Option<&Values>,
+        is_spread: bool,
+    ) -> WorkParameters {
+        let keys: &[(&str, &str)] = match algorithm {
+            "bcrypt" => &[("cost", "cost")],
+            "Argon2" => &[
+                ("memory-kib", "memory_cost"),
+                ("passes", "time_cost"),
+                ("lanes", "threads"),
+            ],
+            _ => &[],
+        };
+        keys.iter()
+            .map(|&(name, key)| {
+                let work = match options {
+                    _ if is_spread => WorkValue::AtRuntime,
+                    None => WorkValue::Default,
+                    Some(values) if !values.open && values.known.len() == 1 => {
+                        match values.known.first() {
+                            Some(Value::List(from, to)) => {
+                                match self.program.option(*from, *to, key) {
+                                    (_, true) => WorkValue::AtRuntime,
+                                    (Some(range), false) => self.work_number(Some(range)),
+                                    (None, false) => WorkValue::Default,
+                                }
+                            }
+                            _ => WorkValue::AtRuntime,
+                        }
+                    }
+                    Some(_) => WorkValue::AtRuntime,
+                };
+                (name, work)
+            })
+            .collect()
+    }
+
+    fn has_spread(&self, found: &Use) -> bool {
+        found
+            .arguments
+            .iter()
+            .any(|&(from, _)| matches!(self.program.text(from), b"..." | b"*" | b"**"))
+    }
+
+    fn ruby_work(&self, symbol: &str, found: &Use, skip: usize) -> WorkParameters {
+        if self.program.language != Language::Ruby {
+            return Box::default();
+        }
+        let (keys, default): (&[(&str, &str)], _) = match symbol {
+            "OpenSSL::KDF.scrypt" => (&[("n", "N"), ("r", "r"), ("p", "p")], false),
+            "BCrypt::Password.create" => (&[("cost", "cost")], true),
+            _ => return Box::default(),
+        };
+        keys.iter()
+            .map(|&(name, key)| {
+                let range = self.argument(Given::Key(key), found, skip);
+                let work = match range {
+                    _ if self.has_spread(found) => WorkValue::AtRuntime,
+                    None if default && found.arguments.len() == skip + 1 => WorkValue::Default,
+                    _ => self.work_number(range),
+                };
+                (name, work)
+            })
+            .collect()
+    }
+
+    fn work_number(&self, range: Option<(u32, u32)>) -> WorkValue {
+        let number = range.and_then(|(from, to)| {
+            let values = self.program.value_of(from, to);
+            match values.known.first() {
+                Some(Value::Number(number))
+                    if !values.open && !values.usual && values.known.len() == 1 =>
+                {
+                    Some(*number)
+                }
+                _ => None,
+            }
+        });
+        WorkValue::number(number)
     }
 
     /// `['private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1']`
@@ -1910,6 +2277,8 @@ pub(super) fn is_about(path: &str, name: &str) -> bool {
         _ => false,
     }
 }
+
+pub(super) use table::is_package as is_crypto_package;
 
 /// The files in which packages say what they are and need. They name packages for
 /// cryptography, which uses none. `true` for one of these.

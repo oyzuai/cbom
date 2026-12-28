@@ -7,7 +7,9 @@ use std::collections::HashMap;
 pub(super) fn read(into: &mut Cryptography, file: &File, all: &[Token]) -> Option<()> {
     let kind = |at: usize| all.get(at).map(|token| &token.kind);
     file.budget.spend(all.len())?;
+    // Whether the name in each of them was read, and whether one was given up.
     let mut addresses = HashMap::new();
+    let mut open = false;
     for (at, token) in all.iter().enumerate() {
         match token.kind {
             Word("sockaddr_alg" | "sockaddr_alg_new") => {
@@ -18,15 +20,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File, all: &[Token]) -> Optio
                     continue;
                 };
                 file.budget.spend(32 + address.len())?;
-                addresses.insert(*address, false);
-                let Some((open, _)) = (at + 2..(at + 8).min(all.len()))
+                open |= addresses.insert(*address, false) == Some(false);
+                let Some((start, _)) = (at + 2..(at + 8).min(all.len()))
                     .map(|index| (index, &all[index].kind))
                     .take_while(|(_, kind)| !matches!(kind, Sign(b';' | b')') | End))
                     .find(|(_, kind)| **kind == Sign(b'{'))
                 else {
                     continue;
                 };
-                let (present, name, line) = initializer(file, &all[open + 1..], token.line)?;
+                let (present, name, line) = initializer(file, &all[start + 1..], token.line)?;
                 if present {
                     let found =
                         kernel::source(into, file, name, None, line, "sockaddr_alg.salg_name")
@@ -48,9 +50,6 @@ pub(super) fn read(into: &mut Cryptography, file: &File, all: &[Token]) -> Optio
                     }
                     _ => None,
                 };
-                let Some(written) = receiver.and_then(|address| addresses.get_mut(address)) else {
-                    continue;
-                };
                 let next = kind(at + 1);
                 let copy = next == Some(&Sign(b',')) && is_copy(file, &all[..at])?;
                 if copy || next == Some(&Sign(b'=')) {
@@ -64,16 +63,51 @@ pub(super) fn read(into: &mut Cryptography, file: &File, all: &[Token]) -> Optio
                         "sockaddr_alg.salg_name",
                     )
                     .ok()?;
-                    *written |= found;
-                } else if matches!(next, Some(Sign(b',' | b'['))) && !*written {
-                    kernel::source_code::handled(into, file.path);
-                    into.missed(file.path, kernel::CHOSEN);
+                    if let Some(written) = receiver.and_then(|address| addresses.get_mut(address)) {
+                        *written |= found;
+                    }
+                } else if matches!(next, Some(Sign(b',' | b'[' | b')')))
+                    && receiver_or_member(all, at)
+                    && !only_looks(file, &all[..at])?
+                {
+                    open = true;
                 }
             }
             _ => {}
         }
     }
+    if open || addresses.values().any(|read| !read) {
+        kernel::source_code::handled(into, file.path);
+        into.missed(file.path, kernel::CHOSEN);
+    }
     Some(())
+}
+
+/// The name is a member of something here, and not one that is declared.
+fn receiver_or_member(all: &[Token], at: usize) -> bool {
+    at.checked_sub(1)
+        .is_some_and(|before| matches!(all[before].kind, Sign(b'.' | b'>')))
+}
+
+/// The function that is given the name reads it and writes nothing there.
+fn only_looks(file: &File, before: &[Token]) -> Option<bool> {
+    let mut depth = 0_usize;
+    for pair in before.windows(2).rev().take(64) {
+        file.budget.spend(4)?;
+        match (&pair[0].kind, &pair[1].kind) {
+            (_, Sign(b')')) => depth += 1,
+            (_, Sign(b'(')) if depth > 0 => depth -= 1,
+            (Word(name), Sign(b'(')) => {
+                return Some(matches!(
+                    *name,
+                    "printf" | "fprintf" | "strcmp" | "strncmp" | "strlen" | "sizeof" | "puts"
+                ))
+            }
+            (_, Sign(b';' | b'{' | b'}')) => break,
+            _ => {}
+        }
+    }
+    Some(false)
 }
 
 fn initializer<'a>(

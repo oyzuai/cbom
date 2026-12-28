@@ -3,6 +3,8 @@
 //! is. What takes knowing the type of a value is only read where the name of
 //! the method leaves no doubt.
 
+mod wrappers;
+
 use super::{
     may_bring_its_own, package,
     table::{CIPHERS, CURVES, FUNCTIONS, MODES, PACKAGES, SSH, TLS},
@@ -11,7 +13,8 @@ use crate::crypto::linux_kernel as kernel;
 use crate::crypto::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
-    name as short, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
+    name as short, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
+    MORE_PLACES,
 };
 use crate::SPENT;
 use std::{
@@ -20,6 +23,7 @@ use std::{
     rc::Rc,
     sync::LazyLock,
 };
+use wrappers::{digest_argument, Flow, CHOSEN, NOT_FOLLOWED};
 
 /// Each token takes many times what the text of a short one does. The largest
 /// files that people generate have a tenth of these.
@@ -120,16 +124,80 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
 });
 
 /// What waits until every `go.mod` is known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Later {
     /// The path of each module, by its folder.
+    #[serde(with = "crate::wire::path_values")]
     modules: HashMap<String, String>,
     uses: Vec<Pending>,
     /// Packages that may bring cryptography of their own, each with the first
     /// file that imports it.
+    #[serde(with = "crate::wire::path_values")]
     unknown: BTreeMap<String, String>,
+    #[serde(with = "crate::wire::path_keys")]
+    sources: BTreeMap<String, BTreeMap<String, PackageFiles>>,
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct PackageFiles {
+    count: usize,
+    #[serde(with = "crate::wire::path_pairs")]
+    wrappers: Vec<(String, DigestCoverage)>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct DigestCoverage {
+    chosen: bool,
+    forwarded: bool,
+    limited: bool,
+}
+
+impl DigestCoverage {
+    fn reason(&self, siblings: bool) -> Option<&'static str> {
+        if self.limited {
+            Some(NOT_FOLLOWED)
+        } else if self.forwarded && siblings {
+            Some("a digest is chosen when it runs; calls from other Go files aren't followed")
+        } else {
+            self.chosen.then_some(CHOSEN)
+        }
+    }
+}
+
+impl Later {
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) -> usize {
+        let Self {
+            modules,
+            uses,
+            unknown,
+            sources,
+        } = other;
+        self.modules.extend(modules);
+        self.uses.extend(uses);
+        let mut duplicate = 0;
+        for (name, path) in unknown {
+            match self.unknown.entry(name) {
+                std::collections::btree_map::Entry::Occupied(known) => {
+                    duplicate += known.key().len() + path.len() + size_of::<String>();
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(path);
+                }
+            }
+        }
+        for (folder, packages) in sources {
+            let known = self.sources.entry(folder).or_default();
+            for (package, PackageFiles { count, wrappers }) in packages {
+                let files = known.entry(package).or_default();
+                files.count += count;
+                files.wrappers.extend(wrappers);
+            }
+        }
+        duplicate
+    }
+}
+
+#[derive(serde::Serialize)]
 struct Pending {
     algorithm: Algorithm,
     function: Option<&'static str>,
@@ -137,6 +205,37 @@ struct Pending {
     /// Its caller is still without its package.
     place: Occurrence,
     is_main: bool,
+    work: WorkParameters,
+}
+
+impl<'de> serde::Deserialize<'de> for Pending {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            algorithm: Algorithm,
+            function: Option<crate::wire::Label>,
+            checks: Checks,
+            place: Occurrence,
+            is_main: bool,
+            work: crate::crypto::SavedWork,
+        }
+        let Saved {
+            algorithm,
+            function,
+            checks,
+            place,
+            is_main,
+            work,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            algorithm,
+            function: function.map(|one| one.0),
+            checks,
+            place,
+            is_main,
+            work: work.0,
+        })
+    }
 }
 
 fn folder(path: &str) -> &str {
@@ -161,6 +260,13 @@ pub(in crate::crypto) fn module(into: &mut Cryptography, file: &File) {
 
 pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let later = std::mem::take(&mut into.go);
+    for package in later.sources.values().flat_map(BTreeMap::values) {
+        for (path, coverage) in &package.wrappers {
+            if let Some(reason) = coverage.reason(package.count > 1) {
+                into.missed(path, reason);
+            }
+        }
+    }
     let own: HashSet<&str> = later.modules.values().map(String::as_str).collect();
     for (path, file) in &later.unknown {
         let ends = path.match_indices('/').map(|(at, _)| at);
@@ -190,7 +296,12 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         let caller = pending.place.caller.unwrap_or_default();
         pending.place.caller = Some(format!("{package}.{caller}"));
         match pending.checks {
-            Checks::Unseen => into.found(pending.algorithm, pending.function, pending.place),
+            Checks::Unseen => into.found_with_work(
+                pending.algorithm,
+                pending.function,
+                pending.place,
+                pending.work,
+            ),
             checks => into.found_checked(checks, pending.place),
         };
     }
@@ -220,6 +331,7 @@ enum What<'a> {
 struct Token<'a> {
     what: What<'a>,
     line: u32,
+    end_line: u32,
 }
 
 /// The tokens of a file, without its comments.
@@ -298,7 +410,11 @@ fn scan<'a>(text: &'a str, each: &mut dyn FnMut(Token<'a>) -> bool) -> Option<()
                 What::Sign(byte)
             }
         };
-        if !each(Token { what, line: from }) {
+        if !each(Token {
+            what,
+            line: from,
+            end_line: line,
+        }) {
             break;
         }
     }
@@ -421,9 +537,10 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let size = size_of::<Pending>() + size_of::<Found>() + file.path.len();
     let mut room = |found: &Found| {
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
-        into.keep(size + found.symbol.len() + caller)
+        into.keep(size + found.symbol.len() + caller + size_of_val(&*found.work))
     };
-    let found = source.uses(file, &mut room)?;
+    let (found, coverage) = source.uses(file, &mut room)?;
+    remember_source(into, file, &source, coverage)?;
     if found.iter().any(|found| found.is_open) {
         into.missed(file.path, MAYBE);
     }
@@ -445,12 +562,54 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 source: None,
             },
             is_main,
+            work: used.work,
         });
     }
     Ok(())
 }
 
+fn remember_source(
+    into: &mut Cryptography,
+    file: &File,
+    source: &Source<'_>,
+    coverage: DigestCoverage,
+) -> Result<(), &'static str> {
+    let Some(What::Name(package)) = source.what(1) else {
+        if let Some(reason) = coverage.reason(false) {
+            into.missed(file.path, reason);
+        }
+        return Ok(());
+    };
+    let package = short(package);
+    let folder = folder(file.path);
+    let known = into
+        .go
+        .sources
+        .get(folder)
+        .is_some_and(|group| group.contains_key(&package));
+    let report = coverage.forwarded || coverage.reason(false).is_some();
+    if !known && !into.keep(folder.len() + package.len() + size_of::<PackageFiles>())
+        || report && !into.keep(file.path.len() + size_of::<DigestCoverage>())
+    {
+        return Err(MORE_PLACES);
+    }
+    let files = into
+        .go
+        .sources
+        .entry(folder.to_owned())
+        .or_default()
+        .entry(package)
+        .or_default();
+    files.count += 1;
+    if report {
+        files.wrappers.push((file.path.to_owned(), coverage));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
 struct Found {
+    at: usize,
     algorithm: Algorithm,
     function: Option<&'static str>,
     checks: Checks,
@@ -459,6 +618,7 @@ struct Found {
     symbol: Cow<'static, str>,
     line: u32,
     caller: Option<Rc<str>>,
+    work: WorkParameters,
 }
 
 /// A name of another package, and the first token behind it.
@@ -491,7 +651,7 @@ impl<'a> Source<'a> {
         }
         file.budget.spend(self.tokens.len())?;
         let open = self.open.iter().any(|import| import.path == UNIX);
-        let (mut uses, mut read) = (false, false);
+        let (mut uses, mut read, mut open_address) = (false, false, false);
         for (at, token) in self.tokens.iter().enumerate() {
             if !matches!(token.what, What::Name("Socket" | "SockaddrALG")) {
                 continue;
@@ -518,6 +678,15 @@ impl<'a> Source<'a> {
             }
             uses = true;
             if !self.is(at + 1, b'{') {
+                // A pointer to one is given what another place makes.
+                let first = if at >= 2 && self.is(at - 1, b'.') {
+                    at - 2
+                } else {
+                    at
+                };
+                open_address |= !first
+                    .checked_sub(1)
+                    .is_some_and(|before| self.is(before, b'*'));
                 continue;
             }
             let (kind, name) = self.kernel_fields(at + 1, file)?;
@@ -536,7 +705,7 @@ impl<'a> Source<'a> {
             }
             read = true;
         }
-        if uses && !read {
+        if open_address || uses && !read {
             kernel::source_code::handled(into, file.path);
             into.missed(file.path, kernel::CHOSEN);
         }
@@ -685,17 +854,46 @@ impl<'a> Source<'a> {
         if !self.is(behind, b'=') || self.is(behind + 1, b'=') {
             return None;
         }
-        // `size = 2048 * n` isn't 2048.
-        let goes_on = matches!(
-            self.what(behind + 2),
+        let (start, end) = (behind + 1, behind + 5);
+        if let Some(number) = self
+            .small_shift(start, end)
+            .filter(|_| !self.continues(end))
+        {
+            return Some(Some(number));
+        }
+        Some(match self.what(start) {
+            Some(What::Number(number)) if !self.continues(start + 1) => value(number),
+            _ => None,
+        })
+    }
+
+    fn continues(&self, at: usize) -> bool {
+        matches!(
+            self.what(at),
             Some(What::Sign(
                 b'*' | b'+' | b'-' | b'/' | b'<' | b'>' | b'%' | b'|' | b'&' | b'^' | b'.'
             ))
-        );
-        Some(match self.what(behind + 1) {
-            Some(What::Number(number)) if !goes_on => value(number),
-            _ => None,
-        })
+        )
+    }
+
+    fn small_shift(&self, from: usize, to: usize) -> Option<i32> {
+        if to != from + 4 || !self.is(from + 1, b'<') || !self.is(from + 2, b'<') {
+            return None;
+        }
+        let (Some(What::Number(left)), Some(What::Number(right))) =
+            (self.what(from), self.what(from + 3))
+        else {
+            return None;
+        };
+        let bits = u32::try_from(value(right)?).ok()?;
+        i32::try_from(
+            i64::from(value(left)?).checked_mul(
+                1_i64
+                    .checked_shl(bits)
+                    .filter(|multiplier| *multiplier > 0)?,
+            )?,
+        )
+        .ok()
     }
 
     /// Those that all of the file knows.
@@ -831,6 +1029,9 @@ impl<'a> Source<'a> {
 
     /// The number of an argument, in the function that starts at `start`.
     fn number(&self, (from, to): (usize, usize), start: usize) -> Option<i32> {
+        if let Some(number) = self.small_shift(from, to) {
+            return Some(number);
+        }
         if to != from + 1 {
             return None;
         }
@@ -852,13 +1053,47 @@ impl<'a> Source<'a> {
         (!inside.any(changes)).then_some(number)
     }
 
+    fn work(
+        &self,
+        symbol: &str,
+        behind: usize,
+        start: usize,
+        file: &File,
+    ) -> Option<WorkParameters> {
+        let slots: &[(&str, usize)] = match symbol {
+            "crypto/pbkdf2.Key" => &[("iterations", 3)],
+            "golang.org/x/crypto/pbkdf2.Key" => &[("iterations", 2)],
+            "golang.org/x/crypto/bcrypt.GenerateFromPassword" => &[("cost", 1)],
+            "golang.org/x/crypto/scrypt.Key" => &[("n", 2), ("r", 3), ("p", 4)],
+            "golang.org/x/crypto/argon2.Key" | "golang.org/x/crypto/argon2.IDKey" => {
+                &[("passes", 2), ("memory-kib", 3), ("lanes", 4)]
+            }
+            _ => return Some(Box::default()),
+        };
+        let args = self.arguments(behind, file)?;
+        file.budget
+            .spend(behind.saturating_sub(start) * slots.len())?;
+        Some(
+            slots
+                .iter()
+                .map(|&(name, index)| {
+                    let number = args.get(index).and_then(|arg| self.number(*arg, start));
+                    (name, WorkValue::number(number.map(i64::from)))
+                })
+                .collect(),
+        )
+    }
+
     /// Every use of something known, as long as there is room for it.
     fn uses(
         &self,
         file: &File,
         room: &mut dyn FnMut(&Found) -> bool,
-    ) -> Result<Vec<Found>, &'static str> {
+    ) -> Result<(Vec<Found>, DigestCoverage), &'static str> {
         let mut out = Vec::new();
+        let has_hash_type = self.paths.contains(&"crypto");
+        let mut methods = Vec::new();
+        let mut method_limit = false;
         // Ciphers by the variable they are in, and all of the same function.
         let mut ciphers: HashMap<&str, &'static str> = HashMap::new();
         let mut of_function: Vec<&'static str> = Vec::new();
@@ -905,6 +1140,7 @@ impl<'a> Source<'a> {
                     let is_off = self.is_unchecked(at, inside, start, file).ok_or(SPENT)?;
                     if let Some(is_certain) = is_off {
                         let found = Found {
+                            at,
                             algorithm: tls(),
                             function: None,
                             checks: Checks::Off,
@@ -912,6 +1148,7 @@ impl<'a> Source<'a> {
                             symbol: "crypto/tls.Config".into(),
                             line: self.tokens[at].line,
                             caller: caller.clone(),
+                            work: Box::default(),
                         };
                         if !room(&found) {
                             return Err(MORE_PLACES);
@@ -934,11 +1171,22 @@ impl<'a> Source<'a> {
                 }
                 _ => {}
             }
+            if has_hash_type
+                && self.is(at + 1, b'.')
+                && self.what(at + 2) == Some(What::Name("New"))
+                && self.is(at + 3, b'(')
+            {
+                if methods.len() == 128 << 10 {
+                    method_limit = true;
+                } else {
+                    methods.push((at, caller.clone()));
+                }
+            }
             let Some(reference) = self.reference(at) else {
                 continue;
             };
             let behind = reference.behind;
-            let (algorithm, function, symbol) = match reference.what {
+            let (algorithm, function, symbol): (_, _, Cow<'static, str>) = match reference.what {
                 Known::Package(path, member, algorithm) if self.is(behind, b'(') => {
                     let algorithm = named(algorithm).expect("the table names known algorithms");
                     (
@@ -969,7 +1217,9 @@ impl<'a> Source<'a> {
                     (algorithm, function, row.symbol.into())
                 }
             };
+            let work = self.work(&symbol, behind, start, file).ok_or(SPENT)?;
             let found = Found {
+                at,
                 algorithm,
                 function,
                 checks: Checks::Unseen,
@@ -977,6 +1227,7 @@ impl<'a> Source<'a> {
                 symbol,
                 line: self.tokens[at].line,
                 caller: caller.clone(),
+                work,
             };
             if !room(&found) {
                 return Err(MORE_PLACES);
@@ -984,7 +1235,147 @@ impl<'a> Source<'a> {
             out.push(found);
         }
         settle(&mut out, &mut waiting, &of_function);
-        Ok(out)
+        let coverage = if method_limit {
+            DigestCoverage {
+                limited: true,
+                ..DigestCoverage::default()
+            }
+        } else {
+            self.follow_digests(file, &mut out, methods, room)
+        };
+        Ok((out, coverage))
+    }
+
+    fn follow_digests(
+        &self,
+        file: &File,
+        found: &mut Vec<Found>,
+        methods: Vec<(usize, Option<Rc<str>>)>,
+        room: &mut dyn FnMut(&Found) -> bool,
+    ) -> DigestCoverage {
+        let mut coverage = DigestCoverage::default();
+        if methods.is_empty()
+            && !found
+                .iter()
+                .any(|used| digest_argument(&used.symbol).is_some())
+        {
+            return coverage;
+        }
+        let Some(mut flow) = Flow::read(self, file) else {
+            coverage.limited = true;
+            return coverage;
+        };
+        let mut extra = Vec::new();
+        let mut changes = Vec::new();
+        for (place, used) in found.iter().enumerate() {
+            let Some(argument) = digest_argument(&used.symbol) else {
+                continue;
+            };
+            match flow.imported(used.at) {
+                Some(false) => {
+                    changes.push((place, None));
+                    continue;
+                }
+                Some(true) => {}
+                None => {
+                    coverage.limited = true;
+                    break;
+                }
+            }
+            let Some(reference) = self.reference(used.at) else {
+                continue;
+            };
+            let Some(digests) = flow.digests(reference.behind, argument) else {
+                coverage.limited = true;
+                break;
+            };
+            let open = digests.open || digests.known.is_empty();
+            coverage.chosen |= open;
+            coverage.forwarded |= digests.forwarded;
+            let Known::Row(row) = reference.what else {
+                continue;
+            };
+            let Some((name, _)) = row.function else {
+                continue;
+            };
+            let base = named(name).expect("the table names known algorithms");
+            let mut algorithms = digests.known.into_iter().map(|digest| {
+                if base.name == "HMAC" {
+                    hmac(digest).unwrap_or_else(|| base.with(Some(digest)))
+                } else {
+                    base.with(Some(digest))
+                }
+            });
+            if !open {
+                if let Some(first) = algorithms.next() {
+                    changes.push((place, Some(first)));
+                }
+            }
+            for algorithm in algorithms {
+                if !open || algorithm != used.algorithm {
+                    let candidate = Found {
+                        algorithm,
+                        ..used.clone()
+                    };
+                    if !room(&candidate) {
+                        coverage.limited = true;
+                        break;
+                    }
+                    extra.push(candidate);
+                }
+            }
+            if coverage.limited {
+                break;
+            }
+        }
+        if !coverage.limited {
+            for (at, caller) in methods {
+                match flow.hash_new(at) {
+                    Some(Some(digests)) => {
+                        coverage.chosen |= digests.open || digests.known.is_empty();
+                        coverage.forwarded |= digests.forwarded;
+                        for digest in digests.known {
+                            let candidate = Found {
+                                at,
+                                algorithm: hash(digest).expect("the table names known digests"),
+                                function: None,
+                                checks: Checks::Unseen,
+                                is_open: false,
+                                symbol: "crypto.Hash.New".into(),
+                                line: self.tokens[at].line,
+                                caller: caller.clone(),
+                                work: WorkParameters::default(),
+                            };
+                            if !room(&candidate) {
+                                coverage.limited = true;
+                                break;
+                            }
+                            extra.push(candidate);
+                        }
+                        if coverage.limited {
+                            break;
+                        }
+                    }
+                    Some(None) => {}
+                    None => {
+                        coverage.limited = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !coverage.limited {
+            for (place, algorithm) in changes {
+                if let Some(algorithm) = algorithm {
+                    found[place].algorithm = algorithm;
+                } else {
+                    found[place].at = usize::MAX;
+                }
+            }
+            found.retain(|used| used.at != usize::MAX);
+            found.extend(extra);
+        }
+        coverage
     }
 
     /// See which names stand for `tls.Config`: `type C = tls.Config`, `type C tls.Config`.
@@ -1145,18 +1536,17 @@ impl<'a> Source<'a> {
                     None => None,
                 },
                 _ if matches!(name, "HMAC" | "HKDF" | "PBKDF2") => {
-                    let digest = |row: &'static Row| {
-                        let (name, _) = row.function?;
-                        hash(name).map(|_| name)
-                    };
-                    let mut found = None;
+                    let mut digest = None;
                     for part in arguments {
-                        found = self.within(part, file, digest)?;
-                        if found.is_some() {
+                        digest = self.within(part, file, |row| {
+                            let (name, _) = row.function?;
+                            hash(name).map(|_| name)
+                        })?;
+                        if digest.is_some() {
                             break;
                         }
                     }
-                    found
+                    digest
                 }
                 _ => None,
             };

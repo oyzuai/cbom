@@ -578,3 +578,36 @@ fn what_is_somewhere_else_is_said() {
         has(name, text, &[]);
     }
 }
+
+/// Ruby doesn't take this, but what else is in the file is still read.
+#[test]
+fn a_method_that_ends_on_its_first_line_has_nothing_in_it() {
+    let text = "require 'openssl'\ndef key end\nOpenSSL::HMAC.digest('SHA256', key(), x)\n";
+    has("a.rb", text, &["HMAC-SHA-256"]);
+}
+
+/// Perl has had these since 5.20.
+#[test]
+fn a_parameter_that_takes_the_next_argument_is_read() {
+    let text =
+        "use Digest::MD5;\nsub key ($text = shift) { Digest::MD5->new->add($text) }\nkey(1);\n";
+    has("a.pl", text, &["MD5"]);
+}
+
+#[test]
+fn a_place_that_no_table_has_is_not_known() {
+    let text = "local digest = require('openssl.digest')\n\
+                local all = {'md5'}\ndigest.new(all[0x8000000000000000])\ndigest.new('sha1')\n";
+    let answer = scan("a.lua", text.as_bytes());
+    assert!(names(&answer).contains(&"SHA-1"));
+    assert!(!unread(&answer).contains("broke this tool"), "{answer}");
+}
+
+#[test]
+fn a_php_constant_can_have_its_name_in_double_quotes() {
+    has(
+        "a.php",
+        "<?php\ndefine(\"ALG\", \"md5\");\ndefine('OTHER', 'sha1');\necho hash(ALG, $a), hash(OTHER, $a);",
+        &["MD5", "SHA-1"],
+    );
+}

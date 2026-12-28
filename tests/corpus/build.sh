@@ -19,6 +19,7 @@ out=$here/built
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 rm -rf "$out" && mkdir -p "$out"
+python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
 python3 -I "$here/extensions.py"
 
@@ -48,6 +49,7 @@ wait
 (cd "$here/src/joined/go" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$work/go-joined" ./cmd/server)
 pack "$work/go-joined" go-joined
+python3 "$here/go-wrappers.py"
 
 java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done
@@ -66,6 +68,18 @@ jar_of "$out/checks.jar" -C "$work/java/checks" .
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/known" "$here/src/java/known/ex/Known.java"
 jar_of "$out/known.jar" -C "$work/java/known" .
+python3 "$here/java-library-meanings.py"
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/library-calls" "$here/src/java/library-meanings/Calls.java"
+jar_of "$out/java-library-calls.jar" -C "$work/java/library-calls" .
+javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
+  -d "$work/java/library-parameters" "$here/src/java/library-meanings/Parameters.java"
+jar_of "$out/java-library-parameters.jar" -C "$work/java/library-parameters" .
+java -cp "$KOTLIN/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
+  -cp "$(echo "$KOTLIN"/kotlin-stdlib-[0-9]*.jar)" -jvm-target 17 \
+  -d "$work/java/library-calls-kotlin" "$here/src/java/library-meanings/Calls.kt" \
+  "$here/src/java/libraries"
+jar_of "$out/kotlin-library-calls.jar" -C "$work/java/library-calls-kotlin" .
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/filled" "$here/src/java/filled/ex/Filled.java"
 jar_of "$out/filled.jar" -C "$work/java/filled" .
