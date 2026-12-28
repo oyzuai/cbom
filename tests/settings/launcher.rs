@@ -4,7 +4,7 @@ use serde_json::json;
 #[test]
 fn go_curve_names_in_settings() {
     for (file, text) in [
-        ("settings.ini", "curves = CurveP256,CurveP384\n"),
+        ("settings.ini", "curves = CurveP256,24\n"),
         ("unknown.conf", "selection = CurveP256,CurveP384\n"),
         ("settings.toml", "selection = ['CurveP256', 'CurveP384']\n"),
         ("settings.yaml", "selection: [CurveP256, CurveP384]\n"),
@@ -13,7 +13,7 @@ fn go_curve_names_in_settings() {
             "{\"selection\": [\"CurveP256\", \"CurveP384\"]}",
         ),
         (".env", "CURVES=CurveP256,CurveP384\n"),
-        ("openssl.cnf", "Groups = CurveP256:24\n"),
+        ("openssl.cnf", "Groups = prime256v1:secp384r1\n"),
         ("stunnel.conf", "selection = CurveP256:CurveP384\n"),
         ("main.cf", "selection = CurveP256:CurveP384\n"),
         (

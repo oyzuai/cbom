@@ -23,7 +23,7 @@ curl -fsSL https://codeload.github.com/mtrojnar/stunnel/tar.gz/refs/tags/stunnel
 curl -fsSL https://codeload.github.com/caddyserver/caddy/tar.gz/refs/tags/v2.11.4 -o "$work/caddy.tar.gz"
 curl -fsSL https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.0/forge-1.20.1-47.4.0-installer.jar -o "$work/forge.jar"
 
-python3 - "$work" "$CARGO_TARGET_DIR/debug/oyzu-cbom" <<'PY'
+python3 -B - "$root/tests/corpus" "$work" "$CARGO_TARGET_DIR/debug/oyzu-cbom" <<'PY'
 from collections import Counter
 from io import BytesIO
 import json
@@ -34,7 +34,10 @@ import sys
 import tarfile
 import zipfile
 
-work, after = map(Path, sys.argv[1:])
+sys.path.insert(0, sys.argv[1])
+from mail_proxy_report import coverage_reduced, read_report
+
+work, after = map(Path, sys.argv[2:])
 before = work / "before"
 
 
@@ -75,37 +78,6 @@ def report(binary, path):
         [binary, "scan", "--format", "cyclonedx", path], check=True, capture_output=True
     )
     return read_report(json.loads(scan.stdout))
-
-
-def read_report(bill):
-    artifact = next(
-        item for item in bill["components"]
-        if item["type"] == "file" and item["bom-ref"].startswith("artifact:1:")
-    )
-    coverage = next(
-        item["value"] for item in artifact["properties"] if item["name"] == "oyzu-cbom:coverage"
-    )
-    findings = set()
-    occurrences = set()
-    for item in bill.get("components", []):
-        if item["type"] != "cryptographic-asset":
-            continue
-        name = item["name"]
-        findings.add((name, "asset", item["cryptoProperties"]["assetType"]))
-        for p in item.get("properties", []):
-            if p["name"] in {"oyzu-cbom:version-allowed", "oyzu-cbom:group-allowed", "oyzu-cbom:certificate-check"}:
-                findings.add((name, p["name"], p["value"]))
-        for suite in item["cryptoProperties"].get("protocolProperties", {}).get("cipherSuites", []):
-            if "name" in suite:
-                findings.add((name, "suite", suite["name"]))
-        for place in item.get("evidence", {}).get("occurrences", []):
-            occurrences.add((name, place.get("line"), place.get("symbol"), place.get("additionalContext")))
-    return coverage, findings, occurrences
-
-
-def coverage_reduced(before, after):
-    rank = {"not-covered": 0, "partial": 1, "covered": 2}
-    return rank[after] < rank[before]
 
 
 failures = []
