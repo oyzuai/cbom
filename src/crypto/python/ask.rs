@@ -100,6 +100,16 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         }
     }
     asker.derived();
+    for (number, name) in std::mem::take(&mut asker.program.unclear) {
+        let module = &modules[number as usize];
+        if !module.light && !of_library[module.place as usize] {
+            let name = asker.program.names.text(name);
+            let reason = format!(
+                "imports {name}, and whether that is Python's own or the file here can't be told"
+            );
+            asker.into.missed(&module.path, reason);
+        }
+    }
     for ((kind, library), (path, names)) in std::mem::take(&mut asker.unknown) {
         let shown: Vec<_> = names.iter().take(MAX_SHOWN).cloned().collect();
         let more = match names.len().saturating_sub(MAX_SHOWN) {
