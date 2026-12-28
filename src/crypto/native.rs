@@ -895,6 +895,17 @@ fn found(
             _ => {}
         }
     }
+    for name in &names.offers {
+        let name_bytes = name.trim_start_matches('_').as_bytes();
+        if name_bytes == crate::mark(const { &crate::turned(b"scrypt") })
+            || name_bytes == crate::mark(const { &crate::turned(b"libscrypt_scrypt") })
+        {
+            if let Some(algorithm) = named("scrypt") {
+                own.push(algorithm);
+                into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
+            }
+        }
+    }
     for name in names.offers.iter().chain(names.has.keys()) {
         if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
             own.push(algorithm);
@@ -978,13 +989,13 @@ fn found(
         let (libraries, is_told) =
             windows_loads(into, file, code.as_ref(), names, &mut by_name, called.len());
         if !is_told || keeps_lookups {
-            by_text(into, file, object, names, libraries);
+            by_text(into, file, object, names, libraries, rust.is_some());
         } else if !libraries.is_empty() {
             let libraries = libraries.into_iter().collect::<Vec<_>>().join(", ");
             into.missed(file.path, format!("can load {libraries} when it runs"));
         }
     } else if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
-        by_text(into, file, object, names, BTreeSet::new());
+        by_text(into, file, object, names, BTreeSet::new(), rust.is_some());
     }
 }
 
@@ -1000,6 +1011,23 @@ const LOADS: &[&str] = &[
     "dlsym",
     "dlvsym",
 ];
+
+/// Whether a text is only a part of what is there. Rust's compiler puts texts of 8, 16
+/// or 32 bytes next to each other with nothing in between, so `crypto_shorthash` and
+/// `HashAlgorithmNam` can look like one name. A name that is asked for has a zero behind
+/// it, and that counts, so it is longer and has no fixed place.
+fn is_joined(text: &str, address: u64) -> bool {
+    [8_u8, 16, 32].into_iter().any(|size| {
+        address.is_multiple_of(size.into())
+            && text
+                .split_at_checked(size.into())
+                .is_some_and(|(first, rest)| {
+                    names::is_whole(first)
+                        && !names::goes_on(first, rest)
+                        && (rest.is_empty() || !names::has_exact_name(text))
+                })
+    })
+}
 
 /// The imported function, its name argument, and whether it takes wide text.
 const WINDOWS_LOADS: &[(&str, usize, bool)] = &[
@@ -1093,6 +1121,7 @@ fn by_text(
     object: &object::File,
     names: &Names,
     mut libraries: BTreeSet<String>,
+    is_rust: bool,
 ) {
     // One that offers cryptography has such texts for many reasons.
     let offers = names.offers.iter().any(|name| function(name).is_some());
@@ -1104,10 +1133,9 @@ fn by_text(
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
     };
-    // Which function is meant can't be told, but that one is.
-    let mut is_cut = false;
     let mut functions = BTreeMap::new();
-    texts(object, file, |text| {
+    let mut has_joined = false;
+    texts(object, file, |text, address| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
         // there for any reason.
@@ -1117,7 +1145,7 @@ fn by_text(
         }
         // A linker can put texts without an end of their own behind each other, and
         // the first of them is then no name. No library has one that is this long.
-        let is_joined = text.len() > 64;
+        let is_long = text.len() > 64;
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
         if library.contains('.') && is_known(library) {
             if !names
@@ -1127,15 +1155,16 @@ fn by_text(
             {
                 libraries.insert(library.to_owned());
             }
-        } else if let Some(meaning) = function(text).filter(|_| !is_joined && is_name(text)) {
-            if runs_on(text) {
-                is_cut = true;
+        } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
+            let runs_on = runs_on(text);
+            if is_long || runs_on || is_rust && address.is_some_and(|at| is_joined(text, at)) {
+                has_joined |= is_rust || !is_long && runs_on;
             } else {
                 functions.insert(text.to_owned(), meaning);
             }
         }
     });
-    if functions.is_empty() && libraries.is_empty() && !is_cut {
+    if functions.is_empty() && libraries.is_empty() && !has_joined {
         return;
     }
     for (name, meaning) in &functions {
@@ -1180,7 +1209,11 @@ fn unnamed(
         searched += range.len().min(file.bytes.len());
     }
     file.budget.spend(searched)?;
-    let mut found = by_marks(&marks::find(file.bytes, if arm { &code } else { &[] }));
+    let mut found = by_marks(&marks::find_with_names(
+        file.bytes,
+        if arm { &code } else { &[] },
+        own.iter().map(|algorithm| algorithm.name),
+    ));
     let aes = calls::aes(object, file.bytes, &code);
     if aes == calls::Aes::Encrypts {
         found.extend(named("AES"));
@@ -1206,8 +1239,9 @@ fn by_marks(marks: &[marks::Mark]) -> BTreeSet<Algorithm> {
 fn not_told(found: &mut BTreeSet<Algorithm>, own: &[Algorithm]) {
     found.retain(|mark| {
         !own.iter().any(|one| {
-            // `ChaCha` is what ChaCha20 and ChaCha20-Poly1305 have in common.
-            let same = one.name.starts_with(mark.name) || one.family == Some(mark.name);
+            let same = one.name.starts_with(mark.name)
+                || one.family == Some(mark.name)
+                || (mark.name == marks::STREAM && marks::stream_family(one.name));
             let curve = one.parameter == mark.parameter;
             if mark.name == "EC" {
                 curve
@@ -1309,7 +1343,7 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text| {
+    texts(object, file, |text, _| {
         if text.len() > 48 || found.contains_key(text) {
             return;
         }
@@ -1324,8 +1358,9 @@ fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>
     found
 }
 
-/// Each text in the data of a program, up to the length of a long name.
-fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
+/// Each text in the data of a program, up to the length of a long name, and the address
+/// of those in letters of one byte.
+fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str, Option<u64>)) {
     const MOST: usize = 128;
     let data = [
         SectionKind::ReadOnlyString,
@@ -1339,10 +1374,15 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
         if file.budget.spend(bytes.len()).is_none() {
             break;
         }
+        let mut next = section.address();
         for text in bytes.split(|byte| *byte == 0) {
+            let address = next;
+            next = next.wrapping_add(text.len() as u64 + 1);
             let begins = |first: &u8| first.is_ascii_alphanumeric() || *first == b'/';
             if (3..=MOST).contains(&text.len()) && text.first().is_some_and(begins) {
-                std::str::from_utf8(text).into_iter().for_each(&mut each);
+                if let Ok(text) = std::str::from_utf8(text) {
+                    each(text, Some(address));
+                }
             }
         }
         // Those of Windows, in letters of two bytes.
@@ -1351,7 +1391,7 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
                 let is_plain = |letter: &[u8; 2]| letter[1] == 0 && letter[0].is_ascii_graphic();
                 if (2..=MOST).contains(&text.len()) && text.iter().all(is_plain) {
                     let text: String = text.iter().map(|letter| char::from(letter[0])).collect();
-                    each(&text);
+                    each(&text, None);
                 }
             }
         }

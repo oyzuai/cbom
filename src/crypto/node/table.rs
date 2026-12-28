@@ -393,13 +393,8 @@ pub(super) const CONSTANTS: &[(&str, &[u32])] = &[
 ];
 
 /// The same for families, where the numbers don't say which of them it is.
-pub(super) const FAMILIES: &[(&str, &[u32])] = &[
-    (
-        "ChaCha20 or Salsa20",
-        &[0x6170_7865, 0x3320_646e, 0x7962_2d32],
-    ),
-    ("SHA-3 or Keccak", &[0x8000_808a, 0x8000_8081, 0x8000_808b]),
-];
+pub(super) const FAMILIES: &[(&str, &[u32])] =
+    &[("SHA-3 or Keccak", &[0x8000_808a, 0x8000_8081, 0x8000_808b])];
 
 /// The last digits of the order of a curve, which every implementation has.
 pub(super) const CURVES: &[(&str, &str)] = &[
