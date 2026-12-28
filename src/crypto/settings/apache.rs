@@ -315,6 +315,7 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
 
 fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
     let mut allowed = std::collections::BTreeSet::new();
+    let mut mentioned = std::collections::BTreeSet::new();
     let mut complete = !words.is_empty();
     for word in words {
         let (action, protocol) = if let Some(rest) = word.strip_prefix(['+', '-']) {
@@ -330,7 +331,6 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
             continue;
         }
         let version = match protocol.to_ascii_lowercase().as_str() {
-            "sslv2" if action == Some(b'-') => continue,
             "sslv2" => Some("SSL 2.0"),
             "sslv3" => Some("SSL 3.0"),
             "tlsv1" => Some("1.0"),
@@ -341,7 +341,10 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
         };
         let Some(version) = version else {
             reader.missed(name, line, if is_open(protocol) { CHOSEN } else { UNKNOWN });
-            reader.tls_versions(name, line, TlsVersions::Open(0));
+            reader
+                .tls_versions(name, line, TlsVersions::Open(0))
+                .versions
+                .extend(mentioned);
             return;
         };
         // mod_ssl replaces the mask at every bare name and edits it for +/-.
@@ -349,14 +352,17 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
         match action {
             Some(b'-') => {
                 allowed.remove(version);
+                mentioned.remove(version);
             }
             Some(b'+') => {
                 allowed.insert(version);
+                mentioned.insert(version);
             }
             _ => {
                 complete = true;
                 allowed.clear();
                 allowed.insert(version);
+                mentioned.insert(version);
             }
         }
     }
@@ -378,7 +384,7 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
     reader
         .tls_versions(name, line, facts)
         .versions
-        .extend(allowed);
+        .extend(mentioned);
 }
 
 fn algorithm(reader: &mut Reader, name: &str, value: &str, line: u32) {

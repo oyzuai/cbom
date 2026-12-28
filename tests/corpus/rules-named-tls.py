@@ -11,6 +11,35 @@ with OpenJDK 25.0.2 and .NET SDK 10.0.100, run these from the repository root:
     cp -R tests/corpus/src/dotnet/planted target/named-tls-proof/dotnet
     (cd target/named-tls-proof/dotnet && dotnet publish --nologo -o ../dll)
 Pass the resulting names.jar or dll/Planted.dll to the same scanner.
+
+With the same JDK and SDK, the following Bash commands build a JVM call
+without line numbers and a .NET call with a typed authentication argument.
+
+mkdir -p target/named-tls-proof/no-lines
+cat > target/named-tls-proof/no-lines/Shared.java <<'JAVA'
+import javax.net.ssl.SSLSocket;
+class Shared {
+    void configure(SSLSocket socket, String[] options) {
+        socket.setEnabledProtocols(new String[]{"TLSv1.2"});
+        socket.setEnabledProtocols(options);
+    }
+}
+JAVA
+javac -g:none --release 17 target/named-tls-proof/no-lines/Shared.java
+./target/debug/oyzu-cbom scan --rules broken-today target/named-tls-proof/no-lines/Shared.class
+
+dotnet new classlib --framework net10.0 --no-restore -n TlsAuthentication -o target/named-tls-proof/auth
+cat > target/named-tls-proof/auth/Class1.cs <<'CS'
+using System.Net.Security;
+using System.Security.Authentication;
+public static class TlsExample {
+    public static void Connect(SslStream stream) {
+        stream.AuthenticateAsClient("example.com", null, SslProtocols.Tls, true);
+    }
+}
+CS
+dotnet build target/named-tls-proof/auth/TlsAuthentication.csproj -c Release
+./target/debug/oyzu-cbom scan --rules broken-today target/named-tls-proof/auth/bin/Release/net10.0/TlsAuthentication.dll
 """
 
 import argparse

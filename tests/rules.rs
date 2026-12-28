@@ -914,15 +914,16 @@ fn openssl_version_specific_methods_give_the_whole_list() {
         ("DTLSv1_2", "DTLS 1.2"),
     ] {
         let source = ["method", "client_method", "server_method"]
-            .map(|end| {
-                format!("SSL_CTX *a_{end}(void) {{ return SSL_CTX_new({prefix}_{end}()); }}\n")
-            })
+            .map(|end| format!("const SSL_METHOD *a_{end}(void) {{ return {prefix}_{end}(); }}\n"))
             .concat();
         let input = files.write("legacy.c", format!("#include <openssl/ssl.h>\n{source}"));
         let rules = files.write(
             "legacy.jsonl",
-            json!({"id":"version","because":"Read the chosen method.","protocol_version":version})
-                .to_string(),
+            format!(
+                "{}\n{}\n",
+                json!({"id":"version","because":"Read the chosen method.","protocol_version":version}),
+                json!({"id":"other","because":"Check a version outside the list.","protocol_version":"TLS 1.3"})
+            ),
         );
         let (saved, live) = round_trip_with_rules(
             &files,
@@ -932,6 +933,7 @@ fn openssl_version_specific_methods_give_the_whole_list() {
         assert_eq!(saved, live);
         assert_eq!(rule(&live, "version")["broken"], 3, "{prefix}: {live}");
         assert_eq!(rule(&live, "version")["unknown"], 0, "{prefix}: {live}");
+        assert_eq!(rule(&live, "other")["kept"], 3, "{prefix}: {live}");
     }
 }
 
