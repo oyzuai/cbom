@@ -561,8 +561,8 @@ fn toml_lists_need_a_setting_that_selects_algorithms() {
         ("ordinary = [\"HMAC-SHA256\"]\n", &["HMAC-SHA-256"][..], ""),
         (
             "[tls]\ncurvePreferences = [\"X25519\", \"CurveP256\"]\n",
-            &[],
-            "curvePreferences",
+            &["ECDH-P-256", "X25519"],
+            "",
         ),
         (
             "[server]\nkex = [\"X25519\"]\nsuites = [\"AES-256-GCM\"]\n",
