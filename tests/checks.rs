@@ -49,6 +49,56 @@ fn check(name: &str, programs: &[(&str, &str)]) {
 }
 
 #[test]
+fn ordinary_go_fields() {
+    let report = scan(
+        "a.go",
+        r#"
+package p
+import "crypto/tls"
+import "crypto/x509"
+type ordinary struct { CipherSuites []uint16; SignatureAlgorithm int; InsecureSkipVerify bool }
+func f() {
+    o := ordinary{}
+    o.CipherSuites = []uint16{1}
+    o.SignatureAlgorithm = 2
+    o.InsecureSkipVerify = true
+    _, _ = tls.Config{}, x509.Certificate{}
+}
+"#,
+    );
+    assert_eq!(
+        report["findings"]["cryptography"]
+            .as_array()
+            .map_or(0, Vec::len),
+        0,
+        "{report}"
+    );
+    assert_eq!(
+        report["detectors"][0]["parts"]
+            .as_array()
+            .map_or(0, Vec::len),
+        0,
+        "{report}"
+    );
+}
+
+#[test]
+fn go_embedded_tls_config() {
+    check(
+        "a.go",
+        &[(
+            "package p
+import \"crypto/tls\"
+type config struct { *tls.Config }
+func configure(c *config) {
+    c.InsecureSkipVerify = true
+}",
+            "off",
+        )],
+    );
+}
+
+#[test]
 fn a_check_that_is_set_on_an_object_is_at_its_own_line() {
     let program =
         "import requests\ns = requests.Session()\n\n\ns.verify = False\ns.get('https://a.b')\n";

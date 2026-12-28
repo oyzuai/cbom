@@ -1,12 +1,11 @@
 use super::scopes::{Scopes, Span, Syntax, Value, Work};
 use crate::crypto::go::source::{hash, named, tls, Algorithm, Checks, File, Found, Source, What};
+use crate::crypto::settings::names::suite;
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
-
-mod suites;
 
 const STEPS: usize = 32;
 const UNREAD: &str = "Go cryptography settings were not all read";
@@ -15,14 +14,18 @@ const UNREAD: &str = "Go cryptography settings were not all read";
 pub(in crate::crypto::go::source) struct Settings {
     pub found: Vec<Found>,
     pub checks: HashSet<usize>,
+    pub unrelated: HashSet<usize>,
     pub unread: BTreeSet<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Tls,
-    Utls,
     Certificate,
+    Signature,
+    Uint16,
+    Struct(Span),
+    Text,
     Other,
 }
 
@@ -72,7 +75,7 @@ pub(in crate::crypto::go::source) fn read(
     if !source
         .paths
         .iter()
-        .any(|path| matches!(*path, "crypto/tls" | "crypto/x509") || path.ends_with("/utls"))
+        .any(|path| *path == "crypto/x509" || is_tls(path))
         || !source
             .tokens
             .iter()
@@ -101,12 +104,26 @@ fn walk(
             results.insert(syntax.name(at)?, signature.result);
         }
     }
-    let reader = Reader {
+    let mut reader = Reader {
         syntax,
         scopes,
         work,
         results,
+        copied: HashSet::new(),
     };
+    for (at, token) in source.tokens.iter().enumerate() {
+        if token.what != What::Name("copy") {
+            continue;
+        }
+        if let Some(dest) = reader.copy_destination(at)? {
+            if let Some(target) = reader.target(dest, report)? {
+                if matches!(target.field, Field::Suites) {
+                    report.unread.insert(target.field.unread());
+                }
+            }
+            reader.record_copy(dest, 0)?;
+        }
+    }
     let mut stack = Vec::<(usize, Option<usize>)>::new();
     let mut caller = None;
     let mut start = 0;
@@ -149,7 +166,7 @@ fn walk(
                 let targets = reader.syntax.split((left, operator), &reader.work)?;
                 let mut values = None;
                 for (index, target) in targets.iter().copied().enumerate() {
-                    let Some((field_at, field, indexed)) = reader.target(target, report)? else {
+                    let Some(target) = reader.target(target, report)? else {
                         continue;
                     };
                     if values.is_none() {
@@ -162,20 +179,27 @@ fn walk(
                     let values = values.as_ref()?;
                     let value = (plain && values.len() == targets.len()).then(|| values[index]);
                     let mut site = Site {
-                        at: field_at,
+                        at: target.at,
                         caller: &caller,
                         room,
                         report,
                         file,
                         start,
                     };
-                    reader.setting(field, value, indexed, &mut site)?;
+                    if target.known || !reader.text_value(value)? {
+                        reader.setting(target.field, value, target.indexed, &mut site)?;
+                    }
+                }
+            }
+            What::Sign(b'&') if reader.unary_address(at) => {
+                if let Some(target) = reader.address_target(at, report)? {
+                    report.unread.insert(target.field.unread());
                 }
             }
             What::Sign(sign @ (b'+' | b'-')) if source.is(at + 1, sign) => {
                 let left = reader.syntax.left(at, &reader.work)?;
-                if let Some((_, field, _)) = reader.target((left, at), report)? {
-                    report.unread.insert(field.unread());
+                if let Some(target) = reader.target((left, at), report)? {
+                    report.unread.insert(target.field.unread());
                 }
             }
             What::Name(name) if source.is(at + 1, b':') => {
@@ -208,6 +232,13 @@ fn walk(
     Some(())
 }
 
+struct Target {
+    at: usize,
+    field: Field,
+    indexed: bool,
+    known: bool,
+}
+
 struct Site<'a, 'f> {
     at: usize,
     caller: &'a Option<Rc<str>>,
@@ -222,6 +253,7 @@ struct Reader<'s, 'a> {
     scopes: Scopes<'a>,
     work: Work<'s>,
     results: HashMap<&'a str, Span>,
+    copied: HashSet<Span>,
 }
 
 impl<'a> Reader<'_, 'a> {
@@ -236,18 +268,18 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
-    fn member(&self, (from, to): Span, path: &str) -> Option<Option<&'a str>> {
+    fn member(&self, (from, to): Span, package: impl Fn(&str) -> bool) -> Option<Option<&'a str>> {
         let from_name = self.syntax.name(from);
         if from_name.is_none() || self.local(from)?.is_some() {
             return Some(None);
         }
         let source = self.source();
         Some(match to - from {
-            1 if source.open.iter().any(|import| import.path == path) => from_name,
+            1 if source.open.iter().any(|import| package(import.path)) => from_name,
             3 if source.is(from + 1, b'.')
                 && from_name
                     .and_then(|name| source.imports.get(name))
-                    .is_some_and(|import| import.path == path) =>
+                    .is_some_and(|import| package(import.path)) =>
             {
                 self.syntax.name(from + 2)
             }
@@ -279,29 +311,122 @@ impl<'a> Reader<'_, 'a> {
                     .map(|(kind, depth)| (kind, depth + 1)),
             );
         }
-        if self.member((from, to), "crypto/tls")? == Some("Config") {
-            return Some(Some((Kind::Tls, 0)));
+        match self.member((from, to), is_tls)? {
+            Some("Config") => return Some(Some((Kind::Tls, 0))),
+            Some("ClientHelloInfo") => return Some(Some((Kind::Other, 0))),
+            _ => {}
         }
-        if self.local(from)?.is_none()
-            && (to == from + 1 || to == from + 3)
-            && source.names_config(to)
-        {
-            return Some(Some((Kind::Utls, 0)));
-        }
-        if matches!(
-            self.member((from, to), "crypto/x509")?,
-            Some("Certificate" | "CertificateRequest" | "RevocationList")
-        ) {
-            return Some(Some((Kind::Certificate, 0)));
+        match self.member((from, to), |path| path == "crypto/x509")? {
+            Some("Certificate" | "CertificateRequest" | "RevocationList") => {
+                return Some(Some((Kind::Certificate, 0)));
+            }
+            Some("SignatureAlgorithm") => return Some(Some((Kind::Signature, 0))),
+            _ => {}
         }
         if to == from + 1 {
             if let Some(local) = self.local(from)? {
-                if let Some(ty) = local.ty {
-                    return self.ty(ty, steps + 1);
-                }
+                return match local.ty {
+                    Some(ty) => self.ty(ty, steps + 1),
+                    None => Some(None),
+                };
+            }
+            match self.syntax.name(from) {
+                Some("string") => return Some(Some((Kind::Text, 0))),
+                Some("uint16") => return Some(Some((Kind::Uint16, 0))),
+                _ => {}
+            }
+            if matches!(
+                self.syntax.name(from),
+                Some(
+                    "bool"
+                        | "byte"
+                        | "rune"
+                        | "int"
+                        | "int8"
+                        | "int16"
+                        | "int32"
+                        | "int64"
+                        | "uint"
+                        | "uint8"
+                        | "uint32"
+                        | "uint64"
+                        | "uintptr"
+                        | "float32"
+                        | "float64"
+                        | "complex64"
+                        | "complex128"
+                )
+            ) {
+                return Some(Some((Kind::Other, 0)));
             }
         }
-        Some(Some((Kind::Other, 0)))
+        if self.syntax.name(from) == Some("struct")
+            && source.is(from + 1, b'{')
+            && self.syntax.mate(from + 1) == Some(to - 1)
+        {
+            return Some(Some((Kind::Struct((from + 2, to - 1)), 0)));
+        }
+        Some(None)
+    }
+
+    fn fields(&self, (mut at, end): Span) -> Option<Vec<(Option<&'a str>, Span)>> {
+        let source = self.source();
+        let mut fields = Vec::new();
+        while at < end {
+            self.work.spend(1)?;
+            let next = self.syntax.statement(at, end, &self.work)?;
+            if at == next {
+                at += 1;
+                continue;
+            }
+            let last = next - usize::from(matches!(source.what(next - 1), Some(What::Text(_))));
+            let names = self.syntax.split((at, last), &self.work)?;
+            if let Some(&(name, _)) = names.last() {
+                if names.len() == 1 && self.syntax.type_end(name, &self.work)? == Some(last) {
+                    fields.push((None, (name, last)));
+                } else {
+                    fields.extend(
+                        names
+                            .iter()
+                            .map(|&(at, _)| (self.syntax.name(at), (name + 1, last))),
+                    );
+                }
+            }
+            at = next;
+        }
+        Some(fields)
+    }
+
+    fn unrelated(&self, kind: Kind, steps: usize) -> Option<bool> {
+        match kind {
+            Kind::Struct(body) if steps < STEPS => {
+                for (_, ty) in self.fields(body)? {
+                    let Some((kind, _)) = self.ty(ty, steps + 1)? else {
+                        return Some(false);
+                    };
+                    if !self.unrelated(kind, steps + 1)? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
+            }
+            Kind::Tls | Kind::Struct(_) => Some(false),
+            _ => Some(true),
+        }
+    }
+
+    fn declared_field(
+        &self,
+        body: Span,
+        name: &str,
+        steps: usize,
+    ) -> Option<Option<(Kind, usize)>> {
+        for (field, ty) in self.fields(body)? {
+            if field == Some(name) {
+                return self.ty(ty, steps);
+            }
+        }
+        Some(None)
     }
 
     fn receiver(&self, span: Span, steps: usize) -> Option<Option<(Kind, usize)>> {
@@ -315,6 +440,9 @@ impl<'a> Reader<'_, 'a> {
             return self.receiver((from + 1, to), steps + 1);
         }
         if to == from + 1 {
+            if matches!(source.what(from), Some(What::Text(_))) {
+                return Some(Some((Kind::Text, 0)));
+            }
             let Some(local) = self.local(from)? else {
                 return Some(None);
             };
@@ -323,6 +451,14 @@ impl<'a> Reader<'_, 'a> {
                 (_, Some(initial)) => self.receiver(initial, steps + 1),
                 _ => Some(None),
             };
+        }
+        if to >= from + 3 && source.is(to - 2, b'.') {
+            if let Some(name) = self.syntax.name(to - 1) {
+                if let Some((Kind::Struct(body), 0)) = self.receiver((from, to - 2), steps + 1)? {
+                    return self.declared_field(body, name, steps + 1);
+                }
+                return Some(None);
+            }
         }
         let Some(open) = self
             .syntax
@@ -385,7 +521,7 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
-    fn target(&self, span: Span, report: &mut Settings) -> Option<Option<(usize, Field, bool)>> {
+    fn target(&self, span: Span, report: &mut Settings) -> Option<Option<Target>> {
         let (from, mut to) = self.syntax.bare(span, &self.work)?;
         let mut indexed = false;
         while to > from && self.source().is(to - 1, b']') {
@@ -404,12 +540,117 @@ impl<'a> Reader<'_, 'a> {
             return Some(None);
         };
         let kind = self.receiver((from, to - 2), 0)?;
-        if matches!(field, Field::Checks) && kind.is_some_and(|(kind, _)| kind != Kind::Utls) {
-            report.checks.insert(at);
+        let known = kind == Some((field.kind(), 0));
+        let possible = match kind {
+            _ if matches!(field, Field::Checks) => {
+                if let Some((kind, 0)) = kind {
+                    if self.unrelated(kind, 0)? {
+                        report.unrelated.insert(at);
+                    }
+                }
+                false
+            }
+            Some((kind @ Kind::Struct(_), 0)) if self.unrelated(kind, 0)? => false,
+            Some((Kind::Struct(body), 0)) => {
+                let declared = self.declared_field(body, self.syntax.name(at)?, 0)?;
+                declared.is_none()
+                    || matches!(
+                        (field, declared),
+                        (Field::Suites, Some((Kind::Uint16, 1)))
+                            | (Field::Signature, Some((Kind::Signature, 0)))
+                    )
+            }
+            None => true,
+            _ => false,
+        } && self.has_import(field);
+        Some((known || possible).then_some(Target {
+            at,
+            field,
+            indexed,
+            known,
+        }))
+    }
+
+    fn has_import(&self, field: Field) -> bool {
+        match field {
+            Field::Checks | Field::Suites => self.source().paths.iter().any(|path| is_tls(path)),
+            Field::Signature => self.source().paths.contains(&"crypto/x509"),
         }
+    }
+
+    fn copy_destination(&self, at: usize) -> Option<Option<Span>> {
+        let source = self.source();
+        if at > 0 && source.is(at - 1, b'.')
+            || !source.is(at + 1, b'(')
+            || self.results.contains_key("copy")
+            || self.local(at)?.is_some()
+        {
+            return Some(None);
+        }
+        let Some(end) = self.syntax.mate(at + 1) else {
+            return Some(None);
+        };
         Some(
-            kind.filter(|&(kind, depth)| kind == field.kind() && depth == 0)
-                .map(|_| (at, field, indexed)),
+            self.syntax
+                .split((at + 2, end), &self.work)?
+                .first()
+                .copied(),
+        )
+    }
+
+    fn record_copy(&mut self, span: Span, steps: usize) -> Option<()> {
+        self.work.spend(1)?;
+        let (from, mut to) = self.syntax.bare(span, &self.work)?;
+        if steps == STEPS || from >= to {
+            return Some(());
+        }
+        if self.source().is(to - 1, b']') {
+            if let Some(bracket) = self.syntax.mate(to - 1) {
+                to = bracket;
+            }
+        }
+        if to == from + 1 {
+            if let Some(local) = self.local(from)? {
+                if let Some(initial) = local.initial {
+                    if self.copied.insert(initial) {
+                        self.record_copy(initial, steps + 1)?;
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn unary_address(&self, at: usize) -> bool {
+        !matches!(
+            at.checked_sub(1).and_then(|at| self.source().what(at)),
+            Some(What::Number(_) | What::Text(_) | What::Sign(b')' | b']' | b'&'))
+        ) && !matches!(
+            at.checked_sub(1).and_then(|at| self.syntax.name(at)),
+            Some(name) if !matches!(name, "return" | "case" | "if" | "switch")
+        )
+    }
+
+    fn address_target(&self, at: usize, report: &mut Settings) -> Option<Option<Target>> {
+        let source = self.source();
+        let from = at + 1;
+        let mut to = self.syntax.next(from);
+        loop {
+            self.work.spend(1)?;
+            match source.what(to) {
+                Some(What::Sign(b'.')) if self.syntax.name(to + 1).is_some() => to += 2,
+                Some(What::Sign(b'(' | b'[')) => to = self.syntax.next(to),
+                _ => break,
+            }
+        }
+        self.target((from, to), report)
+    }
+
+    fn text_value(&self, span: Option<Span>) -> Option<bool> {
+        let Some(span) = span else { return Some(false) };
+        Some(
+            self.receiver(span, 0)?
+                .is_some_and(|(kind, _)| kind == Kind::Text),
         )
     }
 
@@ -479,6 +720,9 @@ impl<'a> Reader<'_, 'a> {
         if to == from + 1 {
             if let Some(local) = self.local(from)? {
                 if let Value::Alias(value) | Value::PackageVar(value) = local.value {
+                    if list && self.copied.contains(&value) {
+                        return Some(false);
+                    }
                     return self.value(field, value, list, steps + 1, site);
                 }
                 return Some(false);
@@ -533,17 +777,57 @@ impl<'a> Reader<'_, 'a> {
                     }
                     return Some(complete);
                 }
+                self.mention(field, (from, to), site)?;
                 Some(false)
             }
+            _ => {
+                if self.constant(field, (from, to), site)? {
+                    Some(true)
+                } else {
+                    self.mention(field, (from, to), site)?;
+                    Some(false)
+                }
+            }
+        }
+    }
+
+    fn mention(&self, field: Field, (from, to): Span, site: &mut Site<'_, '_>) -> Option<()> {
+        for at in from..to {
+            self.work.spend(1)?;
+            if at > 0 && self.source().is(at - 1, b'.') {
+                continue;
+            }
+            if self.syntax.name(at).is_none() {
+                continue;
+            }
+            let end = if at + 3 <= to && self.source().is(at + 1, b'.') {
+                at + 3
+            } else {
+                at + 1
+            };
+            self.constant(field, (at, end), site)?;
+        }
+        Some(())
+    }
+
+    fn constant(&self, field: Field, (from, to): Span, site: &mut Site<'_, '_>) -> Option<bool> {
+        match field {
+            Field::Checks => Some(false),
             Field::Suites => {
-                let Some(name) = self.member((from, to), "crypto/tls")? else {
+                let Some(name) = self.member((from, to), is_tls)? else {
                     return Some(false);
                 };
-                let Some((name, algorithms)) = suites::suite(name) else {
+                if !name.starts_with("TLS_") {
+                    return Some(false);
+                }
+                if name == "TLS_FALLBACK_SCSV" {
+                    return Some(true);
+                }
+                let Some((name, algorithms)) = suite(name) else {
                     return Some(false);
                 };
                 let symbol = format!("crypto/tls.{name}");
-                for algorithm in algorithms.into_iter().flatten() {
+                for algorithm in algorithms {
                     self.emit(
                         algorithm,
                         Cow::from(symbol.clone()),
@@ -555,14 +839,21 @@ impl<'a> Reader<'_, 'a> {
                 Some(true)
             }
             Field::Signature => {
-                let Some(name) = self.member((from, to), "crypto/x509")? else {
+                if to == from + 1 && super::super::zero_signature(self.source().what(from)) {
+                    return Some(true);
+                }
+                let Some(name) = self.member((from, to), |path| path == "crypto/x509")? else {
                     return Some(false);
                 };
+                if name == "UnknownSignatureAlgorithm" {
+                    return Some(true);
+                }
                 let Some((scheme, digest)) = signature(name) else {
                     return Some(false);
                 };
                 let symbol = format!("crypto/x509.{name}");
                 for algorithm in [named(scheme), digest.and_then(hash)].into_iter().flatten() {
+                    let algorithm = algorithm.for_signature();
                     self.emit(
                         algorithm,
                         Cow::from(symbol.clone()),
@@ -599,7 +890,13 @@ impl<'a> Reader<'_, 'a> {
     }
 }
 
-fn signature(name: &str) -> Option<(&'static str, Option<&'static str>)> {
+fn is_tls(path: &str) -> bool {
+    path == "crypto/tls" || path.ends_with("/utls")
+}
+
+pub(in crate::crypto::go::source) fn signature(
+    name: &str,
+) -> Option<(&'static str, Option<&'static str>)> {
     let (scheme, digest) = match name {
         "MD5WithRSA" => ("RSASSA-PKCS1", "MD5"),
         "SHA1WithRSA" => ("RSASSA-PKCS1", "SHA-1"),

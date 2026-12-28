@@ -342,7 +342,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
             } else if self.source.is(head, b'(') {
                 if let Some(end) = self.mate(head) {
                     if self.name(end + 1).is_some() && self.source.is(end + 2, b'(') {
-                        receiver = (end > head + 2).then_some(head + 1);
+                        receiver = (end > head + 2).then_some((head + 1, end));
                         head = end + 2;
                     }
                 }
@@ -402,7 +402,7 @@ pub(super) struct Signature {
     pub body: usize,
     pub result: Span,
     pub declaration: Option<usize>,
-    receiver: Option<usize>,
+    receiver: Option<Span>,
     params: Vec<(usize, usize, Option<Span>)>,
     results: Vec<(usize, usize, Option<Span>)>,
 }
@@ -528,8 +528,15 @@ impl<'a> Scopes<'a> {
                         for (name, _, ty) in signature.results {
                             scopes.declare(syntax, block, name, at + 1, Value::Open, ty)?;
                         }
-                        if let Some(name) = signature.receiver {
-                            scopes.declare(syntax, block, name, at + 1, Value::Open, None)?;
+                        if let Some((name, end)) = signature.receiver {
+                            scopes.declare(
+                                syntax,
+                                block,
+                                name,
+                                at + 1,
+                                Value::Open,
+                                Some((name + 1, end)),
+                            )?;
                         }
                     }
                 }

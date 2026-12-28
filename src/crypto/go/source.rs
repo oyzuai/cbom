@@ -538,8 +538,20 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         into.keep(size + found.symbol.len() + caller + size_of_val(&*found.work))
     };
     let (mut found, coverage) = source.uses(file, &mut room)?;
-    let settings = wrappers::settings::read(&source, file, &mut room);
-    found.retain(|item| item.symbol != "crypto/tls.Config" || !settings.checks.contains(&item.at));
+    let mut settings = wrappers::settings::read(&source, file, &mut room);
+    let already_off: HashSet<_> = found
+        .iter()
+        .filter(|item| item.symbol == "crypto/tls.Config" && !item.is_open)
+        .map(|item| item.at)
+        .collect();
+    found.retain(|item| {
+        item.symbol != "crypto/tls.Config"
+            || !(settings.unrelated.contains(&item.at)
+                || item.is_open && settings.checks.contains(&item.at))
+    });
+    settings
+        .found
+        .retain(|item| item.symbol != "crypto/tls.Config" || !already_off.contains(&item.at));
     found.extend(settings.found);
     for reason in settings.unread {
         into.missed(file.path, reason);
@@ -695,7 +707,9 @@ impl<'a> Source<'a> {
                         let import = Import::new(path);
                         match name {
                             Some("_") => {}
-                            Some(".") if import.is_known() => self.open.push(import),
+                            Some(".") if import.is_known() || path.ends_with("/utls") => {
+                                self.open.push(import)
+                            }
                             Some(".") => {}
                             _ => {
                                 let usual = usual_name(path);
@@ -1102,13 +1116,14 @@ impl<'a> Source<'a> {
                     }
                     out.push(found);
                 }
-                signature_open |= digest.is_none();
+                signature_open |= function.is_some() && digest.is_none();
                 continue;
             }
             if (certificates.last() == Some(&brackets.len())
                 && at >= 2
                 && self.what(at - 2) == Some(What::Name("SignatureAlgorithm"))
-                && self.is(at - 1, b':'))
+                && self.is(at - 1, b':')
+                && !self.default_signature(at))
                 || (brackets.last() == Some(&true)
                     && self.qualified(at, "crypto/x509").is_some_and(|member| {
                         matches!(
@@ -1249,31 +1264,29 @@ impl<'a> Source<'a> {
             && self.what(at - 2) == Some(What::Name("SignatureAlgorithm"))
         {
             if let Some(member) = self.qualified(at, "crypto/x509") {
-                let (scheme, digest) = match member {
-                    "MD5WithRSA" => ("RSASSA-PKCS1", "MD5"),
-                    "SHA1WithRSA" => ("RSASSA-PKCS1", "SHA-1"),
-                    "SHA256WithRSA" => ("RSASSA-PKCS1", "SHA-256"),
-                    "SHA384WithRSA" => ("RSASSA-PKCS1", "SHA-384"),
-                    "SHA512WithRSA" => ("RSASSA-PKCS1", "SHA-512"),
-                    "DSAWithSHA1" => ("DSA", "SHA-1"),
-                    "ECDSAWithSHA1" => ("ECDSA", "SHA-1"),
-                    "ECDSAWithSHA256" => ("ECDSA", "SHA-256"),
-                    "ECDSAWithSHA384" => ("ECDSA", "SHA-384"),
-                    "ECDSAWithSHA512" => ("ECDSA", "SHA-512"),
-                    "SHA256WithRSAPSS" => ("RSASSA-PSS", "SHA-256"),
-                    "SHA384WithRSAPSS" => ("RSASSA-PSS", "SHA-384"),
-                    "SHA512WithRSAPSS" => ("RSASSA-PSS", "SHA-512"),
-                    _ => return Some(None),
+                let Some((scheme, digest)) = wrappers::settings::signature(member) else {
+                    return Some(None);
                 };
                 return Some(Some((
                     scheme,
-                    hash(digest),
+                    digest.and_then(hash),
                     format!("crypto/x509.{member}").into(),
                     None,
                 )));
             }
         }
         Some(None)
+    }
+
+    fn default_signature(&self, at: usize) -> bool {
+        let after = if zero_signature(self.what(at)) {
+            at + 1
+        } else if self.qualified(at, "crypto/x509") == Some("UnknownSignatureAlgorithm") {
+            at + 3
+        } else {
+            return false;
+        };
+        matches!(self.what(after), Some(What::Sign(b',' | b'}')))
     }
 
     fn follow_digests(
@@ -1690,6 +1703,10 @@ fn settle(out: &mut [Found], waiting: &mut Vec<(usize, &'static str)>, ciphers: 
 fn unknown(row: &Row) -> Algorithm {
     let cipher = named("Unknown cipher").expect("it has a row");
     row.mode.map_or(cipher, |(mode, _)| cipher.in_mode(mode))
+}
+
+fn zero_signature(token: Option<What<'_>>) -> bool {
+    matches!(token, Some(What::Number(number)) if value(number) == Some(0))
 }
 
 fn value(number: &str) -> Option<i32> {
