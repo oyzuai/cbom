@@ -115,3 +115,137 @@ fn private_addresses_need_explicit_permission() {
         invalid(&[target], "allow-private");
     }
 }
+
+#[test]
+fn limits_are_positive_and_cannot_exceed_the_ceiling() {
+    for (flag, high) in [
+        ("--max-targets", "21"),
+        ("--lookup-ms", "5001"),
+        ("--max-answers", "33"),
+        ("--max-resolver-workers", "5"),
+        ("--attempt-ms", "5001"),
+        ("--attempt-bytes", "250001"),
+        ("--max-offers", "8"),
+        ("--ip-attempts", "13"),
+        ("--ip-ms", "45001"),
+        ("--ip-bytes", "1300001"),
+        ("--ip-timeouts", "3"),
+        ("--run-ms", "900001"),
+        ("--run-bytes", "26000001"),
+    ] {
+        for value in ["0", high, "+1"] {
+            invalid(&[flag, value, "unused.invalid"], flag);
+        }
+    }
+}
+
+fn peer() -> std::net::TcpListener {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap()
+}
+
+#[test]
+fn a_run_byte_limit_names_a_target_it_left_out() {
+    use std::io::Read;
+    let listener = peer();
+    let first = listener.local_addr().unwrap().to_string();
+    let second = peer();
+    let second_address = second.local_addr().unwrap().to_string();
+    let output = server(&[
+        "--allow-private",
+        "--format",
+        "text",
+        "--run-bytes",
+        "32",
+        &first,
+        &second_address,
+    ]);
+    assert_eq!(output.status.code(), Some(5));
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        report.contains(&format!(
+            "{second_address} — not reached (run byte limit reached)"
+        )),
+        "{report}"
+    );
+    assert!(
+        report.contains("2 of 2 targets stopped at a limit"),
+        "{report}"
+    );
+    listener.set_nonblocking(true).unwrap();
+    let (mut accepted, _) = listener.accept().unwrap();
+    accepted.set_nonblocking(false).unwrap();
+    accepted
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    accepted.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes.len(), 32);
+    second.set_nonblocking(true).unwrap();
+    assert!(second.accept().is_err());
+}
+
+#[test]
+fn two_absolute_timeouts_stop_the_remaining_offers() {
+    use std::{
+        io::Write,
+        thread,
+        time::{Duration, Instant},
+    };
+    let listener = peer();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    let peer = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut arrivals = Vec::new();
+        let mut sockets = Vec::new();
+        let mut closing = None;
+        while Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    arrivals.push(Instant::now());
+                    socket.set_nonblocking(true).unwrap();
+                    sockets.push((socket, 0usize));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("{error}"),
+            }
+            sockets.retain_mut(|(socket, sent)| {
+                let byte = [22, 3, 3, 64, 0, 2, 0, 64, 0]
+                    .get(*sent)
+                    .copied()
+                    .unwrap_or(0);
+                match socket.write(&[byte]) {
+                    Ok(count) => {
+                        *sent += count;
+                        true
+                    }
+                    Err(error) => error.kind() == std::io::ErrorKind::WouldBlock,
+                }
+            });
+            if arrivals.len() >= 2 && sockets.is_empty() {
+                let since = closing.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(400) {
+                    break;
+                }
+            } else {
+                closing = None;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        arrivals
+    });
+    let output = server(&[
+        "--allow-private",
+        "--format",
+        "text",
+        "--attempt-ms",
+        "150",
+        &endpoint,
+    ]);
+    let arrivals = peer.join().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    assert_eq!(arrivals.len(), 2, "{text}");
+    assert!(arrivals[1] - arrivals[0] >= Duration::from_millis(360));
+    assert!(text.contains("2 consecutive timeouts"), "{text}");
+}
