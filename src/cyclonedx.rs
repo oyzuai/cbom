@@ -506,6 +506,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         }
         _ => {
             let mut algorithm = Map::new();
+            if let Some(successor) = first["standardized_as"].as_str() {
+                properties.push(property("standardized-as", successor));
+            }
             for (key, from) in [
                 ("primitive", "primitive"),
                 ("algorithmFamily", "family"),
@@ -547,7 +550,37 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     let mut occurrences = Vec::new();
     for (artifact, layers, finding) in uses {
         let places = finding["occurrences"].as_array().into_iter().flatten();
-        for place in shown(places) {
+        let listed: Vec<_> = shown(places.clone()).collect();
+        if matches!(finding["kind"].as_str(), Some("algorithm" | "protocol")) {
+            let mut retained = BTreeMap::<String, usize>::new();
+            let hidden =
+                places.filter(|place| !listed.iter().any(|visible| std::ptr::eq(*visible, *place)));
+            for place in hidden.chain(finding["retained"].as_array().into_iter().flatten()) {
+                let mut summary = Map::new();
+                for key in [
+                    "location",
+                    "evidence",
+                    "ships",
+                    "certificate_check",
+                    "uses",
+                    "versions",
+                ] {
+                    if let Some(value) = place.get(key).filter(|value| !value.is_null()) {
+                        summary.insert(key.to_owned(), value.clone());
+                    }
+                }
+                if place["password"] == true || place["password_stretching"]["scheme"].is_string() {
+                    summary.insert("password".to_owned(), json!(true));
+                }
+                *retained
+                    .entry(Value::Object(summary).to_string())
+                    .or_default() += 1;
+            }
+            if !retained.is_empty() {
+                properties.push(property("retained-evidence", &json!(retained).to_string()));
+            }
+        }
+        for place in listed {
             let mut context = place["evidence"].as_str().unwrap_or_default().to_owned();
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
@@ -699,6 +732,7 @@ pub(crate) fn shown<'a>(
 /// What a place shows of its check of certificates, in words.
 pub(crate) fn checking(place: &Value) -> Option<&'static str> {
     Some(match place["certificate_check"].as_str()? {
+        "on" => "checks certificates",
         "off" => "turns the check of certificates off",
         _ => "turns the check of the host name off",
     })

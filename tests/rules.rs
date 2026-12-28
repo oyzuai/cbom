@@ -816,7 +816,15 @@ fn the_tls_occurrence_limit_keeps_an_example_for_each_version() {
     let input = files.write("contexts.py", source);
     let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
     assert_eq!(saved, live);
-    assert_eq!(rule(&live, "tls10")["broken"], 1, "{live}");
+    let tls10 = rule(&live, "tls10");
+    assert_eq!(tls10["broken"], 1, "{live}");
+    assert!(
+        tls10["broken_at"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("contexts.py:42"),
+        "{tls10}"
+    );
     let cbom: Value =
         serde_json::from_slice(&fs::read(files.0.join("saved.cdx.json")).unwrap()).unwrap();
     let tls = cbom["components"]
@@ -1221,6 +1229,62 @@ fn custom_rule_fields_stay_open_without_observations() {
         assert_eq!(row["kept"], 0, "{row}");
         assert_eq!(row["unknown"], 1, "{row}");
     }
+}
+
+#[test]
+fn rules_require_objects_and_possible_sizes() {
+    use oyzu_cbom::rules::Rules;
+    for row in [
+        r#"["r","reason","MD5"]"#,
+        r#"{"id":"r","because":"reason","algorithm":"MD5","min_bits":128}"#,
+    ] {
+        let input = format!("\n{row}\n");
+        let error = Rules::parse(input.as_bytes()).err().expect("invalid rule");
+        assert!(error.starts_with("2:"), "{error}");
+    }
+}
+
+#[test]
+fn rule_paths_use_archive_boundaries() {
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"scope","because":"Limit the rule","algorithm":"MD5","path":"app"}"#,
+    )
+    .unwrap();
+    for (path, status) in [("app!/one", 3), ("app/one", 3), ("app!other/one", 0)] {
+        let mut asset = algorithm("MD5", json!({}));
+        asset["evidence"]["occurrences"][0]["location"] = json!(path);
+        assert_eq!(
+            rules
+                .check_bytes(bill(asset).to_string().as_bytes(), false)
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+}
+
+#[test]
+fn nginx_reports_explicit_certificate_verification() {
+    let files = Files::new("nginx-verification");
+    let input = files.write(
+        "nginx.conf",
+        "server {\n proxy_pass https://upstream;\n proxy_ssl_verify on;\n}\n",
+    );
+    let (saved, live) = round_trip(&files, &[input.as_os_str()]);
+    for report in [saved, live] {
+        assert_eq!(rule(&report, "certificate-check")["kept"], 1, "{report}");
+    }
+}
+
+#[test]
+fn check_rejects_a_directory() {
+    let files = Files::new("directory-report");
+    let rules = oyzu_cbom::rules::Rules::load("broken-today".as_ref()).unwrap();
+    let error = rules
+        .check(&files.0, false)
+        .err()
+        .expect("a directory is not a report");
+    assert!(error.contains("expected a regular file"), "{error}");
 }
 
 #[test]

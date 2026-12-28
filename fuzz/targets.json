@@ -239,13 +239,14 @@
     "reads": ["crypto/rust"],
     "names": ["program", "program.exe", "a.rs", "Cargo.toml", "Cargo.lock"],
     "source": ["src/a.rs"],
-    "seeds": ["tests/corpus/built/rust-small.zst", "tests/corpus/built/planted-1.0.0.crate"],
+    "seeds": ["tests/corpus/built/rust-small.zst", "tests/corpus/built/planted-1.0.0.crate",
+      "tests/corpus/src/rust/library-tls/planted.rs"],
     "starts": [],
     "words": ["\u007fELF",
       ".cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ring-0.17.8/src/", "/rustc/",
       "_ZN4core", "_RNvC", "library/core/src/", "use sha2::{Digest, Sha256};", "fn main() {",
       "r#\"", "'a", "macro_rules! ", "#[cfg(test)]", "[dependencies]\n", "Sha1::new()", "impl ",
-      "::<"]
+      "::<", "rediss://", "ssl-mode", "Transport::tls_with_config"]
   },
   {
     "name": "settings",

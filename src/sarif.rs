@@ -8,7 +8,7 @@ use crate::{
     crypto::{chrome_p256 as chrome, security_levels},
     cyclonedx::{checking, findings, record, shipping, shown, Artifact},
     image::Layers,
-    rules::Rules,
+    rules::{Report, Rules},
     TOOL,
 };
 use serde_json::{json, Value};
@@ -33,6 +33,25 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
 }
 
 pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&Rules>) -> Value {
+    let mut report = checks.and_then(|checks| {
+        let artifacts: Vec<_> = artifacts
+            .iter()
+            .map(|(artifact, _)| Artifact {
+                name: artifact.name,
+                sha256: artifact.sha256,
+                answer: artifact.answer,
+                is_source: artifact.is_source,
+            })
+            .collect();
+        checks.scan_sarif(&artifacts, false).ok()
+    });
+    log_with_report(artifacts, report.as_mut())
+}
+
+pub fn log_with_report(
+    artifacts: &[(&Artifact, Option<&str>)],
+    mut checks: Option<&mut Report<'_>>,
+) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
     let mut left_out = 0;
@@ -79,6 +98,9 @@ pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&R
                 let line = place["line"].as_u64().filter(|line| *line > 0);
                 at["physicalLocation"]["region"] = json!({"startLine": line.unwrap_or(1)});
                 let mut properties = json!({"evidence": evidence});
+                if let Some(successor) = finding["standardized_as"].as_str() {
+                    properties["standardized_as"] = json!(successor);
+                }
                 let defaults: Vec<_> = finding["key_exchange_defaults"]
                     .as_array()
                     .into_iter()
@@ -123,13 +145,14 @@ pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&R
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
-                if let Some(broken) = checks.and_then(|checks| checks.broken_at(finding, place)) {
+                if let Some((id, because)) = checks
+                    .as_deref_mut()
+                    .and_then(|checks| checks.take_break(name, place))
+                {
                     result["level"] = json!("error");
-                    result["message"]["text"] = json!(plain(&format!(
-                        "{message}. Rule {}: {}",
-                        broken.id, broken.because
-                    )));
-                    result["properties"]["brokenRule"] = json!(broken.id);
+                    result["message"]["text"] =
+                        json!(plain(&format!("{message}. Rule {id}: {because}")));
+                    result["properties"]["brokenRule"] = json!(id);
                 }
                 if let Some(public) = public {
                     result["fingerprints"] = json!({"spkiSha256": public});

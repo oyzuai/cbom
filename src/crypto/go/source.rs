@@ -998,6 +998,14 @@ impl<'a> Source<'a> {
         let mut configs: Vec<(usize, usize)> = Vec::new();
         let mut certificates = Vec::new();
         let mut signature_open = false;
+        let scopes = std::cell::OnceCell::new();
+        let binding = |at| {
+            scopes
+                .get_or_init(|| Flow::read(self, file))
+                .as_ref()?
+                .imported(at)
+        };
+        let mut binding_open = false;
         // How deep the items of lists of them are, and how many lists are in
         // each other from there on.
         let mut lists: Vec<(usize, usize)> = Vec::new();
@@ -1014,7 +1022,11 @@ impl<'a> Source<'a> {
                                 matches!(name, "Certificate" | "CertificateRequest")
                             })
                         {
-                            certificates.push(brackets.len() + 1);
+                            match binding(at - 3) {
+                                Some(true) => certificates.push(brackets.len() + 1),
+                                Some(false) => {}
+                                None => binding_open = true,
+                            }
                         }
                         // `{` or `"name": {` in a list of them.
                         let item = lists.last().filter(|(depth, _)| *depth == brackets.len());
@@ -1076,7 +1088,12 @@ impl<'a> Source<'a> {
                 _ => {}
             }
             if let Some((scheme, digest, symbol, function)) = self
-                .signature_at(at, certificates.last() == Some(&brackets.len()), file)
+                .signature_at(
+                    at,
+                    certificates.last() == Some(&brackets.len()),
+                    file,
+                    &binding,
+                )
                 .ok_or(SPENT)?
             {
                 for algorithm in [named(scheme), digest].into_iter().flatten() {
@@ -1127,6 +1144,16 @@ impl<'a> Source<'a> {
             let Some(reference) = self.reference(at) else {
                 continue;
             };
+            if !(at > 0 && self.is(at - 1, b'.')) {
+                match binding(at) {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        binding_open = true;
+                        continue;
+                    }
+                }
+            }
             let behind = reference.behind;
             let (algorithm, function, symbol): (_, _, Cow<'static, str>) = match reference.what {
                 Known::Package(path, member, algorithm) if self.is(behind, b'(') => {
@@ -1186,10 +1213,14 @@ impl<'a> Source<'a> {
             self.follow_digests(file, &mut out, methods, room)
         };
         coverage.chosen |= signature_open;
+        coverage.limited |= binding_open;
         Ok((out, coverage))
     }
 
     fn qualified(&self, at: usize, path: &str) -> Option<&'a str> {
+        if at > 0 && self.is(at - 1, b'.') {
+            return None;
+        }
         let What::Name(alias) = self.what(at)? else {
             return None;
         };
@@ -1207,6 +1238,7 @@ impl<'a> Source<'a> {
         at: usize,
         certificate: bool,
         file: &File,
+        binding: &impl Fn(usize) -> Option<bool>,
     ) -> Option<Option<SignatureUse>> {
         if self.is(at + 3, b'(') {
             if let Some(method) = self.qualified(at, "crypto/rsa") {
@@ -1217,9 +1249,12 @@ impl<'a> Source<'a> {
                     "VerifyPSS" => ("RSASSA-PSS", 1, "verify"),
                     _ => return Some(None),
                 };
+                if binding(at) != Some(true) {
+                    return Some(None);
+                }
                 let args = self.arguments(at + 3, file)?;
                 let digest = args.get(index).and_then(|&(from, to)| {
-                    if to != from + 3 {
+                    if to != from + 3 || binding(from) != Some(true) {
                         return None;
                     }
                     let member = self.qualified(from, "crypto")?;
@@ -1243,6 +1278,9 @@ impl<'a> Source<'a> {
             && self.what(at - 2) == Some(What::Name("SignatureAlgorithm"))
         {
             if let Some(member) = self.qualified(at, "crypto/x509") {
+                if binding(at) != Some(true) {
+                    return Some(None);
+                }
                 let (scheme, digest) = match member {
                     "MD5WithRSA" => ("RSASSA-PKCS1", "MD5"),
                     "SHA1WithRSA" => ("RSASSA-PKCS1", "SHA-1"),

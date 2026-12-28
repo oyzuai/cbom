@@ -29,7 +29,8 @@ inputs:
   rules:
     description: >-
       Optional built-in set or path to a rules file. Uploads both reports before
-      failing the job if a rule is broken or evaluation fails
+      failing the job if a rule is broken or evaluation fails. Set program to
+      a build that supports --rules when the bundled release is v0.2.0
   program:
     description: An oyzu-cbom that is already there, to use in place of a released one
 outputs:

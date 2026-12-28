@@ -604,6 +604,7 @@ const fn library_key<const N: usize>(name: &str) -> [u8; N] {
 }
 
 const LIBRARIES: &[(&str, &[u8])] = library_names![
+    "androidx.security.crypto",
     "at.favre.lib.crypto",
     "cn.hutool.crypto",
     "com.amazonaws.encryptionsdk",
@@ -1104,9 +1105,19 @@ impl<'a> Follower<'a> {
         let named = program
             .find(first)
             .and_then(|name| imports.named.get(&name));
-        if let Some((one, _)) = named.and_then(|all| all.first()) {
+        if let Some((one, is_member)) = named.and_then(|all| all.first()) {
             let path = program.name(unit.imports[one.at].path).to_owned();
             let found = self.full(program, &path);
+            // A single member import can bind a field, such as a Kotlin alias
+            // for a parameter. Keep it out of the inferred class names.
+            if *is_member
+                && libraries::has_constants(program.name(one.class))
+                && !libraries::is_accounted(program.name(found))
+                && !libraries::has_constants(program.name(found))
+                && !self.all.classes.contains_key(&found)
+            {
+                return None;
+            }
             return Some(below(program, found));
         }
         let local = format!("{}{first}", unit.package);
@@ -2594,9 +2605,19 @@ impl<'a> Follower<'a> {
             }
             self.call(into, file, call, &mut libraries);
         }
-        for (id, method, line) in &unit.constants {
+        for reference in &unit.references {
             let program = &mut into.java.program;
-            let Some((class, name)) = self.stands_for(program, file, *id) else {
+            if unit.is_kotlin {
+                if let Node::Field(on, member) = unit.node(reference.id) {
+                    if let Some(member) = self.field_property(program, file, member) {
+                        self.field_query(into, file, on, member);
+                    }
+                }
+            }
+            let program = &mut into.java.program;
+            let Some((class, name)) =
+                self.stands_for(program, file, reference.id, reference.is_qualifier)
+            else {
                 continue;
             };
             if libraries::constant_is_left(program.name(class), program.name(name)) {
@@ -2606,7 +2627,7 @@ impl<'a> Follower<'a> {
             let (class, name) = (program.name(class), program.name(name));
             let symbol = libraries::symbol(class, name);
             let owner = crate::crypto::name(class);
-            let spot = spot(*method, Some(*line), None);
+            let spot = spot(reference.method, Some(reference.line), None);
             for algorithm in libraries::by_constant(class, name) {
                 let place = self.seen(&into.java.program, &symbol, spot);
                 crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
@@ -3284,7 +3305,7 @@ impl<'a> Follower<'a> {
                     for argument in arguments.iter().take(most) {
                         // `MessageDigestAlgorithms.SHA_256` is told as what it is.
                         if self
-                            .stands_for(&mut into.java.program, file, *argument)
+                            .stands_for(&mut into.java.program, file, *argument, false)
                             .is_some()
                         {
                             continue;
@@ -3740,18 +3761,27 @@ impl<'a> Follower<'a> {
     }
 
     /// The class and name of a constant that is an algorithm of a library.
-    fn stands_for(&self, program: &mut Program, file: usize, id: Id) -> Option<(Name, Name)> {
+    fn stands_for(
+        &self,
+        program: &mut Program,
+        file: usize,
+        id: Id,
+        is_qualifier: bool,
+    ) -> Option<(Name, Name)> {
         self.budget.spend(2)?;
+        let known = &self.known[file];
+        // Local fields and imported or qualified types already have a binding.
+        if known.fields[id as usize].is_some() || matches!(known.kinds[id as usize], Kind::Class(_))
+        {
+            return None;
+        }
         let (class, name) = match self.unit(file).node(id) {
-            Node::Field(on, name) => match self.known[file].kinds[on as usize] {
-                Kind::Class(class) => (class, name),
+            Node::Field(on, name) => match known.kinds[on as usize] {
+                Kind::Class(class) | Kind::Of(class, 0) => (class, name),
                 _ => return None,
             },
             // From `import static …SignatureAlgorithm.HS256`.
-            Node::Name(name) => {
-                let mut classes = self.imported(program, file, name).into_iter();
-                classes.find(|(class, _)| libraries::has_constants(program.name(*class)))?
-            }
+            Node::Name(name) => self.imported_field(program, file, name, !is_qualifier)?,
             _ => return None,
         };
         let is_outside = !self.all.classes.contains_key(&class);
@@ -3759,6 +3789,47 @@ impl<'a> Follower<'a> {
         let is_constant = libraries::constant_is_left(owner, member)
             || !libraries::by_constant(owner, member).is_empty();
         (is_outside && is_constant).then_some((class, name))
+    }
+
+    fn imported_field(
+        &self,
+        program: &mut Program,
+        file: usize,
+        name: Name,
+        can_be_unlisted: bool,
+    ) -> Option<(Name, Name)> {
+        let imports = self.imports(program, file);
+        let has_fields = |class| {
+            !self.all.classes.contains_key(&class) && libraries::has_constants(program.name(class))
+        };
+        if let Some(named) = imports.named.get(&name) {
+            self.budget.spend(named.len())?;
+            let (one, _) = named
+                .iter()
+                .find(|(one, is_member)| *is_member && has_fields(one.class))?;
+            return Some((one.class, one.own?));
+        }
+        self.budget.spend(imports.whole.len())?;
+        let mut unlisted = None;
+        for one in &imports.whole {
+            if !has_fields(one.class) {
+                continue;
+            }
+            let owner = program.name(one.class);
+            let field = program.name(name);
+            if !libraries::by_constant(owner, field).is_empty() {
+                return Some((one.class, name));
+            }
+            // An unqualified name can also be a package prefix or local type.
+            // With several wildcard imports there is no unique owner to name.
+            if can_be_unlisted
+                && imports.whole.len() == 1
+                && libraries::constant_is_left(owner, field)
+            {
+                unlisted = Some((one.class, name));
+            }
+        }
+        unlisted
     }
 
     /// The check of certificates is turned off somewhere, or may be.
@@ -4150,6 +4221,12 @@ impl<'a> Follower<'a> {
         let about = &unit.calls[call as usize];
         let program = &into.java.program;
         let arguments = unit.list(about.arguments);
+        if libraries::java_field_query(program.name(about.name)) {
+            if let Some(on) = about.on {
+                self.field_query(into, file, on, about.name);
+            }
+            return;
+        }
         let (class, name) = match (program.name(about.name), arguments) {
             ("getMethod" | "getDeclaredMethod", [name, _, ..]) => (about.on, Some(name)),
             ("findStatic", [class, name, _]) => (Some(*class), Some(name)),
@@ -4159,6 +4236,104 @@ impl<'a> Follower<'a> {
         let name = name.map(|name| self.constant(program, (file, *name), MAX_CONSTANTS));
         let class = class.and_then(|class| self.class_named(program, file, class));
         self.looks_up(into, file, class, name);
+    }
+
+    fn field_property(&self, program: &mut Program, file: usize, member: Name) -> Option<Name> {
+        if libraries::kotlin_class_property(program.name(member)) {
+            return Some(member);
+        }
+        let imports = self.imports(program, file);
+        if !imports.named.contains_key(&member)
+            && !libraries::kotlin_field_extension("kotlin/reflect/full", program.name(member))
+        {
+            return None;
+        }
+        self.imported(program, file, member)
+            .into_iter()
+            .find_map(|(owner, member)| {
+                libraries::kotlin_field_extension(program.name(owner), program.name(member))
+                    .then_some(member)
+            })
+    }
+
+    fn field_query(&self, into: &mut Cryptography, file: usize, value: Id, member: Name) {
+        let mut waiting = vec![(file, value)];
+        let mut seen = BTreeSet::new();
+        while let Some((at, value)) = waiting.pop() {
+            if self.budget.spend(8).is_none() {
+                return;
+            }
+            if !seen.insert((at, value)) {
+                continue;
+            }
+            let unit = self.unit(at);
+            let known = &self.known[at];
+            if let Some(field) = known.fields[value as usize] {
+                let about = self.all.field(field);
+                if about.is_constant {
+                    waiting.extend(about.value.map(|value| (field.0, value)));
+                }
+                continue;
+            }
+            let class = match unit.node(value) {
+                Node::Class(on) => match known.kinds[on as usize] {
+                    Kind::Class(class) => Some(class),
+                    _ => None,
+                },
+                Node::Field(on, name)
+                    if unit.is_kotlin
+                        && matches!(into.java.program.name(name), "java" | "javaObjectType") =>
+                {
+                    waiting.push((at, on));
+                    None
+                }
+                Node::Local(local) => {
+                    let values = &unit.variables[local as usize].values;
+                    if self.budget.spend(values.len()).is_none() {
+                        return;
+                    }
+                    waiting.extend(values.iter().map(|&value| (at, value)));
+                    None
+                }
+                Node::Any(values) => {
+                    let values = unit.list(values);
+                    if self.budget.spend(values.len()).is_none() {
+                        return;
+                    }
+                    waiting.extend(values.iter().map(|&value| (at, value)));
+                    None
+                }
+                Node::Call(call) => {
+                    let about = &unit.calls[call as usize];
+                    let program = &mut into.java.program;
+                    let is_class = about.on.is_some_and(|on| {
+                        matches!(known.kinds[on as usize], Kind::Class(class)
+                            if program.name(class) == "java/lang/Class")
+                    });
+                    match (
+                        is_class,
+                        program.name(about.name),
+                        unit.list(about.arguments),
+                    ) {
+                        (true, "forName", [name, ..]) => {
+                            match self.constant(program, (at, *name), MAX_CONSTANTS) {
+                                Some(Constant::Text(class)) => Some(self.full(program, &class)),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(class) = class {
+                if !self.all.classes.contains_key(&class)
+                    && libraries::has_constants(into.java.program.name(class))
+                {
+                    self.not_told(into, class, Some(member), file);
+                }
+            }
+        }
     }
 
     /// The class is `None` if nothing says that it is one.

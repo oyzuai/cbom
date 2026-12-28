@@ -185,7 +185,8 @@ shows how to run the scan.
 
 CycloneDX puts published strengths in `algorithmProperties` and a matching object
 identifier in `cryptoProperties.oid`. SARIF puts the two strengths in the rule's
-`properties`. Results still have level `note`.
+`properties`. Results normally have level `note`. A scan with `--rules` can
+raise a result to `error` when that result breaks a rule.
 
 `classicalSecurityLevel` is measured in bits. For hashes it means collision resistance.
 For AES it describes key search against the underlying cipher. The field is absent
@@ -265,8 +266,8 @@ the same index and a `value` string. `oyzu-cbom:occurrence-versions` uses that
 index and a `versions` object. A complete list uses `list`. Partial facts can
 combine a `named` array of explicit allowances with `min` or `max` bounds.
 An observed setting with an unread protocol adds `"open":true`, optionally
-with named allowances. Conflicting bounds are written as `{"conflict":true}`. The aggregate
-`oyzu-cbom:version-allowed` properties summarize version names found across
+with named allowances. Conflicting bounds are written as `{"conflict":true}`.
+The aggregate `oyzu-cbom:version-allowed` properties summarize version names found across
 places. SARIF includes an occurrence's version object in the result's
 `tls_versions` property. A scan writes occurrence facts whether or not it
 evaluates rules.

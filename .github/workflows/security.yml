@@ -42,6 +42,7 @@ jobs:
         run: |
           cargo-deny --locked check
           cargo-deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check
+          release/notices.py
       # The log is public, so it only says where a key is. Without HEAD it would read all
       # branches, and what is on one would turn every pull request red.
       - if: matrix.tool == 'gitleaks'
