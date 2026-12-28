@@ -385,8 +385,12 @@ fn forwards_meta(class: &Class, member: &Member, flow: &Flow, call: &Call) -> bo
 
 /// Whether the compiler of Groovy wrote this call, which hands on what a nested class
 /// was asked for to the class around it. Every nested class has it, and what was asked
-/// for stands where it is asked.
+/// for stands where it is asked. A method of these names that a person wrote isn't
+/// marked as the compiler's, and can do anything.
 fn forwards_outward(class: &Class, member: &Member, call: &Call) -> bool {
+    if member.flags & 0x1000 == 0 {
+        return false;
+    }
     let receiver = match (call.owner, call.name) {
         ("", _) => call.arguments.first(),
         (ADAPTER, "setProperty" | "setGroovyObjectProperty") => call.arguments.get(2),
