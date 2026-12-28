@@ -10,15 +10,17 @@ oyzu-cbom check cbom.cdx.json --rules nist-ir-8547 --as-of 2036-01-01
 oyzu-cbom check --show nist-ir-8547 > nist-rules.jsonl
 ```
 
-![A scan writes the CBOM. The gate compares observations with explicitly named rules and reports broken, kept or unknown alongside unread parts.](rules.svg)
+![A scan writes the CBOM. The gate compares observations with explicitly named rules and reports broken, kept, scheduled and unknown alongside unread parts.](rules.svg)
 
 With a named set, the report lists broken rules and places where it couldn't tell. It
 always states how many parts were unread. `check` writes the report to standard output.
 `scan` writes it to standard error and writes its usual output separately. Use
 `--format json` on either command for the rules report on standard output, or at
 `--output` on `scan`. JSON includes each rule's counts and up to five example places
-each for broken and unknown answers, an unread count and examples, and the exit status.
+each for broken, scheduled and unknown answers, an unread count and examples, and
+the exit status.
 When a visible finding breaks a rule, a SARIF scan gives that finding level `error`.
+Its top-level `properties["oyzu-cbom:rules"]` includes the rules report.
 The CBOM bytes are independent of the rules and evaluation date. `check --show NAME`
 prints the built-in file as-is. Pass the copied file to `--rules` to get the same
 report or to edit the policy.
@@ -50,9 +52,10 @@ conditions. All conditions on a line must match for that rule to break.
 | `family` | The named CycloneDX family, for example `AES` or `FFDH`. |
 | `min_bits` | The numeric size is lower than this many bits. Named `ffdhe` groups carry their modulus size. |
 | `min_level` | The recorded classical security level is lower than this many bits. |
-| `at_least_level` | The recorded classical security level is at least this many bits. Use it to scope a transition that applies to specific parameter strengths. |
+| `at_least_level` | The recorded classical security level reaches the lower bound of the transition table. A lower or missing level leaves that transition unknown. |
 | `mode`, `curve` | The recorded mode or curve has this name, for example `cbc` or `P-256`. |
 | `protocol_version` | TLS names or allows this SSL, TLS or DTLS version, for example `TLS 1.0`. |
+| `tls_classical_groups` | Set to `true` to match an explicit TLS group list in which every choice is identified as classical and in scope. |
 | `use` | The occurrence has this use: `signature`, `key-exchange`, `hash`, `cipher` or `password`. Use `sign` or `encrypt` when the direction matters. |
 | `evidence` | The evidence is `own-call`, `dependency-call`, `source`, `config`, `linked`, `certificate` or `library-name`. |
 | `ships` | The source join reports `yes`, `dependency` or `not-found`. |
@@ -102,19 +105,24 @@ occurrence indexes. A live scan also holds its scan inventories.
 
 ## Choose an evaluation date
 
-Use `--as-of YYYY-MM-DD` with `--rules`. Both rule dates are optional.
-`disallowed_from` is the first day the rule can fail a build. An earlier day
-keeps an otherwise matching finding and labels the date as scheduled. An
-unknown answer stays unknown. Strict mode can fail on unknown answers from
-rules in force and on unread parts.
+Use `--as-of YYYY-MM-DD` or `--as-of today` with `--rules`. The latter
+reads the UTC date once. Every report gives the evaluation date and its
+source. JSON and SARIF spell these fields `as_of` and `as_of_source`.
 
-`deprecated_from` can record an earlier advisory date. Deprecation changes the
-report. Only disallowance changes the gate. JSON includes the dates and the
+`disallowed_from` is the first day the rule can fail a build. An earlier
+match counts as scheduled, with up to five example places. Scheduled
+matches never change the exit code, including with `--strict`. An unknown
+answer stays unknown. Strict mode can fail on unknown answers from rules
+in force and on unread parts.
+
+`deprecated_from` can record an advisory date before `disallowed_from`.
+Deprecation changes the report. Only disallowance changes the gate. JSON includes the dates and the
 `deprecated` and `active` flags for the corresponding milestones.
 
-With no `--as-of`, the set uses the `baseline` in its options line. The date
-never comes from the clock. A custom file without a baseline reports its dated
-rows as scheduled until you pass a date. Undated rows always apply.
+With no `--as-of`, the set uses the `baseline` in its options line, or the
+tool's fixed December 28, 2026 date if the file omits it. Undated rows always
+apply. Without `--as-of`, the built-in `nist-ir-8547` rows for 2036 never
+fail a build.
 
 ```jsonl
 {"baseline":"2026-12-28","unsure":"allow","library_evidence":"unknown"}
@@ -156,26 +164,50 @@ the cipher and hash uses listed in
 [Revision 3 is an initial public draft](https://csrc.nist.gov/pubs/sp/800/131/a/r3/ipd)
 and supplies no gate rows.
 
+The set reads “after 2030” and “after 2035” as January 1, 2031 and
+January 1, 2036. RSA, EC, ECDSA, ECDH and finite-field observations below
+112 bits are outside Tables 2 and 4 and count as unknown for the transition.
+SP 800-131A Rev. 2 Tables 2, 4 and 5 cover separate requirements according
+to use. For example, Table 2 treats signature generation and legacy
+verification differently. A key inventory alone cannot resolve those cases.
+The set also leaves DSA and the present approval status of curves such as
+X25519 or secp256k1 outside its claims.
+
 | Rule | Observed use and dates | What the rule can't see | Reference |
 | --- | --- | --- | --- |
 | `rsa-transition` | RSA at 112 or more bits of classical strength. Deprecation from 2031, disallowance from 2036. | A finding without a modulus strength leaves the answer open. | [IR 8547, October 2026, Tables 2 and 4](https://doi.org/10.6028/NIST.IR.8547) |
+| `ec-transition` | Generic EC keys at 112 or more bits, whether used for signing or agreement. Deprecation from 2031, disallowance from 2036. | The key alone cannot give its role. ECDSA and ECDH findings have their own rows. | [IR 8547, October 2026, Tables 2 and 4](https://doi.org/10.6028/NIST.IR.8547) |
 | `ecdsa-transition` | ECDSA at 112 or more bits. Deprecation from 2031, disallowance from 2036. This includes ECDSA with P-256. | An unspecified curve can leave its strength unknown. | [IR 8547, October 2026, Table 2](https://doi.org/10.6028/NIST.IR.8547) |
 | `eddsa-transition` | EdDSA at 128 or more bits. Deprecation from 2031, disallowance from 2036. | A generic EdDSA finding can lack a parameter set and strength. | [IR 8547, October 2026, Table 2](https://doi.org/10.6028/NIST.IR.8547) |
 | `ffdh-transition` | Standalone finite-field key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM may lack the group or strength. The scanner has no separate finite-field MQV identifier. | [IR 8547, October 2026, Table 4](https://doi.org/10.6028/NIST.IR.8547) |
 | `ecdh-transition` | Standalone elliptic-curve key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM cannot show the group negotiated or the security properties of a hybrid combiner. The scanner has no separate elliptic-curve MQV identifier. | [IR 8547, October 2026, Table 4 and section 3.2.1](https://doi.org/10.6028/NIST.IR.8547) |
-| `tdea-encryption` | TDEA encryption from January 1, 2024. | The inventory cannot infer direction from the cipher name or identify exceptions in other NIST guidance. This row uses the date that applies to both two-key and three-key TDEA. | [SP 800-131A Rev. 2, March 2019, Table 1](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+| `tls-key-exchange-transition` | A complete explicit TLS group list with only recognized classical groups in scope. Deprecation from 2031, disallowance from 2036. | A hybrid or an unresolved list member leaves the answer open, as do defaults and lists supplied at runtime. | [IR 8547, October 2026, Table 4 and section 4.2](https://doi.org/10.6028/NIST.IR.8547) |
+| `tdea-encryption` | TDEA encryption from January 1, 2024. | Most readers cannot determine cipher direction. The inventory also cannot identify exceptions in other NIST guidance. This row uses the date that applies to both two-key and three-key TDEA. | [SP 800-131A Rev. 2, March 2019, Table 1](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
 | `sha1-generation` | SHA-1 signature generation. | A digest, a stored signature, or an asset-wide operation over several places leaves generation open. The inventory cannot identify protocol-specific exceptions. | [SP 800-131A Rev. 2, March 2019, Table 8](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
 
-A named hybrid such as `X25519MLKEM768` combines X25519 and ML-KEM-768. The
-standalone rules leave it alone. The report lists recorded TLS offers, so
-`X25519` and `X25519MLKEM768` appear separately when both are offered. A list
-of offers alone cannot establish use of a disallowed standalone scheme.
+A named hybrid such as `X25519MLKEM768` combines X25519 and ML-KEM-768.
+In a TLS list that offers both `X25519` and `X25519MLKEM768`, the report
+lists both, and the choice is unknown. In an SSH list, a standalone
+`curve25519-sha256` entry is evaluated separately from the classical
+component of a hybrid on the same line.
 
-IR 8547 also describes earlier application-specific and high-sensitivity
-federal deadlines. The CBOM cannot identify those systems or determine whether
-SHA-1 is inside a module covered by the retirement after 2030 described in
-Table 8, note 4. This set evaluates the listed observations, with no gate on
-those deployment-specific conditions.
+For a numbered DH modulus, the estimate uses the FFC column of
+[SP 800-57 Part 1 Rev. 5, May 2020, Table 2](https://doi.org/10.6028/NIST.SP.800-57pt1r5).
+A size between its published rows takes the lower estimate. An unspecified
+subgroup can lower the actual strength. Named `ffdhe` groups use
+[SP 800-56A Rev. 3, April 2018, Appendix D, Table 26](https://doi.org/10.6028/NIST.SP.800-56Ar3).
+
+IR 8547 section 4 describes earlier deadlines under EO 14412 and OMB M-26-15.
+High-value assets and high-impact federal systems need to transition key
+establishment by December 31, 2030 and signatures by December 31, 2031.
+Federal TLS 1.3 support is due by January 2, 2030. The CBOM cannot identify
+those system categories. Use `check --show nist-ir-8547` to copy the set
+and edit the dates for a specific deployment.
+
+IR 8547 section 4.1.3 also discusses 112-bit symmetric standards going away
+in 2030. The set has no general row for that statement. IR 8547 Table 8,
+note 4 discusses the SHA-1 retirement in FIPS-validated modules after 2030.
+The CBOM does not identify when a finding falls under that module policy.
 
 ## Keep the rules under the CI owner's control
 
@@ -189,6 +221,7 @@ oyzu-cbom check cbom.cdx.json --rules "$RUNNER_TEMP/cbom-rules.jsonl"
 ```
 
 The GitHub action takes the same path or a built-in set as its `rules` input.
-It uses the set or file's baseline and publishes the two reports before
+Set the input `as-of` to a date or `today`. Without it, the built-in
+2036 rows never fail a build. The action publishes both reports before
 returning the gate's exit code. The CLI takes rules only from an explicit
 `--rules` argument.

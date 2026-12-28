@@ -70,6 +70,10 @@ grep -q '"level": "error"' cbom.sarif
 reports=$(sed -n 's/^reports=//p' out)
 cmp cbom.cdx.json "$reports/cbom.cdx.json"
 cmp cbom.sarif "$reports/cbom.sarif"
+run 0 'gate-status=3' ARTIFACT=weak.py RULES=broken-today AS_OF=2036-01-01
+grep -q '"as_of": "2036-01-01"' cbom.sarif
+grep -q '"as_of_source": "option"' cbom.sarif
+run 1 'as-of requires rules.' ARTIFACT=weak.py AS_OF=today
 run 0 'gate-status=1' ARTIFACT=weak.py RULES=missing.jsonl
 grep -q '"level": "note"' cbom.sarif
 run 1 "There is no oyzu-cbom for S390X" ARTIFACT=clean.jar RUNNER_ARCH=S390X

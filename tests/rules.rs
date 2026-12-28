@@ -110,7 +110,11 @@ fn nist_public_key_rows_follow_the_published_dates() {
             "observed.json",
             bill(algorithm(name, properties)).to_string(),
         );
-        let unknown = files.write("unknown.json", bill(algorithm(name, missing)).to_string());
+        let no_parameters = if id == "ffdh-transition" { "DH" } else { name };
+        let unknown = files.write(
+            "unknown.json",
+            bill(algorithm(no_parameters, missing)).to_string(),
+        );
         let library = files.write("library.json", bill(library).to_string());
         let kept = files.write(
             "different.json",
@@ -153,6 +157,13 @@ fn nist_public_key_rows_follow_the_published_dates() {
         assert_eq!(baseline["as_of_source"], "baseline");
         assert_eq!(explicit["as_of_source"], "option");
         assert_eq!(baseline["rules"], explicit["rules"]);
+        let strict = program()
+            .arg("check")
+            .arg(&forbidden)
+            .args(["--rules", "nist-ir-8547", "--strict"])
+            .output()
+            .unwrap();
+        assert!(strict.status.success(), "{strict:?}");
     }
 }
 
@@ -305,6 +316,8 @@ fn nist_partial_assets_stay_open_and_known_other_families_are_kept() {
         json!({"algorithmFamily":"ECDSA"}),
         json!({"classicalSecurityLevel":128}),
         json!({"cryptoFunctions":["sign"]}),
+        json!({"parameterSetIdentifier":"P-256"}),
+        json!({"primitive":"signature"}),
     ] {
         let mut asset = algorithm("Unmapped", properties);
         asset.as_object_mut().unwrap().remove("name");
@@ -862,6 +875,10 @@ fn corpus_scan_and_saved_cbom_agree() {
     };
     let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
     let rules = Rules::load("broken-today".as_ref()).unwrap();
+    let nist = Rules::load("nist-ir-8547".as_ref())
+        .unwrap()
+        .as_of(Some("2036-01-01".parse().unwrap()));
+    let mut tallies = [[0_u64; 2]; 5];
     let mut inputs: Vec<_> = fs::read_dir(built)
         .unwrap()
         .map(|entry| entry.unwrap())
@@ -898,7 +915,26 @@ fn corpus_scan_and_saved_cbom_agree() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(broken(live), broken(checked), "{name}");
+        let live = serde_json::to_value(nist.scan(&artifacts, false).unwrap()).unwrap();
+        let checked = serde_json::to_value(nist.check_bytes(&saved, false).unwrap()).unwrap();
+        assert_eq!(live, checked, "{name}");
+        for (total, id) in tallies.iter_mut().zip([
+            "ecdsa-transition",
+            "ecdh-transition",
+            "sha1-generation",
+            "ffdh-transition",
+            "ec-transition",
+        ]) {
+            let row = rule(&live, id);
+            total[0] += row["broken"].as_u64().unwrap();
+            total[1] += row["unknown"].as_u64().unwrap();
+        }
     }
+    use std::io::Write as _;
+    writeln!(std::io::stdout().lock(),
+        "NIST built corpus (broken, unknown): ECDSA {:?}, ECDH {:?}, SHA-1 generation {:?}, FFDH {:?}, EC {:?}",
+        tallies[0], tallies[1], tallies[2], tallies[3], tallies[4]
+    ).unwrap();
 }
 
 #[test]

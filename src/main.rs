@@ -21,6 +21,7 @@ struct Options {
     rules: Option<PathBuf>,
     show: Option<PathBuf>,
     as_of: Option<Date>,
+    date_from_today: bool,
     strict: bool,
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
@@ -56,8 +57,8 @@ Without rules, a completed scan exits with 0 even when nothing could be read.
 
 --rules takes broken-today, nist-ir-8547, or a rules file.
 check --show NAME prints a built-in set in rules-file format.
---as-of sets the evaluation date. Without it the rules use their recorded
-baseline, if any. Exit 3 means a rule was broken.
+--as-of sets the evaluation date. Use YYYY-MM-DD or today (UTC). Without
+it the rules use a fixed baseline. Exit 3 means a rule was broken.
 --strict also exits 4 for unknown answers on rules in force or unread parts.
 With rules, --format json writes the rules report.
 
@@ -75,6 +76,7 @@ fn options() -> Result<Option<Options>, String> {
         rules: None,
         show: None,
         as_of: None,
+        date_from_today: false,
         strict: false,
         paths: Vec::new(),
         source: None,
@@ -133,7 +135,12 @@ fn options() -> Result<Option<Options>, String> {
                     .as_deref()
                     .and_then(|date| date.to_str())
                     .ok_or("--as-of takes a date in YYYY-MM-DD form")?;
-                options.as_of = Some(date.parse().map_err(|error| format!("--as-of: {error}"))?);
+                options.date_from_today = date == "today";
+                options.as_of = Some(if options.date_from_today {
+                    Date::today().map_err(|error| format!("--as-of: {error}"))?
+                } else {
+                    date.parse().map_err(|error| format!("--as-of: {error}"))?
+                });
             }
             Some("--strict") => options.strict = true,
             Some("--output" | "-o") => {
@@ -235,7 +242,10 @@ fn run(options: &Options) -> Result<u8, String> {
         .as_deref()
         .map(Rules::load)
         .transpose()?
-        .map(|rules| rules.as_of(options.as_of));
+        .map(|rules| match options.as_of {
+            Some(date) if options.date_from_today => rules.as_of_today(date),
+            date => rules.as_of(date),
+        });
     if options.check {
         let rules = rules.as_ref().ok_or("check requires --rules")?;
         let report = rules.check(&options.paths[0], options.strict)?;
@@ -303,6 +313,10 @@ fn run(options: &Options) -> Result<u8, String> {
                 &artifacts.iter().zip(paths).collect::<Vec<_>>(),
                 rules.as_ref(),
             );
+            if let Some(report) = &report {
+                document["properties"]["oyzu-cbom:rules"] =
+                    serde_json::to_value(report).map_err(|error| error.to_string())?;
+            }
             if reused != 0 {
                 document["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
                 #[cfg(windows)]

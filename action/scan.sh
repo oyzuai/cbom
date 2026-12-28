@@ -55,13 +55,18 @@ done <<<"${ARTIFACT:-}"
 [ ${#artifacts[@]} -gt 0 ] || SOURCE=${SOURCE:-.}
 source=()
 [ -z "${SOURCE:-}" ] || source=(--source "$SOURCE")
+date_args=()
+if [ -n "${AS_OF:-}" ]; then
+  [ -n "${RULES:-}" ] || fail "as-of requires rules."
+  date_args=(--as-of "$AS_OF")
+fi
 
 # Written elsewhere first, so that neither is a part of what is read.
 "$program" scan ${source[@]+"${source[@]}"} --output "$work/cbom" -- ${artifacts[@]+"${artifacts[@]}"}
 gate=
 if [ -n "${RULES:-}" ]; then
   gate=0
-  "$program" scan ${source[@]+"${source[@]}"} --rules "$RULES" \
+  "$program" scan ${source[@]+"${source[@]}"} --rules "$RULES" ${date_args[@]+"${date_args[@]}"} \
     --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} || gate=$?
 fi
 # If evaluation couldn't produce SARIF, keep the ordinary scan results available.

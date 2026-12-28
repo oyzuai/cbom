@@ -819,7 +819,12 @@ impl Asker<'_, '_> {
         {
             let index = if method == "sign" { 2 } else { 3 };
             for digest in self.hashes((self.module, number), Arg(index, "algorithm"), None) {
-                self.found(digest.for_signature(), None, path, Evidence::OwnCall);
+                self.found(
+                    digest.for_signature(),
+                    libraries::function(&method),
+                    path,
+                    Evidence::OwnCall,
+                );
             }
         }
         if let Some(function) = libraries::function(&method) {
@@ -1307,7 +1312,7 @@ impl Asker<'_, '_> {
                 }
                 if let Some(arg) = arg {
                     for digest in self.hashes(call, arg, None) {
-                        self.found(digest.for_signature(), None, path, own);
+                        self.found(digest.for_signature(), function, path, own);
                     }
                 } else {
                     self.missed(CHOSEN);

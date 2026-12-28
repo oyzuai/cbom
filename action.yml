@@ -31,6 +31,10 @@ inputs:
       Optional broken-today or nist-ir-8547 set, or a rules file path. Uses the
       rules' recorded baseline. Uploads both reports before failing the job
       if a rule is broken or evaluation fails
+  as-of:
+    description: >-
+      Evaluation date for rules, as YYYY-MM-DD or today (UTC). With no date,
+      nist-ir-8547 uses its fixed baseline and the 2036 rows never fail the build
   program:
     description: An oyzu-cbom that is already there, to use in place of a released one
 outputs:
@@ -59,6 +63,7 @@ runs:
         SARIF: ${{ inputs.sarif }}
         PROGRAM: ${{ inputs.program }}
         RULES: ${{ inputs.rules }}
+        AS_OF: ${{ inputs.as-of }}
         HERE: ${{ github.action_path }}
       run: bash "$HERE/action/scan.sh"
     - if: inputs.rules != ''

@@ -874,10 +874,12 @@ and kept layers. Older kept records can lack these facts. The gate reports answe
 alongside unread parts and can set the exit code or raise a SARIF finding to `error`.
 [Rules and data flow](rules.md)
 
-Dated rules compare the explicit CLI date or the rule file's baseline with
-calendar dates recorded in the rules. The CycloneDX writer receives neither
-the set nor the date. Deprecation supplies an advisory. Disallowance controls
-when a matching finding may affect the gate.
+Dated rules compare the CLI date or the fixed baseline with the dates in the
+rules. The explicit value `today` resolves to UTC when options are read.
+The report records the resolved date and its source in text, JSON and
+SARIF. A finding that matches an upcoming disallowance counts as scheduled
+and cannot affect the exit code. CycloneDX holds the observations from which
+all dates are evaluated.
 
 | Source of TLS versions | Facts used by the gate | Where support stays open |
 | --- | --- | --- |
@@ -895,9 +897,16 @@ digest. These are the forms the readers can follow:
 | Java, Kotlin and Scala | A resolved signature factory with a known name that gives both the signature scheme and digest. | A factory or algorithm argument the JVM reader could not resolve. |
 | .NET | A resolved RSA, DSA or ECDSA signing or verification call supplies a known `HashAlgorithmName` or a legacy RSA overload's hash name. | A parameter passed through an untraced helper or a call that takes already-hashed bytes without naming the digest. |
 | Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
-| Go source | A direct RSA sign or verify call with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. | An indirect call, a digest chosen elsewhere, or a choice not carried through the compiled Go call. |
+| Go source | A direct RSA sign or verify call with a `crypto.Hash` argument carries the direction. A typed `x509` certificate or request literal supplies the signature use. | An indirect call, a digest chosen elsewhere, or a choice not carried through the compiled Go call. |
 | Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
-| OpenSSL and settings | A known digest in an EVP initialization with a directly constructed asymmetric key, or a recognized command or setting that names the signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
+| OpenSSL and settings | A known digest in EVP signing or verification initialization with a directly constructed asymmetric key carries direction. A recognized command or setting can also name a signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
+
+At an OpenSSH key-exchange list, recognized hybrids mark their classical
+component at the occurrence. A standalone offer keeps its own evidence
+even when it shares an asset and line with a hybrid. Explicit TLS group
+settings retain a fact when every choice is a recognized classical group
+in scope. Defaults, modifications to defaults, mixed lists and unresolved
+entries leave the transition answer open.
 
 ## Choices
 

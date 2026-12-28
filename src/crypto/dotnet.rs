@@ -997,7 +997,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             caller: Some(assembly.methods[method].caller()),
             source: None,
         };
-        signature_hash(into, place, digest);
+        signature_hash(into, place, digest, member);
     }
     for (at, member, (algorithm, place)) in derived {
         let iterations = openings.iterations.get(&at).copied();
@@ -1412,9 +1412,19 @@ fn legacy_signature_index(member: &Member) -> Option<usize> {
     })
 }
 
-fn signature_hash(into: &mut Cryptography, place: Occurrence, digest: Option<&str>) {
+fn signature_hash(
+    into: &mut Cryptography,
+    place: Occurrence,
+    digest: Option<&str>,
+    member: &Member,
+) {
     if let Some(algorithm) = digest.and_then(hash) {
-        into.found(algorithm.for_signature(), None, place);
+        let use_as = if member.name.starts_with("Sign") {
+            "sign"
+        } else {
+            "verify"
+        };
+        into.found(algorithm.for_signature(), Some(use_as), place);
     } else {
         into.missed(
             &place.location,

@@ -1083,7 +1083,7 @@ impl<'a> Source<'a> {
                     let found = Found {
                         at,
                         algorithm: algorithm.for_signature(),
-                        function: function.filter(|_| algorithm.primitive == Some("signature")),
+                        function,
                         checks: Checks::Unseen,
                         is_open: false,
                         symbol: symbol.clone(),

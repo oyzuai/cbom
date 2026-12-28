@@ -193,7 +193,7 @@ impl Reader<'_, '_> {
             .set_groups
             .insert(group);
         if let Some(dh) = ffdhe(group) {
-            self.found(dh, None, symbol, line, evidence);
+            self.found(dh, Some("tls-offer"), symbol, line, evidence);
         }
     }
 
@@ -508,20 +508,46 @@ impl Reader<'_, '_> {
 
     pub(super) fn groups_of(&mut self, value: &str, shown: &str, line: u32) {
         self.tls(shown, line);
+        let mut all_classical = true;
+        let mut has_group = false;
         for word in value.split([':', ',', ' ', '/']) {
             // Newer ones mark what may be missing, and what to send first.
+            if word.is_empty() {
+                continue;
+            }
+            if word.starts_with(['?', '*', '-']) {
+                all_classical = false;
+            }
             let word = word.trim_start_matches(['?', '*']);
             if word.is_empty() || word.starts_with('-') {
                 continue;
             }
             match names::group(word) {
-                Some(group) => self.named_group(group, shown, line, Evidence::Config),
+                Some(group) => {
+                    has_group = true;
+                    all_classical &= ffdhe(group).is_some()
+                        || matches!(
+                            group,
+                            "P-224" | "P-256" | "P-384" | "P-521" | "X25519" | "X448"
+                        );
+                    self.named_group(group, shown, line, Evidence::Config);
+                }
                 None if matches!(&*word.to_ascii_lowercase(), "auto" | "default") => {
+                    all_classical = false;
                     self.missed(shown, line, LEFT);
                 }
-                None => self.missed(shown, line, reason(word)),
+                None => {
+                    all_classical = false;
+                    self.missed(shown, line, reason(word));
+                }
             }
         }
+        let groups = if has_group && all_classical {
+            "tls-classical-groups"
+        } else {
+            "tls-other-groups"
+        };
+        self.found(tls(), Some(groups), shown, line, Evidence::Config);
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`
@@ -1590,7 +1616,14 @@ pub(super) fn ssh_list(reader: &mut Reader, name: &str, value: &str, line: u32, 
             _ => match names::ssh_any(word) {
                 Some(algorithms) => {
                     for algorithm in algorithms {
-                        reader.found(algorithm, None, name, line, how);
+                        let kex = (algorithm.primitive == Some("key-agree")).then_some(
+                            if names::ssh_hybrid(word) {
+                                "hybrid-component"
+                            } else {
+                                "standalone-key-exchange"
+                            },
+                        );
+                        reader.found(algorithm, kex, name, line, how);
                     }
                 }
                 None => reader.missed(name, line, reason(word)),

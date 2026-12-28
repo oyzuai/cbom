@@ -81,9 +81,28 @@ pub(crate) fn of(finding: &Value) -> Details {
         // SP 800-57 Part 1 Rev. 5 §5.6.1 and Table 2.
         // A modulus size alone does not identify a finite-field parameter set.
         (_, Some("DSA")) => details(None, Some(0), None),
-        (_, Some("FFDH")) => details(parameter.and_then(ffdhe_strength), Some(0), None),
+        (_, Some("FFDH")) => details(
+            parameter
+                .and_then(|set| ffdhe_strength(set).or_else(|| dh_strength(set.parse().ok()?))),
+            Some(0),
+            None,
+        ),
         _ => Details::default(),
     }
+}
+
+pub(crate) fn dh_strength(modulus_bits: u32) -> Option<u16> {
+    // SP 800-57 Part 1 Rev. 5, Table 2, FFC column. This is a modulus-based
+    // estimate. A subgroup too small for the row can lower the actual strength.
+    [
+        (15360, 256),
+        (7680, 192),
+        (3072, 128),
+        (2048, 112),
+        (1024, 80),
+    ]
+    .into_iter()
+    .find_map(|(size, level)| (modulus_bits >= size).then_some(level))
 }
 
 pub(crate) fn ffdhe_strength(group: &str) -> Option<u16> {

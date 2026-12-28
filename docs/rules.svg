@@ -3,7 +3,7 @@
   <title id="title">How rules affect a scan</title>
   <desc id="description">Scan writes the CBOM independently. Check reads a saved CBOM.
     The gate uses explicitly named rules and their baseline or the requested date.
-    It reports three answers and unread parts,
+    It reports four answers and unread parts,
     and returns 3 for any broken rule, 4 for a strict unknown, or 0 otherwise.</desc>
   <defs>
     <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
@@ -30,8 +30,9 @@
     <text x="110" y="212" font-size="12">Baseline or --as-of</text>
     <text x="358" y="58">Write the CBOM</text>
     <text x="358" y="146" font-weight="600">Evaluate observations</text>
-    <text x="358" y="171">Broken · Kept · Unknown</text>
-    <text x="358" y="194">Report unread parts</text>
+    <text x="358" y="171">Broken · Kept</text>
+    <text x="358" y="191">Scheduled · Unknown</text>
+    <text x="358" y="209" font-size="12">Report unread parts</text>
   </g>
   <g fill="#172949" font-family="system-ui,sans-serif" font-size="15">
     <text x="543" y="133">3   At least one broken rule</text>

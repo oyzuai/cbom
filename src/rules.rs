@@ -22,11 +22,7 @@ const WORK: usize =
     MAX_RULES.saturating_mul(cyclonedx::DOCUMENT_BYTES + 256 * cyclonedx::DOCUMENT_TOKENS);
 const EXAMPLES: usize = 5;
 const GROUPS_SHOWN: usize = 64;
-const SIGN: u8 = 1;
-const VERIFY: u8 = 2;
-const ENCRYPT: u8 = 4;
-const DECRYPT: u8 = 8;
-const OPEN_USE: u8 = 1 << 7;
+const OPEN_USE: u16 = 1 << 15;
 const MODES: &[&str] = &[
     "cbc", "ccm", "cfb", "ctr", "cts", "eax", "ecb", "gcm", "gcm-siv", "ocb", "ofb", "siv", "xts",
 ];
@@ -42,6 +38,47 @@ const EVIDENCE: &[&str] = &[
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Date(u16, u8, u8);
+
+impl Date {
+    const DEFAULT: Self = Self(2026, 12, 28);
+
+    pub fn today() -> Result<Self, &'static str> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let mut days = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "UTC date is before 1970")?
+            .as_secs()
+            / 86_400;
+        for year in 1970..=9999 {
+            let year_days = if leap(year) { 366 } else { 365 };
+            if days >= year_days {
+                days -= year_days;
+                continue;
+            }
+            for month in 1..=12 {
+                let count = u64::from(month_days(year, month));
+                if days < count {
+                    return Ok(Self(year, month, days as u8 + 1));
+                }
+                days -= count;
+            }
+        }
+        Err("UTC date is after 9999")
+    }
+}
+
+fn leap(year: u16) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
+fn month_days(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u8::from(leap(year)),
+        _ => 0,
+    }
+}
 
 impl FromStr for Date {
     type Err = &'static str;
@@ -63,15 +100,7 @@ impl FromStr for Date {
         let year: u16 = text[..4].parse().map_err(|_| EXPECTED)?;
         let month: u8 = text[5..7].parse().map_err(|_| EXPECTED)?;
         let day: u8 = text[8..].parse().map_err(|_| EXPECTED)?;
-        let leap =
-            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-        let days = match month {
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            4 | 6 | 9 | 11 => 30,
-            2 => 28 + u8::from(leap),
-            _ => 0,
-        };
-        if year == 0 || day == 0 || day > days {
+        if year == 0 || day == 0 || day > month_days(year, month) {
             return Err(EXPECTED);
         }
         Ok(Self(year, month, day))
@@ -113,6 +142,8 @@ pub(crate) struct Rule {
     curve: Option<String>,
     #[serde(default, deserialize_with = "present")]
     protocol_version: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    tls_classical_groups: Option<bool>,
     #[serde(rename = "use", default, deserialize_with = "present")]
     use_as: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -167,6 +198,7 @@ pub struct Rules {
     rules: Vec<Rule>,
     fail_unsure: bool,
     as_of: Option<Date>,
+    as_of_source: &'static str,
     library_unknown: bool,
     report_tls_groups: bool,
 }
@@ -230,8 +262,21 @@ impl Rules {
     }
 
     pub fn as_of(mut self, date: Option<Date>) -> Self {
-        self.as_of = date.or(self.as_of);
+        if date.is_some() {
+            self.as_of = date;
+            self.as_of_source = "option";
+        }
         self
+    }
+
+    pub fn as_of_today(mut self, date: Date) -> Self {
+        self.as_of = Some(date);
+        self.as_of_source = "today";
+        self
+    }
+
+    fn date(&self) -> Date {
+        self.as_of.unwrap_or(Date::DEFAULT)
     }
 
     /// A JSON object on each nonblank physical line. Deserialize the row directly
@@ -282,6 +327,11 @@ impl Rules {
             rules,
             fail_unsure: matches!(options.unsure, Some(Unsure::Fail)),
             as_of: options.baseline,
+            as_of_source: if options.baseline.is_some() {
+                "baseline"
+            } else {
+                "default"
+            },
             library_unknown: options.library_evidence.is_some(),
             report_tls_groups: options.report_tls_groups.unwrap_or(false),
         })
@@ -377,6 +427,9 @@ impl Rule {
             "protocol_version",
             TLS_VERSIONS,
         )?;
+        if self.tls_classical_groups == Some(false) {
+            return Err("tls_classical_groups must be true".to_owned());
+        }
         known(
             self.use_as.as_deref(),
             "use",
@@ -453,6 +506,7 @@ impl Rule {
             && self.min_bits.is_none()
             && self.min_level.is_none()
             && self.at_least_level.is_none()
+            && self.tls_classical_groups.is_none()
         {
             return Err("rule cannot match: name at least one condition".to_owned());
         }
@@ -460,7 +514,9 @@ impl Rule {
     }
 
     fn could_match(&self, item: crypto::RuleAlgorithm) -> bool {
-        let tls = self.protocol_version.is_some() || self.certificate_check.is_some();
+        let tls = self.protocol_version.is_some()
+            || self.certificate_check.is_some()
+            || self.tls_classical_groups.is_some();
         let parameters = self.min_bits.is_some()
             || self.min_level.is_some()
             || self.at_least_level.is_some()
@@ -502,8 +558,8 @@ impl Rule {
             }
     }
 
-    fn active(&self, as_of: Option<Date>) -> bool {
-        self.disallowed_from.is_none_or(|from| as_of >= Some(from))
+    fn active(&self, as_of: Date) -> bool {
+        self.disallowed_from.is_none_or(|from| as_of >= from)
     }
 }
 
@@ -537,40 +593,24 @@ impl Answer {
 struct Asset<'a> {
     name: Option<&'a str>,
     family: Option<&'a str>,
+    family_known: bool,
     mode: Option<&'a str>,
     curve: Option<&'a str>,
     bits: Option<u32>,
     level: Option<u64>,
     reported_version: Option<u8>,
-    functions: u8,
-    operations: u8,
+    functions: u16,
     rsa_signature: bool,
     protocol: Option<bool>,
     combined: bool,
     hybrid: bool,
 }
 
-fn functions(list: &Value) -> u8 {
+fn functions(list: &Value) -> u16 {
     list.as_array().into_iter().flatten().fold(0, |mask, word| {
-        let bit = word.as_str().map_or(0, crypto::use_bit);
+        let bit = word.as_str().map_or(0, crypto::use_bits);
         mask | if bit == 0 { OPEN_USE } else { bit }
     })
-}
-
-fn operations(list: &Value) -> u8 {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .fold(0, |mask, word| {
-            mask | match word {
-                "sign" => SIGN,
-                "verify" => VERIFY,
-                "encrypt" => ENCRYPT,
-                "decrypt" => DECRYPT,
-                _ => 0,
-            }
-        })
 }
 
 fn hybrid(name: &str) -> bool {
@@ -677,6 +717,9 @@ impl<'a> Asset<'a> {
         Self {
             name: finding["name"].as_str(),
             family: finding["family"].as_str(),
+            family_known: finding["name"]
+                .as_str()
+                .is_some_and(|name| name != "TLS" && catalog_name(name).is_some()),
             mode: finding["mode"].as_str(),
             curve: parameter.filter(|word| crypto::rule_curve(word)),
             bits: finding["name"]
@@ -688,7 +731,6 @@ impl<'a> Asset<'a> {
                 .map(u64::from),
             reported_version: None,
             functions: 0,
-            operations: operations(&finding["functions"]),
             rsa_signature: false,
             protocol: Some(finding["kind"] == "protocol"),
             combined: finding["seen"].as_u64().is_some_and(|seen| seen > 1),
@@ -716,6 +758,13 @@ impl<'a> Asset<'a> {
         let item = candidate.and_then(catalog_name);
         let name = candidate.filter(|_| item.is_some());
         let parameter = algorithm["parameterSetIdentifier"].as_str();
+        let family = item.and_then(|item| item.family);
+        let family_known = item.is_some()
+            && name != Some("TLS")
+            && algorithm["algorithmFamily"]
+                .as_str()
+                .is_none_or(|reported| Some(reported) == family);
+        let bits = item.and_then(|item| saved_size(item, name?, parameter));
         let protocol_type = match crypto["assetType"].as_str() {
             Some("protocol") => Some(true),
             Some("algorithm" | "certificate" | "related-crypto-material") => Some(false),
@@ -724,13 +773,8 @@ impl<'a> Asset<'a> {
         };
         Self {
             name,
-            family: item.and_then(|item| {
-                let family = item.family?;
-                algorithm["algorithmFamily"]
-                    .as_str()
-                    .is_none_or(|recorded| recorded == family)
-                    .then_some(family)
-            }),
+            family: if family_known { family } else { None },
+            family_known,
             mode: item.and_then(|item| {
                 let mode = algorithm["mode"].as_str();
                 match (item.mode, mode) {
@@ -750,10 +794,20 @@ impl<'a> Asset<'a> {
                         _ => None,
                     }
                 }),
-            bits: item.and_then(|item| saved_size(item, name?, parameter)),
+            bits,
             level: algorithm["classicalSecurityLevel"]
                 .as_u64()
-                .filter(|level| *level != 0),
+                .filter(|level| *level != 0)
+                .or_else(|| {
+                    if family_known && family == Some("FFDH") {
+                        parameter
+                            .and_then(crypto::security_levels::ffdhe_strength)
+                            .or_else(|| crypto::security_levels::dh_strength(bits?))
+                            .map(u64::from)
+                    } else {
+                        None
+                    }
+                }),
             reported_version: protocol["version"].as_str().and_then(|word| {
                 let full = match (protocol_name, word) {
                     ("ssl" | "tls", "2.0") => "SSL 2.0",
@@ -769,7 +823,6 @@ impl<'a> Asset<'a> {
                 | alias
                     .filter(|(_, signature)| *signature)
                     .map_or(0, |_| crypto::use_bit("signature")),
-            operations: operations(&algorithm["cryptoFunctions"]),
             rsa_signature: alias.is_some_and(|(_, signature)| signature),
             protocol: protocol_type,
             combined: component["evidence"]["occurrences"]
@@ -781,12 +834,6 @@ impl<'a> Asset<'a> {
             hybrid: parameter.is_some_and(hybrid) || name.is_some_and(hybrid),
         }
     }
-
-    fn operation(&self, positive: u8, negative: u8) -> Option<bool> {
-        // An asset-wide operation can only be attributed to a single place.
-        (!self.combined && self.operations & (positive | negative) != 0)
-            .then_some(self.operations & positive != 0)
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -797,7 +844,7 @@ struct Place<'a> {
     ships: Option<&'a str>,
     check: Option<&'a str>,
     password: bool,
-    uses: Option<u8>,
+    uses: Option<u16>,
     versions: TlsVersions,
 }
 
@@ -848,14 +895,26 @@ fn equal(wanted: &str, value: &str) -> bool {
 
 impl Rule {
     fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
-        if asset.hybrid && matches!(self.family.as_deref(), Some("ECDH" | "FFDH")) {
+        let uses = place.uses.unwrap_or(0);
+        let hybrid_only = uses & crypto::use_bit("hybrid-component") != 0
+            && uses & crypto::use_bit("standalone-key-exchange") == 0;
+        if (asset.hybrid || hybrid_only) && matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
+        {
             return Answer::Kept;
+        }
+        if self.at_least_level.is_some()
+            && self.family.as_deref() == Some("FFDH")
+            && uses & crypto::use_bit("tls-offer") != 0
+            && uses & crypto::use_bit("standalone-key-exchange") == 0
+        {
+            return Answer::Unknown;
         }
         let asks_algorithm = self.algorithm.is_some()
             || self.family.is_some()
             || self.min_bits.is_some()
             || self.min_level.is_some()
             || self.at_least_level.is_some()
+            || self.tls_classical_groups.is_some()
             || self.mode.is_some()
             || self.curve.is_some()
             || self.use_as.is_some();
@@ -889,8 +948,12 @@ impl Rule {
             algorithm_matches(wanted, name)
                 || asset.rsa_signature && algorithm_matches(wanted, "RSASSA-PKCS1")
         })
-        .and(test(self.family.as_deref(), asset.family, equal));
-        let is_tls_rule = self.protocol_version.is_some() || self.certificate_check.is_some();
+        .and(self.family.as_deref().map_or(Answer::Broken, |family| {
+            Answer::known(asset.family_known.then_some(asset.family == Some(family)))
+        }));
+        let is_tls_rule = self.protocol_version.is_some()
+            || self.certificate_check.is_some()
+            || self.tls_classical_groups.is_some();
         if is_tls_rule {
             scope = scope.and(Answer::known(asset.protocol.and_then(|protocol| {
                 if protocol {
@@ -910,11 +973,6 @@ impl Rule {
             return Answer::Unknown;
         }
         let use_as = self.use_as.as_deref().map(|wanted| {
-            match wanted {
-                "sign" => return asset.operation(SIGN, VERIFY),
-                "encrypt" => return asset.operation(ENCRYPT, DECRYPT),
-                _ => {}
-            }
             let usage = crypto::use_bit(wanted);
             if wanted == "password" && place.password {
                 return Some(true);
@@ -927,6 +985,14 @@ impl Rule {
                 };
             if uses & usage != 0 {
                 return Some(true);
+            }
+            if let Some(opposite) = match wanted {
+                "sign" => Some("verify"),
+                "encrypt" => Some("decrypt"),
+                _ => None,
+            } {
+                return (uses & OPEN_USE == 0 && uses & crypto::use_bit(opposite) != 0)
+                    .then_some(false);
             }
             if uses == 0
                 || uses & OPEN_USE != 0
@@ -953,6 +1019,19 @@ impl Rule {
         let check = place
             .check
             .filter(|word| matches!(*word, "on" | "off" | "hostname-off"));
+        let groups = self.tls_classical_groups.map(|_| {
+            (uses & crypto::use_bit("tls-classical-groups") != 0
+                && uses & crypto::use_bit("tls-other-groups") == 0)
+                .then_some(true)
+        });
+        let transition_level = self.at_least_level.map_or(Answer::Broken, |floor| {
+            Answer::known(
+                asset
+                    .level
+                    .filter(|level| *level >= u64::from(floor))
+                    .map(|_| true),
+            )
+        });
         let answer = scope
             .and(test(self.min_bits, asset.bits, |limit, bits| bits < limit))
             .and(test(
@@ -960,11 +1039,7 @@ impl Rule {
                 asset.level,
                 |limit, bits| bits < limit,
             ))
-            .and(test(
-                self.at_least_level.map(u64::from),
-                asset.level,
-                |level, observed| observed >= level,
-            ))
+            .and(transition_level)
             .and(test(self.mode.as_deref(), asset.mode, equal))
             .and(test(self.curve.as_deref(), asset.curve, equal))
             .and(test(self.path.as_deref(), place.path, |prefix, path| {
@@ -986,7 +1061,8 @@ impl Rule {
                 |wanted, check| wanted == check || wanted == "off" && check == "hostname-off",
             ))
             .and(use_as.map_or(Answer::Broken, Answer::known))
-            .and(version.map_or(Answer::Broken, Answer::known));
+            .and(version.map_or(Answer::Broken, Answer::known))
+            .and(groups.map_or(Answer::Broken, Answer::known));
         if library_unknown && evidence.is_none() && answer == Answer::Kept {
             Answer::Unknown
         } else {
@@ -1009,13 +1085,17 @@ struct Row<'a> {
     active: Option<bool>,
     broken: usize,
     kept: usize,
+    scheduled: usize,
     unknown: usize,
     broken_at: Vec<String>,
+    scheduled_at: Vec<String>,
     unknown_at: Vec<String>,
 }
 
 #[derive(Serialize)]
 pub struct Report<'a> {
+    as_of: String,
+    as_of_source: &'static str,
     rules: Vec<Row<'a>>,
     unread: usize,
     unread_at: Vec<String>,
@@ -1034,6 +1114,13 @@ impl Report<'_> {
     pub fn text(&self) -> String {
         use std::fmt::Write;
         let mut out = String::new();
+        let source = match self.as_of_source {
+            "option" => "the date given with --as-of",
+            "baseline" => "the date recorded in the rules",
+            "today" => "today's UTC date",
+            _ => "the fixed default date",
+        };
+        let _ = writeln!(out, "Checked as of {}, {source}.", self.as_of);
         if self.status != 3 {
             out.push_str("No rule is broken in what was read. ");
         }
@@ -1056,8 +1143,8 @@ impl Report<'_> {
         for row in &self.rules {
             let _ = writeln!(
                 out,
-                "{}: {} broken, {} kept, {} couldn't tell. {}",
-                row.id, row.broken, row.kept, row.unknown, row.because
+                "{}: {} broken, {} kept, {} scheduled, {} couldn't tell. {}",
+                row.id, row.broken, row.kept, row.scheduled, row.unknown, row.because
             );
             if let Some(from) = &row.deprecated_from {
                 let state = if row.deprecated == Some(true) {
@@ -1078,6 +1165,10 @@ impl Report<'_> {
             if row.broken != 0 {
                 out.push_str("  broken at:\n");
                 write_examples(&mut out, &row.broken_at, row.broken);
+            }
+            if row.scheduled != 0 {
+                out.push_str("  scheduled at:\n");
+                write_examples(&mut out, &row.scheduled_at, row.scheduled);
             }
             if row.unknown != 0 {
                 out.push_str("  couldn't tell at:\n");
@@ -1113,6 +1204,8 @@ impl<'a> Evaluation<'a> {
         Self {
             rules,
             report: Report {
+                as_of: rules.date().to_string(),
+                as_of_source: rules.as_of_source,
                 rules: rules
                     .rules
                     .iter()
@@ -1121,8 +1214,8 @@ impl<'a> Evaluation<'a> {
                         because: clean(&rule.because),
                         deprecated_from: rule.deprecated_from.map(|date| date.to_string()),
                         disallowed_from: rule.disallowed_from.map(|date| date.to_string()),
-                        deprecated: rule.deprecated_from.map(|from| rules.as_of >= Some(from)),
-                        active: rule.disallowed_from.map(|_| rule.active(rules.as_of)),
+                        deprecated: rule.deprecated_from.map(|from| rules.date() >= from),
+                        active: rule.disallowed_from.map(|_| rule.active(rules.date())),
                         ..Row::default()
                     })
                     .collect(),
@@ -1164,10 +1257,11 @@ impl<'a> Evaluation<'a> {
                 rule.ask(asset, place, self.rules.library_unknown),
                 row.active,
             ) {
-                (Answer::Kept, _) | (Answer::Broken, Some(false)) => {
+                (Answer::Kept, _) => {
                     row.kept += 1;
                     continue;
                 }
+                (Answer::Broken, Some(false)) => (&mut row.scheduled, &mut row.scheduled_at),
                 (Answer::Broken, _) => (&mut row.broken, &mut row.broken_at),
                 (Answer::Unknown, _) => (&mut row.unknown, &mut row.unknown_at),
             };
@@ -1224,7 +1318,7 @@ impl Rules {
         let asset = Asset::live(finding);
         let place = Place::live(place);
         self.rules.iter().find(|rule| {
-            rule.active(self.as_of)
+            rule.active(self.date())
                 && rule.ask(&asset, &place, self.library_unknown) == Answer::Broken
         })
     }

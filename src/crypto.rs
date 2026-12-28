@@ -185,17 +185,51 @@ type PlaceKey = (Occurrence, WorkParameters);
 
 /// The use of an algorithm at this place. A digest with no known destination
 /// does not tell whether those bytes are later used as a signature.
-pub(crate) const USES: &[&str] = &["signature", "key-exchange", "hash", "cipher", "password"];
+pub(crate) const USES: &[&str] = &[
+    "signature",
+    "key-exchange",
+    "hash",
+    "cipher",
+    "password",
+    "sign",
+    "verify",
+    "encrypt",
+    "decrypt",
+    "hybrid-component",
+    "standalone-key-exchange",
+    "tls-classical-groups",
+    "tls-other-groups",
+    "tls-offer",
+];
 
-pub(crate) fn use_bit(word: &str) -> u8 {
+pub(crate) fn use_bit(word: &str) -> u16 {
     match word {
-        "signature" | "sign" | "verify" => 1,
+        "signature" => 1,
         "key-exchange" | "keyagree" | "encapsulate" | "decapsulate" => 2,
         "hash" | "digest" => 4,
-        "cipher" | "encrypt" | "decrypt" | "wrap" | "unwrap" => 8,
+        "cipher" | "wrap" | "unwrap" => 8,
         "password" => 16,
+        "sign" => 1 << 5,
+        "verify" => 1 << 6,
+        "encrypt" => 1 << 7,
+        "decrypt" => 1 << 8,
+        "hybrid-component" => 1 << 9,
+        "standalone-key-exchange" => 1 << 10,
+        "tls-classical-groups" => 1 << 11,
+        "tls-other-groups" => 1 << 12,
+        "tls-offer" => 1 << 13,
         _ => 0,
     }
+}
+
+pub(crate) fn use_bits(word: &str) -> u16 {
+    use_bit(word)
+        | use_bit(match word {
+            "sign" | "verify" => "signature",
+            "encrypt" | "decrypt" => "cipher",
+            "hybrid-component" | "standalone-key-exchange" | "tls-offer" => "key-exchange",
+            _ => word,
+        })
 }
 
 pub(crate) const TLS_VERSIONS: &[&str] = &[
@@ -319,7 +353,7 @@ impl TlsVersions {
 #[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
 struct PlaceFacts {
     checks: Checks,
-    uses: u8,
+    uses: u16,
     #[serde(default, skip_serializing_if = "tls_unseen")]
     versions: TlsVersions,
 }
@@ -871,7 +905,7 @@ impl Cryptography {
         let algorithm = algorithm.without_use();
         let function = function.or(algorithm.only_function());
         if !(facts.uses & use_bit("signature") != 0 && function == Some("digest")) {
-            facts.uses |= function.map_or(0, use_bit);
+            facts.uses |= function.map_or(0, use_bits);
         }
         if algorithm.primitive == Some("key-agree") && function == Some("keyderive") {
             facts.uses |= use_bit("key-exchange");
@@ -880,9 +914,23 @@ impl Cryptography {
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();
-        finding
-            .functions
-            .extend(function.filter(|function| *function != "signature"));
+        let listed_function =
+            if algorithm.primitive == Some("hash") && matches!(function, Some("sign" | "verify")) {
+                algorithm.only_function()
+            } else {
+                function
+            };
+        finding.functions.extend(listed_function.filter(|function| {
+            !matches!(
+                *function,
+                "signature"
+                    | "hybrid-component"
+                    | "standalone-key-exchange"
+                    | "tls-classical-groups"
+                    | "tls-other-groups"
+                    | "tls-offer"
+            )
+        }));
         let path = place.location.clone();
         if !finding
             .places

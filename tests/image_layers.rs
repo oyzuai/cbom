@@ -254,27 +254,13 @@ fn libraries_are_the_same_from_layers_and_from_kept_ones() {
     assert_eq!(without_reuse(&first.stdout), without_reuse(&second.stdout));
 }
 
-#[test]
-fn rules_keep_tls_configuration_with_its_cached_layer() {
-    use serde_json::Value;
+fn write_rules_image(path: &Path, files: &[(&str, &[u8])]) {
     use sha2::{Digest, Sha256};
 
-    let scratch = Scratch::new();
-    let path = scratch.0.join("tls.tar");
     let end = vec![0; 1024];
     let mut image = Vec::new();
     let mut layers = Vec::new();
-    for (name, bytes) in [
-        (
-            "nginx.conf",
-            &b"server {\n ssl_protocols TLSv1.2 TLSv1.3;\n}\n"[..],
-        ),
-        (
-            "request.py",
-            &b"import requests\nrequests.get('https://example.com')\n"[..],
-        ),
-        ("sshd_config", &b"KexAlgorithms mlkem768x25519-sha256\n"[..]),
-    ] {
+    for &(name, bytes) in files {
         let layer = [made::entry(name, b'0', bytes), end.clone()].concat();
         let digest = Sha256::digest(&layer);
         let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -289,12 +275,33 @@ fn rules_keep_tls_configuration_with_its_cached_layer() {
         manifest.to_string().as_bytes(),
     ));
     image.extend(end);
-    fs::write(&path, image).unwrap();
+    fs::write(path, image).unwrap();
+}
+
+#[test]
+fn rules_keep_tls_configuration_with_its_cached_layer() {
+    use serde_json::Value;
+
+    let scratch = Scratch::new();
+    let path = scratch.0.join("tls.tar");
+    write_rules_image(
+        &path,
+        &[
+            (
+                "nginx.conf",
+                b"server {\n ssl_protocols TLSv1.2 TLSv1.3;\n}\n",
+            ),
+            (
+                "request.py",
+                b"import requests\nrequests.get('https://example.com')\n",
+            ),
+        ],
+    );
 
     let folder = scratch.0.join("kept");
     scan(&path, Some(&folder));
     let warm = scan(&path, Some(&folder));
-    assert!(String::from_utf8_lossy(&warm.stderr).contains("reused 3 image layers"));
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("reused 2 image layers"));
     let cold = scan(&path, None);
     assert_eq!(without_reuse(&warm.stdout), without_reuse(&cold.stdout));
     let rules = oyzu_cbom::rules::Rules::load(Path::new("broken-today")).unwrap();
@@ -310,10 +317,33 @@ fn rules_keep_tls_configuration_with_its_cached_layer() {
         row["unknown_at"].to_string().contains("request.py"),
         "{row}"
     );
+}
+
+#[test]
+fn ssh_hybrid_facts_survive_kept_layers() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("ssh.tar");
+    write_rules_image(
+        &path,
+        &[
+            (
+                "etc/ssh/sshd_config",
+                b"KexAlgorithms mlkem768x25519-sha256\n",
+            ),
+            ("notice.txt", b"Image fixture.\n"),
+        ],
+    );
+    let folder = scratch.0.join("kept");
+    scan(&path, Some(&folder));
+    let warm = scan(&path, Some(&folder));
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("reused 2 image layers"));
+    let cold = scan(&path, None);
+    assert_eq!(without_reuse(&warm.stdout), without_reuse(&cold.stdout));
     let nist = oyzu_cbom::rules::Rules::load(Path::new("nist-ir-8547"))
         .unwrap()
         .as_of(Some("2036-01-01".parse().unwrap()));
     for bytes in [&warm.stdout, &cold.stdout] {
+        assert!(String::from_utf8_lossy(bytes).contains("hybrid-component"));
         let report = serde_json::to_value(nist.check_bytes(bytes, false).unwrap()).unwrap();
         assert_eq!(report["status"], 0, "{report}");
         let row = report["rules"]
