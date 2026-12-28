@@ -253,19 +253,15 @@ impl Asker<'_, '_> {
             _ => return,
         };
         let objects = self.program.terms(self.module, set.object);
-        let context = match objects.as_slice() {
+        let context = matches!(objects.as_slice(),
             [Term::Library { path, .. }]
                 if matches!(
                     self.program.names.text(*path),
                     "ssl.SSLContext()"
                         | "ssl.create_default_context()"
                         | "ssl._create_unverified_context()"
-                ) =>
-            {
-                true
-            }
-            _ => false,
-        };
+                )
+        );
         let values = self.program.terms(self.module, set.value);
         let path = match values.as_slice() {
             [Term::Library { path, .. }] => self.program.names.text(*path),

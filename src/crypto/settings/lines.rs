@@ -134,10 +134,14 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
                 reader.missed(name, *line, TOO_MUCH);
                 continue;
             }
-            if let Some((excluded, enabled)) = protocol_edits(&value, pair.excluded, pair.enabled) {
+            let (excluded, enabled, complete) = protocol_edits(&value, pair.excluded, pair.enabled);
+            if complete || enabled != pair.enabled || is_open(&value) {
                 (pair.excluded, pair.enabled) = (excluded, enabled);
-                if (excluded != 0 || enabled != 0) && pair.place.is_none() {
+                if (excluded != 0 || enabled != 0 || !complete) && pair.place.is_none() {
                     pair.place = Some(reader.place(name, *line, Evidence::Config));
+                }
+                if !complete {
+                    reader.missed(name, *line, if is_open(&value) { CHOSEN } else { UNKNOWN });
                 }
                 continue;
             }
@@ -170,9 +174,9 @@ fn command_name(name: &str) -> &str {
     })
 }
 
-fn protocol_edits(value: &str, mut excluded: u16, mut enabled: u16) -> Option<(u16, u16)> {
+fn protocol_edits(value: &str, mut excluded: u16, mut enabled: u16) -> (u16, u16, bool) {
     for word in value.split(',').map(str::trim) {
-        let version = word.trim_start_matches(['+', '-']);
+        let version = word.strip_prefix(['+', '-']).unwrap_or(word);
         if version.eq_ignore_ascii_case("all") {
             if word.starts_with('-') {
                 excluded = 0b1111_1110;
@@ -182,7 +186,10 @@ fn protocol_edits(value: &str, mut excluded: u16, mut enabled: u16) -> Option<(u
             }
             continue;
         }
-        let bit = 1 << tls_version(super::names::version(version, false)?)?;
+        let Some(index) = super::names::version(version, false).and_then(tls_version) else {
+            return (0, enabled, false);
+        };
+        let bit = 1 << index;
         if word.starts_with('-') {
             excluded |= bit;
             enabled &= !bit;
@@ -191,7 +198,7 @@ fn protocol_edits(value: &str, mut excluded: u16, mut enabled: u16) -> Option<(u
             enabled |= bit;
         }
     }
-    Some((excluded, enabled))
+    (excluded, enabled, true)
 }
 
 /// The value without what is said about it behind a `#`.
