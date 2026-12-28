@@ -278,6 +278,11 @@ hash from that package. Unresolved options, including spreads, leave affected
 values open. Unknown arities and references whose calls cannot be followed
 give an unread reason.
 
+Ruby's Argon2 gem supplies passes and lanes directly and expresses its memory
+option as a base-two exponent. The reader converts that exponent to KiB.
+The scrypt gem can take explicit `n`, `r` and `p` values or a cost string
+containing those three numbers. A calibrated cost is chosen at runtime.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new

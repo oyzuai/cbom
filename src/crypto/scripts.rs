@@ -1924,9 +1924,63 @@ impl Reader<'_, '_> {
             .any(|&(from, _)| matches!(self.program.text(from), b"..." | b"*" | b"**"))
     }
 
-    fn ruby_work(&self, symbol: &str, found: &Use, skip: usize) -> WorkParameters {
+    fn ruby_work(&mut self, symbol: &str, found: &Use, skip: usize) -> WorkParameters {
         if self.program.language != Language::Ruby {
             return Box::default();
+        }
+        if self.program.budget.spend(found.arguments.len()).is_none() {
+            self.into.missed(self.path, SPENT);
+            return Box::default();
+        }
+        match symbol {
+            "Argon2::Password.create" | "Argon2::Password.new" => {
+                let options = skip + usize::from(symbol.ends_with(".create"));
+                let option = |key| self.work_number(self.ruby_option(found, options, key));
+                let memory = match option("m_cost") {
+                    WorkValue::Number(exponent @ 3..=31) => WorkValue::Number(1 << exponent),
+                    _ => WorkValue::AtRuntime,
+                };
+                return Box::new([
+                    ("passes", option("t_cost")),
+                    ("memory-kib", memory),
+                    ("lanes", option("p_cost")),
+                ]);
+            }
+            "SCrypt::Password.create"
+            | "SCrypt::Engine.scrypt"
+            | "SCrypt::Engine.hash_secret"
+            | "SCrypt::Engine.generate_salt" => {
+                let mut factors = [WorkValue::AtRuntime; 3];
+                let count = found.arguments.len().saturating_sub(skip);
+                if !self.has_spread(found) {
+                    let cost = match (symbol, count) {
+                        ("SCrypt::Password.create", _) => self.ruby_option(found, skip + 1, "cost"),
+                        ("SCrypt::Engine.generate_salt", _) => {
+                            self.ruby_option(found, skip, "cost")
+                        }
+                        ("SCrypt::Engine.scrypt", 4) => found.arguments.get(skip + 2).copied(),
+                        ("SCrypt::Engine.scrypt", 6) => {
+                            for (at, number) in factors.iter_mut().enumerate() {
+                                *number =
+                                    self.work_number(found.arguments.get(skip + 2 + at).copied());
+                            }
+                            None
+                        }
+                        ("SCrypt::Engine.scrypt", _) => {
+                            self.into
+                                .missed(self.path, "uses SCrypt::Engine.scrypt in an unknown form");
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(cost) = cost.and_then(|(from, to)| self.ruby_scrypt_cost(from, to))
+                    {
+                        factors = cost.map(WorkValue::Number);
+                    }
+                }
+                return Box::new([("n", factors[0]), ("r", factors[1]), ("p", factors[2])]);
+            }
+            _ => {}
         }
         let (keys, default): (&[(&str, &str)], _) = match symbol {
             "OpenSSL::KDF.scrypt" => (&[("n", "N"), ("r", "r"), ("p", "p")], false),
@@ -1944,6 +1998,47 @@ impl Reader<'_, '_> {
                 (name, work)
             })
             .collect()
+    }
+
+    fn ruby_option(&self, found: &Use, first: usize, key: &str) -> Option<(u32, u32)> {
+        if self.has_spread(found) {
+            return None;
+        }
+        let &(from, first_end) = found.arguments.get(first)?;
+        let &(_, end) = found.arguments.last()?;
+        match self.program.option(from, end, key) {
+            (range, false) => range,
+            (_, true) if first_end == end => {
+                let values = self.program.value_of(from, end);
+                if !values.open && !values.usual && values.known.len() == 1 {
+                    if let Some(Value::List(from, to)) = values.known.first() {
+                        let (range, open) = self.program.option(*from, *to, key);
+                        if !open {
+                            return range;
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn ruby_scrypt_cost(&self, from: u32, to: u32) -> Option<[u64; 3]> {
+        let values = self.program.value_of(from, to);
+        if values.open || values.usual || values.known.len() != 1 {
+            return None;
+        }
+        let Value::Text(text) = values.known.first()? else {
+            return None;
+        };
+        if text.len() > 32 {
+            return None;
+        }
+        let mut parts = text.strip_suffix('$')?.split('$');
+        let mut part = || u64::from_str_radix(parts.next()?, 16).ok();
+        let out = [part()?, part()?, part()?];
+        parts.next().is_none().then_some(out)
     }
 
     fn work_number(&self, range: Option<(u32, u32)>) -> WorkValue {

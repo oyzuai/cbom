@@ -1,5 +1,9 @@
 {
   "planted": {
+    "framework-password-ruby": [
+      {"name": "Argon2", "kind": "password"},
+      {"name": "scrypt", "kind": "password"}
+    ],
     "framework-password-noble": [
       {"name": "PBKDF2-SHA-256", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3747,6 +3751,13 @@
       "planted": [],
       "coverage": "covered",
       "source": true
+    },
+    {
+      "artifact": "framework-password-ruby.zip",
+      "stack": "Ruby",
+      "shape": "Argon2 gem options and calibrated or explicit scrypt work",
+      "planted": ["framework-password-ruby"],
+      "coverage": "covered"
     },
     {
       "artifact": "framework-password-noble.zip",

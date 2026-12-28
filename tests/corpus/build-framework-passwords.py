@@ -117,6 +117,18 @@ export function run(word, material, configured) {
 }
 """
 
+RUBY = """\
+require 'argon2'
+require 'scrypt'
+
+def encode(word, material, configured)
+  Argon2::Password.create(word, t_cost: 4, m_cost: 15, p_cost: configured)
+  SCrypt::Password.create(word, cost: '8000$8$2$')
+  SCrypt::Password.create(word)
+  SCrypt::Engine.scrypt(word, material, 65536, 8, 3, 32)
+end
+"""
+
 CLEAN = """\
 class Clean {
     static class BCryptPasswordEncoder { BCryptPasswordEncoder(int strength) {} }
@@ -150,6 +162,7 @@ def main():
     archive("framework-password-dotnet", {"Encoders.cs": IDENTITY})
     archive("framework-password-tomcat", {"conf/server.xml": TOMCAT})
     archive("framework-password-noble", {"encoders.mjs": NOBLE})
+    archive("framework-password-ruby", {"encoders.rb": RUBY})
     archive("framework-password-java-clean", {"Clean.java": CLEAN})
     if args.published:
         factory = "org/springframework/security/crypto/factory/PasswordEncoderFactories.class"

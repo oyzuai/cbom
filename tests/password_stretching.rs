@@ -394,6 +394,34 @@ fn noble_hashes_reads_options_on_the_resolved_call() {
 }
 
 #[test]
+fn ruby_password_gems_report_factors_without_repeating_the_cost_string() {
+    let answer = scan(
+        include_bytes!("corpus/built/framework-password-ruby.zip"),
+        "framework-password-ruby.zip",
+    );
+    for (name, expected) in [
+        (
+            "Argon2",
+            json!({"passes": 4, "memory-kib": 32768, "lanes": "chosen when it runs"}),
+        ),
+        ("scrypt", json!({"n": 32768, "r": 8, "p": 2})),
+        ("scrypt", json!({"n": 65536, "r": 8, "p": 3})),
+        (
+            "scrypt",
+            json!({"n": "chosen when it runs", "r": "chosen when it runs", "p": "chosen when it runs"}),
+        ),
+    ] {
+        assert!(
+            occurrences(&answer, name)
+                .iter()
+                .any(|place| place["password_stretching"] == expected),
+            "{answer}"
+        );
+    }
+    assert!(!answer.to_string().contains("8000$8$2$"));
+}
+
+#[test]
 fn compiled_java_and_dotnet_keep_the_same_iterations() {
     for (bytes, file, name, wanted) in [
         (
