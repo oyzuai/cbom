@@ -204,6 +204,42 @@ it is, and has a reader for each:
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
+### Java and Kotlin library calls
+
+![Source and compiled calls meet at the same library table. Imports and resolved source types also go through the external library check.](java-library-meanings.svg)
+
+The source reader resolves a call's owner before looking up the method or constant.
+It follows qualified calls, static imports, Kotlin import and type aliases, explicit
+and inferred receiver types, constructors and `super`, and callable references.
+It also follows fluent methods whose return types are in the table. The class and
+DEX readers use the same owner and member rules for calls and references.
+
+A cryptography library can offer several algorithms through one call. The reader
+reports a known owner and member as unread when the arguments, provider, negotiated
+settings or later builder steps leave the algorithm open. A builder can still
+give a known result type, so a later call can report a fixed algorithm. The SSH
+clients give protocol evidence at `connect`. Their negotiated algorithms are
+chosen by the peers. Reflection on a known library and unresolved members of
+tracked library types give unread evidence. A callable name alone provides no
+algorithm evidence.
+
+The fallback examines wildcard and alias imports as well as the resolved types
+of source expressions, including fully qualified receivers and constructors.
+An explicit import belongs to the checkout when its type, alias or member is
+declared there. Simple type names can resolve through the current package or a
+wildcard import. Supertypes, type arguments, bounds, and class values in
+annotations use the same type resolver. A known algorithm on a supertype is
+reported at the declaration. Compiled scans track read classes by their full name.
+The fallback skips platform namespaces and checks whole words in unlisted
+package or class names, with boundaries for camel case, acronyms and separators.
+Unexplained types from listed libraries give an unread reason in source and
+compiled files. Bouncy Castle's ASN.1, utility and math packages, its exceptions and
+its provider registration types are excluded from that rule. Unlisted names without a
+recognized word and types that require external classpath resolution remain
+outside the fallback.
+Compiled files can lose constant names through inlining. The bytecode reader
+only uses the names and arguments that remain.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new
