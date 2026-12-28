@@ -35,7 +35,7 @@ fn main() -> io::Result<()> {
         add(name.as_bytes());
         let bytes = fs::read(file)?;
         add(&bytes);
-        if name.starts_with("src/crypto") && name.ends_with(".rs") {
+        if name.starts_with("src/") && name.ends_with(".rs") {
             let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
             let tokens: TokenStream = text
                 .parse()
