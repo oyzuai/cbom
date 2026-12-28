@@ -40,10 +40,17 @@ fn caddy_site_addresses() {
 
 #[test]
 fn caddy_upstream_addresses() {
-    for directive in ["reverse_proxy", "forward_auth", "php_fastcgi"] {
+    for directive in ["reverse_proxy", "forward_auth"] {
         let site = format!("http://local.test {{\n {directive} https://upstream.test\n}}\n");
         assert_eq!(tls_lines(&site), [2], "{site}");
     }
+    assert_eq!(
+        tls_lines(
+            "http://local.test {\n php_fastcgi https://backend.test {\n  transport http\n }\n}\n"
+        ),
+        [2]
+    );
+    assert!(tls_lines("http://local.test {\n php_fastcgi backend:9000\n}\n").is_empty());
     assert_eq!(
         tls_lines("http://local.test {\n reverse_proxy {\n  to https://upstream.test\n }\n}\n"),
         [3]

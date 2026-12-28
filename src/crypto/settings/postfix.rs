@@ -2,10 +2,15 @@
 
 use super::{
     lines::tls_setting,
-    meaning::{names_any, Reader, BROKEN, CHOSEN, LEFT, OTHER_SETTINGS, TOO_MUCH, UNKNOWN},
+    meaning::{
+        is_place, low, names_any, Reader, BROKEN, CHOSEN, LEFT, OTHER_SETTINGS, TOO_MUCH, UNKNOWN,
+    },
     names,
 };
-use std::{collections::BTreeMap, mem};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 const MAX_ROWS: usize = 1 << 16;
 
@@ -64,7 +69,7 @@ pub(super) fn read(reader: &mut Reader, text: &str, master: bool) {
                 reader.missed("", row.at(0), OTHER_SETTINGS);
             }
         }
-        read_settings(reader, &settings);
+        read_settings(reader, &settings, false);
     }
 }
 
@@ -160,7 +165,16 @@ fn service(reader: &mut Reader, row: &Row) {
         };
         settings.insert(name, (line, value));
     }
-    read_settings(reader, &settings);
+    read_settings(reader, &settings, true);
+}
+
+fn reference(value: &str) -> Option<&str> {
+    let value = value.strip_prefix('$')?;
+    let name = value
+        .strip_prefix('{')
+        .and_then(|name| name.strip_suffix('}'))
+        .unwrap_or(value);
+    valid_name(name).then_some(name)
 }
 
 /// Only a whole, simple reference can be resolved locally. The expansion stays
@@ -173,14 +187,8 @@ fn resolve<'t>(
     if !value.contains(['$', super::OPEN, super::OPEN_NAMED]) {
         return Ok(value);
     }
-    let reference = value.strip_prefix('$').ok_or(CHOSEN)?;
-    let name = reference
-        .strip_prefix('{')
-        .and_then(|name| name.strip_suffix('}'))
-        .unwrap_or(reference);
     let (_, value) = settings
-        .get(name)
-        .filter(|_| valid_name(name))
+        .get(reference(value).ok_or(CHOSEN)?)
         .ok_or(CHOSEN)?;
     reader.file.budget.spend(value.len()).ok_or(TOO_MUCH)?;
     if value.contains(['$', super::OPEN, super::OPEN_NAMED]) {
@@ -189,26 +197,48 @@ fn resolve<'t>(
     Ok(value)
 }
 
-fn read_settings(reader: &mut Reader, settings: &Settings<'_>) {
+fn read_settings(reader: &mut Reader, settings: &Settings<'_>, service: bool) {
     let mut ordered: Vec<_> = settings.iter().collect();
     ordered.sort_unstable_by_key(|(_, (line, _))| *line);
+    let mut aliases = BTreeSet::new();
+    let mut other = Vec::new();
     for (&name, &(line, value)) in ordered {
         let (family, parameter) = parameter(name);
+        if matches!(
+            name,
+            "smtp_sasl_mechanism_filter"
+                | "lmtp_sasl_mechanism_filter"
+                | "smtp_requiretls_policy"
+                | "lmtp_requiretls_policy"
+        ) || !family.is_empty() && parameter == "policy_maps"
+        {
+            if !value.is_empty() {
+                reader.missed(name, line, "sets a Postfix policy that is not followed");
+            }
+            continue;
+        }
         let choice = match parameter {
             "use_tls" | "enforce_tls" if !family.is_empty() => {
-                let level = match family {
-                    "tlsproxy_client_" => "tlsproxy_client_security_level",
-                    "tlsproxy_" => "tlsproxy_tls_security_level",
-                    "postscreen_" => "postscreen_tls_security_level",
-                    "smtpd_" => "smtpd_tls_security_level",
-                    "smtp_" => "smtp_tls_security_level",
-                    _ => "lmtp_tls_security_level",
-                };
-                if settings
-                    .get(level)
-                    .is_some_and(|&(_, level)| !matches!(resolve(reader, settings, level), Ok("")))
-                {
+                if value.eq_ignore_ascii_case("no") {
                     continue;
+                }
+                match tls_level(settings, family, service) {
+                    Some(level) => match resolve(reader, settings, level) {
+                        Ok("") => {}
+                        Ok(_) => continue,
+                        Err(reason) => {
+                            reader.missed(name, line, reason);
+                            continue;
+                        }
+                    },
+                    None => {
+                        reader.missed(
+                            name,
+                            line,
+                            "uses a Postfix TLS switch whose security level is open",
+                        );
+                        continue;
+                    }
                 }
                 true
             }
@@ -253,15 +283,54 @@ fn read_settings(reader: &mut Reader, settings: &Settings<'_>) {
         };
         if choice {
             match resolve(reader, settings, value) {
-                Ok(value) => setting(reader, name, parameter, value, line),
+                Ok(resolved) => {
+                    aliases.extend(reference(value));
+                    setting(reader, name, parameter, resolved, line);
+                }
                 Err(reason) => reader.missed(name, line, reason),
             }
-        } else if !reader.go_curves(name, value, name, line)
-            && (names_any(name) || names::version(value, false).is_some())
+        } else {
+            other.push((name, value, line));
+        }
+    }
+    for (name, value, line) in other {
+        if !aliases.contains(name)
+            && !reader.go_curves(name, value, name, line)
+            && (names_any(name) || !is_place(&low(name), value) && names_any(value))
         {
             reader.missed(name, line, UNKNOWN);
         }
     }
+}
+
+fn tls_level<'t>(settings: &Settings<'t>, family: &str, service: bool) -> Option<&'t str> {
+    let (name, inherited) = match family {
+        "postscreen_" => (
+            "postscreen_tls_security_level",
+            Some("smtpd_tls_security_level"),
+        ),
+        "tlsproxy_" => (
+            "tlsproxy_tls_security_level",
+            Some("smtpd_tls_security_level"),
+        ),
+        "tlsproxy_client_" => (
+            "tlsproxy_client_security_level",
+            Some("smtp_tls_security_level"),
+        ),
+        "smtpd_" => ("smtpd_tls_security_level", None),
+        "smtp_" => ("smtp_tls_security_level", None),
+        _ => ("lmtp_tls_security_level", None),
+    };
+    if let Some(&(_, value)) = settings.get(name) {
+        return Some(value);
+    }
+    if service {
+        return None;
+    }
+    if let Some(&(_, value)) = inherited.and_then(|name| settings.get(name)) {
+        return Some(value);
+    }
+    (family == "smtpd_" || inherited == Some("smtpd_tls_security_level")).then_some("")
 }
 
 fn parameter(name: &str) -> (&str, &str) {

@@ -196,7 +196,6 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name == "jvm.options"
         || name.ends_with(".vmoptions")
         || path.contains("jvm.options.d/") && name.ends_with(".options")
-        || java::arguments::is_file(name, bytes)
     {
         return Some(Format::JvmOptions);
     }
@@ -268,6 +267,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         }
         _ => None,
     }
+}
+
+pub(super) fn is_java_arguments(name: &str, bytes: &[u8]) -> bool {
+    java::arguments::is_file(name, bytes)
 }
 
 /// How a file begins that Ansible has encrypted.

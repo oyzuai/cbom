@@ -4,6 +4,8 @@ use super::{
     super::meaning::{is_open, low, names_any, Reader, LEFT, TOO_MUCH, UNKNOWN},
     option, property,
 };
+use crate::crypto::JAVA_ARGUMENTS_PREFIX;
+use std::collections::BTreeMap;
 
 const MAX_WORD: usize = 1 << 16;
 
@@ -105,6 +107,9 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
         line: 1,
     };
     let mut operand = false;
+    let mut properties = BTreeMap::new();
+    let mut unqualified = BTreeMap::new();
+    let mut order = 0;
     loop {
         let (line, word) = match words.next() {
             Ok(Some(word)) => word,
@@ -115,19 +120,27 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
             operand = false;
             continue;
         }
-        let argument = version_prefix(&word);
+        let (range, argument) = version_prefix(&word);
         if argument.is_empty() && !word.is_empty() {
             continue;
         }
         if let Some((name, value)) = option(argument) {
-            if low(name) == "jdktlsnamedgroups" {
-                reader.into.java_options_set_groups = true;
-                if value.trim().is_empty() {
-                    reader.missed(name, line, LEFT);
-                    continue;
-                }
+            order += 1;
+            if reader
+                .file
+                .budget
+                .spend(name.len() + value.len() + 48)
+                .is_none()
+            {
+                return reader.missed("", line, TOO_MUCH);
             }
-            property(reader, name, value, line);
+            if range.is_empty() {
+                unqualified.insert(name.to_owned(), order);
+            }
+            properties.insert(
+                (name.to_owned(), range.to_owned()),
+                (value.to_owned(), line, order),
+            );
         } else if main_argument(argument) {
             break;
         } else if takes_word(argument) {
@@ -137,23 +150,42 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
         }
     }
     if operand {
-        reader.missed(
+        return reader.missed(
             "Java launcher option",
             words.line,
             "needs an argument that is not there",
         );
     }
+    for ((name, range), (value, line, order)) in properties {
+        if !range.is_empty() && unqualified.get(&name).is_some_and(|&later| later > order) {
+            continue;
+        }
+        if low(&name) == "jdktlsnamedgroups" {
+            reader.into.java_options_set_groups = true;
+            if value.trim().is_empty() {
+                reader.missed(&name, line, LEFT);
+                continue;
+            }
+        }
+        property(reader, &name, &value, line);
+    }
+    if reader.depth == 0 && reader.source.is_none() {
+        let path = format!("{JAVA_ARGUMENTS_PREFIX}{}", reader.file.path);
+        if !reader.into.texts.contains(&path) && reader.into.keep(path.len()) {
+            reader.into.texts.insert(path);
+        }
+    }
 }
 
-fn version_prefix(word: &str) -> &str {
+fn version_prefix(word: &str) -> (&str, &str) {
     match word.split_once(':') {
         Some((range, argument))
             if range.starts_with(|c: char| c.is_ascii_digit())
                 && range.bytes().all(|b| b.is_ascii_digit() || b == b'-') =>
         {
-            argument
+            (range, argument)
         }
-        _ => word,
+        _ => ("", word),
     }
 }
 
@@ -184,14 +216,19 @@ fn main_argument(word: &str) -> bool {
 }
 
 pub(in crate::crypto::settings) fn references(reader: &mut Reader, words: &[String], line: u32) {
-    const ARGUMENT_FILE: &str = "uses a Java argument file that is not there";
+    const ARGUMENT_FILE: &str = "uses a Java argument file that was not read as arguments";
     let mut operand = false;
     for word in words {
         if word == "--disable-@files" {
             break;
         }
         if let Some(path) = word.strip_prefix('@').filter(|path| !path.starts_with('@')) {
-            if path.is_empty() || is_open(path) {
+            let path = path.strip_prefix("./").unwrap_or(path);
+            let known_path = !path.is_empty()
+                && !is_open(path)
+                && !path.contains(['\\', ':', '*', '?', '[', '!', '\0'])
+                && path.split('/').all(|part| !matches!(part, "" | "." | ".."));
+            if !known_path {
                 reader.missed(
                     "Java launcher",
                     line,
@@ -199,7 +236,17 @@ pub(in crate::crypto::settings) fn references(reader: &mut Reader, words: &[Stri
                 );
             } else {
                 let at = format!("{}:{}", reader.file.path, reader.at(line));
-                reader.into.needs(path, ARGUMENT_FILE, at);
+                let folder = reader
+                    .file
+                    .path
+                    .rsplit_once('/')
+                    .map_or("", |(folder, _)| folder);
+                let path = if folder.is_empty() {
+                    format!("{JAVA_ARGUMENTS_PREFIX}{path}")
+                } else {
+                    format!("{JAVA_ARGUMENTS_PREFIX}{folder}/{path}")
+                };
+                reader.into.remember_need(path, ARGUMENT_FILE, at);
             }
             continue;
         }

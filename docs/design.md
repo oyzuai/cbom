@@ -206,8 +206,8 @@ it is, and has a reader for each:
   final value in their own service. Whole parameter references resolve once
   within that scope. Missing, nested and conditional references, unknown TLS
   parameters and values, and malformed override syntax leave unread reasons.
-  The stunnel reader applies verification and pre-shared key settings in
-  written order, starting each service with the global defaults. Includes
+  The stunnel reader uses each service's effective settings, starting with
+  the global defaults. Includes
   and unfamiliar OpenSSL commands leave unread reasons. Secret settings
   supply a fixed label without their value.
   The Caddyfile reader walks logical lines and directive blocks with a bounded

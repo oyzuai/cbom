@@ -13,7 +13,7 @@ fn go_curve_names_in_settings() {
             "{\"selection\": [\"CurveP256\", \"CurveP384\"]}",
         ),
         (".env", "CURVES=CurveP256,CurveP384\n"),
-        ("openssl.cnf", "Groups = CurveP256:CurveP384\n"),
+        ("openssl.cnf", "Groups = CurveP256:24\n"),
         ("stunnel.conf", "selection = CurveP256:CurveP384\n"),
         ("main.cf", "selection = CurveP256:CurveP384\n"),
         (
@@ -30,7 +30,7 @@ fn go_curve_names_in_settings() {
         ),
         (
             "Caddyfile",
-            "example.test {\n tls {\n  curves CurveP256 CurveP384\n }\n}\n",
+            "example.test {\n tls {\n  curves secp256r1 secp384r1\n }\n}\n",
         ),
         (
             "app.vmoptions",

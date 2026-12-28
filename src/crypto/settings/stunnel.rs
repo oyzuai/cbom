@@ -3,19 +3,28 @@
 use super::{
     lines::{tls_setting, COMMANDS},
     meaning::{is_open, low, names_any, Reader, CHOSEN, OTHER_SETTINGS, TOO_MUCH, UNKNOWN},
+    names,
 };
 use crate::crypto::{checks::Checks, Evidence};
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy)]
-struct Service {
+type Choice<'t> = (&'t str, &'t str, u32);
+
+#[derive(Clone)]
+struct Service<'t> {
     client: Option<bool>,
     chain: Option<bool>,
     peer: Option<bool>,
     psk: Option<bool>,
     client_line: u32,
+    min: Option<Choice<'t>>,
+    max: Option<Choice<'t>>,
+    choices: BTreeMap<&'static str, Choice<'t>>,
+    openssl: BTreeMap<&'static str, Choice<'t>>,
+    unknown_options: bool,
 }
 
-impl Default for Service {
+impl Default for Service<'_> {
     fn default() -> Self {
         Self {
             client: Some(false),
@@ -23,22 +32,138 @@ impl Default for Service {
             peer: Some(false),
             psk: Some(false),
             client_line: 1,
+            min: None,
+            max: None,
+            choices: BTreeMap::new(),
+            openssl: BTreeMap::new(),
+            unknown_options: false,
         }
     }
 }
 
-impl Service {
-    fn checks_off(self) -> bool {
-        self.client == Some(true)
-            && [self.chain, self.peer, self.psk]
-                .iter()
-                .all(|check| *check == Some(false))
+impl Service<'_> {
+    fn write(&self, reader: &mut Reader, header: Option<u32>, seen: &mut BTreeSet<u32>) {
+        let line = header.unwrap_or(self.client_line);
+        let work: usize = self
+            .choices
+            .values()
+            .chain(self.openssl.values())
+            .map(|(_, value, _)| value.len())
+            .sum();
+        if reader.file.budget.spend(work).is_none() {
+            return reader.missed("", line, TOO_MUCH);
+        }
+        if self.client == Some(true) && self.chain == Some(false) && self.peer == Some(false) {
+            match self.psk {
+                Some(false) => {
+                    reader.checked(Checks::Off, "stunnel client", line, Evidence::Config)
+                }
+                Some(true) => match self.authentication() {
+                    Some(true) => {}
+                    Some(false) => {
+                        reader.checked(Checks::Off, "stunnel client", line, Evidence::Config)
+                    }
+                    None => reader.missed(
+                        "stunnel client",
+                        line,
+                        "leaves the client authentication method open",
+                    ),
+                },
+                None => {}
+            }
+        }
+        for (&setting, &(name, value, line)) in &self.choices {
+            if !seen.insert(line) {
+                continue;
+            }
+            match setting {
+                "securitylevel" => match value.parse::<u8>() {
+                    Ok(0) => {
+                        reader.tls("securityLevel = 0", line);
+                    }
+                    Ok(1..=5) => {}
+                    _ => reader.missed(name, line, option_reason(value)),
+                },
+                "curves" if value.is_empty() => reader.missed(
+                    name,
+                    line,
+                    "sets an empty stunnel curve list whose behavior depends on OpenSSL",
+                ),
+                "ciphers"
+                    if self.openssl.contains_key("cipherstring")
+                        || self.openssl.contains_key("ciphers") => {}
+                "ciphersuites" if self.openssl.contains_key("ciphersuites") => {}
+                _ => tls_setting(reader, setting, name, value, line),
+            }
+        }
+        for (&command, &(_, value, line)) in &self.openssl {
+            if !matches!(command, "minprotocol" | "maxprotocol") && seen.insert(line) {
+                tls_setting(reader, command, "config", value, line);
+            }
+        }
+        self.versions(reader);
     }
+
+    fn versions(&self, reader: &mut Reader) {
+        let min = self.openssl.get("minprotocol").copied().or(self.min);
+        let max = self.openssl.get("maxprotocol").copied().or(self.max);
+        if let (Some((_, low, _)), Some((name, high, line))) = (min, max) {
+            if let (Some(low), Some(high)) = (version(low), version(high)) {
+                if low == high && !self.unknown_options && !self.openssl.contains_key("protocol") {
+                    reader.tls(name, line).versions.insert(high);
+                    return;
+                }
+            }
+        }
+        for (bound, choice) in [("lower", min), ("upper", max)] {
+            if let Some((name, value, line)) = choice {
+                if let Some(version) = version(value) {
+                    reader.missed(
+                        name,
+                        line,
+                        &format!("sets a {bound} TLS version bound of {version}"),
+                    );
+                } else if !value.eq_ignore_ascii_case("all") {
+                    reader.missed(name, line, option_reason(value));
+                }
+            }
+        }
+    }
+
+    fn authentication(&self) -> Option<bool> {
+        let cap = version(self.max?.1)?;
+        if !matches!(cap, "SSL 3.0" | "1.0" | "1.1" | "1.2")
+            || !self.openssl.is_empty()
+            || self.unknown_options
+        {
+            return None;
+        }
+        let mut modes = self.choices.get("ciphers")?.1.split(':').map(|word| {
+            let (name, _) = names::suite(word)?;
+            let (auth, _) = name.strip_prefix("TLS_")?.split_once("_WITH_")?;
+            match auth {
+                "PSK" | "DHE_PSK" | "ECDHE_PSK" => Some(true),
+                "RSA" | "DHE_RSA" | "ECDHE_RSA" | "DHE_DSS" | "ECDHE_ECDSA" | "RSA_PSK" => {
+                    Some(false)
+                }
+                _ => None,
+            }
+        });
+        let first = modes.next()??;
+        modes.all(|mode| mode == Some(first)).then_some(first)
+    }
+}
+
+fn version(value: &str) -> Option<&'static str> {
+    ["SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"]
+        .into_iter()
+        .find(|name| value.eq_ignore_ascii_case(name))
+        .and_then(|name| names::version(name, false))
 }
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
     const MAX_ROWS: usize = 1 << 16;
-    if reader.file.budget.spend(text.len()).is_none()
+    if reader.file.budget.spend(2 * text.len()).is_none()
         || text.lines().take(MAX_ROWS + 1).count() > MAX_ROWS
     {
         return reader.missed("", 1, TOO_MUCH);
@@ -46,19 +171,24 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut service = Service::default();
     let mut defaults = None;
     let mut header = None;
-    let mut included = false;
-    let mut off = Vec::new();
+    let mut own_config = true;
+    let mut seen = BTreeSet::new();
+    let included = text.lines().any(|row| {
+        row.split_once('=')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("include"))
+    });
     for (line, row) in (1..).zip(text.lines()) {
         let row = row.trim();
         if row.is_empty() || row.starts_with([';', '#']) {
             continue;
         }
         if row.starts_with('[') && row.ends_with(']') {
-            if let Some(previous) = header.filter(|_| service.checks_off()) {
-                off.push(previous);
+            if header.is_some() && !included {
+                service.write(reader, header, &mut seen);
             }
-            service = *defaults.get_or_insert(service);
+            service = defaults.get_or_insert(service).clone();
             header = Some(line);
+            own_config = false;
             continue;
         }
         let Some((name, value)) = row.split_once('=') else {
@@ -111,13 +241,6 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 };
                 secret(reader, symbol, value, line);
             }
-            "securitylevel" => match value.parse::<u8>() {
-                Ok(0) => {
-                    reader.tls("securityLevel = 0", line);
-                }
-                Ok(1..=5) => {}
-                _ => reader.missed(name, line, option_reason(value)),
-            },
             "fips" => {
                 if let Some(enabled) = switch(reader) {
                     reader.tls(if enabled { "fips = yes" } else { "fips = no" }, line);
@@ -130,44 +253,58 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 "default" | "base" | "fips" | "null" => {}
                 _ => reader.missed(name, line, option_reason(value)),
             },
-            "curve" | "curves" if value.is_empty() => {
-                reader.missed(
-                    name,
-                    line,
-                    "sets an empty stunnel curve list whose behavior depends on OpenSSL",
-                );
+            "curve" | "curves" | "ciphers" | "ciphersuites" | "securitylevel" => {
+                let key = match known.as_str() {
+                    "curve" | "curves" => "curves",
+                    "ciphers" => "ciphers",
+                    "ciphersuites" => "ciphersuites",
+                    _ => "securitylevel",
+                };
+                service.choices.insert(key, (name, value, line));
             }
-            "curve" | "curves" => tls_setting(reader, "curves", name, value, line),
-            "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin" | "sslversionmax" => {
-                tls_setting(reader, name, name, value, line);
+            "sslversion" => {
+                (service.min, service.max) = (Some((name, value, line)), Some((name, value, line)))
             }
-            "config" => match value.split_once(':') {
-                Some((command, value)) if COMMANDS.contains(&low(command).as_str()) => {
-                    tls_setting(reader, command.trim(), name, value.trim(), line);
+            "sslversionmin" => service.min = Some((name, value, line)),
+            "sslversionmax" => service.max = Some((name, value, line)),
+            "config" => {
+                if !own_config {
+                    service.openssl.clear();
+                    own_config = true;
                 }
-                _ => reader.missed(name, line, UNKNOWN),
-            },
+                let normalized = low(value.split(':').next().unwrap_or_default().trim());
+                let command = value.split_once(':').and_then(|(_, value)| {
+                    COMMANDS
+                        .iter()
+                        .copied()
+                        .find(|known| *known == normalized)
+                        .map(|command| (command, value.trim()))
+                });
+                if let Some((command, value)) = command {
+                    service.openssl.insert(command, (name, value, line));
+                } else {
+                    service.unknown_options = true;
+                    reader.missed(name, line, UNKNOWN);
+                }
+            }
             "include" => {
-                included = true;
                 reader.missed(
                     "include",
                     line,
                     "takes stunnel service settings from an include that is not followed",
                 );
             }
-            "options" if !value.is_empty() => reader.missed(name, line, UNKNOWN),
+            "options" if !value.is_empty() => {
+                service.unknown_options = true;
+                reader.missed(name, line, UNKNOWN);
+            }
             _ if reader.go_curves(name, value, name, line) => {}
             _ if names_any(name) => reader.missed(name, line, UNKNOWN),
             _ => {}
         }
     }
-    if service.checks_off() {
-        off.push(header.unwrap_or(service.client_line));
-    }
     if !included {
-        for line in off {
-            reader.checked(Checks::Off, "stunnel client", line, Evidence::Config);
-        }
+        service.write(reader, header, &mut seen);
     }
 }
 

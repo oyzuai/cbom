@@ -57,11 +57,15 @@ struct Block<'t> {
     name: Cow<'t, str>,
     line: u32,
     scope: Scope,
+    proxy: Option<(&'static str, u32)>,
+    upstreams: Vec<(&'static str, u32)>,
+    opaque_transport: bool,
 }
 
 struct Https {
     automatic: bool,
     http_port: Option<u16>,
+    https_port: Option<u16>,
     site_lines: Vec<u32>,
     has_tls: bool,
 }
@@ -71,6 +75,7 @@ impl Https {
         Self {
             automatic: true,
             http_port: Some(80),
+            https_port: Some(443),
             site_lines: Vec::new(),
             has_tls: false,
         }
@@ -86,12 +91,17 @@ impl Https {
     ) {
         let valid = !opens && !args.is_empty();
         let valid = match name {
-            "http_port" => {
-                self.http_port = match args {
+            "http_port" | "https_port" => {
+                let port = match args {
                     [port] if valid => port.text.parse().ok(),
                     _ => None,
                 };
-                self.http_port.is_some()
+                if name == "http_port" {
+                    self.http_port = port;
+                } else {
+                    self.https_port = port;
+                }
+                port.is_some()
             }
             _ => {
                 let valid = valid
@@ -139,10 +149,7 @@ impl Https {
             return Err(CHOSEN);
         }
         let (scheme, address) = address.split_once("://").unwrap_or(("", address));
-        if scheme == "http" {
-            return Ok(false);
-        }
-        if !matches!(scheme, "" | "https") {
+        if !matches!(scheme, "" | "https" | "http") {
             return Err(UNKNOWN);
         }
         let authority = address.split('/').next().unwrap_or_default();
@@ -164,6 +171,24 @@ impl Https {
         } else {
             Some(port.parse::<u16>().map_err(|_| BROKEN)?)
         };
+        match scheme {
+            "http" => {
+                if port
+                    .or(self.http_port)
+                    .zip(self.https_port)
+                    .is_some_and(|(port, https)| port == https)
+                {
+                    return Err(BROKEN);
+                }
+                return Ok(false);
+            }
+            "https" => match port.or(self.https_port).zip(self.http_port) {
+                Some((port, http)) if port == http => return Err(BROKEN),
+                None => return Err(CHOSEN),
+                _ => {}
+            },
+            _ => {}
+        }
         let qualifies = !host.is_empty()
             && (host.parse::<std::net::IpAddr>().is_ok()
                 || host
@@ -411,6 +436,20 @@ fn read_file(reader: &mut Reader, text: &str) {
                 Some(block) if block.scope == Scope::EmptyTls => {
                     reader.missed_at("tls", block.line, BROKEN);
                 }
+                Some(block) if block.scope == Scope::Http => {
+                    if let Some((name, line)) = block.proxy {
+                        reader.tls(name, line);
+                    }
+                }
+                Some(block) if block.scope == Scope::Proxy => {
+                    for (name, line) in block.upstreams {
+                        if block.opaque_transport {
+                            reader.missed_at(name, line, "leaves the upstream TLS transport open");
+                        } else {
+                            reader.tls(name, line);
+                        }
+                    }
+                }
                 None => reader.missed_at("", line, BROKEN),
                 _ => {}
             }
@@ -435,10 +474,50 @@ fn read_file(reader: &mut Reader, text: &str) {
             reader.tls("tls", block.line);
             block.scope = Scope::Tls;
         }
+        if let Some(block) = blocks.last_mut() {
+            match (block.scope, name) {
+                (Scope::Http, "forward_proxy_url") if !opens => {
+                    block.proxy = proxy_url(reader, "forward_proxy_url", args, line, opens);
+                    continue;
+                }
+                (Scope::Http, "network_proxy") if !opens => {
+                    block.proxy = match args {
+                        [module, args @ ..] if module.text == "url" => {
+                            proxy_url(reader, "network_proxy", args, line, false)
+                        }
+                        [module] if module.text == "none" => None,
+                        _ => {
+                            reader.missed_at(name, line, UNKNOWN);
+                            None
+                        }
+                    };
+                    continue;
+                }
+                (Scope::Http, "network_proxy" | "forward_proxy_url" | "import") => {
+                    block.proxy = None
+                }
+                (Scope::Http, name) if variable(name) => block.proxy = None,
+                (Scope::Proxy, "to") if !opens => {
+                    if args.is_empty() {
+                        reader.missed_at(name, line, BROKEN);
+                    } else if https_upstream(reader, name, args, line) {
+                        block.upstreams.push(("to", line));
+                    }
+                    continue;
+                }
+                (Scope::Proxy, "transport") => {
+                    block.opaque_transport |= args.first().is_none_or(|word| word.text != "http");
+                }
+                (Scope::Proxy, "import" | "dynamic") => block.opaque_transport = true,
+                (Scope::Proxy, name) if variable(name) => block.opaque_transport = true,
+                _ => {}
+            }
+        }
         let parent = blocks
             .last()
             .map(|block| (block.scope, &*block.name))
             .or_else(|| implicit_site.then_some((Scope::Site, "site")));
+        let mut upstreams = Vec::new();
         let scope = match (parent, name) {
             (_, "import") => {
                 reader.missed_at(
@@ -472,9 +551,27 @@ fn read_file(reader: &mut Reader, text: &str) {
                 }
                 Scope::Site
             }
-            (Some((Scope::Global, _)), "auto_https" | "http_port") => {
+            (Some((Scope::Global, _)), "auto_https" | "http_port" | "https_port") => {
                 https.global(reader, name, args, line, opens);
                 Scope::Other
+            }
+            (
+                Some((Scope::Site | Scope::Handlers, _)),
+                "reverse_proxy" | "forward_auth" | "php_fastcgi",
+            ) => {
+                if https_upstream(reader, name, args, line) {
+                    let symbol = match name {
+                        "forward_auth" => "forward_auth",
+                        "php_fastcgi" => "php_fastcgi",
+                        _ => "reverse_proxy",
+                    };
+                    if opens {
+                        upstreams.push((symbol, line));
+                    } else {
+                        reader.tls(symbol, line);
+                    }
+                }
+                Scope::Proxy
             }
             (Some((scope, parent)), name) => {
                 if scope == Scope::Site && name == "tls" {
@@ -499,7 +596,14 @@ fn read_file(reader: &mut Reader, text: &str) {
                     .next()
                     .map_or(Cow::Borrowed(""), |word| word.text),
             };
-            blocks.push(Block { name, line, scope });
+            blocks.push(Block {
+                name,
+                line,
+                scope,
+                proxy: None,
+                upstreams,
+                opaque_transport: false,
+            });
             saw_block = true;
         }
     }
@@ -589,17 +693,9 @@ fn directive(
             );
             Scope::Deferred
         }
-        (Scope::Site | Scope::Handlers, "reverse_proxy" | "forward_auth" | "php_fastcgi") => {
-            upstreams(reader, name, args, line);
-            Scope::Proxy
-        }
         (Scope::Proxy, "to") => {
-            if args.is_empty() || opens {
-                reader.missed_at(name, line, BROKEN);
-            } else {
-                upstreams(reader, name, args, line);
-            }
-            Scope::Other
+            reader.missed_at(name, line, BROKEN);
+            Scope::Deferred
         }
         (Scope::Proxy, "transport") => match arg {
             "http" => Scope::Http,
@@ -623,23 +719,10 @@ fn directive(
             }
             Scope::Other
         }
-        (Scope::Http, "forward_proxy_url") => {
-            if args.len() == 1 && !opens {
-                upstreams(reader, name, args, line);
-            } else {
-                reader.missed_at(name, line, BROKEN);
-            }
-            Scope::Other
-        }
-        (Scope::Http, "network_proxy") if matches!(arg, "url" | "none") => {
-            match (arg, args.len(), opens) {
-                ("url", 2, false) => upstreams(reader, name, &args[1..], line),
-                ("none", 1, false) => {}
-                _ => reader.missed_at(name, line, BROKEN),
-            }
-            Scope::Other
-        }
-        (Scope::Http, name) if name.starts_with("tls_") || name == "network_proxy" => {
+        (Scope::Http, name)
+            if name.starts_with("tls_")
+                || matches!(name, "network_proxy" | "forward_proxy_url") =>
+        {
             reader.missed_at(name, line, "sets a Caddy TLS option that is not read yet");
             Scope::Deferred
         }
@@ -745,16 +828,26 @@ fn go_curves(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32) {
     reader.go_curves(name, &value, name, line);
 }
 
-fn upstreams(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32) {
-    if args
-        .iter()
-        .any(|arg| variable(&arg.text) || arg.text.starts_with('{'))
-    {
+fn proxy_url(
+    reader: &mut Reader,
+    name: &'static str,
+    args: &[Word<'_>],
+    line: u32,
+    opens: bool,
+) -> Option<(&'static str, u32)> {
+    if opens || args.len() != 1 {
+        reader.missed_at(name, line, BROKEN);
+        return None;
+    }
+    https_upstream(reader, name, args, line).then_some((name, line))
+}
+
+fn https_upstream(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32) -> bool {
+    if args.iter().any(|arg| arg.text.contains('{')) {
         reader.missed_at(name, line, CHOSEN);
+        return false;
     }
-    if args.iter().any(|arg| arg.text.starts_with("https://")) {
-        reader.tls(name, line);
-    }
+    args.iter().any(|arg| arg.text.starts_with("https://"))
 }
 
 fn list(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32, opens: bool) {
@@ -773,10 +866,8 @@ fn list(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32, opens: bo
     {
         return reader.missed_at(name, line, CHOSEN);
     }
-    if args.iter().any(|word| {
-        !supported.contains(&&*word.text)
-            && (known != "curves" || super::names::go_curve(&word.text).is_none())
-    }) || known == "protocols" && args.len() == 2 && args[0].text > args[1].text
+    if args.iter().any(|word| !supported.contains(&&*word.text))
+        || known == "protocols" && args.len() == 2 && args[0].text > args[1].text
     {
         return reader.missed_at(name, line, UNKNOWN);
     }
