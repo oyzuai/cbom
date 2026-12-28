@@ -35,6 +35,7 @@
     {"name": "libxcrypt, libssh, libssh2, s2n, Kerberos", "forms": "Native imports, C and C++ source", "artifact": null, "source": true}
   ],
   "Packages and apps": [
+    {"name": "Scan comparison fixtures", "forms": "ZIP, Debian, wheels and container images with shell scripts", "artifact": "Shell archives", "source": false},
     {"name": "Bouncy Castle package attribution", "forms": "Standalone JARs, Spring Boot library JARs and NuGet assemblies", "artifact": null, "source": false},
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},

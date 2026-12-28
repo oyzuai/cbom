@@ -38,7 +38,7 @@ mod rust;
 mod scripts;
 mod settings;
 
-use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
+use crate::{bundle, shortened, walk::LEADS_OUT, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
@@ -63,7 +63,7 @@ const MAX_NAME: usize = 1 << 10;
 
 /// The name of a function, class or file, to be kept with a place. Shortened
 /// before it is copied, since a program can use one long name everywhere.
-fn name(text: &str) -> String {
+pub(crate) fn name(text: &str) -> String {
     shortened(text, MAX_NAME).into_owned()
 }
 
@@ -438,6 +438,7 @@ pub struct Cryptography {
     is_source: bool,
     /// Every place is named, and not only the first few.
     names_all: bool,
+    unread_paths: Option<UnreadPaths>,
     short_coverage_paths: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
@@ -458,6 +459,92 @@ pub struct Cryptography {
     /// Something had no room, also if some was given back since.
     #[serde(skip)]
     is_full: bool,
+}
+
+/// How the names begin that stand for files of a disk or an archive which could not be listed.
+const HIDES_FILES: &[&str] = &[
+    "(files)",
+    "(file ",
+    "(folder ",
+    "(disk)",
+    // Behind where an archive seems to end.
+    "(end)",
+    "(journal)",
+    "(snapshot",
+    "(attributes)",
+    "(catalog)",
+    "(extents)",
+    "(lost)",
+    "(UDF)",
+];
+
+/// Unread paths for comparison. A truncated list cannot prove absence.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UnreadPaths {
+    #[serde(with = "crate::wire::paths")]
+    paths: BTreeSet<String>,
+    left: usize,
+}
+
+impl UnreadPaths {
+    const MAX: usize = 2 << 20;
+
+    fn new() -> Self {
+        Self {
+            paths: BTreeSet::new(),
+            left: Self::MAX,
+        }
+    }
+
+    fn mark(&mut self, path: &str) {
+        if self.left == 0 || self.paths.contains(path) {
+            return;
+        }
+        let kept = name(path);
+        if kept != path {
+            self.left = 0;
+            return;
+        }
+        self.left = self.left.saturating_sub(kept.len() + 64);
+        if self.left != 0 {
+            self.paths.insert(kept);
+        }
+    }
+
+    /// A place can have a line and setting name after the file.
+    fn mark_unread(&mut self, place: &str) {
+        if place.len() > MAX_NAME {
+            self.left = 0;
+            return;
+        }
+        // Such a name stands for what a disk or an archive has, so all of that is unread.
+        for (at, _) in place.match_indices("/(") {
+            let name = &place[at + 1..];
+            if HIDES_FILES.iter().any(|start| name.starts_with(start)) {
+                self.mark(place[..at].trim_end_matches('!'));
+            }
+        }
+        let ends = place.match_indices(" (").map(|(at, _)| at);
+        for end in ends.chain([place.len()]) {
+            let path = &place[..end];
+            self.mark(path);
+            if let Some((file, line)) = path.rsplit_once(':') {
+                if !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit()) {
+                    self.mark(file);
+                }
+            }
+        }
+    }
+
+    fn absorb(&mut self, other: Self) {
+        if other.left == 0 {
+            self.left = 0;
+        } else {
+            for path in other.paths {
+                self.mark(&path);
+            }
+        }
+    }
 }
 
 /// What a file is to this detector.
@@ -542,6 +629,22 @@ impl Cryptography {
             names_all: true,
             ..self
         }
+    }
+
+    pub fn tracking_paths(mut self) -> Self {
+        self.unread_paths = Some(UnreadPaths::new());
+        self
+    }
+
+    /// The detector has finished, including the readers that needed other files.
+    /// Null means that the path list could not be kept.
+    pub fn unread_paths(&self) -> Value {
+        // What had no room can be of any file.
+        let known = self.unread_paths.as_ref().filter(|_| !self.is_full);
+        let Some(paths) = known.filter(|paths| paths.left > 0) else {
+            return Value::Null;
+        };
+        json!(paths.paths)
     }
 
     /// Save room for the reason when coverage is written as terminal text.
@@ -771,8 +874,14 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
+        let reason: Cow<'static, str> = reason.into();
+        // All that an archive has was read, also if one of its links leads out of it.
+        let leads_out = reason.starts_with("has ") && reason.ends_with(LEADS_OUT);
+        if let Some(paths) = self.unread_paths.as_mut().filter(|_| !leads_out) {
+            paths.mark_unread(path);
+        }
         self.libraries.partial_source(path);
-        self.unread.record(path, reason.into(), false);
+        self.unread.record(path, reason, false);
     }
 
     fn note(&mut self, path: &str, note: impl Into<Cow<'static, str>>) {
@@ -1071,6 +1180,10 @@ impl Detector for Cryptography {
     }
 
     fn context(&self) -> Value {
+        if self.unread_paths.is_some() {
+            return json!({"packages": self.packages, "source": self.is_source,
+                "all": self.names_all, "unread_paths": true});
+        }
         // Answers are kept by this too, and those of a checkout are others.
         if self.is_source || self.names_all {
             json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
@@ -1085,6 +1198,7 @@ impl Detector for Cryptography {
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
+            unread_paths: self.unread_paths.as_ref().map(|_| UnreadPaths::new()),
             short_coverage_paths: self.short_coverage_paths,
             ..Self::default()
         };
