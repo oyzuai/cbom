@@ -12,6 +12,8 @@ pub(crate) struct Algorithm {
     pub family: Option<&'static str>,
     pub parameter: Option<&'static str>,
     pub mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_signature: bool,
 }
 
 impl<'de> serde::Deserialize<'de> for Algorithm {
@@ -24,6 +26,8 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family: Option<Label>,
             parameter: Option<Label>,
             mode: Option<Label>,
+            #[serde(default)]
+            in_signature: bool,
         }
         let Saved {
             name,
@@ -31,6 +35,7 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family,
             parameter,
             mode,
+            in_signature,
         } = serde::Deserialize::deserialize(deserializer)?;
         Ok(Self {
             name: name.0,
@@ -38,6 +43,7 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family: family.map(|one| one.0),
             parameter: parameter.map(|one| one.0),
             mode: mode.map(|one| one.0),
+            in_signature,
         })
     }
 }
@@ -55,6 +61,7 @@ impl Algorithm {
             family,
             parameter,
             mode: None,
+            in_signature: false,
         }
     }
 
@@ -107,6 +114,21 @@ impl Algorithm {
     pub(super) fn is_generator(self) -> bool {
         matches!(self, MT19937 | MATH_RANDOM)
     }
+
+    /// The caller or signature name identifies how this algorithm is used.
+    pub(super) fn for_signature(self) -> Self {
+        Self {
+            in_signature: true,
+            ..self
+        }
+    }
+
+    pub(super) fn without_use(self) -> Self {
+        Self {
+            in_signature: false,
+            ..self
+        }
+    }
 }
 
 pub(super) const MT19937: Algorithm = Algorithm {
@@ -115,6 +137,7 @@ pub(super) const MT19937: Algorithm = Algorithm {
     family: None,
     parameter: None,
     mode: None,
+    in_signature: false,
 };
 
 pub(super) const MATH_RANDOM: Algorithm = Algorithm {
@@ -443,6 +466,7 @@ fn protocol(name: &'static str) -> Algorithm {
         family: None,
         parameter: None,
         mode: None,
+        in_signature: false,
     }
 }
 

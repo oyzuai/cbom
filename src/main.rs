@@ -267,7 +267,11 @@ fn run(options: &Options) -> Result<u8, String> {
                     document["properties"] = json!(properties);
                 }
             }
-            json_bytes(&document)?
+            if format == Format::CycloneDx {
+                cyclonedx::encode(&document)?
+            } else {
+                json_bytes(&document)?
+            }
         }
     };
     match &options.output {

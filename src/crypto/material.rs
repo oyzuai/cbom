@@ -928,7 +928,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
     match &certificate.signature {
         Ok(algorithms) => {
             for algorithm in algorithms {
-                into.found(*algorithm, None, at.clone());
+                into.found(algorithm.for_signature(), None, at.clone());
             }
         }
         Err(id) => unknown(into, file, id),

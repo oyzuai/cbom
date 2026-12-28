@@ -987,6 +987,18 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     }
     // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    for (method, token, digest) in openings.signature_hashes {
+        let member = &assembly.members[&token];
+        let place = Occurrence {
+            evidence,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: format!("{}.{}", member.kind, member.name),
+            caller: Some(assembly.methods[method].caller()),
+            source: None,
+        };
+        signature_hash(into, place, digest);
+    }
     for (at, member, (algorithm, place)) in derived {
         let iterations = openings.iterations.get(&at).copied();
         if let Some(work) = password_work(member, iterations, assembly.made_for) {
@@ -1365,6 +1377,29 @@ impl Reader<'_> {
         if matches!(name, "set_EnabledSslProtocols" | "set_SecurityProtocol") {
             finding.versions.extend(versions(bits));
         }
+    }
+}
+
+fn takes_signature_hash(member: &Member) -> bool {
+    member.namespace == CRYPTOGRAPHY
+        && matches!(
+            member.kind.as_ref(),
+            "RSA" | "DSA" | "ECDsa" | "RSACryptoServiceProvider" | "RSACng" | "ECDsaCng"
+        )
+        && matches!(
+            member.name.strip_prefix("Try").unwrap_or(&member.name),
+            "SignData" | "SignHash" | "VerifyData" | "VerifyHash"
+        )
+}
+
+fn signature_hash(into: &mut Cryptography, place: Occurrence, digest: Option<&str>) {
+    if let Some(algorithm) = digest.and_then(hash) {
+        into.found(algorithm.for_signature(), None, place);
+    } else {
+        into.missed(
+            &place.location,
+            "uses a .NET signature whose hash could not be read",
+        );
     }
 }
 

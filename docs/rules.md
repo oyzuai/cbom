@@ -48,7 +48,7 @@ conditions. All conditions on a line must match for that rule to break.
 | `min_level` | The recorded classical security level is lower than this many bits. |
 | `mode`, `curve` | The recorded mode or curve has this name, for example `cbc` or `P-256`. |
 | `protocol_version` | TLS names or allows this SSL, TLS or DTLS version, for example `TLS 1.0`. |
-| `use` | The recorded use is `signature`, `key-exchange`, `hash`, `cipher` or `password`. |
+| `use` | The occurrence has this use: `signature`, `key-exchange`, `hash`, `cipher` or `password`. |
 | `evidence` | The evidence is `own-call`, `dependency-call`, `source`, `config`, `linked`, `certificate` or `library-name`. |
 | `ships` | The source join reports `yes`, `dependency` or `not-found`. |
 | `certificate_check` | TLS checking is `on`, `off` or `hostname-off`. The `off` rule also catches disabled hostname checks. |
@@ -58,35 +58,52 @@ An absent field used by a rule gives an unknown answer if the other conditions s
 could match. Older or third-party CBOMs may have fewer fields. A digest alone does
 not show whether it supplies a signature. Built-in rules count a relevant
 `library-name` finding as unknown because presence alone gives no use evidence.
-Custom rules can select those findings explicitly. A saved CBOM may combine several
-locations under one asset. A combined observation gives an unknown answer when a
-rule needs a connection between a location and a field the CBOM reports only for the
-asset. A saved CBOM with no coverage information has an unread part.
+Custom rules can select those findings explicitly. Both commands evaluate the same
+CycloneDX view. Older CBOMs and kept layers can lack occurrence use. When a saved
+asset has more than one place, an asset-wide function alone leaves the use of each
+place unknown. Certificate evidence identifies a certificate's signature digest
+even in older bills. A version list or certificate setting reported only for a
+combined asset cannot answer which of its paths uses that setting. Places omitted
+by the scan's occurrence limit and absent coverage are reported alongside the gate.
+
+The signature rows inventory self-signed roots too. This records what the
+certificate says about its signature even when a client uses that certificate as a
+trust anchor. To limit a build rule to application files, make your own copy of the
+rule and set `path` to the application subtree, such as `server.jar!/org/example`.
 
 Unknown rule fields or values, contradictory conditions, duplicate IDs and files
 without rules are errors with a line number. A rules file is limited to 256 KiB,
-128 rules and 4096 bytes per nonblank line. A saved CBOM is limited to 16 MiB,
-64 JSON levels and bounded evaluation work.
+128 rules and 4096 bytes per nonblank line. The CBOM writer and reader share a
+256 MiB limit, 64 JSON levels, and two million structural tokens. The scan walk
+allows a million files per artifact, paths up to 4096 bytes, and multiple artifacts
+per command. Those per-artifact limits do not give a finite limit for the combined
+document, so export stops at the document limit and returns an error.
+
+Evaluation allows 128 times the sum of the byte limit and 256 work units per
+structural token. The reader checks size, structure and depth before allocating
+the JSON tree. Budget roughly 2 GiB of process memory for a limit-sized saved
+CBOM on a 64-bit host, including the input buffer, decoded strings, JSON nodes and
+occurrence indexes. A live scan also holds its scan inventories.
 
 ## The broken-today set
 
 These are build rules for the listed observations. Where a standard addresses a
 narrower use, the rule can still flag the algorithm throughout the inventory.
 
-| Rule | What breaks it | Reference |
-| --- | --- | --- |
-| `md5-signature` | MD5 in a signature | [RFC 6151 `2](https://www.rfc-editor.org/rfc/rfc6151.html#section-2) |
-| `sha1-signature` | SHA-1 in a signature, including legacy verification | [NIST SP 800-131A Rev. 2 `9](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
-| `rc4` | RC4 | [RFC 7465 `2](https://www.rfc-editor.org/rfc/rfc7465.html#section-2) |
-| `des` | DES | [FIPS 46-3, withdrawn in 2005](https://csrc.nist.gov/pubs/fips/46-3/final) |
-| `3des` | 3DES, including legacy decryption | [NIST SP 800-131A Rev. 2 `2](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
-| `short-rsa` | RSA modulus under 2048 bits | [NIST SP 800-131A Rev. 2 ``3, 6](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
-| `short-dh` | Finite-field DH modulus under 2048 bits | [RFC 9325 `4.5](https://www.rfc-editor.org/rfc/rfc9325.html#section-4.5) |
-| `ssl2` | SSL 2.0 | [RFC 6176 `3](https://www.rfc-editor.org/rfc/rfc6176.html#section-3) |
-| `ssl3` | SSL 3.0 | [RFC 7568 `3](https://www.rfc-editor.org/rfc/rfc7568.html#section-3) |
-| `tls10` | TLS 1.0 | [RFC 8996 `4](https://www.rfc-editor.org/rfc/rfc8996.html#section-4) |
-| `tls11` | TLS 1.1 | [RFC 8996 `5](https://www.rfc-editor.org/rfc/rfc8996.html#section-5) |
-| `certificate-check` | TLS certificate or hostname verification disabled | [RFC 9525 ``1.2, 6](https://www.rfc-editor.org/rfc/rfc9525.html#section-6) |
+| Rule | What breaks it | What the rule can't see | Reference |
+| --- | --- | --- | --- |
+| `md5-signature` | MD5 in a signature | A digest with no recorded destination could still feed a signature elsewhere. | [RFC 6151 section 2](https://www.rfc-editor.org/rfc/rfc6151.html#section-2) |
+| `sha1-signature` | SHA-1 in a signature, including legacy verification | A digest with no recorded destination could still feed a signature elsewhere. | [NIST SP 800-131A Rev. 2 section 9](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+| `rc4` | RC4 | Library presence alone does not show which code uses it. | [RFC 7465 section 2](https://www.rfc-editor.org/rfc/rfc7465.html#section-2) |
+| `des` | DES | Library presence alone does not show which code uses it. | [FIPS 46-3, withdrawn in 2005](https://csrc.nist.gov/pubs/fips/46-3/final) |
+| `3des` | 3DES, including legacy decryption | Library presence alone does not show which code uses it. | [NIST SP 800-131A Rev. 2 section 2](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+| `short-rsa` | RSA modulus under 2048 bits | An RSA call without a known modulus size leaves the answer open. | [NIST SP 800-131A Rev. 2 sections 3 and 6](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+| `short-dh` | Finite-field DH modulus under 2048 bits | A DH call without a known modulus size or named group leaves the answer open. | [RFC 9325 section 4.5](https://www.rfc-editor.org/rfc/rfc9325.html#section-4.5) |
+| `ssl2` | SSL 2.0 | An unspecified TLS version leaves support for SSL 2.0 open. | [RFC 6176 section 3](https://www.rfc-editor.org/rfc/rfc6176.html#section-3) |
+| `ssl3` | SSL 3.0 | An unspecified TLS version leaves support for SSL 3.0 open. | [RFC 7568 section 3](https://www.rfc-editor.org/rfc/rfc7568.html#section-3) |
+| `tls10` | TLS 1.0 | An unspecified TLS version leaves support for TLS 1.0 open. | [RFC 8996 section 4](https://www.rfc-editor.org/rfc/rfc8996.html#section-4) |
+| `tls11` | TLS 1.1 | An unspecified TLS version leaves support for TLS 1.1 open. | [RFC 8996 section 5](https://www.rfc-editor.org/rfc/rfc8996.html#section-5) |
+| `certificate-check` | TLS certificate or hostname verification disabled | A TLS call without a recorded check setting leaves verification open. | [RFC 9525 sections 1.2 and 6](https://www.rfc-editor.org/rfc/rfc9525.html#section-6) |
 
 ## Keep the rules under the CI owner's control
 

@@ -325,6 +325,23 @@ fn corpus_scan_and_saved_cbom_agree() {
 }
 
 #[test]
+fn a_saved_bill_can_exceed_the_old_size_limit() {
+    use oyzu_cbom::{cyclonedx, rules::Rules};
+    let mut large = bill(algorithm("SHA-256", json!({"primitive":"hash"})));
+    large["metadata"]["description"] = json!("a".repeat(17 << 20));
+    let bytes = cyclonedx::encode(&large).unwrap();
+    assert!(bytes.len() > 16 << 20);
+    assert_eq!(
+        Rules::load("broken-today".as_ref())
+            .unwrap()
+            .check_bytes(&bytes, false)
+            .unwrap()
+            .status(),
+        0
+    );
+}
+
+#[test]
 fn check_reports_partial_coverage_and_errors() {
     let files = Files::new("check");
     let mut input = bill(algorithm("MD5", json!({})));
@@ -431,9 +448,11 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
         &mut [&mut Cryptography::new([])],
         walk::Limits::default(),
     );
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(fs::read(&artifact).unwrap()));
     let bill = cyclonedx::bill(&[Artifact {
         name: "weak.py",
-        sha256: answer["artifact_sha256"].as_str(),
+        sha256: Some(&digest),
         answer: &answer,
         is_source: false,
     }]);
@@ -446,10 +465,13 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     }
     let mut expected = serde_json::to_vec_pretty(&bill).unwrap();
     expected.push(b'\n');
-    assert_eq!(plain.stdout, expected);
+    assert!(
+        plain.stdout == expected,
+        "scan bytes differ from the baseline writer"
+    );
     let ruled = scan(&["--rules", "broken-today"]);
     assert_eq!(ruled.status.code(), Some(3), "{ruled:?}");
-    assert_eq!(plain.stdout, ruled.stdout);
+    assert!(plain.stdout == ruled.stdout, "rules changed the CBOM bytes");
     let saved = files.write("scan.cdx.json", &ruled.stdout);
     let checked = program()
         .args(["check", "--rules", "broken-today", "--strict"])

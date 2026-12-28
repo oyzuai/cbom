@@ -140,7 +140,10 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
         "Tink" => tink_template(name).into_iter().collect(),
         "MessageDigest" | "Digest" => hash(name).into_iter().collect(),
         "SSLContext" if upper.starts_with("TLS") || upper.starts_with("SSL") => vec![tls()],
-        "Signature" => signature(&upper),
+        "Signature" => signature(&upper)
+            .into_iter()
+            .map(Algorithm::for_signature)
+            .collect(),
         "Cipher" => cipher(&upper),
         // Code puts the size behind it.
         "Mac" | "KeyGenerator" if upper == "HMACSHA" => one("HMAC"),

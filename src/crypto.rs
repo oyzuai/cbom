@@ -183,14 +183,55 @@ impl WorkValue {
 type WorkParameters = Box<[(&'static str, WorkValue)]>;
 type PlaceKey = (Occurrence, WorkParameters);
 
+/// The use of an algorithm at this place. A digest with no known destination
+/// does not tell whether those bytes are later used as a signature.
+pub(crate) const USES: &[&str] = &["signature", "key-exchange", "hash", "cipher", "password"];
+
+pub(crate) fn use_bit(word: &str) -> u8 {
+    match word {
+        "signature" | "sign" | "verify" => 1,
+        "key-exchange" | "keyagree" | "encapsulate" | "decapsulate" => 2,
+        "hash" | "digest" => 4,
+        "cipher" | "encrypt" | "decrypt" | "wrap" | "unwrap" => 8,
+        "password" => 16,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
+struct PlaceFacts {
+    checks: Checks,
+    uses: u8,
+}
+
+impl PlaceFacts {
+    fn merge(&mut self, other: Self) {
+        self.checks = self.checks.max(other.checks);
+        self.uses |= other.uses;
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum SavedFacts {
+    Current(PlaceFacts),
+    Old(Checks),
+}
+
 fn places<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<BTreeMap<PlaceKey, Checks>, D::Error> {
-    let saved: Vec<((Occurrence, SavedWork), Checks)> =
+) -> Result<BTreeMap<PlaceKey, PlaceFacts>, D::Error> {
+    let saved: Vec<((Occurrence, SavedWork), SavedFacts)> =
         serde::Deserialize::deserialize(deserializer)?;
     Ok(saved
         .into_iter()
-        .map(|((place, work), checks)| ((place, work.0), checks))
+        .map(|((place, work), facts)| {
+            let facts = match facts {
+                SavedFacts::Current(facts) => facts,
+                SavedFacts::Old(checks) => PlaceFacts { checks, uses: 0 },
+            };
+            ((place, work.0), facts)
+        })
         .collect())
 }
 
@@ -214,7 +255,7 @@ struct Places {
         serialize_with = "crate::wire::pairs::serialize",
         deserialize_with = "places"
     )]
-    all: BTreeMap<PlaceKey, Checks>,
+    all: BTreeMap<PlaceKey, PlaceFacts>,
     /// The worst of all, also of places that there was no room for.
     checks: Checks,
 }
@@ -222,21 +263,21 @@ struct Places {
 impl Places {
     /// `kept` counts what all places take. `false` if this one is too much.
     fn add(&mut self, place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
-        self.add_with_work(place, Box::default(), checks, kept)
+        self.add_with_work(place, Box::default(), PlaceFacts { checks, uses: 0 }, kept)
     }
 
     fn size(place: &Occurrence, work: &[(&'static str, WorkValue)]) -> usize {
-        place.size() + size_of::<WorkParameters>() + size_of_val(work)
+        place.size() + size_of::<WorkParameters>() + size_of::<PlaceFacts>() + size_of_val(work)
     }
 
     fn add_with_work(
         &mut self,
         mut place: Occurrence,
         work: WorkParameters,
-        checks: Checks,
+        facts: PlaceFacts,
         kept: &mut usize,
     ) -> bool {
-        self.checks = self.checks.max(checks);
+        self.checks = self.checks.max(facts.checks);
         place.symbol = shown(&place.symbol);
         place.caller = place.caller.as_deref().map(shown);
         place.source = place.source.as_deref().map(shown);
@@ -245,26 +286,26 @@ impl Places {
         // The first few are what a reader needs most.
         let fits = self.all.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
         if let Some(known) = self.all.get_mut(&key) {
-            *known = checks.max(*known);
+            known.merge(facts);
             return true;
         }
         let fits = fits || self.all.len() < 2;
         if fits {
-            self.all.insert(key, checks);
+            self.all.insert(key, facts);
             *kept += size;
         }
         fits
     }
 
     /// The first few, and among them those that show most of the checks.
-    fn named(&self, count: usize) -> Vec<(&PlaceKey, Checks)> {
+    fn named(&self, count: usize) -> Vec<(&PlaceKey, PlaceFacts)> {
         let mut named: Vec<_> = self.all.iter().map(|(place, how)| (place, *how)).collect();
         if named.len() > count {
-            if self.checks != Checks::Unseen {
-                named.sort_by_key(|(_, checks)| std::cmp::Reverse(*checks));
-            }
+            named.sort_by_key(|(_, facts)| {
+                std::cmp::Reverse((facts.checks, facts.uses & use_bit("signature") != 0))
+            });
             named.truncate(count);
-            named.sort();
+            named.sort_by_key(|(place, _)| *place);
         }
         named
     }
@@ -274,33 +315,37 @@ impl Places {
         if let Some(word) = self.checks.word() {
             out["certificate_check"] = json!(word);
         }
-        let places = self
-            .named(named)
-            .into_iter()
-            .map(|((place, work), checks)| {
-                let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
+        let places = self.named(named).into_iter().map(|((place, work), facts)| {
+            let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
-                if let Some(line) = place.line {
-                    out["line"] = json!(line);
-                }
-                if let Some(caller) = &place.caller {
-                    out["caller"] = json!(caller);
-                }
-                if let Some(source) = &place.source {
-                    out["source"] = json!(source);
-                }
-                if let Some(word) = checks.word() {
-                    out["certificate_check"] = json!(word);
-                }
-                if !work.is_empty() {
-                    let parameters: serde_json::Map<_, _> = work
-                        .iter()
-                        .map(|(key, value)| ((*key).to_owned(), value.render()))
-                        .collect();
-                    out["password_stretching"] = Value::Object(parameters);
-                }
-                out
-            });
+            if let Some(line) = place.line {
+                out["line"] = json!(line);
+            }
+            if let Some(caller) = &place.caller {
+                out["caller"] = json!(caller);
+            }
+            if let Some(source) = &place.source {
+                out["source"] = json!(source);
+            }
+            if let Some(word) = facts.checks.word() {
+                out["certificate_check"] = json!(word);
+            }
+            if facts.uses != 0 {
+                out["uses"] = json!(USES
+                    .iter()
+                    .copied()
+                    .filter(|word| facts.uses & use_bit(word) != 0)
+                    .collect::<Vec<_>>());
+            }
+            if !work.is_empty() {
+                let parameters: serde_json::Map<_, _> = work
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), value.render()))
+                    .collect();
+                out["password_stretching"] = Value::Object(parameters);
+            }
+            out
+        });
         out["occurrences"] = places.collect();
     }
 }
@@ -614,13 +659,15 @@ impl Cryptography {
         told.evidence = self.evidence(&told);
         told.symbol = shown(&told.symbol);
         told.caller = told.caller.as_deref().map(shown);
-        if let Some(finding) = self.findings.get_mut(&algorithm) {
+        let mut previous = PlaceFacts::default();
+        if let Some(finding) = self.findings.get_mut(&algorithm.without_use()) {
             let key = (told, WorkParameters::default());
-            if finding.places.all.remove(&key).is_some() {
+            if let Some(facts) = finding.places.all.remove(&key) {
+                previous = facts;
                 self.kept = self.kept.saturating_sub(Places::size(&key.0, &key.1));
             }
         }
-        self.found_with_work(algorithm, None, place, work);
+        self.add_place(algorithm, None, place, &BTreeSet::new(), previous, work);
     }
 
     fn evidence(&self, place: &Occurrence) -> Evidence {
@@ -634,22 +681,52 @@ impl Cryptography {
         &mut self,
         algorithm: Algorithm,
         function: Option<&'static str>,
-        mut place: Occurrence,
+        place: Occurrence,
         protocols: &BTreeSet<&'static str>,
         checks: Checks,
         work: WorkParameters,
     ) -> &mut Finding {
+        self.add_place(
+            algorithm,
+            function,
+            place,
+            protocols,
+            PlaceFacts { checks, uses: 0 },
+            work,
+        )
+    }
+
+    fn add_place(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        mut place: Occurrence,
+        protocols: &BTreeSet<&'static str>,
+        mut facts: PlaceFacts,
+        work: WorkParameters,
+    ) -> &mut Finding {
+        if algorithm.in_signature {
+            facts.uses |= use_bit("signature");
+        }
+        let algorithm = algorithm.without_use();
+        let function = function.or(algorithm.only_function());
+        if !(facts.uses & use_bit("signature") != 0 && function == Some("digest")) {
+            facts.uses |= function.map_or(0, use_bit);
+        }
+        if algorithm.primitive == Some("key-agree") && function == Some("keyderive") {
+            facts.uses |= use_bit("key-exchange");
+        }
         place.evidence = self.evidence(&place);
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();
         finding
             .functions
-            .extend(function.or(algorithm.only_function()));
+            .extend(function.filter(|function| *function != "signature"));
         let path = place.location.clone();
         if !finding
             .places
-            .add_with_work(place, work, checks, &mut self.kept)
+            .add_with_work(place, work, facts, &mut self.kept)
         {
             self.missed(&path, MORE_PLACES);
         }
@@ -748,14 +825,16 @@ impl Cryptography {
             let Some(ours) = self.findings.get(algorithm) else {
                 return false;
             };
-            let mut lines: BTreeMap<_, Checks> = BTreeMap::new();
-            for ((place, _), checks) in &ours.places.all {
+            let mut lines: BTreeMap<_, PlaceFacts> = BTreeMap::new();
+            for ((place, _), facts) in &ours.places.all {
                 let known = lines.entry((&place.location, place.line)).or_default();
-                *known = checks.max(known).to_owned();
+                known.merge(*facts);
             }
-            let has_place = |((place, _), checks): (&PlaceKey, &Checks)| {
+            let has_place = |((place, _), facts): (&PlaceKey, &PlaceFacts)| {
                 let known = lines.get(&(&place.location, place.line));
-                known.is_some_and(|known| known >= checks)
+                known.is_some_and(|known| {
+                    known.checks >= facts.checks && known.uses & facts.uses == facts.uses
+                })
             };
             theirs.functions.is_subset(&ours.functions)
                 && theirs.versions.is_subset(&ours.versions)

@@ -40,6 +40,7 @@ pub(super) enum Means {
     WithMode(&'static str),
     /// A signature with the kind of key that it is given.
     SignsWith(Arg),
+    SignatureHash(Arg),
     /// PKCS #1 v1.5, which is for signatures and for encryption.
     Pkcs1,
     /// Names of the JOSE standards, as a text or a list of them.
@@ -542,8 +543,10 @@ const ROWS: &[(&str, Means)] = &[
     ("rsa.key", Is("RSA")),
     ("rsa.pem", Quiet),
     ("rsa.pkcs1", Is("RSAES-PKCS1")),
-    ("rsa.pkcs1.sign", Is("RSASSA-PKCS1")),
-    ("rsa.pkcs1.sign_hash", Is("RSASSA-PKCS1")),
+    ("rsa.sign", SignatureHash(Arg(2, "hash_method"))),
+    ("rsa.sign_hash", SignatureHash(Arg(2, "hash_method"))),
+    ("rsa.pkcs1.sign", SignatureHash(Arg(2, "hash_method"))),
+    ("rsa.pkcs1.sign_hash", SignatureHash(Arg(2, "hash_method"))),
     ("rsa.pkcs1.verify", Is("RSASSA-PKCS1")),
     ("rsa.pkcs1.find_signature_hash", Quiet),
     ("ecdsa", Is("ECDSA")),

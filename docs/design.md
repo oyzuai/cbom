@@ -861,11 +861,26 @@ in an image.
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
 
-An explicit `--rules` argument sends the scan's observations to the build gate.
-`check` reads the observations and coverage from a saved CycloneDX JSON CBOM. Both
-use the same rule evaluator. The gate reports its answers alongside unread parts
-and can set the exit code or raise a SARIF finding to `error`.
+An explicit `--rules` argument sends the scan's CycloneDX view to the build gate.
+`check` reads the same view from a saved CycloneDX JSON CBOM. A use belongs to
+its occurrence and travels with that occurrence in kept layers. The older wire
+form retains its certificate check and leaves its use open. The gate reports
+its answers alongside unread parts and can set the exit code or raise a SARIF
+finding to `error`.
 [Rules and data flow](rules.md)
+
+Signature digests are recorded where the reader has both the operation and its
+digest. These are the forms the readers can follow:
+
+| Reader | Evidence of a signature digest | Where the use stays open |
+| --- | --- | --- |
+| Certificates and signing metadata | A certificate's signature identifier or the digest in a recognized CMS, COSE or CRX signature. | An unrecognized identifier or unread signature. |
+| Java, Kotlin and Scala | A resolved signature factory with a known name that gives both the signature scheme and digest. | A factory or algorithm argument the JVM reader could not resolve. |
+| .NET | A resolved RSA, DSA or ECDSA signing or verification call whose arguments supply a known `HashAlgorithmName`. | A parameter passed through an untraced helper or a signature call whose argument is no longer on the tracked stack. |
+| Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
+| Go source | A direct RSA sign or verify call with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. | An indirect call, a digest chosen elsewhere, or a choice not carried through the compiled Go call. |
+| Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
+| OpenSSL and settings | A known digest constructor or digest name in a direct EVP signature initialization, a digest in a recognized signature command, or a setting that names both. | A digest chosen through an unidentified argument, pointer, external setting or runtime provider. |
 
 ## Choices
 

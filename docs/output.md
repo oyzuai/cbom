@@ -250,6 +250,20 @@ For example, these are the `cryptoProperties` of an AES-128-GCM finding.
 The CycloneDX serial number includes the published levels and OIDs. A different
 value changes the serial number used by BOM-Link.
 
+## Use at an occurrence
+
+`algorithmProperties.cryptoFunctions` describes the asset as a whole.
+`oyzu-cbom:occurrence-use` is a JSON string with an `occurrence` index into
+the asset's zero-based `evidence.occurrences` array and a `uses` array.
+The array describes the use at that place, such as `["signature"]` on the
+digest that a signature uses. An empty array leaves the use open, even
+if the asset has aggregate functions. A separate digest call is kept
+separate when the same digest also appears in a signature.
+
+`oyzu-cbom:occurrence-ships` and `oyzu-cbom:occurrence-certificate-check` use
+the same index and a `value` string. These facts and the occurrence use
+are written whether or not a scan evaluates rules.
+
 ## Password stretching
 
 Each `oyzu-cbom:password-stretching` property is a JSON string with an

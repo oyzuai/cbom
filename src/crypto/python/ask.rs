@@ -772,6 +772,14 @@ impl Asker<'_, '_> {
         // A method of what a call gave.
         let method = libraries::last_name(path).to_owned();
         self.method(&method, call);
+        if matches!(method.as_str(), "sign" | "verify")
+            && name.starts_with("cryptography.hazmat.primitives.asymmetric.rsa.")
+        {
+            let index = if method == "sign" { 2 } else { 3 };
+            for digest in self.hashes((self.module, number), Arg(index, "algorithm"), None) {
+                self.found(digest.for_signature(), None, path, Evidence::OwnCall);
+            }
+        }
         if let Some(function) = libraries::function(&method) {
             let is_direct = rest.matches("()").count() == 1
                 || rest.contains("public_key")
@@ -1249,6 +1257,12 @@ impl Asker<'_, '_> {
                 }
                 if !known {
                     self.missed(CHOSEN);
+                }
+            }
+            Means::SignatureHash(arg) => {
+                self.found_named("RSASSA-PKCS1", function, path);
+                for digest in self.hashes(call, arg, None) {
+                    self.found(digest.for_signature(), None, path, own);
                 }
             }
             Means::Jose(arg, default) => self.jose(path, call, arg, default),

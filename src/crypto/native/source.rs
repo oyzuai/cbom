@@ -11,7 +11,7 @@ pub(super) use headers::{finish, Later};
 use super::{
     super::{
         address::{self, ADDRESS},
-        algorithms::{curve, named, size, tls},
+        algorithms::{curve, hash, named, size, tls},
         checks::{Checks, MAYBE},
         ended, marks, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
     },
@@ -1550,6 +1550,56 @@ impl<'a> Reader<'a, '_> {
             return Some(());
         }
         let known = function(word);
+        if is_call
+            && self.openssl
+            && plain
+            && !self.local.contains(word)
+            && matches!(
+                word,
+                "EVP_DigestSignInit"
+                    | "EVP_DigestSignInit_ex"
+                    | "EVP_DigestVerifyInit"
+                    | "EVP_DigestVerifyInit_ex"
+            )
+        {
+            let written = self.written(at + 1, 2)?;
+            let digest = match written {
+                [Token {
+                    kind: Text(name), ..
+                }]
+                | [Token {
+                    kind: Word("EVP_get_digestbyname"),
+                    ..
+                }, Token {
+                    kind: Sign(b'('), ..
+                }, Token {
+                    kind: Text(name), ..
+                }, Token {
+                    kind: Sign(b')'), ..
+                }] => {
+                    let name = name.to_ascii_uppercase();
+                    hash(name.strip_prefix("RSA-").unwrap_or(&name))
+                }
+                [Token {
+                    kind: Word(name), ..
+                }, Token {
+                    kind: Sign(b'('), ..
+                }, Token {
+                    kind: Sign(b')'), ..
+                }] if !self.local.contains(name) => match function(name) {
+                    Some(Meaning::Uses(algorithms)) => algorithms
+                        .into_iter()
+                        .map(|(algorithm, _)| algorithm)
+                        .find(|algorithm| algorithm.primitive == Some("hash")),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(digest) = digest {
+                self.into.found(digest.for_signature(), None, place(word));
+            }
+            // The key and the signature scheme can still be elsewhere.
+        }
         if is_call && matches!(known, Some(Meaning::Unread(why)) if why == Nss.unread()) {
             return self.with_header(at, open, caller, Meaning::Unread(Nss.unread()), Nss, true);
         }

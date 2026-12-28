@@ -17,7 +17,7 @@ use super::{
 use crate::{
     crypto::{
         address::{Address, ADDRESS, HANDED},
-        algorithms::{tls, Algorithm},
+        algorithms::{hash, tls, Algorithm},
         derivations, name as short, rust, settings, Cryptography, Evidence, File, Occurrence,
         LIBRARY, MORE_PLACES,
     },
@@ -3153,6 +3153,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         };
         Value {
             slot,
+            text: (is_type && API.types[known].name == "HashAlgorithmName" && hash(text).is_some())
+                .then_some(name),
             ..Value::of(gives)
         }
     }
@@ -3564,6 +3566,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 .and_then(|value| value.number);
             let work = password_work(&member, iterations, None);
             reader.member(&member, number, bits, text.as_deref(), work);
+            if super::takes_signature_hash(&member) {
+                let digest = given
+                    .values
+                    .iter()
+                    .find(|value| {
+                        all.known(&value.of)
+                            .is_some_and(|kind| API.types[kind].name == "HashAlgorithmName")
+                    })
+                    .and_then(|value| value.text)
+                    .map(|word| self.all.words.text(word));
+                let mut place = reader.place.clone();
+                place.symbol = format!("{}.{}", member.kind, member.name);
+                super::signature_hash(reader.into, place, digest);
+            }
         }
         given_back(overload.gives)
     }

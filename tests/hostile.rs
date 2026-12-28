@@ -22,13 +22,22 @@ fn check_rejects_large_deep_and_high_work_inputs() {
         r#"{"id":"a","because":"example","algorithm":"MD5"}"#,
     )
     .unwrap();
+    fs::File::create(&input)
+        .unwrap()
+        .set_len((256 << 20) + 1)
+        .unwrap();
+    let ran = check();
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains("too large"),
+        "{ran:?}"
+    );
     for (content, reason) in [
-        (" ".repeat(16 * 1024 * 1024 + 1), "too large"),
         (format!("{}0{}", "[".repeat(150), "]".repeat(150)), "depth"),
         (
             format!(
                 r#"{{"bomFormat":"CycloneDX","components":[{}null]}}"#,
-                "{},".repeat(400_000)
+                "{},".repeat(1_100_000)
             ),
             "too much work",
         ),

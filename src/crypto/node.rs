@@ -2035,14 +2035,14 @@ impl Reader<'_> {
         let mut is_told = false;
         if values.known.len() > usize::from(is_left) || !is_left {
             for algorithm in self.names(asked, index, digest) {
-                self.hit(algorithm, asked);
+                self.hit(algorithm.for_signature(), asked);
             }
         }
         for text in texts(&values) {
             if text.to_ascii_uppercase().starts_with("RSA-") {
                 is_told = true;
                 if let Some(algorithm) = named("RSASSA-PKCS1") {
-                    self.hit(algorithm, asked);
+                    self.hit(algorithm.for_signature(), asked);
                 }
             }
         }

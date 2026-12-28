@@ -3,14 +3,19 @@
 use crate::{crypto, cyclonedx, path_text, terminal_name, Budget};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+    path::Path,
+};
 
 const RULE_BYTES: usize = 256 * 1024;
-const CBOM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_RULES: usize = 128;
-const MAX_DEPTH: usize = 64;
-const MAX_TOKENS: usize = 350_000;
-const WORK: usize = 32 * 1024 * 1024;
+// Across all observations, path and embedded property bytes fit the document.
+// A structural token pays for fixed per-observation and canonical-name work.
+const WORK: usize =
+    MAX_RULES.saturating_mul(cyclonedx::DOCUMENT_BYTES + 256 * cyclonedx::DOCUMENT_TOKENS);
 const EXAMPLES: usize = 5;
 const VERSIONS: &[&str] = &[
     "SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3", "DTLS 1.0", "DTLS 1.2",
@@ -95,6 +100,12 @@ fn read(path: &Path, most: usize) -> Result<Vec<u8>, String> {
     let file = File::open(path).map_err(error)?;
     if !file.metadata().map_err(error)?.is_file() {
         return Err(format!("{}: expected a regular file", path_text(path)));
+    }
+    if file.metadata().map_err(error)?.len() > most as u64 {
+        return Err(format!(
+            "{}:1: file is too large (limit {most} bytes)",
+            path_text(path)
+        ));
     }
     let mut bytes = Vec::new();
     file.take(most as u64 + 1)
@@ -384,6 +395,7 @@ impl Answer {
 #[derive(Default)]
 struct Asset<'a> {
     name: Option<&'a str>,
+    primitive: Option<&'a str>,
     family: Option<&'a str>,
     mode: Option<&'a str>,
     curve: Option<&'a str>,
@@ -395,23 +407,12 @@ struct Asset<'a> {
     combined: bool,
 }
 
-const SIGN: u8 = 1;
-const EXCHANGE: u8 = 2;
-const HASH: u8 = 4;
-const CIPHER: u8 = 8;
-const PASSWORD: u8 = 16;
-
 fn functions(list: &Value) -> u8 {
-    list.as_array().into_iter().flatten().fold(0, |mask, word| {
-        mask | match word.as_str() {
-            Some("sign" | "verify" | "signature") => SIGN,
-            Some("keyagree" | "encapsulate" | "decapsulate" | "key-exchange") => EXCHANGE,
-            Some("digest" | "hash") => HASH,
-            Some("encrypt" | "decrypt" | "cipher") => CIPHER,
-            Some("password") => PASSWORD,
-            _ => 0,
-        }
-    })
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .fold(0, |mask, word| mask | crypto::use_bit(word))
 }
 
 fn version(word: &str) -> u16 {
@@ -463,6 +464,7 @@ impl<'a> Asset<'a> {
         let parameter = finding["parameter"].as_str();
         Self {
             name: finding["name"].as_str(),
+            primitive: finding["primitive"].as_str(),
             family: finding["family"].as_str(),
             mode: finding["mode"].as_str(),
             curve: parameter.filter(|word| crypto::rule_curve(word)),
@@ -475,8 +477,8 @@ impl<'a> Asset<'a> {
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .fold(0, |bits, word| bits | version(word)),
-            functions: functions(&finding["functions"]),
+                .fold(0, |bits, word| bits | recorded_version("tls", word)),
+            functions: 0,
             protocol: Some(finding["kind"] == "protocol"),
             combined: finding["seen"].as_u64().is_some_and(|seen| seen > 1),
         }
@@ -489,7 +491,7 @@ impl<'a> Asset<'a> {
         let protocol_name = protocol["type"].as_str().unwrap_or_default();
         let name = match protocol_name {
             "tls" | "ssl" | "dtls" => Some("TLS"),
-            _ => component["name"].as_str(),
+            _ => component["name"].as_str().filter(|name| name.len() <= 128),
         };
         let parameter = algorithm["parameterSetIdentifier"].as_str();
         let protocol_type = match crypto["assetType"].as_str() {
@@ -500,6 +502,7 @@ impl<'a> Asset<'a> {
         };
         Self {
             name,
+            primitive: algorithm["primitive"].as_str(),
             family: algorithm["algorithmFamily"].as_str(),
             mode: algorithm["mode"]
                 .as_str()
@@ -519,7 +522,7 @@ impl<'a> Asset<'a> {
             bits: parameter.and_then(key_bits),
             level: algorithm["classicalSecurityLevel"].as_u64(),
             versions: properties(component, "oyzu-cbom:version-allowed")
-                .fold(0, |bits, word| bits | version(word))
+                .fold(0, |bits, word| bits | recorded_version(protocol_name, word))
                 | protocol["version"]
                     .as_str()
                     .map_or(0, |word| recorded_version(protocol_name, word)),
@@ -535,7 +538,7 @@ impl<'a> Asset<'a> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Place<'a> {
     path: Option<&'a str>,
     line: Option<u64>,
@@ -543,6 +546,7 @@ struct Place<'a> {
     ships: Option<&'a str>,
     check: Option<&'a str>,
     password: bool,
+    uses: Option<u8>,
 }
 
 impl<'a> Place<'a> {
@@ -554,10 +558,11 @@ impl<'a> Place<'a> {
             ships: place["ships"].as_str(),
             check: place["certificate_check"].as_str(),
             password: place["password_stretching"]["scheme"].is_string(),
+            uses: place["uses"].as_array().map(|_| functions(&place["uses"])),
         }
     }
 
-    fn saved(place: &'a Value, asset_place: &Self) -> Self {
+    fn saved(place: &'a Value, asset_place: &Self, facts: Self) -> Self {
         let context = place["additionalContext"]
             .as_str()
             .and_then(|context| context.split([' ', ',', ';']).next());
@@ -568,9 +573,10 @@ impl<'a> Place<'a> {
             path: place["location"].as_str(),
             line: place["line"].as_u64(),
             evidence,
-            ships: asset_place.ships,
-            check: asset_place.check,
-            password: false,
+            ships: facts.ships.or(asset_place.ships),
+            check: facts.check.or(asset_place.check),
+            password: facts.password,
+            uses: facts.uses.or(asset_place.uses),
         }
     }
 }
@@ -616,28 +622,24 @@ impl Rule {
         let local = self.path.is_some() || self.evidence.is_some() || self.ships.is_some();
         let aggregated = asset.combined && local;
         let use_as = self.use_as.as_deref().map(|wanted| {
-            let usage = match wanted {
-                "signature" => SIGN,
-                "key-exchange" => EXCHANGE,
-                "hash" => HASH,
-                "cipher" => CIPHER,
-                "password" => PASSWORD,
-                _ => unreachable!("validated use"),
-            };
-            if usage == PASSWORD && place.password {
+            let usage = crypto::use_bit(wanted);
+            if wanted == "password" && place.password {
                 return Some(true);
             }
-            if asset.functions == 0 || aggregated {
-                return None;
+            let mut uses = place.uses.unwrap_or(0);
+            if place.evidence == Some("certificate")
+                && (asset.primitive == Some("hash") || matches!(asset.name, Some("SHA-1" | "MD5")))
+            {
+                uses = uses & !crypto::use_bit("hash") | crypto::use_bit("signature");
             }
-            if usage == SIGN && asset.functions == HASH {
+            if uses == 0 || wanted == "signature" && uses == crypto::use_bit("hash") {
                 // A digest alone doesn't show where the resulting bytes go.
                 return None;
             }
-            if usage == PASSWORD && asset.functions & PASSWORD == 0 {
+            if wanted == "password" && uses & usage == 0 {
                 return None;
             }
-            Some(asset.functions & usage != 0)
+            Some(uses & usage != 0)
         });
         let version = self.protocol_version.as_deref().map(|wanted| {
             (asset.versions != 0 && !aggregated).then(|| asset.versions & version(wanted) != 0)
@@ -799,7 +801,7 @@ impl<'a> Evaluation<'a> {
     ) -> Result<(), String> {
         // Every repetition of a rule can compare a prefix and several short words.
         self.spend(
-            self.rules.rules.len() * (32 + place.path.map_or(0, |path| path.len().min(513))),
+            self.rules.rules.len() * (256 + place.path.map_or(0, |path| path.len().min(513))),
         )?;
         for (rule, row) in self.rules.rules.iter().zip(&mut self.report.rules) {
             let (count, places) = match rule.ask(asset, place, self.rules.built_in) {
@@ -843,45 +845,9 @@ impl Rules {
         artifacts: &[cyclonedx::Artifact<'_>],
         strict: bool,
     ) -> Result<Report<'_>, String> {
-        let mut evaluation = Evaluation::new(self);
-        for artifact in artifacts {
-            let record = cyclonedx::record(artifact.answer);
-            let parts = record["parts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str);
-            let mut has_parts = false;
-            for part in parts {
-                evaluation.missed(part);
-                has_parts = true;
-            }
-            if !has_parts && record["state"] != "covered" {
-                evaluation.missed(record["reason"].as_str().unwrap_or(artifact.name));
-            }
-            for finding in cyclonedx::findings(artifact.answer) {
-                if !matches!(finding["kind"].as_str(), Some("algorithm" | "protocol")) {
-                    continue;
-                }
-                let asset = Asset::live(finding);
-                let places = finding["occurrences"]
-                    .as_array()
-                    .map_or(&[][..], Vec::as_slice);
-                if places.is_empty() {
-                    evaluation.observe(&asset, &Place::default(), artifact.name)?;
-                }
-                for place in places {
-                    evaluation.observe(&asset, &Place::live(place), artifact.name)?;
-                }
-                if finding["seen"]
-                    .as_u64()
-                    .is_some_and(|seen| seen > places.len() as u64)
-                {
-                    evaluation.missed("additional finding locations were not recorded");
-                }
-            }
-        }
-        Ok(evaluation.finish(strict))
+        let document = cyclonedx::bill(artifacts);
+        cyclonedx::validate_export(&document)?;
+        self.evaluate(&document, strict)
     }
 
     pub(crate) fn broken_at(&self, finding: &Value, place: &Value) -> Option<&Rule> {
@@ -896,24 +862,28 @@ impl Rules {
     }
 
     pub fn check(&self, path: &Path, strict: bool) -> Result<Report<'_>, String> {
-        let bytes = read(path, CBOM_BYTES)?;
+        let bytes = read(path, cyclonedx::DOCUMENT_BYTES)?;
         self.check_bytes(&bytes, strict)
             .map_err(|error| format!("{}: {error}", path_text(path)))
     }
 
     pub fn check_bytes(&self, bytes: &[u8], strict: bool) -> Result<Report<'_>, String> {
         let document = document(bytes)?;
+        self.evaluate(&document, strict)
+    }
+
+    fn evaluate(&self, document: &Value, strict: bool) -> Result<Report<'_>, String> {
         let mut evaluation = Evaluation::new(self);
         let mut has_coverage = false;
         let mut named_gaps = BTreeSet::new();
-        let components = list(&document, "components")?;
+        let components = list(document, "components")?;
         for component in components {
             evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
         }
         if let Some(component) = document["metadata"].get("component") {
             evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
         }
-        let compositions = list(&document, "compositions")?;
+        let compositions = list(document, "compositions")?;
         for composition in compositions {
             has_coverage = true;
             if composition["aggregate"] != "complete" {
@@ -947,6 +917,50 @@ fn list<'a>(document: &'a Value, key: &str) -> Result<&'a [Value], String> {
 }
 
 impl Evaluation<'_> {
+    fn place_facts(&self, component: &Value) -> Result<BTreeMap<u64, Place<'static>>, String> {
+        let mut places = BTreeMap::<u64, Place<'static>>::new();
+        for field in [
+            "oyzu-cbom:occurrence-use",
+            "oyzu-cbom:occurrence-ships",
+            "oyzu-cbom:occurrence-certificate-check",
+            "oyzu-cbom:password-stretching",
+        ] {
+            for text in properties(component, field) {
+                self.spend(text.len())?;
+                if text.len() > 4096 {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(text) else {
+                    continue;
+                };
+                let Some(index) = value["occurrence"].as_u64() else {
+                    continue;
+                };
+                let place = places.entry(index).or_default();
+                match field {
+                    "oyzu-cbom:occurrence-use" if value["uses"].is_array() => {
+                        place.uses = Some(place.uses.unwrap_or(0) | functions(&value["uses"]));
+                    }
+                    "oyzu-cbom:occurrence-ships" => {
+                        place.ships = ["yes", "dependency", "not-found", "unknown"]
+                            .into_iter()
+                            .find(|word| value["value"] == *word);
+                    }
+                    "oyzu-cbom:occurrence-certificate-check" => {
+                        place.check = ["on", "off", "hostname-off"]
+                            .into_iter()
+                            .find(|word| value["value"] == *word);
+                    }
+                    "oyzu-cbom:password-stretching" => {
+                        place.password |= value["parameters"]["scheme"].is_string();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(places)
+    }
+
     fn component<'a>(
         &mut self,
         component: &'a Value,
@@ -998,38 +1012,25 @@ impl Evaluation<'_> {
                     evidence: only(properties(component, "oyzu-cbom:evidence")),
                     ships: only(properties(component, "oyzu-cbom:ships")),
                     check,
+                    uses: Some(asset.functions),
                     ..Place::default()
                 }
             };
             if places.is_empty() {
                 self.observe(&asset, &asset_place, fallback)?;
             }
-            let mut password_places = BTreeSet::new();
-            for parameters in properties(component, "oyzu-cbom:password-stretching") {
-                self.spend(parameters.len())?;
-                if parameters.len() > 4096 {
-                    continue;
-                }
-                let index = serde_json::from_str::<Value>(parameters)
-                    .ok()
-                    .and_then(|value| {
-                        value["occurrence"]
-                            .as_u64()
-                            .filter(|_| value["parameters"]["scheme"].is_string())
-                    });
-                if let Some(index) = index {
-                    password_places.insert(index);
-                }
-            }
+            let facts = self.place_facts(component)?;
+            let mut local_check = false;
             for (index, place) in places.iter().enumerate() {
                 if !place.is_object() {
                     return Err("CBOM occurrence must be an object".to_owned());
                 }
-                let mut place = Place::saved(place, &asset_place);
-                place.password = password_places.contains(&(index as u64));
+                let facts = facts.get(&(index as u64)).copied().unwrap_or_default();
+                local_check |= facts.check.is_some();
+                let place = Place::saved(place, &asset_place, facts);
                 self.observe(&asset, &place, fallback)?;
             }
-            if asset.combined {
+            if asset.combined && !local_check {
                 // The writer records the worst certificate setting for the whole
                 // asset. Its place is lost when several occurrences were merged.
                 if check.is_some() {
@@ -1053,39 +1054,10 @@ impl Evaluation<'_> {
 }
 
 fn document(bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > CBOM_BYTES {
-        return Err("CBOM is too large".to_owned());
-    }
     // Bound allocations before deserializing, including in fields we don't use.
-    let (mut quoted, mut escaped, mut depth, mut tokens) = (false, false, 0_usize, 0);
-    for &byte in bytes {
-        if quoted {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                quoted = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => quoted = true,
-            b'{' | b'[' => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return Err("CBOM exceeds JSON depth limit".to_owned());
-                }
-                tokens += 1;
-            }
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            b',' | b':' => tokens += 1,
-            _ => {}
-        }
-        if tokens > MAX_TOKENS {
-            return Err("CBOM asks for too much work".to_owned());
-        }
-    }
+    cyclonedx::DocumentLimit::default()
+        .charge(bytes)
+        .map_err(|error| error.to_string())?;
     let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if value["bomFormat"] != "CycloneDX" || value["specVersion"].as_str().is_none_or(str::is_empty)
     {
