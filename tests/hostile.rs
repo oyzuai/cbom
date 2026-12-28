@@ -569,7 +569,7 @@ fn android_pin_policy_reports_trust_and_the_recorded_date() {
         assert!(unread(&answer).contains(reason), "{answer}");
     }
     for date in ["1999-12-31", "2099-12-31"] {
-        let text = format!("<network-security-config><domain-config><pin-set expiration='{date}'><pin digest='sHa-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin></pin-set></domain-config></network-security-config>");
+        let text = format!("<network-security-config><domain-config><domain>example.test</domain><pin-set expiration='{date}'><pin digest='sHa-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin></pin-set></domain-config></network-security-config>");
         let answer = setting_result(file, &text, &["SHA-256", "TLS"], &[]);
         assert!(
             answer

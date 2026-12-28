@@ -329,7 +329,7 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
 
 /// A file in a language that is known.
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
-    let generic = matches!(format, Format::Plain | Format::Toml);
+    let strict = matches!(format, Format::Plain | Format::Toml | Format::AndroidPins);
     if marks.ssh {
         for line in file.bytes.split(|byte| *byte == b'\n') {
             material::ssh_key(into, file, line);
@@ -338,10 +338,10 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     if file.bytes.len() > MAX_TEXT {
         return into.missed(file.path, TOO_MUCH);
     }
-    let text = if generic {
+    let text = if strict {
         match std::str::from_utf8(file.bytes) {
             Ok(text) => Cow::Borrowed(text),
-            Err(_) if format == Format::Toml => return into.missed(file.path, BROKEN),
+            Err(_) if format != Format::Plain => return into.missed(file.path, BROKEN),
             Err(_) => {
                 if meaning::names_any(&String::from_utf8_lossy(file.bytes)) {
                     into.missed(file.path, OTHER_SETTINGS);

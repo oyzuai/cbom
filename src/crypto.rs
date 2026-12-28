@@ -1120,10 +1120,15 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() && self.library_report.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
-        let reason = reason.or_else(|| {
-            (!self.short_coverage_paths && !self.notes.is_empty())
-                .then(|| self.coverage_notes().join(". "))
-        });
+        let reason = if self.short_coverage_paths || self.notes.is_empty() {
+            reason
+        } else {
+            let notes = self.coverage_notes().join(". ");
+            Some(match reason {
+                Some(reason) => format!("{reason} {notes}"),
+                None => notes,
+            })
+        };
         let named = match self.names_all {
             true => MAX_SEEN,
             false => MAX_OCCURRENCES,

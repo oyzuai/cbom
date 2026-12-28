@@ -2,7 +2,7 @@
 //! that a document defines for itself is put in, since that can be made endless.
 
 use super::{
-    super::algorithms::hash,
+    super::{algorithms::hash, material::base64},
     meaning::{is_open, Reader, BROKEN, CHOSEN, OPEN, TOO_MUCH, UNKNOWN},
 };
 
@@ -22,11 +22,36 @@ pub(super) struct Attribute<'a> {
     pub line: u32,
 }
 
+enum AndroidElement {
+    Root,
+    Config {
+        line: u32,
+        first_pin: usize,
+        has_domain: bool,
+        has_set: bool,
+        valid: bool,
+    },
+    Domain {
+        line: u32,
+        has_text: bool,
+        valid: bool,
+    },
+    PinSet,
+    Pin {
+        line: Option<u32>,
+        body: Vec<u8>,
+        valid: bool,
+    },
+    Other,
+}
+
 /// The Android source resource names the digest of the TLS public key.
 pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     const MAX_TEXT: usize = 1 << 20;
     const MAX_DEPTH: usize = 64;
     static ROOT: [u8; 23] = crate::turned(b"network-security-config");
+    static CONFIG: [u8; 13] = crate::turned(b"domain-config");
+    static DOMAIN: [u8; 6] = crate::turned(b"domain");
     static PIN_SET: [u8; 7] = crate::turned(b"pin-set");
     static PIN: [u8; 3] = crate::turned(b"pin");
     static DIGEST: [u8; 6] = crate::turned(b"digest");
@@ -34,21 +59,23 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     static OVERRIDE: [u8; 12] = crate::turned(b"overridePins");
     static SRC: [u8; 3] = crate::turned(b"src");
     static EXPIRATION: [u8; 10] = crate::turned(b"expiration");
-    let (root, pin_set, pin, digest) = (
-        crate::mark(&ROOT),
-        crate::mark(&PIN_SET),
-        crate::mark(&PIN),
-        crate::mark(&DIGEST),
-    );
-    if text.len() > MAX_TEXT || reader.file.budget.spend(text.len()).is_none() {
-        return reader.missed("", 1, TOO_MUCH);
-    }
-    let mut xml = Xml::new(text);
+    let root = crate::mark(&ROOT);
+    let config = crate::mark(&CONFIG);
+    let domain = crate::mark(&DOMAIN);
+    let pin_set = crate::mark(&PIN_SET);
+    let pin = crate::mark(&PIN);
+    let digest = crate::mark(&DIGEST);
     let certificates = crate::mark(&CERTIFICATES);
     let override_pins = crate::mark(&OVERRIDE);
     let src = crate::mark(&SRC);
     let expiration = crate::mark(&EXPIRATION);
-    let mut parents: Vec<&str> = Vec::new();
+    if text.len() > MAX_TEXT || reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    use AndroidElement::*;
+    let mut xml = Xml::new(text);
+    let mut parents = Vec::new();
+    let mut pins = Vec::new();
     let mut seen_root = false;
     while let Some(event) = xml.next() {
         if let Some(line) = xml.unresolved.take() {
@@ -60,93 +87,219 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                 attributes,
                 line,
             }) => {
-                let name = name.rsplit(':').next().unwrap_or(name);
-                if parents.is_empty() {
-                    if seen_root || name.as_bytes() != root {
-                        return reader.missed("", line, BROKEN);
-                    }
-                    seen_root = true;
-                }
+                let name = name.rsplit(':').next().unwrap_or(name).as_bytes();
                 if parents.len() == MAX_DEPTH {
                     return reader.missed("", line, TOO_MUCH);
                 }
                 for attr in &attributes {
-                    if is_open(&attr.value)
-                        && (name.as_bytes() != pin || attr.name.as_bytes() != digest)
-                    {
+                    if is_open(&attr.value) && (name != pin || attr.name.as_bytes() != digest) {
                         reader.missed("", attr.line, CHOSEN);
                     }
                 }
-                if name.as_bytes() == pin {
-                    let mut attributes = attributes
-                        .iter()
-                        .filter(|attr| attr.name.as_bytes() == digest);
-                    match attributes.next().filter(|_| attributes.next().is_none()) {
-                        Some(attr)
-                            if parents
-                                .last()
-                                .is_some_and(|parent| parent.as_bytes() == pin_set)
-                                && attr.value.eq_ignore_ascii_case("SHA-256") =>
+                let element = match parents.last_mut() {
+                    None => {
+                        if seen_root || name != root {
+                            return reader.missed("", line, BROKEN);
+                        }
+                        seen_root = true;
+                        Root
+                    }
+                    Some(Pin { valid, .. } | Domain { valid, .. }) => {
+                        *valid = false;
+                        Other
+                    }
+                    Some(Root | Config { .. }) if name == config => Config {
+                        line,
+                        first_pin: pins.len(),
+                        has_domain: false,
+                        has_set: false,
+                        valid: true,
+                    },
+                    Some(Config { .. }) if name == domain => Domain {
+                        line,
+                        has_text: false,
+                        valid: true,
+                    },
+                    Some(Config { has_set, valid, .. }) if name == pin_set => {
+                        if *has_set {
+                            *valid = false;
+                            reader.missed("pin-set", line, BROKEN);
+                            Other
+                        } else {
+                            *has_set = true;
+                            for attr in attributes
+                                .iter()
+                                .filter(|attr| attr.name.as_bytes() == expiration)
+                            {
+                                if date_shape(attr.value.as_bytes()) {
+                                    reader.into.note(
+                                        reader.file.path,
+                                        format!("pin-set expiration is {}", attr.value),
+                                    );
+                                } else if !is_open(&attr.value) {
+                                    reader.missed("pin-set.expiration", attr.line, UNKNOWN);
+                                }
+                            }
+                            PinSet
+                        }
+                    }
+                    Some(PinSet) if name == pin => {
+                        let mut attributes = attributes
+                            .iter()
+                            .filter(|attr| attr.name.as_bytes() == digest);
+                        let digest_line = match attributes
+                            .next()
+                            .filter(|_| attributes.next().is_none())
                         {
-                            reader.tls("pin.digest", attr.line);
-                            reader.set(
-                                &[hash("SHA-256").expect("known digest")],
-                                "pin.digest",
-                                attr.line,
-                            );
-                        }
-                        Some(attr) if is_open(&attr.value) || attr.value.starts_with('@') => {
-                            reader.missed("pin.digest", attr.line, CHOSEN);
-                        }
-                        _ => reader.missed("pin.digest", line, UNKNOWN),
-                    }
-                } else if name.as_bytes() == certificates {
-                    for attr in attributes {
-                        if attr.name.as_bytes() == override_pins && attr.value == "true" {
-                            reader.missed(
-                                "certificates.overridePins",
-                                attr.line,
-                                "can override public-key pins",
-                            );
-                        } else if attr.name.as_bytes() == src && attr.value == "user" {
-                            reader.missed(
-                                "certificates.src",
-                                attr.line,
-                                "trusts user certificates",
-                            );
+                            Some(attr) if attr.value.eq_ignore_ascii_case("SHA-256") => {
+                                Some(attr.line)
+                            }
+                            Some(attr) if is_open(&attr.value) || attr.value.starts_with('@') => {
+                                reader.missed("pin.digest", attr.line, CHOSEN);
+                                None
+                            }
+                            _ => {
+                                reader.missed("pin.digest", line, UNKNOWN);
+                                None
+                            }
+                        };
+                        Pin {
+                            line: digest_line,
+                            body: Vec::new(),
+                            valid: true,
                         }
                     }
-                } else if name.as_bytes() == pin_set {
-                    for attr in attributes
-                        .iter()
-                        .filter(|attr| attr.name.as_bytes() == expiration)
+                    _ => {
+                        if name == pin_set {
+                            reader.missed(
+                                "pin-set",
+                                line,
+                                "pin set is outside a domain configuration",
+                            );
+                        } else if name == pin {
+                            reader.missed("pin", line, UNKNOWN);
+                        }
+                        if name == certificates {
+                            for attr in attributes {
+                                if attr.name.as_bytes() == override_pins
+                                    && attr.value.trim().eq_ignore_ascii_case("true")
+                                {
+                                    reader.missed(
+                                        "certificates.overridePins",
+                                        attr.line,
+                                        "can override public-key pins",
+                                    );
+                                } else if attr.name.as_bytes() == src && attr.value == "user" {
+                                    reader.missed(
+                                        "certificates.src",
+                                        attr.line,
+                                        "trusts user certificates",
+                                    );
+                                }
+                            }
+                        }
+                        Other
+                    }
+                };
+                parents.push(element);
+            }
+            Ok(Event::Close) => match parents.pop() {
+                Some(Pin {
+                    line: Some(line),
+                    body,
+                    valid,
+                }) => {
+                    if valid && pin_body(&body) {
+                        pins.push(line);
+                    } else {
+                        reader.missed("pin", line, "pin does not contain a 32-byte SHA-256 digest");
+                    }
+                }
+                Some(Domain {
+                    line,
+                    has_text,
+                    valid,
+                }) => {
+                    if let Some(Config {
+                        has_domain,
+                        valid: valid_config,
+                        ..
+                    }) = parents.last_mut()
                     {
-                        if date_shape(attr.value.as_bytes()) {
-                            reader.into.note(
-                                reader.file.path,
-                                format!("pin-set expiration is {}", attr.value),
-                            );
-                        } else if !is_open(&attr.value) {
-                            reader.missed("pin-set.expiration", attr.line, UNKNOWN);
+                        if valid && has_text {
+                            *has_domain = true;
+                        } else {
+                            *valid_config = false;
+                            reader.missed("domain", line, BROKEN);
                         }
                     }
                 }
-                parents.push(name);
+                Some(Config {
+                    line,
+                    first_pin,
+                    has_domain,
+                    valid,
+                    ..
+                }) => {
+                    if !has_domain {
+                        reader.missed("domain-config", line, "domain configuration has no domain");
+                    }
+                    if !has_domain || !valid {
+                        pins.truncate(first_pin);
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Text(text, line)) => {
+                if parents.is_empty() {
+                    return reader.missed("", line, BROKEN);
+                }
+                if is_open(&text) {
+                    reader.missed("", line, CHOSEN);
+                }
+                match parents.last_mut() {
+                    Some(Pin { body, .. }) => {
+                        body.extend(
+                            text.bytes()
+                                .filter(|byte| !byte.is_ascii_whitespace())
+                                .take(45 - body.len()),
+                        );
+                    }
+                    Some(Domain {
+                        has_text, valid, ..
+                    }) => {
+                        let text = text.trim();
+                        if !text.is_empty() {
+                            *has_text = true;
+                            *valid &= !is_open(text) && !text.starts_with('.');
+                        }
+                    }
+                    _ => {}
+                }
             }
-            Ok(Event::Close) => {
-                parents.pop();
-            }
-            Ok(Event::Text(_, line)) if parents.is_empty() => {
-                return reader.missed("", line, BROKEN)
-            }
-            Ok(Event::Text(text, line)) if is_open(&text) => reader.missed("", line, CHOSEN),
-            Ok(Event::Text(..)) => {}
             Err(()) => return reader.missed("", xml.line(), BROKEN),
         }
     }
     if !seen_root {
-        reader.missed("", 1, BROKEN);
+        return reader.missed("", 1, BROKEN);
     }
+    for line in pins {
+        reader.tls("pin.digest", line);
+        reader.set(
+            &[hash("SHA-256").expect("known digest")],
+            "pin.digest",
+            line,
+        );
+    }
+}
+
+fn pin_body(body: &[u8]) -> bool {
+    matches!(body.len(), 43 | 44)
+        && body.get(43).is_none_or(|byte| *byte == b'=')
+        && body[..43]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+        && base64(body).is_some_and(|digest| digest.len() == 32)
 }
 
 fn date_shape(value: &[u8]) -> bool {
@@ -164,6 +317,7 @@ pub(super) struct Xml<'a> {
     closes: bool,
     done: bool,
     unresolved: Option<u32>,
+    doctype_allowed: bool,
 }
 
 impl<'a> Xml<'a> {
@@ -175,6 +329,7 @@ impl<'a> Xml<'a> {
             closes: false,
             done: false,
             unresolved: None,
+            doctype_allowed: true,
         }
     }
 
@@ -215,6 +370,7 @@ impl<'a> Xml<'a> {
     }
 
     fn element(&mut self) -> Option<Event<'a>> {
+        self.doctype_allowed = false;
         let line = self.line;
         self.take(1);
         let name = self.name()?;
@@ -256,6 +412,9 @@ impl<'a> Xml<'a> {
     }
 
     fn doctype(&mut self) -> Option<()> {
+        if !std::mem::take(&mut self.doctype_allowed) {
+            return None;
+        }
         let line = self.line;
         self.take("<!DOCTYPE".len());
         self.space().then_some(())?;
