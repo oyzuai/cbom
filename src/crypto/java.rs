@@ -2123,6 +2123,17 @@ impl<'a, 'b> Reading<'a, 'b> {
             return fields;
         }
         let budget = self.file.budget;
+        if budget.spend(self.class.fields.len()).is_none() {
+            return fields;
+        }
+        // Only what can't be set again is what it was set to.
+        let last = self.class.fields.iter().filter(|field| {
+            field.flags & 0x10 != 0 && field.kind == "Ljavax/crypto/SecretKeyFactory;"
+        });
+        let last: HashSet<_> = last.map(|field| field.name).collect();
+        if last.is_empty() {
+            return fields;
+        }
         for method in &self.class.methods {
             if budget.spend(1).is_none() {
                 return BTreeMap::new();
@@ -2136,7 +2147,10 @@ impl<'a, 'b> Reading<'a, 'b> {
                 if budget.spend(1 + field.len() / 4).is_none() {
                     return BTreeMap::new();
                 }
-                if *owner == self.class.name && *kind == "Ljavax/crypto/SecretKeyFactory;" {
+                if *owner == self.class.name
+                    && *kind == "Ljavax/crypto/SecretKeyFactory;"
+                    && last.contains(field)
+                {
                     let algorithm = self.factory_algorithm(&flow, value, false, 3);
                     fields
                         .entry(*field)
@@ -2165,10 +2179,8 @@ impl<'a, 'b> Reading<'a, 'b> {
             Value::One(Source::Field(owner, field, kind))
                 if fields && *owner == self.class.name =>
             {
-                self.file.budget.spend(self.class.fields.len())?;
-                if !self.class.fields.iter().any(|member| {
-                    (member.name, member.kind) == (*field, *kind) && member.flags & 0x10 != 0
-                }) {
+                self.file.budget.spend(1 + field.len() / 4)?;
+                if *kind != "Ljavax/crypto/SecretKeyFactory;" {
                     return None;
                 }
                 self.password_factories
@@ -3382,7 +3394,9 @@ fn chosen(into: &mut Cryptography, path: &str) {
 /// The classes of some libraries are algorithms by themselves.
 fn by_class(name: &str) -> Option<(Algorithm, Option<&'static str>)> {
     let last = name.rsplit('/').next().unwrap_or(name);
-    if name.starts_with("org/bouncycastle/") || name.starts_with("org/spongycastle/") {
+    if password::argon2_builder().strip_suffix("$Builder") == Some(name) {
+        named("Argon2").map(|algorithm| (algorithm, None))
+    } else if name.starts_with("org/bouncycastle/") || name.starts_with("org/spongycastle/") {
         bouncy_castle(last)
     } else if name.starts_with("com/google/crypto/tink/") {
         tink(last)

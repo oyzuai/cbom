@@ -39,6 +39,16 @@ pub(super) enum Using {
     Alias(Word, Written),
 }
 
+impl Using {
+    /// What it names, from the first part on.
+    pub(super) fn path(&self) -> &[Word] {
+        match self {
+            Self::Space(path) => path,
+            Self::Static(written) | Self::Alias(_, written) => &written.path,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Form {
     Class,

@@ -45,12 +45,14 @@ const WORK_PER_BYTE: u64 = 8;
 const PROCESS: &str = "Process";
 const STARTS: &str = "ProcessStartInfo";
 
+/// The names that BCrypt.Net has had. Its calls are read, and other ways to use it not.
+const BCRYPT: [&str; 2] = ["BCrypt.Net", "BCryptNet"];
+
 /// The namespaces of libraries that use cryptography for who calls them, or are
 /// for nothing else. Source that only names them doesn't say what they do.
 const LIBRARIES: &[&str] = &[
     "Amazon.KeyManagementService",
     "Azure.Security.KeyVault",
-    "BCrypt.Net",
     "CryptSharp",
     "HashLib",
     "Isopoh.Cryptography",
@@ -422,6 +424,8 @@ struct Follower<'a> {
     inner: RefCell<Vec<(u32, Word)>>,
     /// Methods that are handed on, to be called by anyone.
     reached: RefCell<HashSet<At>>,
+    /// Whether a call of BCrypt.Net was seen in the file that is read.
+    has_bcrypt: Cell<bool>,
 }
 
 pub(in crate::crypto) fn follow(into: &mut Cryptography) {
@@ -480,6 +484,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         hashed: RefCell::default(),
         inner: RefCell::default(),
         reached: RefCell::default(),
+        has_bcrypt: Cell::new(false),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
     follower.declare(&all.projects, &all.globals, &web_usings);
@@ -516,16 +521,18 @@ fn place(
     })
 }
 
+fn untold_library(name: &str) -> String {
+    format!("uses {name}, and what that does is not told from source yet")
+}
+
 impl<'a> Follower<'a> {
     /// Say which files use a library that isn't in the checkout.
     fn libraries(&self, into: &mut Cryptography) {
         let mut all = HashMap::new();
         for library in LIBRARIES {
-            let path: Option<Vec<Word>> = library
-                .split('.')
-                .map(|part| self.words.find(part))
-                .collect();
-            let Some(path) = path else { continue };
+            let Some(path) = self.path(library) else {
+                continue;
+            };
             let node = path
                 .iter()
                 .try_fold(ROOT, |node, word| self.below.get(&(node, *word)).copied());
@@ -537,18 +544,40 @@ impl<'a> Follower<'a> {
         }
         for source in self.files {
             for using in &source.unit.usings {
-                let path = match using {
-                    Using::Space(path) => path,
-                    Using::Static(written) | Using::Alias(_, written) => &written.path,
-                };
+                let path = using.path();
                 let first = path.first().and_then(|first| all.get(first));
                 for (library, name) in first.into_iter().flatten() {
                     if path.starts_with(library) {
-                        let reason =
-                            format!("uses {name}, and what that does is not told from source yet");
-                        into.missed(&source.path, reason);
+                        into.missed(&source.path, untold_library(name));
                     }
                 }
+            }
+        }
+    }
+
+    fn path(&self, name: &str) -> Option<Vec<Word>> {
+        name.split('.').map(|part| self.words.find(part)).collect()
+    }
+
+    /// Say that a file names BCrypt.Net, when no call of it was seen there: it can be
+    /// called by its name in a text, or through what isn't told.
+    fn bcrypt(&self, into: &mut Cryptography, file: usize) {
+        if self.has_bcrypt.get() {
+            return;
+        }
+        for library in BCRYPT {
+            let Some(path) = self.path(library) else {
+                continue;
+            };
+            let node = path
+                .iter()
+                .copied()
+                .chain(self.words.find("BCrypt"))
+                .try_fold(ROOT, |node, word| self.below.get(&(node, word)).copied());
+            let is_own = node.is_some_and(|node| !self.places[node as usize].kinds.is_empty());
+            let mut usings = self.unit(file).usings.iter();
+            if !is_own && usings.any(|using| using.path().starts_with(&path)) {
+                into.missed(&self.files[file].path, untold_library(library));
             }
         }
     }
@@ -1174,6 +1203,12 @@ impl<'a> Follower<'a> {
 
     /// What the methods of a file use.
     fn uses(&mut self, into: &mut Cryptography, file: usize) {
+        self.has_bcrypt.set(false);
+        self.finds(into, file);
+        self.bcrypt(into, file);
+    }
+
+    fn finds(&mut self, into: &mut Cryptography, file: usize) {
         let unit = self.unit(file);
         let path = &self.files[file].path;
         let code = &unit.code;
@@ -3565,6 +3600,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             .line(of)
             .take(if name == ".ctor" { 1 } else { MAX_LINE });
         self.all.budget.spend(16);
+        let ty = &API.types[of];
+        if self.reader.is_some() && super::bcrypt_type(ty.space, ty.name) {
+            self.all.has_bcrypt.set(true);
+        }
         let count = given.values.len();
         let mut any: Option<(usize, &Overload)> = None;
         let mut best: Option<(usize, &Overload)> = None;

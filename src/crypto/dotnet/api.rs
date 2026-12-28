@@ -136,7 +136,9 @@ pub(super) static API: LazyLock<Api> = LazyLock::new(|| {
             let (_, name) = path.rsplit_once(['.', '~']).unwrap_or(("", path));
             bases.push(base);
             api.by_path.insert(whole(path), api.types.len());
-            api.telling.insert(name);
+            // Source says `PasswordHasher<User>` for "PasswordHasher`1".
+            let written = name.split('`').next().unwrap_or(name);
+            api.telling.insert(written);
             api.types.push(Type {
                 path: whole(path),
                 space: space(path, &api.by_path),

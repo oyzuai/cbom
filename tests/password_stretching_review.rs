@@ -270,3 +270,23 @@ fn tomcat_keeps_iterations_when_values_or_algorithms_are_open() {
         "{answer}"
     );
 }
+
+#[test]
+fn an_identity_password_hasher_is_read_where_nothing_else_of_it_is_named() {
+    let source = br"using Microsoft.AspNetCore.Identity;
+class Users {
+    string Keep(string word) {
+        var hasher = new PasswordHasher<string>();
+        return hasher.HashPassword(word, word);
+    }
+}";
+    let answer = scan("Users.cs", source, true);
+    let lines: Vec<_> = answer["findings"]["cryptography"][0]["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|at| at["line"].clone())
+        .collect();
+    assert_eq!(answer["findings"]["cryptography"][0]["name"], "PBKDF2");
+    assert_eq!(lines, [json!(4), json!(5)]);
+}

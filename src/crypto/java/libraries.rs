@@ -628,7 +628,7 @@ pub(super) fn is_own(class: &str, owner: &str) -> bool {
 /// What a method uses. `None` for one that isn't known here.
 pub(super) fn by_call(class: &str, method: &str) -> Option<Vec<Algorithm>> {
     if let Some(encoder) = super::password::encoder(class) {
-        return encoder.uses(method).then(|| vec![encoder.algorithm()]);
+        return (!encoder.neutral(method)).then(|| vec![encoder.algorithm()]);
     }
     if let Some(info) = class_info(class) {
         return info
