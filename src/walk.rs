@@ -79,6 +79,8 @@ const FIRST_WORK: u64 = 1 << 32;
 const WORK_PER_BYTE: u64 = 1 << 10;
 
 const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
+/// What is said of an archive or a folder whose links lead out of it.
+pub(crate) const LEADS_OUT: &str = "to something that is not in the artifact";
 const DAMAGED: &str = "is damaged, so the rest of it could not be read";
 const BROKE: &str = "could not be read, because reading it broke this tool";
 const CHANGED: &str = "changed while it was read";
@@ -515,8 +517,8 @@ impl Walk<'_, '_> {
         let out = self.links.leading_out(|work| budget.unpack(work).is_some());
         for (archive, count) in out {
             let reason = match count {
-                1 => "has a link to something that is not in the artifact".to_owned(),
-                _ => format!("has {count} links to something that is not in the artifact"),
+                1 => format!("has a link {LEADS_OUT}"),
+                _ => format!("has {count} links {LEADS_OUT}"),
             };
             self.unread(&archive, &reason);
         }
