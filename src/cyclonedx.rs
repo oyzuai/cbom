@@ -559,7 +559,7 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(uses) = place["uses"].as_array() {
                 let value = json!({"occurrence": occurrences.len(), "uses": uses});
                 properties.push(property("occurrence-use", &value.to_string()));
-            } else if finding["functions"].is_array() {
+            } else if place.get("uses").is_some() {
                 // A layer saved without place use may still have group functions.
                 let value = json!({"occurrence": occurrences.len(), "uses": []});
                 properties.push(property("occurrence-use", &value.to_string()));

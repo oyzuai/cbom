@@ -312,6 +312,7 @@ impl Places {
 
     fn render(&self, out: &mut Value, named: usize) {
         out["seen"] = json!(self.all.len());
+        let has_group_use = out["functions"].is_array();
         if let Some(word) = self.checks.word() {
             out["certificate_check"] = json!(word);
         }
@@ -336,6 +337,9 @@ impl Places {
                     .copied()
                     .filter(|word| facts.uses & use_bit(word) != 0)
                     .collect::<Vec<_>>());
+            } else if has_group_use {
+                // Older kept layers can have group functions without place use.
+                out["uses"] = Value::Null;
             }
             if !work.is_empty() {
                 let parameters: serde_json::Map<_, _> = work

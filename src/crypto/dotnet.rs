@@ -1297,7 +1297,10 @@ impl Reader<'_> {
                 None
             }
             (CRYPTOGRAPHY, "RSACryptoServiceProvider") => {
-                if let Some(digest) = text.and_then(hash) {
+                if let Some(digest) = text
+                    .filter(|_| !takes_signature_hash(member))
+                    .and_then(hash)
+                {
                     let mut place = self.place.clone();
                     place.symbol = format!("{kind}.{name}");
                     self.into.found(digest, None, place);
@@ -1381,15 +1384,32 @@ impl Reader<'_> {
 }
 
 fn takes_signature_hash(member: &Member) -> bool {
-    member.namespace == CRYPTOGRAPHY
+    if member.namespace != CRYPTOGRAPHY {
+        return false;
+    }
+    let method = member.name.strip_prefix("Try").unwrap_or(&member.name);
+    if matches!(method, "SignHash" | "VerifyHash") {
+        return matches!(
+            member.kind.as_str(),
+            "RSA" | "RSACryptoServiceProvider" | "RSACng"
+        );
+    }
+    matches!(method, "SignData" | "VerifyData")
         && matches!(
-            member.kind.as_ref(),
+            member.kind.as_str(),
             "RSA" | "DSA" | "ECDsa" | "RSACryptoServiceProvider" | "RSACng" | "ECDsaCng"
         )
-        && matches!(
-            member.name.strip_prefix("Try").unwrap_or(&member.name),
-            "SignData" | "SignHash" | "VerifyData" | "VerifyHash"
-        )
+}
+
+fn legacy_signature_index(member: &Member) -> Option<usize> {
+    if member.kind != "RSACryptoServiceProvider" || member.takes_value_type {
+        return None;
+    }
+    Some(match (member.name.as_str(), member.arguments?) {
+        ("SignData" | "SignHash", 2) | ("VerifyData" | "VerifyHash", 3) => 1,
+        ("SignData", 4) => 3,
+        _ => return None,
+    })
 }
 
 fn signature_hash(into: &mut Cryptography, place: Occurrence, digest: Option<&str>) {

@@ -257,6 +257,21 @@ fn node_rsa_sha1_is_a_signature_use() {
 }
 
 #[test]
+fn csharp_signatures_use_the_hash_from_their_own_arguments() {
+    let files = Files::new("csharp-signatures");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/joined.dll");
+    let (saved, live) = round_trip(&files, &[path.as_os_str()]);
+    for report in [saved, live] {
+        let sha1 = rule(&report, "sha1-signature");
+        // Flow uses the older string overload. Pair uses a HashAlgorithmName.
+        assert!(
+            sha1["broken"].as_u64().is_some_and(|count| count >= 2),
+            "{sha1}"
+        );
+    }
+}
+
+#[test]
 fn an_asset_wide_use_does_not_label_each_location() {
     use oyzu_cbom::rules::Rules;
     let mut asset = algorithm(

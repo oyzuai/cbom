@@ -405,11 +405,17 @@ pub(super) struct Value {
     bits: u8,
     places: Vec<u32>,
     number: Option<i32>,
-    digest: Option<&'static str>,
+    digest: Option<DigestArgument>,
     /// It is the address of this variable or field, and not what is in it.
     variable: Option<u32>,
     /// The same as a text or an object, for what may be a command.
     pub(super) text: Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DigestArgument {
+    Name(&'static str),
+    Typed(&'static str),
 }
 
 impl Value {
@@ -950,10 +956,15 @@ impl Run<'_, '_> {
                 }
             }
             0x72 => {
-                let text = self.assembly.start(long(at + 1)?);
+                let token = long(at + 1)?;
+                let text = self.assembly.start(token);
                 self.budget.spend(32)?;
-                let whole = self.text(long(at + 1)?)?;
-                self.stack.push(Value::bits(of_text(&text)).told(whole));
+                let whole = self.text(token)?;
+                let mut value = Value::bits(of_text(&text)).told(whole);
+                if self.assembly.whole(token).len() <= 64 {
+                    value.digest = super::hash(&text).map(|hash| DigestArgument::Name(hash.name));
+                }
+                self.stack.push(value);
             }
             // A field of its own, or of a type of others.
             0x7b | 0x7c => {
@@ -1141,10 +1152,23 @@ impl Run<'_, '_> {
             Some(member) => {
                 if super::takes_signature_hash(member) {
                     self.budget.spend(64)?;
-                    let mut digests = given.iter().filter_map(|value| value.digest);
-                    let digest = digests
-                        .next()
-                        .filter(|first| digests.all(|next| next == *first));
+                    let digest = if let Some(index) = super::legacy_signature_index(member) {
+                        let offset = given.len() - shape.arguments.len();
+                        given
+                            .get(offset + index)
+                            .and_then(|value| match value.digest {
+                                Some(DigestArgument::Name(name)) => Some(name),
+                                _ => None,
+                            })
+                    } else {
+                        let mut digests = given.iter().filter_map(|value| match value.digest {
+                            Some(DigestArgument::Typed(name)) => Some(name),
+                            _ => None,
+                        });
+                        digests
+                            .next()
+                            .filter(|first| digests.all(|next| next == *first))
+                    };
                     self.signature_hashes.push((self.method, token, digest));
                 }
                 if super::is_password_call(member) {
@@ -1173,7 +1197,7 @@ impl Run<'_, '_> {
                         .name
                         .strip_prefix("get_")
                         .and_then(super::hash)
-                        .map(|hash| hash.name);
+                        .map(|hash| DigestArgument::Typed(hash.name));
                 }
                 match &*member.kind {
                     "DefaultInterpolatedStringHandler" => value,

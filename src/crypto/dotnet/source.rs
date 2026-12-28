@@ -3567,14 +3567,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let work = password_work(&member, iterations, None);
             reader.member(&member, number, bits, text.as_deref(), work);
             if super::takes_signature_hash(&member) {
-                let digest = given
-                    .values
-                    .iter()
-                    .find(|value| {
+                let argument = if let Some(index) = super::legacy_signature_index(&member) {
+                    (!given.is_named).then(|| given.values.get(index)).flatten()
+                } else {
+                    given.values.iter().find(|value| {
                         self.all
                             .known(&value.of)
                             .is_some_and(|kind| API.types[kind].name == "HashAlgorithmName")
                     })
+                };
+                let digest = argument
                     .and_then(|value| value.text)
                     .map(|word| self.all.words.text(word));
                 let mut place = reader.place.clone();
