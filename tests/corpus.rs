@@ -1764,6 +1764,14 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
+         \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
+         - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\
+         \x20 call. The indices into those arrays are not followed. Ordinary dynamic method\n\
+         \x20 names need a relevant argument or a class reference when the receiver is unknown.\n\
+         - Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and\n\
+         \x20 `clojure.java.shell/sh`, are not read as address or command uses yet. Known\n\
+         \x20 cryptographic names in Scala structural method lookups are reported as open.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
