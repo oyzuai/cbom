@@ -1589,7 +1589,8 @@ impl<'p> Program<'p> {
         match of {
             Term::Library { path, from } => {
                 let path = self.names.text(path);
-                if path.len() + self.names.text(name).len() > MAX_PATH {
+                let is_there = libraries::can_have(path, self.names.text(name));
+                if !is_there || path.len() + self.names.text(name).len() > MAX_PATH {
                     return out.push(Term::Open);
                 }
                 let path = format!("{path}.{}", self.names.text(name));
