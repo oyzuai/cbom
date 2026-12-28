@@ -2033,24 +2033,47 @@ impl Reader<'_> {
 
     fn tls_bounds(&mut self, asked: &Asked) -> TlsVersions {
         let arguments = asked.arguments.unwrap_or_default();
-        let options = match asked.symbol.as_str() {
-            "tls.connect" => arguments,
-            "https.get" | "https.request" | "tls.TLSSocket" => &arguments[..arguments.len().min(2)],
-            _ => &arguments[..arguments.len().min(1)],
+        let symbol = asked.symbol.as_str();
+        let options = match symbol {
+            "tls.connect" => &arguments[..arguments.len().min(3)],
+            "https.get" | "https.request" => &arguments[..arguments.len().min(2)],
+            "tls.TLSSocket" => arguments.get(1..2).unwrap_or_default(),
+            _ => arguments.get(..1).unwrap_or_default(),
         };
-        let mut objects = options.iter().filter_map(|&(start, end)| {
-            (self.program.text(start) == b"{" && self.program.pair(start) + 1 == end)
-                .then_some(start)
-        });
-        let Some(open) = objects.next() else {
+        let Some((slot, &(open, _))) = options.iter().enumerate().find(|&(_, &(start, end))| {
+            self.program.text(start) == b"{" && self.program.pair(start) + 1 == end
+        }) else {
             return TlsVersions::Unseen;
         };
-        if objects.next().is_some() {
-            return TlsVersions::Unseen;
+        let uncertain = |(start, end), known: fn(&Value) -> bool| {
+            let values = self.program.value_of(start, end);
+            values.open || values.known.is_empty() || !values.known.iter().all(known)
+        };
+        let unresolved_options = match symbol {
+            "tls.connect" => options.iter().enumerate().any(|(index, &part)| {
+                index != slot
+                    && (slot != 1 || index != 2)
+                    && uncertain(part, |value| {
+                        matches!(
+                            value,
+                            Value::Text(_) | Value::Number(_) | Value::Null | Value::Function(_)
+                        )
+                    })
+            }),
+            "https.get" | "https.request" if slot == 1 => {
+                uncertain(options[0], |value| matches!(value, Value::Text(_)))
+            }
+            "tls.TLSSocket" => self.program.text(arguments[0].0) == b"...",
+            _ => false,
+        };
+        if unresolved_options {
+            self.missed
+                .insert("uses TLS options that could not be read".to_owned());
+            return TlsVersions::Conflict;
         }
         let (context, open_context) = self.program.property(open, b"secureContext");
         if matches!(
-            asked.symbol.as_str(),
+            symbol,
             "tls.connect" | "tls.TLSSocket" | "https.request" | "https.get" | "https.Agent"
         ) && (context.is_some() || open_context)
         {

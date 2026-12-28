@@ -1124,7 +1124,7 @@ alongside unread parts and can set the exit code or raise a SARIF finding to `er
 | Source of TLS versions | Facts used by the gate | Where support stays open |
 | --- | --- | --- |
 | nginx | A complete `ssl_protocols` list of explicit versions. | Unread list members and values supplied by a template or include. |
-| Node | Bounds from literal options at resolved calls to Node's `tls` and `https` APIs. | Options or contexts whose effective bounds could not be resolved, unresolved callees and defaults. |
+| Node | Bounds from literal options in known argument positions at resolved calls to Node's `tls` and `https` APIs. | Options or contexts whose effective bounds could not be resolved, unresolved callees and defaults. |
 | Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
 | OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. | Runtime values and version summaries whose role is unresolved. |
 
