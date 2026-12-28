@@ -26,6 +26,8 @@ use std::{
     rc::Rc,
 };
 
+mod linux_kernel;
+
 const DAMAGED: &str = "is source code that ends in the middle";
 /// How many values one name is followed to.
 const MAX_VALUES: usize = 8;
@@ -44,6 +46,7 @@ const RAW_BREAKS: &str = "has a raw text with a backslash at the end of a line";
 const QUOTES: &str = "has quotes that not every version of C and C++ reads the same way";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
 const BRACES: &str = "has braces that don't match, so not every call is clear";
+const NESTING: &str = "has braces nested deeper than is followed";
 /// How the names of cryptographic functions start, for those that are only
 /// complete once a macro was used.
 const PASTES: &[&str] = &[
@@ -459,6 +462,15 @@ struct Inside {
 }
 type Around = Option<Rc<Inside>>;
 
+impl Drop for Inside {
+    fn drop(&mut self) {
+        let mut outer = self.outer.take();
+        while let Some(mut inside) = outer.and_then(Rc::into_inner) {
+            outer = inside.outer.take();
+        }
+    }
+}
+
 fn braces(around: &Around) -> usize {
     around.as_ref().map_or(0, |inside| inside.braces)
 }
@@ -555,7 +567,8 @@ fn read_as(
         file,
         values,
         all: &all,
-        nettle: source.contains("<nettle/"),
+        // The second is a header of Nettle's own, for those who name its folder elsewhere.
+        nettle: source.contains("<nettle/") || source.contains("\"dsa-compat.h\""),
         headers,
         local,
         changed,
@@ -569,7 +582,10 @@ fn read_as(
         is_unclear: false,
         in_names: false,
     };
-    let whole = reader.go().filter(|()| all.len() < MAX_TOKENS);
+    let whole = reader
+        .go()
+        .and_then(|()| linux_kernel::read(reader.into, file, &all))
+        .filter(|()| all.len() < MAX_TOKENS);
     let (reasons, chooses) = (reader.reasons, reader.chooses);
     tables(into, file, &all);
     if chooses {
@@ -874,6 +890,7 @@ impl<'a> Reader<'a, '_> {
                 Sign(b'{') => {
                     let depth = around.as_ref().map_or(0, |inside| inside.depth);
                     if depth >= MAX_SCOPES {
+                        self.reasons.insert(NESTING);
                         return None;
                     }
                     let function = around.as_ref().and_then(|inside| inside.function.clone());

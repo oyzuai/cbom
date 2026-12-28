@@ -90,6 +90,20 @@
       "application/vnd.oci.image.manifest.v1+json", "\"annotations\":", "ustar\u0000"]
   },
   {
+    "name": "linux-kernel",
+    "runs": 5000,
+    "reads": ["crypto/linux_kernel"],
+    "names": ["program", "program.tar", "a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.js",
+      "a.rb", "a.pl", "a.php", "a.lua", "a.sh", "a.sql"],
+    "source": ["a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.java", "a.kt", "a.cs"],
+    "seeds": ["tests/corpus/built/linux-kernel-*.tar", "tests/corpus/src/linux-kernel/*.*",
+      "tests/corpus/built/c-*.zst"],
+    "starts": ["\u007fELF"],
+    "words": ["AF_ALG", "sockaddr_alg", "salg_name", "sockaddr_alg_new", "SockaddrALG",
+      "skcipher\u0000", "aead\u0000", "cbc(aes)", "authenc(hmac(sha256),cbc(aes))",
+      "rfc4106(gcm(aes))", "cbc-aes-aesni", "import socket", "golang.org/x/sys/unix"]
+  },
+  {
     "name": "library-metadata",
     "runs": 2000,
     "reads": ["crypto/libraries"],
@@ -106,7 +120,7 @@
     "runs": 5000,
     "reads": ["crypto/native", "crypto/marks", "crypto/dart", "crypto/plist"],
     "names": ["program", "program.exe", "library.so", "library.dll", "library.dylib",
-      "code.wasm", "kernel_blob.bin", "Info.plist"],
+      "code.wasm", "kernel_blob.bin", "Info.plist", "ssh", "libssl.so.3"],
     "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm"],
     "seeds": ["tests/corpus/built/c-*.zst", "tests/corpus/built/*.wasm",
       "tests/corpus/built/dotnet-single-file.zst", "tests/corpus/built/node-*",
@@ -117,7 +131,8 @@
       ".dynsym", ".rodata", ".gnu_debuglink", ".note.gnu.build-id", "EVP_sha1",
       "EVP_aes_256_gcm", "EVP_CIPHER_fetch", "SSL_CTX_new", "SSL_CTX_set_cipher_list",
       "BCryptOpenAlgorithmProvider", "CCCrypt", "CC_MD5", "__swift5_types", "MD5_Init",
-      "#include <openssl/evp.h>", "#define ", "CMAC"]
+      "#include <openssl/evp.h>", "#define ", "CMAC", "libssl.so.3", "OpenSSL 3.5.0",
+      "OpenSSH_10.0p2", "SSH-%d.%d-%s%s%s"]
   },
   {
     "name": "go",
@@ -125,7 +140,8 @@
     "reads": ["crypto/go"],
     "names": ["program", "program.exe"],
     "source": ["main.go", "go.mod", "go.sum"],
-    "seeds": ["tests/corpus/built/go-clean.zst", "tests/corpus/src/go-wrappers/*.go"],
+    "seeds": ["tests/corpus/built/go-clean.zst", "tests/corpus/built/go-tls.zst",
+      "tests/corpus/src/go-wrappers/*.go"],
     "starts": ["\u00ff Go buildinf:"],
     "words": ["\u00ff Go buildinf:", "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0001\b",
       "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0004\b", "go1.27.1", "crypto/md5.New",
@@ -227,13 +243,14 @@
     "reads": ["crypto/rust"],
     "names": ["program", "program.exe", "a.rs", "Cargo.toml", "Cargo.lock"],
     "source": ["src/a.rs"],
-    "seeds": ["tests/corpus/built/rust-small.zst", "tests/corpus/built/planted-1.0.0.crate"],
+    "seeds": ["tests/corpus/built/rust-small.zst", "tests/corpus/built/planted-1.0.0.crate",
+      "tests/corpus/src/rust/library-tls/planted.rs"],
     "starts": [],
     "words": ["\u007fELF",
       ".cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ring-0.17.8/src/", "/rustc/",
       "_ZN4core", "_RNvC", "library/core/src/", "use sha2::{Digest, Sha256};", "fn main() {",
       "r#\"", "'a", "macro_rules! ", "#[cfg(test)]", "[dependencies]\n", "Sha1::new()", "impl ",
-      "::<"]
+      "::<", "rediss://", "ssl-mode", "Transport::tls_with_config"]
   },
   {
     "name": "settings",
@@ -304,6 +321,15 @@
       ["tests/corpus/src/joined/php", "tests/corpus/built/php-joined.zip"],
       ["tests/corpus/src/joined/node", "tests/corpus/built/node-shipped.tar.gz"]],
     "words": ["ustar\u0000", "PK\u0003\u0004"]
+  },
+  {
+    "name": "compare",
+    "runs": 2500,
+    "reads": ["compare"],
+    "names": ["scan.cdx.json"],
+    "seeds": ["tests/corpus/built/compare-*.zip"],
+    "words": ["CycloneDX", "cryptographic-asset", "evidence", "occurrences", "bom-ref",
+      "oyzu-cbom:unread-path", "additionalContext"]
   },
   {
     "name": "whole",

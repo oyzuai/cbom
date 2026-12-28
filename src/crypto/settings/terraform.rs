@@ -10,6 +10,8 @@ use super::{
 };
 use crate::Budget;
 
+const MAX_NESTING: usize = 128;
+
 #[derive(Debug, PartialEq)]
 enum Token {
     Name(String),
@@ -39,6 +41,11 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let end = parser.body(&tokens, 0, true);
     match (whole, end) {
         (Some(()), Ok(())) => {}
+        (_, Err(Stop::Deep(line))) => reader.missed(
+            "",
+            line,
+            "has blocks or expressions nested deeper than is followed",
+        ),
         (_, Err(Stop::TooMuch(line))) => reader.missed("", line, TOO_MUCH),
         (_, Err(Stop::Broken(line))) => reader.missed("", line, BROKEN),
         (None, _) => reader.missed("", line, BROKEN),
@@ -290,6 +297,7 @@ const SAME: &[&str] = &[
 
 enum Stop {
     Broken(u32),
+    Deep(u32),
     TooMuch(u32),
 }
 
@@ -405,7 +413,13 @@ impl Parser<'_> {
         let mut deep = 0_usize;
         for (at, (token, line)) in tokens.iter().enumerate() {
             match token {
-                Token::Mark('(' | '[' | '{') => deep += 1,
+                Token::Mark('(' | '[' | '{') => {
+                    if deep == MAX_NESTING {
+                        self.work(at, *line)?;
+                        return Err(Stop::Deep(*line));
+                    }
+                    deep += 1;
+                }
                 Token::Mark(')' | ']' | '}') if deep == 0 => {
                     self.work(at, *line)?;
                     return if is_open {
