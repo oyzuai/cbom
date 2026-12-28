@@ -181,16 +181,26 @@ fn rule<'a>(report: &'a Value, id: &str) -> &'a Value {
 }
 
 fn round_trip(files: &Files, args: &[&std::ffi::OsStr]) -> (Value, Value) {
+    round_trip_with_rules(files, args, "broken-today".as_ref())
+}
+
+fn round_trip_with_rules(
+    files: &Files,
+    args: &[&std::ffi::OsStr],
+    rules: &std::ffi::OsStr,
+) -> (Value, Value) {
     let plain = program().arg("scan").args(args).output().unwrap();
     assert!(plain.status.success(), "{plain:?}");
     let path = files.write("saved.cdx.json", &plain.stdout);
     let live = program()
-        .args(["scan", "--rules", "broken-today", "--format", "json"])
+        .args(["scan", "--format", "json", "--rules"])
+        .arg(rules)
         .args(args)
         .output()
         .unwrap();
     let saved = program()
-        .args(["check", "--rules", "broken-today", "--format", "json"])
+        .args(["check", "--format", "json", "--rules"])
+        .arg(rules)
         .arg(path)
         .output()
         .unwrap();
@@ -678,6 +688,65 @@ fn a_named_version_is_reported_in_sarif() {
         errors[0]["properties"]["tls_versions"],
         json!({"named":["TLS 1.0"]}),
     );
+}
+
+#[test]
+fn compiler_built_tls_settings_carry_their_versions() {
+    let files = Files::new("compiled-tls-settings");
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    for (artifact, version, setter, field) in [
+        (
+            "planted.jar",
+            "TLS 1.3",
+            "SSLSocket.setEnabledProtocols",
+            "list",
+        ),
+        (
+            "Planted.dll",
+            "TLS 1.2",
+            "SslServerAuthenticationOptions.set_EnabledSslProtocols",
+            "named",
+        ),
+    ] {
+        let rules = files.write(
+            "versions.jsonl",
+            json!({
+                "id":"version", "because":"Read the chosen version.", "protocol_version":version,
+            })
+            .to_string(),
+        );
+        let input = built.join(artifact);
+        let (saved, live) = round_trip_with_rules(&files, &[input.as_os_str()], rules.as_os_str());
+        assert_eq!(saved, live, "{artifact}");
+        assert!(
+            rule(&live, "version")["broken"].as_u64().unwrap() > 0,
+            "{artifact}: {live}"
+        );
+
+        let cbom: Value =
+            serde_json::from_slice(&fs::read(files.0.join("saved.cdx.json")).unwrap()).unwrap();
+        let facts = cbom["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|component| {
+                component["properties"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|property| {
+                        if property["name"] != "oyzu-cbom:occurrence-versions" {
+                            return false;
+                        }
+                        let fact: Value =
+                            serde_json::from_str(property["value"].as_str().unwrap()).unwrap();
+                        let index = fact["occurrence"].as_u64().unwrap() as usize;
+                        component["evidence"]["occurrences"][index]["symbol"] == setter
+                            && fact["versions"][field] == json!([version])
+                    })
+            });
+        assert!(facts, "{artifact}: {setter}");
+    }
 }
 
 #[test]

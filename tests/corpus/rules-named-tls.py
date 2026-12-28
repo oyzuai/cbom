@@ -66,7 +66,7 @@ def real_files(binary):
         (OUT / "s_client.c", "tls10"),
         (ROOT / "tests/corpus/built/Planted.dll", "tls12"),
         (ROOT / "tests/corpus/built/planted.jar", "tls13"),
-        (ROOT / "tests/corpus/built/planted.apk", None),
+        (ROOT / "tests/corpus/built/android-debug.apk", None),
     ):
         saved_bom = OUT / "saved.cdx.json"
         subprocess.run(
