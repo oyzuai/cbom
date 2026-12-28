@@ -548,6 +548,30 @@ runs out, the answer says that the reader could not follow every digest argument
 several files, it reports the possibility of other callers in that package. The
 reader does not check which of those files names the wrapper.
 
+Go TLS configuration literals and writes to identified `crypto/tls.Config`
+fields read `CipherSuites` and `InsecureSkipVerify`. X.509 writes read
+`SignatureAlgorithm` on certificates, certificate requests and revocation
+lists. Imports, same-file declarations and type aliases identify receivers.
+The reader follows pointers, parentheses, composite literals, indexing into
+typed collections, type assertions, `new`, `Config.Clone` and direct calls
+with a declared same-file result type. TLS config literals in slices and maps
+also read the fields of shorthand elements.
+
+Named values and same-file constants and variables with a fixed initializer
+supply field values. Cipher lists also read `nil`, slice literals, individual
+element assignments and `append`, including spread arguments that resolve to a
+list. The suite names come from Go and IANA. TLS 1.0–1.2 suites identify key
+exchange, authentication, cipher and hash. TLS 1.3 suite names identify the
+cipher and hash. [Go suite names](https://github.com/golang/go/blob/go1.25.5/src/crypto/tls/cipher_suites.go)
+and the [IANA TLS registry](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-4)
+list the suite identifiers.
+
+Identified settings that use numeric suite IDs, unrecognized names, function
+results as values, runtime selectors, reassigned bindings, compound writes
+or values beyond the reader's work and depth limits are reported as not read
+completely. Certificate check callbacks keep the check status open. Field
+names on unrelated types do not supply cryptography choices.
+
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and

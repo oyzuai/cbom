@@ -75,7 +75,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         (mate != u32::MAX).then_some(mate as usize)
     }
 
-    fn next(&self, at: usize) -> usize {
+    pub(super) fn next(&self, at: usize) -> usize {
         self.mate(at).filter(|&mate| mate > at).unwrap_or(at) + 1
     }
 
@@ -112,7 +112,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         Some((from, to))
     }
 
-    fn line_break(&self, at: usize) -> bool {
+    pub(super) fn line_break(&self, at: usize) -> bool {
         if at == 0 || at >= self.source.tokens.len() {
             return true;
         }
@@ -162,7 +162,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         Some(at.min(end))
     }
 
-    fn left(&self, mut at: usize, work: &Work<'_>) -> Option<usize> {
+    pub(super) fn left(&self, mut at: usize, work: &Work<'_>) -> Option<usize> {
         while at > 0 && !self.line_break(at) {
             work.spend(1)?;
             let before = at - 1;
@@ -224,7 +224,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
     }
 
     /// The token after a type. Prefixes each lead to one element or result type.
-    fn type_end(&self, mut at: usize, work: &Work<'_>) -> Option<Option<usize>> {
+    pub(super) fn type_end(&self, mut at: usize, work: &Work<'_>) -> Option<Option<usize>> {
         let source = self.source;
         loop {
             work.spend(1)?;
@@ -308,8 +308,8 @@ impl<'s, 'a> Syntax<'s, 'a> {
                 .is_some_and(|import| import.path == "crypto")
     }
 
-    fn named(&self, parts: &[Span]) -> Vec<(usize, usize, bool)> {
-        let (mut named, mut hash) = (false, false);
+    fn named(&self, parts: &[Span]) -> Vec<(usize, usize, Option<Span>)> {
+        let (mut named, mut ty) = (false, None);
         parts
             .iter()
             .enumerate()
@@ -319,9 +319,9 @@ impl<'s, 'a> Syntax<'s, 'a> {
                 if to > from + 1 {
                     named = !matches!(name, "func" | "struct" | "interface" | "chan" | "map")
                         && !self.source.is(from + 1, b'.');
-                    hash = named && self.hash_type((from + 1, to));
+                    ty = named.then_some((from + 1, to));
                 }
-                named.then_some((from, index, hash))
+                named.then_some((from, index, ty))
             })
             .collect()
     }
@@ -382,6 +382,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         };
         Some(Some(Signature {
             body,
+            result: (result, body),
             declaration,
             receiver,
             params,
@@ -399,15 +400,17 @@ impl<'s, 'a> Syntax<'s, 'a> {
 
 pub(super) struct Signature {
     pub body: usize,
+    pub result: Span,
     pub declaration: Option<usize>,
     receiver: Option<usize>,
-    params: Vec<(usize, usize, bool)>,
-    results: Vec<(usize, usize, bool)>,
+    params: Vec<(usize, usize, Option<Span>)>,
+    results: Vec<(usize, usize, Option<Span>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
     Alias(Span),
+    PackageVar(Span),
     Parameter { function: usize, index: usize },
     Type,
     Open,
@@ -418,6 +421,8 @@ pub(super) struct Local {
     start: usize,
     pub value: Value,
     pub hash: bool,
+    pub ty: Option<Span>,
+    pub initial: Option<Span>,
 }
 
 #[derive(Default)]
@@ -504,8 +509,8 @@ impl<'a> Scopes<'a> {
                     let parent = block;
                     block = scopes.block(&mut stack, end, Some(colon))?;
                     if let Some(name_at) = scopes.blocks[parent].switch_name {
-                        let hash = syntax.hash_type((at + 1, colon));
-                        scopes.declare(syntax, block, name_at, colon + 1, Value::Open, hash)?;
+                        let ty = Some((at + 1, colon));
+                        scopes.declare(syntax, block, name_at, colon + 1, Value::Open, ty)?;
                     }
                 }
             }
@@ -514,17 +519,17 @@ impl<'a> Scopes<'a> {
                     block = scopes.block(&mut stack, close, None)?;
                     scopes.blocks[block].switch_name = switches.remove(&at);
                     if let Some(signature) = signatures.remove(&at) {
-                        for (name, index, hash) in signature.params {
+                        for (name, index, ty) in signature.params {
                             let value = signature.declaration.map_or(Value::Open, |function| {
                                 Value::Parameter { function, index }
                             });
-                            scopes.declare(syntax, block, name, at + 1, value, hash)?;
+                            scopes.declare(syntax, block, name, at + 1, value, ty)?;
                         }
-                        for (name, _, hash) in signature.results {
-                            scopes.declare(syntax, block, name, at + 1, Value::Open, hash)?;
+                        for (name, _, ty) in signature.results {
+                            scopes.declare(syntax, block, name, at + 1, Value::Open, ty)?;
                         }
                         if let Some(name) = signature.receiver {
-                            scopes.declare(syntax, block, name, at + 1, Value::Open, false)?;
+                            scopes.declare(syntax, block, name, at + 1, Value::Open, None)?;
                         }
                     }
                 }
@@ -622,12 +627,20 @@ impl<'a> Scopes<'a> {
                             } else {
                                 Value::Open
                             };
-                            scopes.declare(syntax, block, name, end, value, false)?;
+                            scopes.declare(syntax, block, name, end, value, None)?;
                         }
                     }
                 } else {
                     for part in parts {
-                        let (name, after) = syntax.bare(part, work)?;
+                        let (name, mut after) = syntax.bare(part, work)?;
+                        while after > name && source.is(after - 1, b']') {
+                            work.spend(1)?;
+                            let Some(open) = syntax.mate(after - 1).filter(|&open| open >= name)
+                            else {
+                                break;
+                            };
+                            after = open;
+                        }
                         if after == name + 1 && syntax.name(name).is_some() {
                             writes.push((name, None));
                         }
@@ -702,7 +715,7 @@ impl<'a> Scopes<'a> {
         at: usize,
         start: usize,
         value: Value,
-        hash: bool,
+        ty: Option<Span>,
     ) -> Option<()> {
         let Some(name) = syntax.name(at).filter(|&name| name != "_") else {
             return Some(());
@@ -717,7 +730,17 @@ impl<'a> Scopes<'a> {
             .or_default()
             .push(self.locals.len());
         let start = if block == 0 { 0 } else { start };
-        self.locals.push(Local { start, value, hash });
+        let initial = match value {
+            Value::Alias(span) | Value::PackageVar(span) => Some(span),
+            _ => None,
+        };
+        self.locals.push(Local {
+            start,
+            value,
+            hash: ty.is_some_and(|span| syntax.hash_type(span)),
+            ty,
+            initial,
+        });
         Some(())
     }
 
@@ -739,7 +762,14 @@ impl<'a> Scopes<'a> {
             } else {
                 Value::Open
             };
-            return self.declare(syntax, block, first, first + 1, value, false);
+            return self.declare(
+                syntax,
+                block,
+                first,
+                first + 1,
+                value,
+                Some((value_at, last)),
+            );
         }
         let mut equal = first;
         while equal < last && !source.is(equal, b'=') {
@@ -753,16 +783,20 @@ impl<'a> Scopes<'a> {
         } else {
             Vec::new()
         };
-        let hash = names
+        let ty = names
             .last()
-            .is_some_and(|&(from, to)| syntax.hash_type((from + 1, to)));
+            .and_then(|&(from, to)| (to > from + 1).then_some((from + 1, to)));
         for (index, &(name, _)) in names.iter().enumerate() {
-            let value = if values.len() == names.len() && (block != 0 || kind == "const") {
-                Value::Alias(values[index])
+            let value = if values.len() == names.len() {
+                if block == 0 && kind == "var" {
+                    Value::PackageVar(values[index])
+                } else {
+                    Value::Alias(values[index])
+                }
             } else {
                 Value::Open
             };
-            self.declare(syntax, block, name, last, value, hash)?;
+            self.declare(syntax, block, name, last, value, ty)?;
         }
         Some(())
     }

@@ -537,7 +537,13 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
         into.keep(size + found.symbol.len() + caller + size_of_val(&*found.work))
     };
-    let (found, coverage) = source.uses(file, &mut room)?;
+    let (mut found, coverage) = source.uses(file, &mut room)?;
+    let settings = wrappers::settings::read(&source, file, &mut room);
+    found.retain(|item| item.symbol != "crypto/tls.Config" || !settings.checks.contains(&item.at));
+    found.extend(settings.found);
+    for reason in settings.unread {
+        into.missed(file.path, reason);
+    }
     remember_source(into, file, &source, coverage)?;
     if found.iter().any(|found| found.is_open) {
         into.missed(file.path, MAYBE);
@@ -1338,12 +1344,6 @@ impl<'a> Source<'a> {
         start: usize,
         file: &File,
     ) -> Option<Option<bool>> {
-        let own = |at: usize| {
-            matches!(
-                self.what(at),
-                Some(What::Name("VerifyConnection" | "VerifyPeerCertificate"))
-            )
-        };
         let behind = match inside {
             Some(_) if self.is(at + 1, b':') => at + 2,
             // `config.InsecureSkipVerify = true`, where only the name says what
@@ -1372,18 +1372,29 @@ impl<'a> Source<'a> {
             Some(What::Name("true")) => is_end,
             _ => false,
         };
-        // With a function of its own it does check, or can.
+        Some(Some(
+            !self.has_own_check(inside.unwrap_or(start), file)? && is_certain,
+        ))
+    }
+
+    /// A connection can check certificates with its own function.
+    fn has_own_check(&self, start: usize, file: &File) -> Option<bool> {
         let (mut depth, mut has_own) = (0_usize, false);
-        for at in inside.unwrap_or(start)..self.tokens.len() {
+        for at in start..self.tokens.len() {
             file.budget.spend(1)?;
             match self.tokens[at].what {
                 What::Sign(b'{') => depth += 1,
                 What::Sign(b'}') if depth <= 1 => break,
                 What::Sign(b'}') => depth -= 1,
-                _ => has_own |= own(at),
+                _ => {
+                    has_own |= matches!(
+                        self.what(at),
+                        Some(What::Name("VerifyConnection" | "VerifyPeerCertificate"))
+                    );
+                }
             }
         }
-        Some(Some(is_certain && !has_own))
+        Some(has_own)
     }
 
     /// Whether the bracket here has what a function is given.
