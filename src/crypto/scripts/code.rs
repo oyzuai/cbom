@@ -499,23 +499,24 @@ impl<'a> Scanner<'a> {
 
     /// The texts that waited for this line to begin.
     pub fn waited(&mut self) -> Option<()> {
+        if self.waiting.is_empty() {
+            return None;
+        }
         let mut waiting = std::mem::take(&mut self.waiting).into_iter();
-        let (word, is_indented, has_values, token) = waiting.next()?;
-        self.waiting = waiting.collect();
-        let (end, next) = self.lines(self.at, &word, is_indented)?;
-        if has_values {
-            self.tokens[token].pair = self.tokens.len() as u32;
-            self.open(Frame::Parts(Stop::Place(end, next)), 0);
-        } else {
+        for (word, is_indented, has_values, token) in waiting.by_ref() {
+            let (end, next) = self.lines(self.at, &word, is_indented)?;
+            if has_values {
+                self.tokens[token].pair = self.tokens.len() as u32;
+                self.open(Frame::Parts(Stop::Place(end, next)), 0);
+                break;
+            }
             let text = String::from_utf8_lossy(&self.bytes[self.at..end]);
             self.tokens[token].text = self.texts.len() as u32;
             self.texts.push(text.replace(HOLE, "\u{fffd}"));
             self.at = next;
             self.behind = next;
-            if !self.waiting.is_empty() {
-                return self.waited();
-            }
         }
+        self.waiting = waiting.collect();
         Some(())
     }
 }

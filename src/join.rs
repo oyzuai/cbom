@@ -320,11 +320,26 @@ fn is_alike(one: &Value, other: &Value) -> bool {
         return one["mode"] == other["mode"];
     }
     let fits = |key: &str| one[key].is_null() || other[key].is_null() || one[key] == other[key];
+    let is_legacy_set = |bare: &Value, set: &Value| {
+        let Some(base @ ("Kyber" | "Dilithium" | "SPHINCS+")) = bare["name"].as_str() else {
+            return false;
+        };
+        let Some(parameter) = set["parameter"].as_str().filter(|name| !name.is_empty()) else {
+            return false;
+        };
+        bare["parameter"].is_null()
+            && bare["family"].is_null()
+            && set["family"].is_null()
+            && set["name"]
+                .as_str()
+                .and_then(|name| name.strip_suffix(parameter))
+                .is_some_and(|name| name.strip_suffix('-').unwrap_or(name) == base)
+    };
     one["name"] == other["name"]
-        || !one["family"].is_null()
-            && one["family"] == other["family"]
-            && fits("parameter")
-            && fits("mode")
+        || fits("mode")
+            && ((!one["family"].is_null() && one["family"] == other["family"] && fits("parameter"))
+                || is_legacy_set(one, other)
+                || is_legacy_set(other, one))
 }
 
 /// The path of the file that a place is in, and its line.
@@ -870,6 +885,67 @@ mod tests {
         ] {
             let (words, _) = joined(key(source.0, source.1), key(built.0, built.1));
             assert_eq!(words, [expected], "{source:?} {built:?}");
+        }
+    }
+
+    #[test]
+    fn bare_algorithm_names_join_only_their_own_parameter_sets() {
+        let algorithm = |name, family: Option<&str>, parameter: Option<&str>| json!({"kind": "algorithm", "name": name, "family": family, "parameter": parameter});
+        let kyber = algorithm("Kyber", None, None);
+        let kyber768 = algorithm("Kyber768", None, Some("768"));
+        let dilithium = algorithm("Dilithium", None, None);
+        let dilithium3 = algorithm("Dilithium3", None, Some("3"));
+        let sphincs = algorithm("SPHINCS+", None, None);
+        let sphincs128 = algorithm("SPHINCS+-SHA2-128f-simple", None, Some("SHA2-128f-simple"));
+        let ml_kem = algorithm("ML-KEM", Some("ML-KEM"), None);
+        let ml_kem768 = algorithm("ML-KEM-768", Some("ML-KEM"), Some("768"));
+        for (one, other, expected) in [
+            (&kyber, &kyber768, true),
+            (&dilithium, &dilithium3, true),
+            (&sphincs, &sphincs128, true),
+            (&kyber768, &algorithm("Kyber512", None, Some("512")), false),
+            (
+                &dilithium3,
+                &algorithm("Dilithium5", None, Some("5")),
+                false,
+            ),
+            (
+                &sphincs128,
+                &algorithm("SPHINCS+-SHA2-128s-simple", None, Some("SHA2-128s-simple")),
+                false,
+            ),
+            (&kyber, &ml_kem, false),
+            (&kyber, &ml_kem768, false),
+            (&kyber768, &ml_kem768, false),
+            (&ml_kem, &ml_kem768, true),
+            (
+                &algorithm("AES", Some("AES"), None),
+                &algorithm("AES-256", Some("AES"), Some("256")),
+                true,
+            ),
+            (
+                &algorithm("RSA", None, None),
+                &algorithm("RSA-2048", None, Some("2048")),
+                false,
+            ),
+            (
+                &algorithm("RSAES-OAEP", Some("RSAES-OAEP"), None),
+                &algorithm("RSAES-OAEP-2048", Some("RSAES-OAEP"), Some("2048")),
+                true,
+            ),
+            (
+                &algorithm("ECDH", Some("ECDH"), None),
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                true,
+            ),
+            (
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                &algorithm("ECDH-P-384", Some("ECDH"), Some("P-384")),
+                false,
+            ),
+        ] {
+            assert_eq!(is_alike(one, other), expected, "{one} and {other}");
+            assert_eq!(is_alike(other, one), expected, "{other} and {one}");
         }
     }
 

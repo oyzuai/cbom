@@ -4,7 +4,8 @@
 use super::{
     super::{
         address::is_tls,
-        algorithms::{curve, hash, hmac, named, size, tls, Algorithm},
+        algorithms::{curve, hash, hmac, named, newer_name, size, tls, Algorithm},
+        library_meanings::matches as symbol_matches,
     },
     CONNECTION,
 };
@@ -124,6 +125,54 @@ pub(super) fn says_enough(part: &str) -> bool {
 pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
     let upper = name.to_ascii_uppercase();
     let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
+    if matches!(
+        on,
+        "KEM" | "KeyAgreement" | "KeyFactory" | "KeyPairGenerator" | "NamedGroup" | "Curve"
+    ) {
+        if let Some(group) = hybrid_group(&upper) {
+            return one(group);
+        }
+    }
+    let newer = || {
+        let alias = |symbol: &[u8]| symbol_matches(&[symbol], &upper);
+        let canonical = if alias(&crate::turned(b"CMCE")) {
+            "Classic-McEliece"
+        } else if alias(&crate::turned(b"FRODO")) {
+            "FrodoKEM"
+        } else if alias(&crate::turned(b"SPHINCSPLUS")) {
+            "SPHINCS+"
+        } else if alias(&crate::turned(b"XMSS^MT")) {
+            "XMSSMT"
+        } else if alias(&crate::turned(b"SNTRUPRIME")) {
+            "Streamlined NTRU Prime"
+        } else if alias(&crate::turned(b"NTRULPRIME")) {
+            "NTRU LPRime"
+        } else {
+            name
+        };
+        newer_name(canonical)
+    };
+    if matches!(
+        on,
+        "KEM"
+            | "Signature"
+            | "KeyGenerator"
+            | "Cipher"
+            | "KeyPairGenerator"
+            | "KeyFactory"
+            | "AlgorithmParameters"
+            | "Curve"
+            | ""
+    ) {
+        if let Some(algorithm) = newer() {
+            let accepted = match on {
+                "KEM" | "KeyGenerator" | "Cipher" => algorithm.primitive == Some("kem"),
+                "Signature" => algorithm.primitive == Some("signature"),
+                _ => true,
+            };
+            return accepted.then_some(algorithm).into_iter().collect();
+        }
+    }
     match on {
         CONNECTION if is_by_tls(name) => vec![tls()],
         CONNECTION => Vec::new(),
@@ -141,6 +190,14 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
         "MessageDigest" | "Digest" => hash(name).into_iter().collect(),
         "SSLContext" if upper.starts_with("TLS") || upper.starts_with("SSL") => vec![tls()],
         "Signature" => signature(&upper),
+        "NamedGroup" => match curve(name) {
+            Some(parameter) => named("ECDH")
+                .map(|algorithm| algorithm.with(Some(parameter)))
+                .into_iter()
+                .collect(),
+            None if matches!(&*upper, "X25519" | "X448") => meaning("", name),
+            None => Vec::new(),
+        },
         "Cipher" => cipher(&upper),
         // Code puts the size behind it.
         "Mac" | "KeyGenerator" if upper == "HMACSHA" => one("HMAC"),
@@ -219,6 +276,27 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
             _ => Vec::new(),
         },
     }
+}
+
+fn hybrid_group(upper: &str) -> Option<&'static str> {
+    const GROUPS: &[(&[u8], &str)] = &[
+        (&crate::turned(b"X25519MLKEM768"), "X25519 + ML-KEM-768"),
+        (
+            &crate::turned(b"SECP256R1MLKEM768"),
+            "secp256r1 + ML-KEM-768",
+        ),
+        (
+            &crate::turned(b"SECP384R1MLKEM1024"),
+            "secp384r1 + ML-KEM-1024",
+        ),
+        (
+            &crate::turned(b"X25519KYBER768DRAFT00"),
+            "X25519 + Kyber768Draft00",
+        ),
+    ];
+    GROUPS
+        .iter()
+        .find_map(|&(from, name)| symbol_matches(&[from], upper).then_some(name))
 }
 
 /// A name that a call can be given and that asks for no algorithm.
@@ -373,9 +451,24 @@ fn signature(upper: &str) -> Vec<Algorithm> {
         "RSA/PSS" | "RSAANDMGF1" | "RSASSA-PSS" => "RSASSA-PSS",
         "DSA" | "DSAINP1363FORMAT" => "DSA",
         "ECDSA" | "ECDSAINP1363FORMAT" | "PLAIN-ECDSA" => "ECDSA",
+        _ if xmss_signature(digest, rest) => rest.split('-').next().unwrap_or(rest),
         _ => return Vec::new(),
     };
     named(scheme).into_iter().chain(hash(digest)).collect()
+}
+
+/// Bouncy Castle 1.82 lists these prehashes for XMSS and XMSSMT. The name
+/// of the signature service does not choose a tree height or layer count.
+fn xmss_signature(digest: &str, rest: &str) -> bool {
+    const SCHEMES: &[&[u8]] = &[&crate::turned(b"XMSS"), &crate::turned(b"XMSSMT")];
+    const DIGESTS: &[&[u8]] = &[
+        &crate::turned(b"SHA256"),
+        &crate::turned(b"SHA512"),
+        &crate::turned(b"SHAKE128"),
+        &crate::turned(b"SHAKE256"),
+    ];
+    let (scheme, suffix) = rest.split_once('-').unwrap_or((rest, digest));
+    suffix == digest && symbol_matches(SCHEMES, scheme) && symbol_matches(DIGESTS, digest)
 }
 
 #[cfg(test)]

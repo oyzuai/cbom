@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Linux kernel cryptography | C, C++, Rust, Go and Python sources using AF_ALG | Yes | 4 of 4 | 2 of 2 | – | – | – | – | – | – | – |
+| Linux kernel cryptography | Sources using ordinary socket addresses | Yes | – | – | – | – | – | – | – | – | – |
 | Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
 | Rust | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
 | Ruby | Source with OpenSSL KDF arguments and bcrypt cost | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
@@ -49,7 +51,7 @@ the lists under the table say what is known to go wrong.
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
 | Go | Program for macOS on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
 | Go | Program for Windows on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
-| Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Go | TLS server with Go 1.27.5 build information | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – | – |
@@ -58,6 +60,9 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Java factories and Bouncy Castle parameter constants | Yes | – | – | 3 of 3 | 2 of 2 | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Aliased factory and Bouncy Castle and AndroidX parameter constants | Yes | 1 of 1 | – | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Unrelated local factories and constants | Yes | – | – | – | – | – | – | – | – | – |
 | Java | Source with password, SSH and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
 | Kotlin | Source with password, sodium and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
 | Java | Calls of password and SSH libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
@@ -75,6 +80,52 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – | – |
 | Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| Clojure | Jar with Clojure source only | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 2.5.23 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
+| Groovy | Clean Groovy 2.5.23 jar | Yes | – | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 2.5.23 URL text property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
+| Groovy | Groovy 3.0.22 JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 3.0.22 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
+| Groovy | Clean Groovy 3.0.22 jar | Yes | – | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 curve constructor | Yes | – | – | 1 of 1 | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 digest extension | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 interpolated cipher name | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
+| Groovy | Clean Groovy 4.0.24 jar | Yes | – | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 chained message digest | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 computed method name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 method pointer | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 closure delegation | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4.0.24 untyped protocol property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 URL text property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 text converted to a URL | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 command extension | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| Groovy | Groovy 3.0.22 JCA factory with invokedynamic | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Groovy | Groovy 4 ordinary dynamic calls | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 JCA factory reached through a Var | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 constructor with a runtime curve | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 reflective instance method | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
+| Clojure | Clojure 1.12.0 reflective field assignment | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 reflective factory with an unknown receiver | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Clojure | Clojure 1.12.0 clean reflective getter | Yes | – | – | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 mapped JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 lazy value | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Scala | Scala 2.13.15 structural method lookup | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
+| Scala | Scala 2.13.15 clean compiled class | Yes | – | – | – | – | – | – | – | – | – |
 | .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
@@ -205,7 +256,7 @@ the lists under the table say what is known to go wrong.
 | Rust | Program for Linux on ARM, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 2 in part | – | – | – | – |
 | Rust | Program for Windows, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 1 in part | – | – | – | – |
 | Rust | Program made as small as it can be, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 3 in part | – | – | – | – |
-| Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
+| Rust | Program that supplies the ring provider to rustls 0.23.49 | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
 | Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | Java settings | Spring, java.security and Tomcat | Yes | 5 of 5 | 6 of 6 | 4 of 4 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | IIS settings | applicationHost.config | Yes | 2 of 2 | – | – | – | – | 1 of 1 | – | – | – |
@@ -214,6 +265,8 @@ the lists under the table say what is known to go wrong.
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | Rust | Crate, which is source | Yes | 3 of 3 | 7 of 7 | 4 of 4 | 2 of 2 | 3 of 3 | – | – | – | – |
+| Rust | Source using TLS libraries | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Rust | Source using plain connections and local types | Yes | – | – | – | – | – | – | – | – | – |
 | iOS | App in Swift with a framework in Objective-C (ipa) | In part, and it says so | 4 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
@@ -237,6 +290,34 @@ the lists under the table say what is known to go wrong.
 
 ## Not found
 
+- SHA-512. The source in the jar has no compiled class.
+  In: Clojure (Jar with Clojure source only).
+- DES-ECB. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 JCA factory); Groovy (Groovy 2.5.23 interpolated cipher name); Groovy (Groovy 3.0.22 JCA factory); Groovy (Groovy 3.0.22 interpolated cipher name).
+- EC-P-192. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 curve constructor); Groovy (Groovy 3.0.22 curve constructor).
+- MD5. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 digest extension); Groovy (Groovy 3.0.22 digest extension).
+- TLS. This compiler uses Groovy call-site arrays.
+  In: Groovy (Groovy 2.5.23 URL text property).
+- DES-ECB. The method name is chosen at run time.
+  In: Groovy (Groovy 4.0.24 computed method name).
+- DES-ECB. The method pointer may be invoked elsewhere.
+  In: Groovy (Groovy 4.0.24 method pointer).
+- DES-ECB. The closure delegate is chosen at run time.
+  In: Groovy (Groovy 4.0.24 closure delegation).
+- TLS. The receiver type is unknown.
+  In: Groovy (Groovy 4.0.24 untyped protocol property); Clojure (Clojure 1.12.0 reflective instance method).
+- DES-ECB. The compiler invokes the current value of a Clojure Var.
+  In: Clojure (Clojure 1.12.0 JCA factory reached through a Var).
+- DES-ECB. The reflective receiver type is unknown.
+  In: Clojure (Clojure 1.12.0 reflective factory with an unknown receiver).
+- DES-ECB. The cipher mode is supplied when it runs.
+  In: Scala (Scala 2.13.15 interpolated cipher name).
+- DES-ECB. The argument passes through the collection library.
+  In: Scala (Scala 2.13.15 mapped JCA factory).
+- TLS. The structural receiver type is unknown.
+  In: Scala (Scala 2.13.15 structural method lookup).
 - CN=ec.example in store.p12. It is behind a password.
   In: Certificates and keys (PEM, DER, OpenSSH, PKCS#12 and JKS files).
 - EC-P-256 private key in store.p12. It is behind a password.
@@ -341,10 +422,12 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs, source ZIPs | **Started** | **Started** |
+| Go | Programs, source ZIPs, TLS defaults from build information | **Started** | **Started** |
 | Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
-| Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
+| Scala | Jars with JVM classes | **Started** | Not yet |
+| Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
+| Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
@@ -352,8 +435,9 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
-| Rust | Programs, libraries, crates | **Started** | **Started** |
+| Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
+| Linux kernel cryptography | ELF programs | Not yet | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
@@ -370,6 +454,13 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Shell | – | – | **Started** |
 | PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
 | SQL | – | – | **Started** |
+
+### Newer cryptography
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Post-quantum and stateful algorithms in Java and Kotlin | Classes and jars | Not yet | **Started** |
+| Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | See Languages | Not yet | Not yet |
 
 ### Packages and apps
 
@@ -428,7 +519,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 - C and C++ source that connects with a library that brings TLS itself is only listed
   as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
-  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
+  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
+  connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).
 - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
   mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
   (#46). A client with OpenSSL that never asks for the check has none either, and that
@@ -456,6 +548,14 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
+  arrays. An unknown receiver or an argument chosen at run time can leave the call open.
+- Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
+  call. The indices into those arrays are not followed. Ordinary dynamic method
+  names need a relevant argument or a class reference when the receiver is unknown.
+- Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are not read as address or command uses yet. Known
+  cryptographic names in Scala structural method lookups are reported as open.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - A tar that ends exactly between two of its files looks like a whole one,

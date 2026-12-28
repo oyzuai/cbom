@@ -42,6 +42,18 @@ fn state(answer: &Value) -> &str {
     answer["detectors"][0]["state"].as_str().unwrap()
 }
 
+#[test]
+fn linux_kernel_algorithm_names_have_a_limit() {
+    let name = "a".repeat(64 * 1024);
+    let source = format!(
+        "#include <linux/if_alg.h>\nstruct sockaddr_alg addr = {{ .salg_name = \"{name}\" }};"
+    );
+    let answer = scan("kernel.c", source.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("names a Linux kernel algorithm that could not be read"));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
 fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
@@ -999,6 +1011,195 @@ fn built(name: &str) -> Vec<u8> {
     let mut decoder = ruzstd::decoding::StreamingDecoder::new(&*bytes).unwrap();
     decoder.read_to_end(&mut out).unwrap();
     out
+}
+
+fn jvm_fixture(
+    name: &str,
+    expected_state: &str,
+    expected_findings: &[&str],
+    evidence: &str,
+) -> Value {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/made/jvm");
+    let bytes = fs::read(folder.join(name)).unwrap();
+    let answer = scan(name, &bytes, Limits::default());
+    assert_eq!(state(&answer), expected_state, "{name}: {answer}");
+    let findings: BTreeSet<_> = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            let found = finding["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|place| place["evidence"] == evidence);
+            assert!(found, "{name}: {answer}");
+            finding["name"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        findings,
+        expected_findings.iter().copied().collect(),
+        "{name}: {answer}"
+    );
+    answer
+}
+
+#[test]
+fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
+    let name = "groovy40-digest.jar";
+    let answer = scan(name, &built(name), Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{answer}");
+    assert_eq!(findings[0]["name"], "MD5");
+    assert!(findings[0]["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|place| place["symbol"] == "MessageDigest.getInstance"));
+
+    jvm_fixture("groovy4-clean.jar", "partial", &[], "own-call");
+}
+
+#[test]
+fn repeated_jvm_dispatch_respects_the_scan_budget() {
+    let bytes = built("groovy40-digest.jar");
+    let names: Vec<_> = (0..128).map(|index| format!("{index}.jar")).collect();
+    let entries: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), &bytes[..]))
+        .collect();
+    let jar = zip(&entries);
+    let limits = Limits {
+        work: 8_192,
+        ..Limits::default()
+    };
+    let answer = scan("many.zip", &jar, limits);
+    assert_ne!(state(&answer), "covered");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+    assert_eq!(answer, scan("many.zip", &jar, limits));
+}
+
+#[test]
+fn a_named_groovy_method_with_no_known_receiver_is_reported() {
+    let answer = jvm_fixture(
+        "groovy4-unknown.jar",
+        "partial",
+        &["SHA-512"],
+        "library-name",
+    );
+    let places = answer["findings"]["cryptography"][0]["occurrences"]
+        .as_array()
+        .unwrap();
+    assert!(
+        places
+            .iter()
+            .all(|place| place["evidence"] == "library-name"),
+        "{answer}"
+    );
+    assert!(
+        unread(&answer).contains("an algorithm is chosen"),
+        "{answer}"
+    );
+    assert_eq!(answer["detectors"][0]["parts"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn groovy_runtime_arguments_leave_three_distinct_gaps() {
+    let answer = jvm_fixture("groovy4-open.jar", "partial", &[], "own-call");
+    let parts = unread(&answer);
+    for reason in [
+        "an algorithm is chosen when it runs",
+        "connects to an address that is only known when it runs",
+        "runs a command that is only known when it runs",
+    ] {
+        assert!(parts.contains(reason), "{answer}");
+    }
+    assert_eq!(answer["detectors"][0]["parts"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn groovy_constructors_static_methods_and_extensions_follow_values() {
+    let answer = jvm_fixture(
+        "groovy4-dispatch-planted.jar",
+        "covered",
+        &["EC-P-256", "MD5", "SHA-256", "SHA-384", "SHA-512", "TLS"],
+        "own-call",
+    );
+    assert!(answer["detectors"][0]["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("uses the TLS of the Java that runs it")));
+    jvm_fixture("groovy4-dispatch-clean.jar", "covered", &[], "own-call");
+}
+
+#[test]
+fn jvm_concat_recovers_an_algorithm_name() {
+    jvm_fixture("scala3-planted.jar", "covered", &["SHA-256"], "own-call");
+    jvm_fixture("scala3-clean.jar", "covered", &[], "own-call");
+}
+
+#[test]
+fn clojure_reflection_follows_a_class_name_through_class_for_name() {
+    jvm_fixture(
+        "clojure12-constructor-planted.jar",
+        "covered",
+        &["EC-P-384"],
+        "own-call",
+    );
+    jvm_fixture(
+        "clojure12-constructor-clean.jar",
+        "covered",
+        &[],
+        "own-call",
+    );
+}
+
+#[test]
+fn a_legacy_groovy_url_text_property_is_reported_as_unread() {
+    let name = "groovy25-url.jar";
+    let answer = scan(name, &built(name), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(
+        unread(&answer).contains("Groovy call-site arrays"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn unusual_groovy_property_names_do_not_leave_a_gap() {
+    for property in ["", "öl", "größe"] {
+        let mut class = Class::default();
+        let mut code = vec![0x01, 0x01, 0x01];
+        code.extend(class.load(property));
+        code.extend(class.call(
+            "org/codehaus/groovy/runtime/ScriptBytecodeAdapter",
+            "setProperty",
+            "(Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;)V",
+        ));
+        code.push(0xb1);
+        let bytes = class.build("GroovyProperty", &[code]);
+        let answer = scan("GroovyProperty.class", &bytes, Limits::default());
+        assert_eq!(state(&answer), "covered", "{property:?}: {answer}");
+        assert_eq!(answer["findings"]["cryptography"], json!([]));
+    }
+}
+
+#[test]
+fn compiled_dynamic_calls_and_ordinary_groovy_are_told_apart() {
+    for name in ["groovy25-get.jar", "groovy30-get.jar"] {
+        let answer = scan(name, &built(name), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(
+            unread(&answer).contains("Groovy call-site arrays"),
+            "{answer}"
+        );
+    }
+    let name = "groovy40-noise.zip";
+    let answer = scan(name, &built(name), Limits::default());
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+    let parts = unread(&answer);
+    assert!(parts.contains("n_getInstance.jar"), "{parts}");
+    assert!(!parts.contains("times, such as"), "{parts}");
 }
 
 fn identity_fixture(name: &str) -> Vec<u8> {
@@ -4173,6 +4374,29 @@ fn a_rust_program_with_one_of_go_in_it_is_read() {
 }
 
 #[test]
+fn incidental_openssh_text_in_a_native_program_is_not_a_release() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0OpenSSH_10.0p2\0");
+    let answer = scan("ssh", &bytes, Limits::default());
+    assert!(
+        !answer.to_string().contains("offers by default"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn many_ssh_release_markers_do_not_take_long() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0SSH-%d.%d-%s%s%s\r\n\0");
+    bytes.extend_from_slice(&b"\0OpenSSH_10.0p2xxxxxxxxxxxxxxxxxxxxxxxxxxxx".repeat(250_000));
+    is_cheap("ssh", &bytes);
+}
+
+#[test]
 fn many_source_files_in_a_rust_program_end_somewhere() {
     let mut files = b"/library/core/src/".to_vec();
     for index in 0..1_000_000 {
@@ -5335,6 +5559,34 @@ fn repeated_unlisted_crypto_imports_take_bounded_work() {
     source.push_str("class A {}\n");
     let answer = is_cheap_source("A.java", source.as_bytes());
     assert!(answer.contains("not read"), "{answer}");
+}
+
+#[test]
+fn java_newer_algorithms_report_unresolved_parameters_and_bound_repeated_calls() {
+    let source = "import javax.crypto.KEM;
+        class A { Object f(String name) { return KEM.getInstance(name); }
+                  Object g() { return KEM.getInstance(\"ML-KEM-999\"); } }";
+    let answer = java_source(source);
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(used(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("ML-KEM-999"), "{answer}");
+
+    let answer = java_source(
+        "import org.bouncycastle.pqc.jcajce.spec.XMSSParameterSpec;
+         class A { Object f(int height) { return new XMSSParameterSpec(height, \"SHA256\"); } }",
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert_eq!(used(&answer), ["XMSS"], "{answer}");
+    assert!(unread(&answer).contains("XMSSParameterSpec"), "{answer}");
+
+    let mut source =
+        "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec;\nclass A {\n".to_owned();
+    for at in 0..32_768 {
+        use std::fmt::Write as _;
+        writeln!(source, "Object f{at} = FalconParameterSpec.falcon_512;").unwrap();
+    }
+    source.push('}');
+    is_cheap_source("A.java", source.as_bytes());
 }
 
 #[test]
@@ -6958,6 +7210,32 @@ fn rust_source_that_cannot_be_read_says_so() {
     is_reported("lib.rs", b"include!(\"other.inc\");", "another file");
     let manifest = b"[package]\nname = \"a\"\n[dependencies]\nb = { package = \"sha2\" }";
     is_reported("Cargo.toml", manifest, "another name");
+}
+
+#[test]
+fn rust_library_tls_reports_dynamic_addresses_and_calls() {
+    for source in [
+        "async fn f(url: String) { tokio_tungstenite::connect_async(url).await; }",
+        "fn f() { let connect = redis::Client::open; }",
+        "fn f() { redis::Client::open::<String>(address()); }",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "only known when it runs");
+    }
+    is_reported(
+        "lib.rs",
+        b"use lettre::transport::smtp::client::TlsParameters; fn f(flag: bool) { TlsParameters::builder(String::new()).dangerous_accept_invalid_certs(flag); }",
+        "may turn the check of certificates off",
+    );
+}
+
+#[test]
+fn repeated_rust_library_tls_calls_are_bounded() {
+    let bytes = b"redis::Client::open::<String>(address());\n".repeat(300_000);
+    let said = is_cheap_source("lib.rs", &bytes);
+    assert!(
+        said.contains("only known when it runs") || said.contains("could not be"),
+        "{said}"
+    );
 }
 
 #[test]

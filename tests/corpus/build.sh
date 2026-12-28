@@ -12,6 +12,7 @@
 # and kotlin-reflect, kotlinx-coroutines-core-jvm and annotations.
 # android.sh says what it needs for the Android apps.
 # dart.sh needs the Dart SDK, whose folder is in DART.
+# jvm-real.sh uses the pinned Groovy, Clojure and Scala compilers listed in src/jvm/README.md.
 set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -54,6 +55,8 @@ python3 "$here/go-wrappers.py"
 java_classes() { javac -g:source,lines --release "${2:-17}" -cp "${BCPROV:-}" -d "$work/java/$1" "$here/src/java/$1"/*/*.java; }
 for project in planted library arrays clean; do java_classes $project; done
 jar_of() { jar --create --date=2026-01-01T00:00:00Z --file "$@"; }
+python3 "$here/jvm.py"
+bash "$here/jvm-real.sh"
 javac -g:source,lines --release 17 -d "$work/java/joined" \
   "$here"/src/joined/java/src/main/java/com/example/shop/*.java
 jar_of "$out/joined.jar" -C "$work/java/joined" .
@@ -69,6 +72,7 @@ javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/li
   -d "$work/java/known" "$here/src/java/known/ex/Known.java"
 jar_of "$out/known.jar" -C "$work/java/known" .
 python3 "$here/java-library-meanings.py"
+python3 "$here/java-newer-algorithms.py"
 javac -g:source,lines --release 17 -implicit:none -sourcepath "$here/src/java/libraries" \
   -d "$work/java/library-calls" "$here/src/java/library-meanings/Calls.java"
 jar_of "$out/java-library-calls.jar" -C "$work/java/library-calls" .
@@ -333,4 +337,5 @@ cp "$out/planted.jar" "$work/root/lib/app.jar"
 python3 -I "$here/image.py" "$work/root" "$work/image.tar"
 pack "$work/image.tar" image.tar
 bash "$here/packages.sh" "$out"
+python3 -I "$here/linux-kernel.py"
 du -sh "$out"; ls -la "$out"

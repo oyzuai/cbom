@@ -598,7 +598,7 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
         }
         let end = row.find([' ', '\t', '=']).unwrap_or(row.len());
         let (name, value) = row.split_at(end);
-        if is_first {
+        if is_first || name.eq_ignore_ascii_case("KexAlgorithms") {
             // Whatever it sets, it is for this.
             reader.found(ssh(), None, name, line, Evidence::Config);
             is_first = false;
