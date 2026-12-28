@@ -11,7 +11,7 @@ use crate::{
         address::{is_tls, ADDRESS},
         algorithms::Algorithm,
         checks::{Checks, MAYBE},
-        marks, Cryptography, Evidence, File, Occurrence, MAX_NAME,
+        marks, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, MAX_NAME,
     },
     shortened, Budget,
 };
@@ -621,6 +621,119 @@ impl<'a> Source<'a> {
         None
     }
 
+    /// The arguments that can be split without reading a type or a macro.
+    fn work_args(&self, open: usize, end: usize) -> Option<Vec<Range<usize>>> {
+        let mut arguments = Vec::new();
+        let (mut start, mut depth) = (open + 1, 0_usize);
+        for at in open + 1..end {
+            self.budget.spend(1)?;
+            match self.kind(at)? {
+                Kind::Sign(b'(' | b'[' | b'{') => depth += 1,
+                Kind::Sign(b')' | b']' | b'}') => depth = depth.checked_sub(1)?,
+                Kind::Sign(b',') if depth == 0 => {
+                    arguments.push(start..at);
+                    start = at + 1;
+                }
+                Kind::Path if depth == 0 && self.kind(at + 1) == Some(Kind::Sign(b'<')) => {
+                    return None
+                }
+                _ => {}
+            }
+        }
+        if start < end {
+            arguments.push(start..end);
+        }
+        (depth == 0).then_some(arguments)
+    }
+
+    fn work_number(&self, mut range: Range<usize>) -> Option<u64> {
+        self.budget.spend(range.len() + 1)?;
+        while range.len() >= 3
+            && self.kind(range.start) == Some(Kind::Sign(b'('))
+            && self.kind(range.end - 1) == Some(Kind::Sign(b')'))
+        {
+            range = range.start + 1..range.end - 1;
+        }
+        let number = |at| match self.kind(at)? {
+            Kind::Number(number) => Some(number),
+            Kind::Word(name) => self.numbers.get(name).copied().map(u64::from),
+            _ => None,
+        };
+        let start = range.start;
+        match range.len() {
+            1 => number(start),
+            4 if self.kind(start + 1) == Some(Kind::Sign(b'<'))
+                && self.kind(start + 2) == Some(Kind::Sign(b'<')) =>
+            {
+                let bits = u32::try_from(number(start + 3)?).ok()?;
+                number(start)?.checked_mul(1_u64.checked_shl(bits)?)
+            }
+            _ => None,
+        }
+    }
+
+    fn password_work(
+        &self,
+        path: &str,
+        open: usize,
+        end: Option<usize>,
+    ) -> Option<(&'static str, WorkParameters)> {
+        let (algorithm, keys, default): (_, &[(&str, usize)], _) = match path {
+            "bcrypt::hash" | "bcrypt::hash_with_result" | "bcrypt::hash_with_salt" => {
+                ("bcrypt", &[("cost", 1)], false)
+            }
+            "pbkdf2::pbkdf2"
+            | "pbkdf2::pbkdf2_hmac"
+            | "pbkdf2::pbkdf2_array"
+            | "pbkdf2::pbkdf2_hmac_array" => ("PBKDF2", &[("iterations", 2)], false),
+            "openssl::pkcs5::pbkdf2_hmac" => ("PBKDF2", &[("iterations", 2)], false),
+            "ring::pbkdf2::derive" | "aws_lc_rs::pbkdf2::derive" => {
+                ("PBKDF2", &[("iterations", 1)], false)
+            }
+            "openssl::pkcs5::scrypt" => ("scrypt", &[("n", 2), ("r", 3), ("p", 4)], false),
+            "scrypt::Params::new" | "scrypt::Params::new_with_output_len" => {
+                ("scrypt", &[("n", 0), ("r", 1), ("p", 2)], false)
+            }
+            "scrypt::Params::default" | "scrypt::Params::recommended" => {
+                ("scrypt", &[("n", 0), ("r", 1), ("p", 2)], true)
+            }
+            "argon2::Params::new" => (
+                "Argon2",
+                &[("memory-kib", 0), ("passes", 1), ("lanes", 2)],
+                false,
+            ),
+            "argon2::Params::default" | "argon2::Argon2::default" => (
+                "Argon2",
+                &[("memory-kib", 0), ("passes", 1), ("lanes", 2)],
+                true,
+            ),
+            _ => return None,
+        };
+        let arguments = end
+            .and_then(|end| self.work_args(open, end))
+            .unwrap_or_default();
+        let work = keys
+            .iter()
+            .map(|&(key, slot)| {
+                let number = arguments
+                    .get(slot)
+                    .and_then(|arg| self.work_number(arg.clone()));
+                let number = if path.starts_with("scrypt::Params::") && key == "n" {
+                    number.and_then(|log| 1_u64.checked_shl(u32::try_from(log).ok()?))
+                } else {
+                    number
+                };
+                let value = if default {
+                    WorkValue::Default
+                } else {
+                    number.map_or(WorkValue::AtRuntime, WorkValue::Number)
+                };
+                (key, value)
+            })
+            .collect();
+        Some((algorithm, work))
+    }
+
     fn written(&self, mut at: usize) -> Option<Written<'a>> {
         let (mut parts, mut inside) = (Vec::new(), Vec::new());
         while let Some(Kind::Word(word)) = self.kind(at) {
@@ -844,6 +957,8 @@ struct Use {
     caller: String,
     /// It is only the type of a field, a parameter or another name.
     is_type: bool,
+    #[serde(deserialize_with = "crate::crypto::work")]
+    work: WorkParameters,
 }
 
 fn found<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Found, D::Error> {
@@ -974,6 +1089,7 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
             source.open = Some(BY_NAME);
         }
         let (mut says, mut symbol) = source.says(&written, at);
+        let qualified = symbol.clone();
         if says.is_empty() {
             // What is in its angle brackets counts by itself.
             at += match written.inside.first() {
@@ -999,10 +1115,14 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
         says.extend(within);
         at = written.end;
         let mut size = None;
-        if let Some(end) = source
-            .close(at)
-            .filter(|_| source.kind(at) == Some(Kind::Sign(b'(')))
-        {
+        let is_call = source.kind(at) == Some(Kind::Sign(b'('));
+        let end = if is_call { source.close(at) } else { None };
+        let parameters = if is_call {
+            source.password_work(&qualified, at, end)
+        } else {
+            None
+        };
+        if let Some(end) = end {
             let numbers: Vec<u32> = (at..end)
                 .filter_map(|at| match source.kind(at)? {
                     Kind::Number(number) => number.try_into().ok(),
@@ -1030,6 +1150,10 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
                 symbol: shortened(&symbol, MAX_NAME).into_owned(),
                 caller: shortened(&caller, MAX_NAME).into_owned(),
                 is_type,
+                work: parameters
+                    .as_ref()
+                    .filter(|(name, _)| *name == algorithm.name)
+                    .map_or_else(Box::default, |(_, work)| work.clone()),
             });
         }
         if out.len() > MAX_USES {
@@ -1048,6 +1172,7 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
                 symbol: shortened(&import.target, MAX_NAME).into_owned(),
                 caller: "self".to_owned(),
                 is_type: true,
+                work: Box::default(),
             });
         }
     }
@@ -1271,15 +1396,16 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             symbol: format!("the constants of {}", mark.name),
             caller: String::new(),
             is_type: false,
+            work: Box::default(),
         });
     }
     if found.len() > MAX_USES {
         found.truncate(MAX_USES);
         into.missed(file.path, super::MORE_PLACES);
     }
-    let size = found
-        .iter()
-        .map(|found| size_of::<Use>() + found.symbol.len() + found.caller.len());
+    let size = found.iter().map(|found| {
+        size_of::<Use>() + found.symbol.len() + found.caller.len() + size_of_val(&*found.work)
+    });
     if !into.keep(file.path.len() + size.sum::<usize>()) {
         return Err(super::MORE_PLACES);
     }
@@ -1669,7 +1795,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         for of in uses {
             let caller = Some(spelled(&of.caller, &name, &modules)).filter(|c| !c.is_empty());
             let (algorithm, function) = of.found;
-            into.found(
+            into.found_with_work(
                 algorithm,
                 function,
                 Occurrence {
@@ -1680,6 +1806,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
                     caller,
                     source: None,
                 },
+                of.work,
             );
         }
     }
