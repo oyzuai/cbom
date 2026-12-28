@@ -26,7 +26,25 @@ do
   "$program" scan --rules broken-today --format json "$input" >"$out/$base.scan.json" || live=$?
   "$program" check "$cbom" --rules broken-today --format json >"$out/$base.check.json" || saved=$?
   printf '%s scan=%s check=%s\n' "$base" "$live" "$saved"
-  [ "$live" = 0 ] || [ "$live" = 3 ]
+  case "$base" in arrays.jar) expected=0 ;; *) expected=3 ;; esac
+  [ "$live" = "$expected" ]
   [ "$live" = "$saved" ]
   cmp "$out/$base.scan.json" "$out/$base.check.json"
+  python3 - "$out/$base.check.json" "$base" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as file:
+    report = json.load(file)
+rows = {row["id"]: row for row in report["rules"]}
+expected = {
+    "DigiCertGlobalRootCA.der": [("sha1-signature", "broken", 1), ("short-rsa", "broken", 0)],
+    "arrays.jar": [("md5-signature", "unknown", 2), ("sha1-signature", "unknown", 2)],
+    "google-http-client-1.43.3.jar": [("sha1-signature", "broken", 1), ("certificate-check", "broken", 3)],
+    "minio-8.5.17.jar": [("md5-signature", "unknown", 3), ("certificate-check", "broken", 2)],
+    "postgresql-42.7.5.jar": [("md5-signature", "unknown", 6), ("certificate-check", "broken", 1)],
+}
+for rule, answer, count in expected[sys.argv[2]]:
+    assert rows[rule][answer] == count, (sys.argv[2], rule, answer, rows[rule])
+PY
 done

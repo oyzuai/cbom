@@ -452,7 +452,37 @@ impl Places {
         if let Some(word) = self.checks.word() {
             out["certificate_check"] = json!(word);
         }
-        let places = self.named(named).into_iter().map(|((place, work), facts)| {
+        let selected = self.named(named);
+        if selected.len() < self.all.len()
+            && matches!(out["kind"].as_str(), Some("algorithm" | "protocol"))
+        {
+            let visible: BTreeSet<_> = selected.iter().map(|(key, _)| *key).collect();
+            let rest = self.all.iter().filter(|(key, _)| !visible.contains(key));
+            out["retained"] = rest
+                .map(|((place, work), facts)| {
+                    let mut value =
+                        json!({"location":place.location,"evidence":place.evidence.word()});
+                    if let Some(word) = facts.checks.word() {
+                        value["certificate_check"] = json!(word);
+                    }
+                    if let Some(versions) = facts.versions.render() {
+                        value["versions"] = versions;
+                    }
+                    if facts.uses != 0 {
+                        value["uses"] = json!(USES
+                            .iter()
+                            .copied()
+                            .filter(|word| facts.uses & use_bit(word) != 0)
+                            .collect::<Vec<_>>());
+                    }
+                    if work.iter().any(|(key, _)| *key == "scheme") {
+                        value["password"] = json!(true);
+                    }
+                    value
+                })
+                .collect();
+        }
+        let places = selected.into_iter().map(|((place, work), facts)| {
             let mut out = json!({"evidence": place.evidence.word(), "location": place.location,
                 "symbol": place.symbol});
             if let Some(line) = place.line {

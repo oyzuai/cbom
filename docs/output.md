@@ -185,7 +185,8 @@ shows how to run the scan.
 
 CycloneDX puts published strengths in `algorithmProperties` and a matching object
 identifier in `cryptoProperties.oid`. SARIF puts the two strengths in the rule's
-`properties`. Results still have level `note`.
+`properties`. Results normally have level `note`. A scan with `--rules` can
+raise a result to `error` when that result breaks a rule.
 
 `classicalSecurityLevel` is measured in bits. For hashes it means collision resistance.
 For AES it describes key search against the underlying cipher. The field is absent
