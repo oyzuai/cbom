@@ -2,6 +2,8 @@
 //! a password out of it.
 
 mod limit;
+#[path = "settings/postfix.rs"]
+mod postfix;
 
 use oyzu_cbom::{
     crypto::Cryptography,
