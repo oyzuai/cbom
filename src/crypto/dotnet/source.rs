@@ -3571,7 +3571,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     .values
                     .iter()
                     .find(|value| {
-                        all.known(&value.of)
+                        self.all
+                            .known(&value.of)
                             .is_some_and(|kind| API.types[kind].name == "HashAlgorithmName")
                     })
                     .and_then(|value| value.text)

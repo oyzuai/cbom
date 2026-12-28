@@ -248,7 +248,7 @@ fn node_rsa_sha1_is_a_signature_use() {
     let files = Files::new("node-signature");
     let node = files.write(
         "sign.js",
-        "const crypto = require('node:crypto'); crypto.createSign('RSA-SHA1');\n",
+        "const crypto = require('node:crypto');\ncrypto.createSign('RSA-SHA1');\ncrypto.createHash('sha1');\n",
     );
     let (saved, live) = round_trip(&files, &[node.as_os_str()]);
     for report in [saved, live] {
