@@ -1,7 +1,7 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, printable, sarif, terminal_name, text,
+    join, path_text, printable, sarif, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -67,7 +67,7 @@ fn options() -> Result<Option<Options>, String> {
             println!("{TOOL} {}", env!("CARGO_PKG_VERSION"));
             std::process::exit(0);
         }
-        Some(other) => return Err(format!("{} is not a command", other.display())),
+        Some(other) => return Err(format!("{} is not a command", other.to_string_lossy())),
         None => return Err("say what to do".to_owned()),
     }
     let mut only_paths = false;
@@ -207,7 +207,7 @@ fn run(options: &Options) -> Result<(), String> {
     };
     match &options.output {
         Some(file) => {
-            std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", file.display()))
+            std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", path_text(file)))
         }
         None => stdout.write_all(&bytes).map_err(|error| error.to_string()),
     }
@@ -219,11 +219,11 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
     let paths = options.paths.iter().map(|path| (path, false));
     let source = options.source.iter().map(|path| (path, true));
     for (path, is_source) in source.chain(paths) {
-        let failed = |error: io::Error| format!("{}: {error}", path.display());
+        let failed = |error: io::Error| format!("{}: {error}", path_text(path));
         // A link that is asked for by name means what it leads to.
         let path = path.canonicalize().map_err(failed)?;
         let name = path.file_name().unwrap_or(path.as_os_str());
-        let name = name.to_string_lossy().into_owned();
+        let name = path_text(Path::new(name));
         let state = |path: &Path| walk::state(&path.metadata()?);
         let before = state(&path).map_err(failed)?;
         let mut detector = match is_source {
@@ -255,7 +255,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         }
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
-            return Err(format!("{}: changed while it was read", path.display()));
+            return Err(format!("{}: changed while it was read", path_text(&path)));
         }
         if format == Format::Text {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
@@ -286,9 +286,11 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
 /// With slashes on every system.
 fn from_here(path: &Path) -> Option<String> {
     let here = std::env::current_dir().ok()?.canonicalize().ok()?;
-    let inner = path.strip_prefix(here).ok()?;
-    let parts: Option<Vec<_>> = inner.iter().map(|part| part.to_str()).collect();
-    Some(parts?.join("/"))
+    match path.strip_prefix(here) {
+        Ok(inner) => Some(path_text(inner)),
+        Err(_) if path.file_name().is_none() && path.is_absolute() => Some(path_text(path)),
+        Err(_) => None,
+    }
 }
 
 /// Whether a file has a key that must stay secret, or could have one.
