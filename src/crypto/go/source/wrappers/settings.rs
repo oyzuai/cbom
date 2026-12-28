@@ -337,7 +337,7 @@ impl<'a> Reader<'_, 'a> {
                 self.receiver((from, open), steps + 1)?
                     .and_then(|(kind, depth)| depth.checked_sub(1).map(|depth| (kind, depth))),
             ),
-            What::Sign(b')') if open >= from + 1 => {
+            What::Sign(b')') if open > from => {
                 if open == from + 1 && self.local(from)?.is_none() {
                     if self.syntax.name(from) == Some("new") {
                         return self.ty((open + 1, to - 1), steps + 1);
