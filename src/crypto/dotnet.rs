@@ -168,6 +168,7 @@ struct Member {
     /// Whether it takes one of the newer types, such as `HashAlgorithmName`.
     /// Without one, a method is from before there was a choice.
     takes_value_type: bool,
+    protocol_argument: Option<usize>,
 }
 
 /// A type of the assembly itself.
@@ -514,19 +515,28 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let owner = start(0x01) + (index - 1) * widths[0x01] + scope;
         let signature = signature(member + parent + string).unwrap_or_default();
         budget.spend(signature.len() / 16)?;
-        members.insert(
-            MEMBER | (row as u32 + 1),
-            Member {
-                namespace: short(text(owner + string)?),
-                kind: short(text(owner)?),
-                name: short(text(member + parent)?),
-                arguments: signature
-                    .get(1..)
-                    .and_then(|rest| Some(compressed(rest)?.1)),
-                ends_with_choice: signature.ends_with(&[0x02]),
-                takes_value_type: signature.contains(&0x11),
-            },
-        );
+        let mut reference = Member {
+            namespace: short(text(owner + string)?),
+            kind: short(text(owner)?),
+            name: short(text(member + parent)?),
+            arguments: signature
+                .get(1..)
+                .and_then(|rest| Some(compressed(rest)?.1)),
+            ends_with_choice: signature.ends_with(&[0x02]),
+            takes_value_type: signature.contains(&0x11),
+            protocol_argument: None,
+        };
+        if is_tls_authentication(&reference) && reference.arguments == Some(4) {
+            reference.protocol_argument = Shape::value_type_at(signature, 2)
+                .filter(|kind| kind & 3 == 1 && (1..=rows[0x01]).contains(&(kind >> 2)))
+                .and_then(|kind| {
+                    let of = start(0x01) + ((kind >> 2) - 1) * widths[0x01] + scope;
+                    (text(of)? == "SslProtocols"
+                        && text(of + string)? == "System.Security.Authentication")
+                        .then_some(2)
+                });
+        }
+        members.insert(MEMBER | (row as u32 + 1), reference);
     }
     // Each type names its first method, and has all up to the next type's.
     let first = |kind: usize| {
@@ -1509,6 +1519,18 @@ fn is_tls_protocol_setting(member: &Member) -> bool {
     )
 }
 
+fn is_tls_authentication(member: &Member) -> bool {
+    member.namespace == "System.Net.Security"
+        && member.kind == "SslStream"
+        && matches!(
+            &*member.name,
+            "AuthenticateAsClient"
+                | "AuthenticateAsClientAsync"
+                | "AuthenticateAsServer"
+                | "AuthenticateAsServerAsync"
+        )
+}
+
 fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>) {
     let read = value.filter(|bits| {
         bits & !0x3ffc == 0
@@ -1516,7 +1538,7 @@ fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>)
                 .iter()
                 .all(|(mask, _)| bits & mask == 0 || bits & mask == *mask)
     });
-    if value.is_some() && read.is_none() {
+    if read.is_none() {
         into.missed(
             &place.location,
             "sets .NET TLS protocols that could not be read",
@@ -1526,7 +1548,7 @@ fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>)
     let facts = if read.unwrap_or(0) == 0 {
         TlsVersions::Open(0)
     } else {
-        TlsVersions::named(versions.clone())
+        TlsVersions::list(versions.clone())
     };
     into.found_versions(place, facts).versions.extend(versions);
 }
@@ -1819,6 +1841,7 @@ mod tests {
             arguments: Some(arguments),
             ends_with_choice: false,
             takes_value_type: false,
+            protocol_argument: None,
         };
         for (text, expected) in [
             ("SHA1", Some("SHA-1")),

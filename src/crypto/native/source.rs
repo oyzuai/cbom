@@ -1708,7 +1708,10 @@ impl<'a> Reader<'a, '_> {
                     && plain
                     && !self.local.contains(word)
                     && !self.values.contains_key(word)
-                    && word.starts_with("TLSv")
+                    && version.is_some()
+                    && ["SSLv", "TLSv", "DTLSv"]
+                        .iter()
+                        .any(|prefix| word.starts_with(prefix))
                 {
                     TlsVersions::list(version)
                 } else {

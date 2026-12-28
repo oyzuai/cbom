@@ -277,7 +277,7 @@ const CLASS: u8 = 0x12;
 
 impl Shape {
     /// ECMA-335, II.23.2.
-    pub(super) fn read(signature: &[u8]) -> Option<Self> {
+    fn arguments_start(signature: &[u8]) -> Option<(u8, usize, u8, &[u8])> {
         let first = *signature.first()?;
         // A field takes nothing.
         if first & 0xf == 6 {
@@ -293,6 +293,23 @@ impl Shape {
         if count > rest.len().min(MAX_ARGUMENTS) {
             return None;
         }
+        Some((first, count, returns_first, rest))
+    }
+
+    /// The TypeDefOrRef at a value-type parameter, if it is present in the signature.
+    pub(super) fn value_type_at(signature: &[u8], index: usize) -> Option<usize> {
+        let (_, count, _, mut rest) = Self::arguments_start(signature)?;
+        if index >= count {
+            return None;
+        }
+        for _ in 0..index {
+            skip(&mut rest, 0)?;
+        }
+        number(&mut rest.strip_prefix(&[0x11])?)
+    }
+
+    pub(super) fn read(signature: &[u8]) -> Option<Self> {
+        let (first, count, returns_first, mut rest) = Self::arguments_start(signature)?;
         let mut arguments = Vec::new();
         for _ in 0..count {
             // The ones after it are only there when it is called.
@@ -704,6 +721,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
                 || super::is_password_call(member)
                 || super::takes_signature_hash(member)
                 || super::is_tls_protocol_setting(member)
+                || super::is_tls_authentication(member)
         })
     {
         return Some(Openings::default());
@@ -1142,7 +1160,7 @@ impl Run<'_, '_> {
         let Some(shape) = self.assembly.shapes.get(&token) else {
             // How much it takes from the stack isn't known.
             if let Some(member) = self.assembly.members.get(&token) {
-                if super::is_tls_protocol_setting(member) {
+                if super::is_tls_protocol_setting(member) || super::is_tls_authentication(member) {
                     *self.protocol_arguments_unread = true;
                     self.budget.spend(64)?;
                     self.protocols.push((self.method, token, None));
@@ -1169,6 +1187,17 @@ impl Run<'_, '_> {
                 if super::is_tls_protocol_setting(member) {
                     self.budget.spend(64)?;
                     let number = given.last().and_then(|value| value.number);
+                    self.protocols.push((self.method, token, number));
+                }
+                if super::is_tls_authentication(member) {
+                    self.budget.spend(64)?;
+                    let number = match member.protocol_argument {
+                        Some(index) => given
+                            .get(given.len() - shape.arguments.len() + index)
+                            .and_then(|value| value.number),
+                        None if shape.arguments.len() < 4 => Some(0),
+                        None => None,
+                    };
                     self.protocols.push((self.method, token, number));
                 }
                 if super::takes_signature_hash(member) {

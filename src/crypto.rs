@@ -315,12 +315,6 @@ impl TlsVersions {
             (first, second) if first == second => first,
             (Self::Named(a), Self::Named(b)) => Self::Named(a | b),
             (Self::List(a), Self::List(b)) => Self::Named(a | b),
-            (Self::Named(named), list @ Self::List(bits))
-            | (list @ Self::List(bits), Self::Named(named))
-                if named & !bits == 0 =>
-            {
-                list
-            }
             (Self::Named(a), Self::List(b)) | (Self::List(b), Self::Named(a)) => Self::Named(a | b),
             (Self::Named(bits), bounds @ Self::Bounds { min, max, named })
             | (bounds @ Self::Bounds { min, max, named }, Self::Named(bits)) => {

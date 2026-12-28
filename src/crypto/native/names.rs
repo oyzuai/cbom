@@ -797,10 +797,15 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
 
 const VERSIONS: &[(&str, Option<&str>)] = &[
     ("SSLv23_", None),
+    ("SSLv2_", Some("SSL 2.0")),
+    ("SSLv3_", Some("SSL 3.0")),
     ("TLS_", None),
     ("TLSv1_", Some("1.0")),
     ("TLSv1_1_", Some("1.1")),
     ("TLSv1_2_", Some("1.2")),
+    ("DTLS_", None),
+    ("DTLSv1_", Some("DTLS 1.0")),
+    ("DTLSv1_2_", Some("DTLS 1.2")),
     ("wolfSSLv23_", None),
     ("wolfTLS_", None),
     ("wolfTLSv1_2_", Some("1.2")),

@@ -264,7 +264,8 @@ separate when the same digest also appears in a signature.
 the same index and a `value` string. `oyzu-cbom:occurrence-versions` uses that
 index and a `versions` object. A complete list uses `list`. Partial facts can
 combine a `named` array of explicit allowances with `min` or `max` bounds.
-Conflicting statements are written as `{"conflict":true}`. The aggregate
+An observed setting with an unread protocol adds `"open":true`, optionally
+with named allowances. Conflicting bounds are written as `{"conflict":true}`. The aggregate
 `oyzu-cbom:version-allowed` properties summarize version names found across
 places. SARIF includes an occurrence's version object in the result's
 `tls_versions` property. A scan writes occurrence facts whether or not it

@@ -48,9 +48,9 @@ struct Joined {
 }
 
 impl Joined {
-    /// Not of a program that is always read in part, as in Rust and C.
+    /// A partial binary leaves shipment open when there is no matching finding.
     fn tells_what_is_missing(&self) -> bool {
-        !matches!(&*self.stack, "Rust" | "C and C++")
+        !matches!(&*self.stack, "Rust" | "C and C++" | "C#")
     }
 }
 

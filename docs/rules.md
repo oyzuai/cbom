@@ -66,28 +66,34 @@ algorithm rules open unless the spelling has an unambiguous mapping. A bare
 password-encryption scheme may also leave its constituent algorithms open.
 
 A complete TLS version list answers for every version at its occurrence. A named
-allowance breaks the matching rule and leaves other versions open. A minimum
+allowance breaks the matching rule and leaves other versions open. When several
+calls share an occurrence, an unread setting or different lists leave only the
+explicit allowances. If the report limits the number of occurrences, it keeps
+an example of each version it knows is allowed. A minimum
 excludes versions below it and allows versions from that endpoint through an
-explicit maximum. A maximum alone leaves earlier versions open. A conflicting
-fact leaves the occurrence open. Defaults and combined version summaries from
+explicit maximum. A maximum alone leaves earlier versions open. Incompatible
+bounds leave the occurrence open. Defaults and combined version summaries from
 older scans leave unspecified support open. Places omitted by the occurrence
 limit and absent coverage are reported alongside the gate.
 
 Python's version-specific `ssl` protocol arguments and OpenSSL's version-specific
 TLS methods select a single version. A complete array passed to Java's
 `setEnabledProtocols` or `SSLParameters.setProtocols` gives the whole list.
-In Apache, a bare name in `SSLProtocol` or `SSLProxyProtocol` replaces the current
-list. Each `+` or `-` then adds or removes its version. The rule only uses explicit
-additions left in a directive with `all` or signed tokens. A .NET protocol setter
-with a known `SslProtocols` mask contributes the versions selected by its flags.
-An operating-system default leaves the answer open. [Python ssl](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLSv1),
+In Apache, `SSLProtocol` and `SSLProxyProtocol` start with an empty list. A bare
+name replaces it. A `+` adds a version and a `-` removes one. Positive `all` adds
+the library's set, leaving the list open until it is replaced or cleared.
+A .NET setter or `SslStream` authentication overload with a known protocol mask
+gives the whole list. A zero mask leaves the choice to the operating system.
+[Python ssl](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLSv1),
 [CPython context wrappers](https://github.com/python/cpython/blob/v3.11.11/Lib/ssl.py#L728-L780),
 [OpenSSL methods](https://docs.openssl.org/3.5/man3/SSL_CTX_new/),
+[Version-specific SSL and DTLS methods](https://docs.openssl.org/1.0.2/man3/SSL_CTX_new/),
 [Java SSLSocket](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLSocket.html#setEnabledProtocols(java.lang.String%5B%5D)),
 [Java SSLParameters](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLParameters.html#setProtocols(java.lang.String%5B%5D)),
 [Apache directive](https://httpd.apache.org/docs/2.4/mod/mod_ssl.html#sslprotocol),
 [Apache parser](https://github.com/apache/httpd/blob/2.4.66/modules/ssl/ssl_engine_config.c#L1346-L1418),
-[.NET protocol flags](https://learn.microsoft.com/en-us/dotnet/api/system.security.authentication.sslprotocols).
+[.NET protocol flags](https://learn.microsoft.com/en-us/dotnet/api/system.security.authentication.sslprotocols),
+[`SslStream` protocol overloads](https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslstream).
 
 The signature rows inventory self-signed roots too. This records what the
 certificate says about its signature even when a client uses that certificate as a

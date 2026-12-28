@@ -15,6 +15,7 @@ Pass the resulting names.jar or dll/Planted.dll to the same scanner.
 
 import argparse
 import json
+import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -24,7 +25,7 @@ from urllib.request import urlretrieve
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "target" / "named-tls-proof"
 PUBLISHED = {
-    "test_ssl.py": "https://raw.githubusercontent.com/python/cpython/v3.11.11/Lib/test/test_ssl.py",
+    "ab.c": "https://raw.githubusercontent.com/apache/httpd/2.4.7/support/ab.c",
     "s_client.c": "https://raw.githubusercontent.com/openssl/openssl/OpenSSL_1_0_2u/apps/s_client.c",
 }
 ANSWERS = ("broken", "kept", "unknown")
@@ -37,8 +38,19 @@ def run(binary, *arguments):
     return json.loads(result.stdout)
 
 
+def where(path):
+    """Source has to be asked for, and is a folder."""
+    if path.suffix in (".py", ".c", ".java", ".go", ".cs", ".vb"):
+        folder = OUT / "one"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        shutil.copy(path, folder)
+        return "--source", folder
+    return (path,)
+
+
 def scan(binary, path, rules):
-    return run(binary, "scan", "--source", "--rules", rules, "--format", "json", path)
+    return run(binary, "scan", "--rules", rules, "--format", "json", *where(path))
 
 
 def by_rule(report):
@@ -57,20 +69,21 @@ def real_files(binary):
                 "because": "Read the configured version.",
                 "protocol_version": version,
             }) + "\n"
-            for name, version in (("tls10", "TLS 1.0"), ("tls12", "TLS 1.2"), ("tls13", "TLS 1.3"))
+            for name, version in (("tls10", "TLS 1.0"), ("tls11", "TLS 1.1"),
+                                  ("tls12", "TLS 1.2"), ("tls13", "TLS 1.3"))
         ),
         encoding="utf-8",
     )
     for path, expected in (
-        (OUT / "test_ssl.py", "tls10"),
-        (OUT / "s_client.c", "tls10"),
-        (ROOT / "tests/corpus/built/Planted.dll", "tls12"),
-        (ROOT / "tests/corpus/built/planted.jar", "tls13"),
-        (ROOT / "tests/corpus/built/android-debug.apk", None),
+        (OUT / "ab.c", ("tls10", "tls11", "tls12")),
+        (OUT / "s_client.c", ("tls10", "tls11", "tls12")),
+        (ROOT / "tests/corpus/built/Planted.dll", ("tls12",)),
+        (ROOT / "tests/corpus/built/planted.jar", ("tls13",)),
+        (ROOT / "tests/corpus/built/android-debug.apk", ()),
     ):
         saved_bom = OUT / "saved.cdx.json"
         subprocess.run(
-            [binary, "scan", "--source", "--output", saved_bom, path],
+            [binary, "scan", "--output", saved_bom, *where(path)],
             check=True,
             timeout=120,
         )
@@ -78,8 +91,8 @@ def real_files(binary):
         saved = run(binary, "check", "--rules", rules, "--format", "json", saved_bom)
         assert live == saved, path
         print(path.name, {key: row["broken"] for key, row in by_rule(live).items()})
-        if expected:
-            assert by_rule(live)[expected]["broken"] > 0, (path, live)
+        for version in expected:
+            assert by_rule(live)[version]["broken"] > 0, (path, live)
 
 
 def compare(base, head):

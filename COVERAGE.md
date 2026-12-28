@@ -121,9 +121,9 @@ the lists under the table say what is known to go wrong.
 | Scala | Scala 2.13.15 lazy value | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Scala | Scala 2.13.15 structural method lookup | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
 | Scala | Scala 2.13.15 clean compiled class | Yes | – | – | – | – | – | – | – | – | – |
-| .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
-| .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
-| .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | Assembly | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | NuGet package | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | Single-file program | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | .NET | Assembly with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | .NET | Assembly that starts other programs | Yes | 1 of 1 | 11 of 11 | 1 of 1 | – | 1 of 1 | – | – | – | – |

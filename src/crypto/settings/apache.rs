@@ -236,7 +236,6 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
             reader.tls(name, line);
         }
         "sslprotocol" | "sslproxyprotocol" => {
-            setting(name, &value, true);
             protocols(reader, name, values, line);
         }
         "tlsprotocol" | "tlsproxyprotocol" | "nssprotocol" => {
@@ -319,13 +318,12 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
     let mut complete = !words.is_empty();
     for word in words {
         let (action, protocol) = if let Some(rest) = word.strip_prefix(['+', '-']) {
-            complete = false;
             (word.as_bytes().first().copied(), rest)
         } else {
             (None, word.as_str())
         };
         if protocol.eq_ignore_ascii_case("all") {
-            complete = false;
+            complete = action == Some(b'-');
             if action != Some(b'+') {
                 allowed.clear();
             }
@@ -342,7 +340,8 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
             _ => None,
         };
         let Some(version) = version else {
-            reader.missed(name, line, UNKNOWN);
+            reader.missed(name, line, if is_open(protocol) { CHOSEN } else { UNKNOWN });
+            reader.tls_versions(name, line, TlsVersions::Open(0));
             return;
         };
         // mod_ssl replaces the mask at every bare name and edits it for +/-.
@@ -355,17 +354,31 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
                 allowed.insert(version);
             }
             _ => {
+                complete = true;
                 allowed.clear();
                 allowed.insert(version);
             }
         }
     }
     let facts = if complete {
-        TlsVersions::list(allowed)
+        if allowed.is_empty() {
+            TlsVersions::List(0)
+        } else {
+            TlsVersions::list(allowed.iter().copied())
+        }
     } else {
-        TlsVersions::named(allowed)
+        reader.missed(name, line, LEFT);
+        let named = TlsVersions::named(allowed.iter().copied());
+        if allowed.is_empty() {
+            named.open()
+        } else {
+            named
+        }
     };
-    reader.tls_versions(name, line, facts);
+    reader
+        .tls_versions(name, line, facts)
+        .versions
+        .extend(allowed);
 }
 
 fn algorithm(reader: &mut Reader, name: &str, value: &str, line: u32) {

@@ -331,6 +331,7 @@ struct Value {
     /// The address that it can be.
     from: From,
     number: Option<i64>,
+    constant_number: bool,
     is_choice: bool,
     text: Option<Word>,
     /// The bits that can be set in it.
@@ -348,6 +349,7 @@ impl Value {
             of,
             from: From::open(),
             number: None,
+            constant_number: false,
             is_choice: false,
             text: None,
             bits: 0,
@@ -373,6 +375,7 @@ impl Value {
     fn number(number: i64, of: Type) -> Self {
         Self {
             number: Some(number),
+            constant_number: true,
             bits: number as i32,
             ..Self::of(of)
         }
@@ -917,6 +920,7 @@ impl<'a> Follower<'a> {
         self.depth.set(self.depth.get() - 1);
         let value = Value {
             number: value.number,
+            constant_number: value.constant_number,
             is_choice: value.is_choice,
             text: value.text,
             bits: value.bits,
@@ -1274,6 +1278,7 @@ struct Given {
     /// Some say which argument they are, and can come in another order.
     is_named: bool,
     iterations: Option<usize>,
+    enabled_protocols: Option<usize>,
 }
 
 /// Goes through some code in the order that it runs.
@@ -1614,6 +1619,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// `RSA one = RSA.Create(), two;`, `var (a, b) = …`, `RSA Make() {…}`.
     fn declaration(&mut self) -> bool {
+        let is_const = self.at > 0 && self.code.is_word(self.at - 1, CONST);
         while matches!(
             self.what(),
             What::Name(REF | READONLY | SCOPED | STATIC | ASYNC)
@@ -1697,6 +1703,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         is_type: false,
                         space: None,
                         local: None,
+                        constant_number: is_const && value.constant_number,
                         of,
                         ..value
                     };
@@ -1930,6 +1937,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         Value {
             bits: number.map_or(bits, |number| number as i32),
             number,
+            constant_number: left.constant_number && right.constant_number,
             from,
             ..Value::of(match sign {
                 b'|' | b'&' | b'^' => of,
@@ -1964,6 +1972,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let Some(slot) = &left.slot else { return };
         let mut value = right.clone();
+        value.constant_number &= sign == b'=';
         if sign == ADDS {
             (value.bits, value.number) = (left.bits | right.bits, None);
         }
@@ -2709,6 +2718,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     .is_some_and(|word| self.all.words.text(word) == "iterations")
                 {
                     given.iterations = Some(given.values.len());
+                }
+                if self
+                    .code
+                    .name(self.at)
+                    .is_some_and(|word| self.all.words.text(word) == "enabledSslProtocols")
+                {
+                    given.enabled_protocols = Some(given.values.len());
                 }
                 self.at += 2;
                 given.is_named = true;
@@ -3525,6 +3541,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 break;
             }
         }
+        let resolved = best.is_some();
         let Some((at, overload)) = best.or(any) else {
             return Type::unknown();
         };
@@ -3539,6 +3556,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             arguments: Some(count),
             ends_with_choice: overload.takes.last() == Some(&"bool"),
             takes_value_type: overload.has_value,
+            protocol_argument: None,
         };
         if let Some(reader) = &mut self.reader {
             if of.space == CRYPTOGRAPHY {
@@ -3571,10 +3589,31 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 .filter(|value| !value.is_choice)
                 .and_then(|value| value.number);
             let work = password_work(&member, iterations, None);
-            if super::is_tls_protocol_setting(&member) {
+            if super::is_tls_protocol_setting(&member) || super::is_tls_authentication(&member) {
                 let mut place = reader.place.clone();
                 place.symbol = format!("{}.{name}", of.name);
-                super::tls_protocols(reader.into, place, number);
+                let flags = if super::is_tls_protocol_setting(&member) {
+                    last.filter(|value| value.constant_number).and(number)
+                } else if let Some(index) = given.enabled_protocols.or_else(|| {
+                    (!given.is_named && resolved)
+                        .then(|| {
+                            overload.takes.iter().position(|&kind| {
+                                kind == "System.Security.Authentication.SslProtocols"
+                            })
+                        })
+                        .flatten()
+                }) {
+                    given
+                        .values
+                        .get(index)
+                        .filter(|value| value.constant_number)
+                        .and_then(|value| i32::try_from(value.number?).ok())
+                } else if resolved && count < 4 {
+                    Some(0)
+                } else {
+                    None
+                };
+                super::tls_protocols(reader.into, place, flags);
             }
             reader.member(&member, number, bits, text.as_deref(), work);
             if super::takes_signature_hash(&member) {
