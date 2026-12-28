@@ -47,7 +47,8 @@ fn with_use(mut asset: Value, use_as: &str) -> Value {
 fn protocol(version: Option<&str>, check: Option<&str>) -> Value {
     let mut properties = Vec::new();
     if let Some(version) = version {
-        properties.push(json!({"name":"oyzu-cbom:version-allowed", "value":version}));
+        let facts = json!({"occurrence":0,"versions":{"list":[version]}});
+        properties.push(json!({"name":"oyzu-cbom:occurrence-versions", "value":facts.to_string()}));
     }
     if let Some(check) = check {
         properties.push(json!({"name":"oyzu-cbom:certificate-check", "value":check}));
@@ -507,4 +508,248 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     assert!(results
         .iter()
         .any(|result| result["level"] == "note" && result["ruleId"] == "algorithm/MD5"));
+}
+
+#[test]
+fn tls_versions_belong_to_the_setting_that_names_them() {
+    let files = Files::new("tls-versions");
+    let max = files.write(
+        "max.js",
+        "const tls = require('node:tls');\ntls.connect({maxVersion: 'TLSv1.2'});\n",
+    );
+    let python = files.write("max.py", "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\nc.maximum_version = ssl.TLSVersion.TLSv1_2\n");
+    for path in [&max, &python] {
+        let (saved, live) = round_trip(&files, &[path.as_os_str()]);
+        for report in [saved, live] {
+            for id in ["ssl2", "ssl3", "tls10", "tls11"] {
+                assert_eq!(rule(&report, id)["kept"], 0, "{path:?} {report}");
+                assert_eq!(rule(&report, id)["broken"], 0, "{path:?} {report}");
+                assert_ne!(rule(&report, id)["unknown"], 0, "{path:?} {report}");
+            }
+        }
+    }
+    let min = files.write("min.js", "const tls = require('node:tls');\ntls.connect({minVersion: 'TLSv1', maxVersion: 'TLSv1.2'});\ntls.connect({minVersion: 'TLSv1.3'});\n");
+    let nginx = files.write(
+        "nginx.conf",
+        "server {\n ssl_protocols TLSv1.2 TLSv1.3;\n}\n",
+    );
+    let request = files.write(
+        "request.py",
+        "import requests\nrequests.get('https://example.com')\n",
+    );
+    let paths = [min.as_os_str(), nginx.as_os_str(), request.as_os_str()];
+    let (saved, live) = round_trip(&files, &paths);
+    for report in [saved, live] {
+        for id in ["tls10", "tls11"] {
+            let row = rule(&report, id);
+            assert_eq!(row["broken"], 1, "{row}");
+            assert!(
+                row["broken_at"][0].as_str().unwrap().ends_with("min.js:2"),
+                "{row}"
+            );
+            assert_eq!(row["kept"], 2, "{row}");
+            assert!(
+                row["unknown_at"].to_string().contains("request.py"),
+                "{row}"
+            );
+        }
+    }
+    let sarif = program()
+        .args(["scan", "--rules", "broken-today", "--format", "sarif"])
+        .args(paths)
+        .output()
+        .unwrap();
+    assert_eq!(sarif.status.code(), Some(3));
+    let sarif: Value = serde_json::from_slice(&sarif.stdout).unwrap();
+    let errors: Vec<_> = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|result| result["level"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        errors[0]["locations"][0]["physicalLocation"]["region"]["startLine"],
+        2
+    );
+
+    let mut legacy = bill(protocol(None, None));
+    legacy["components"][0]["properties"] =
+        json!([{"name":"oyzu-cbom:version-allowed","value":"TLS 1.3"}]);
+    let report = saved_report(legacy.clone());
+    assert_eq!(rule(&report, "tls10")["unknown"], 1, "{report}");
+    legacy["components"][0]["evidence"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"location":"app!/elsewhere","additionalContext":"config"}));
+    let report = saved_report(legacy);
+    assert_eq!(rule(&report, "tls10")["unknown"], 2, "{report}");
+}
+
+fn saved_report(document: Value) -> Value {
+    let rules = oyzu_cbom::rules::Rules::load("broken-today".as_ref()).unwrap();
+    serde_json::to_value(
+        rules
+            .check_bytes(document.to_string().as_bytes(), false)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn third_party_algorithm_names_require_a_certain_mapping() {
+    let input: Value = serde_json::from_str(include_str!("made/rules/kit.json")).unwrap();
+    let report = saved_report(input);
+    for id in ["sha1-signature", "3des"] {
+        assert_eq!(rule(&report, id)["broken"], 1, "{report}");
+    }
+    assert_eq!(rule(&report, "rc4")["broken"], 2, "{report}");
+    for name in ["unknown-algorithm", "", "RSA1024", "DES56"] {
+        let report = saved_report(bill(algorithm(
+            name,
+            json!({
+                "primitive":"block-cipher","algorithmFamily":"DES","parameterSetIdentifier":"1024"
+            }),
+        )));
+        for id in [
+            "md5-signature",
+            "sha1-signature",
+            "rc4",
+            "des",
+            "3des",
+            "short-rsa",
+            "short-dh",
+        ] {
+            assert_eq!(rule(&report, id)["unknown"], 1, "{name:?} {report}");
+        }
+    }
+    for (name, id) in [
+        ("sha1WithRsa", "sha1-signature"),
+        ("desEDE", "3des"),
+        ("arcfour", "rc4"),
+    ] {
+        let report = saved_report(bill(algorithm(name, json!({}))));
+        assert_eq!(rule(&report, id)["broken"], 1, "{name} {report}");
+    }
+}
+
+#[test]
+fn pbes1_names_the_cipher_and_hash_when_the_scheme_identifies_them() {
+    let files = Files::new("pbes1");
+    let java = files.write(
+        "Password.java",
+        r#"import javax.crypto.Cipher;
+class Password {
+    Object cipher() throws Exception { return Cipher.getInstance("PBEWithMD5AndDES"); }
+}"#,
+    );
+    let (saved, live) = round_trip(&files, &[java.as_os_str()]);
+    for report in [saved, live] {
+        assert_eq!(rule(&report, "des")["broken"], 1, "{report}");
+        assert_eq!(rule(&report, "md5-signature")["broken"], 0, "{report}");
+    }
+    let report = saved_report(bill(algorithm("PBES1", json!({"primitive":"other"}))));
+    for id in ["des", "3des", "rc4"] {
+        assert_eq!(rule(&report, id)["unknown"], 1, "{report}");
+    }
+}
+
+#[test]
+fn openssl_mac_and_open_keys_do_not_prove_a_signature() {
+    let files = Files::new("openssl-digest-sign");
+    let mac = files.write("hmac.c", include_str!("made/rules/hmac.c"));
+    let key = files.write(
+        "key.c",
+        r#"#include <openssl/evp.h>
+void open(EVP_MD_CTX *c, EVP_PKEY *key) {
+    EVP_DigestSignInit(c, NULL, EVP_sha1(), NULL, key);
+}
+void sign(EVP_MD_CTX *c) {
+    EVP_DigestSignInit(c, NULL, EVP_sha1(), NULL,
+        EVP_PKEY_Q_keygen(NULL, NULL, "RSA", 2048));
+}"#,
+    );
+    let (saved, live) = round_trip(&files, &[mac.as_os_str(), key.as_os_str()]);
+    for report in [saved, live] {
+        let row = rule(&report, "sha1-signature");
+        assert_eq!(row["broken"], 1, "{row}");
+        assert!(
+            row["broken_at"][0].as_str().unwrap().ends_with("key.c:6"),
+            "{row}"
+        );
+        assert!(row["unknown_at"].to_string().contains("key.c:3"), "{row}");
+    }
+}
+
+#[test]
+fn export_can_exceed_the_gate_token_limit() {
+    use oyzu_cbom::{cyclonedx, rules::Rules};
+    let answer = json!({});
+    let artifacts: Vec<_> = (0..110_000)
+        .map(|_| cyclonedx::Artifact {
+            name: "app",
+            sha256: None,
+            answer: &answer,
+            is_source: false,
+        })
+        .collect();
+    let bytes = cyclonedx::encode(&cyclonedx::bill(&artifacts)).unwrap();
+    let rules = Rules::load("broken-today".as_ref()).unwrap();
+    for error in [
+        rules.check_bytes(&bytes, false).err().unwrap(),
+        rules.scan(&artifacts, false).err().unwrap(),
+    ] {
+        assert!(error.contains("CBOM asks for too much work"), "{error}");
+    }
+}
+
+#[test]
+fn go_rsa_records_sign_and_verify_functions() {
+    let files = Files::new("go-sign-functions");
+    let go = files.write(
+        "sign.go",
+        r#"package app
+import ("crypto"; "crypto/rand"; "crypto/rsa"; "crypto/sha1")
+func sign(k *rsa.PrivateKey, d []byte) ([]byte, error) {
+    h := sha1.Sum(d)
+    return rsa.SignPKCS1v15(rand.Reader, k, crypto.SHA1, h[:])
+}
+func verify(k *rsa.PublicKey, d, s []byte) error {
+    h := sha1.Sum(d)
+    return rsa.VerifyPKCS1v15(k, crypto.SHA1, h[:], s)
+}
+"#,
+    );
+    let scan = program().arg("scan").arg(go).output().unwrap();
+    assert!(scan.status.success(), "{scan:?}");
+    let document: Value = serde_json::from_slice(&scan.stdout).unwrap();
+    let asset = document["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["name"] == "RSASSA-PKCS1")
+        .unwrap();
+    assert_eq!(
+        asset["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"],
+        json!(["sign", "verify"]),
+        "{asset}"
+    );
+}
+
+#[test]
+fn every_builtin_row_is_open_without_any_facts() {
+    let report = saved_report(bill(json!({"type":"cryptographic-asset"})));
+    for row in report["rules"].as_array().unwrap() {
+        assert_eq!(row["kept"], 0, "{row}");
+        assert_eq!(row["unknown"], 1, "{row}");
+    }
+}
+
+#[test]
+fn a_partial_use_list_cannot_rule_out_an_unrecognized_use() {
+    let mut asset = algorithm("SHA-1", json!({}));
+    let facts = json!({"occurrence":0,"uses":["cipher","vendor-defined"]});
+    asset["properties"] = json!([{"name":"oyzu-cbom:occurrence-use","value":facts.to_string()}]);
+    let report = saved_report(bill(asset));
+    assert_eq!(rule(&report, "sha1-signature")["unknown"], 1, "{report}");
 }
