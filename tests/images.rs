@@ -359,9 +359,25 @@ impl Detector for Meddler<'_> {
     fn file(&mut self, _: &File) -> Look {
         self.1 += 1;
         if self.1 == 1 {
-            let mut bytes = fs::read(self.0).unwrap();
-            *bytes.last_mut().unwrap() ^= 1;
-            fs::write(self.0, bytes).unwrap();
+            #[cfg(not(windows))]
+            {
+                let mut bytes = fs::read(self.0).unwrap();
+                *bytes.last_mut().unwrap() ^= 1;
+                fs::write(self.0, bytes).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                use std::{os::windows::fs::OpenOptionsExt, time::Duration};
+
+                // The reader denies writes to the data but allows metadata access.
+                const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+                let file = fs::OpenOptions::new()
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .open(self.0)
+                    .unwrap();
+                let time = fs::metadata(self.0).unwrap().modified().unwrap();
+                file.set_modified(time - Duration::from_secs(60)).unwrap();
+            }
         }
         Ok(())
     }
@@ -384,11 +400,16 @@ fn an_image_that_changes_has_no_digest() {
     let path = folder.join("a.iso");
     let bytes = built("planted.iso");
     fs::write(&path, &bytes).unwrap();
+    #[cfg(windows)]
+    let before = fs::metadata(&path).unwrap().modified().unwrap();
     let mut detector = Cryptography::new([]);
     let mut meddler = Meddler(&path, 0);
     let mut both: [&mut dyn Detector; 2] = [&mut meddler, &mut detector];
     let answer = walk::artifact(&folder, "a", &mut both, Limits::default());
+    #[cfg(not(windows))]
     assert_ne!(fs::read(&path).unwrap(), bytes);
+    #[cfg(windows)]
+    assert_ne!(fs::metadata(&path).unwrap().modified().unwrap(), before);
     let mut said = answer["detectors"].as_array().unwrap().iter();
     let reason = "a/a.iso: changed while it was read";
     assert!(

@@ -10,7 +10,7 @@ use super::{
     checks, cipher,
     commands::{Kind, Text},
     declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written},
-    derives, implements, libraries, numbers,
+    derives, implements, libraries, numbers, password_work,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
 };
@@ -54,6 +54,30 @@ pub(in crate::crypto) struct Files {
     projects: BTreeSet<String>,
     /// What holds for all files below a folder.
     globals: Vec<(String, Using)>,
+}
+
+impl Files {
+    pub(in crate::crypto) fn cacheable(&self) -> bool {
+        self.words.is_pristine()
+            && self.sources.is_empty()
+            && self.projects.is_empty()
+            && self.globals.is_empty()
+    }
+
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            words,
+            sources,
+            projects,
+            globals,
+        } = other;
+        // C# source shares the checkout's parser and word table.
+        if !sources.is_empty() || !globals.is_empty() || !words.is_pristine() {
+            return None;
+        }
+        self.projects.extend(projects);
+        Some(())
+    }
 }
 
 struct Source {
@@ -1312,6 +1336,7 @@ impl<'a> Follower<'a> {
                 curve: None,
                 digest: None,
                 cipher: None,
+                derived: None,
             };
             let unchecked = checks::written(&names, body, code, self.words, &self.budget);
             for found in unchecked.unwrap_or_default() {
@@ -1351,6 +1376,7 @@ impl<'a> Follower<'a> {
                 curve: None,
                 digest: None,
                 cipher: None,
+                derived: None,
             };
             let mut walker = Walker::new(self, file, number, (0, 0));
             walker.reader = Some(&mut reader);
@@ -1367,6 +1393,7 @@ struct Given {
     spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
     is_named: bool,
+    iterations: Option<usize>,
 }
 
 /// Goes through some code in the order that it runs.
@@ -2795,6 +2822,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let before = self.at;
             // `size: 2048`
             if self.code.name(self.at).is_some() && self.ahead(1) == What::Sign(b':') {
+                if self
+                    .code
+                    .name(self.at)
+                    .is_some_and(|word| self.all.words.text(word) == "iterations")
+                {
+                    given.iterations = Some(given.values.len());
+                }
                 self.at += 2;
                 given.is_named = true;
             }
@@ -3750,12 +3784,27 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let argument_text = last.and_then(|value| value.text);
             let argument_text = argument_text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
+            let iterations = given.iterations.or_else(|| {
+                (!given.is_named).then_some(
+                    if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
+                        2
+                    } else {
+                        3
+                    },
+                )
+            });
+            let iterations = iterations
+                .and_then(|at| given.values.get(at))
+                .filter(|value| !value.is_choice)
+                .and_then(|value| value.number);
+            let work = password_work(&member, iterations, None);
             reader.member(
                 &member,
                 number,
                 bits,
                 text.as_deref(),
                 argument_text.as_deref(),
+                work,
             );
         }
         given_back(overload.gives)

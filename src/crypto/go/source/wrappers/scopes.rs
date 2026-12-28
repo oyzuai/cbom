@@ -1,0 +1,797 @@
+//! Blocks and declarations in Go source.
+
+use super::super::{Source, What};
+use crate::Budget;
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+};
+
+pub(super) type Span = (usize, usize);
+const MAX_ENTRIES: usize = 128 << 10;
+
+pub(super) struct Work<'a> {
+    file: &'a Budget,
+    left: Cell<usize>,
+}
+
+impl<'a> Work<'a> {
+    pub(super) fn new(file: &'a Budget) -> Self {
+        Self {
+            file,
+            left: Cell::new(file.of_file() / 4),
+        }
+    }
+
+    pub(super) fn spend(&self, count: usize) -> Option<()> {
+        let left = self.left.get().checked_sub(count)?;
+        if self.file.of_file() <= count {
+            return None;
+        }
+        self.left.set(left);
+        self.file.spend(count)
+    }
+}
+
+pub(super) struct Syntax<'s, 'a> {
+    pub source: &'s Source<'a>,
+    mates: Vec<u32>,
+}
+
+impl<'s, 'a> Syntax<'s, 'a> {
+    pub(super) fn read(source: &'s Source<'a>, work: &Work<'_>) -> Option<Self> {
+        let mut mates = vec![u32::MAX; source.tokens.len()];
+        let mut stack = Vec::new();
+        for (at, token) in source.tokens.iter().enumerate() {
+            work.spend(1)?;
+            match token.what {
+                What::Sign(b'(' | b'[' | b'{') => stack.push(at),
+                What::Sign(close @ (b')' | b']' | b'}')) => {
+                    let open = match close {
+                        b')' => b'(',
+                        b']' => b'[',
+                        _ => b'{',
+                    };
+                    if let Some(before) = stack.pop().filter(|before| source.is(*before, open)) {
+                        mates[at] = before as u32;
+                        mates[before] = at as u32;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(Self { source, mates })
+    }
+
+    pub(super) fn name(&self, at: usize) -> Option<&'a str> {
+        match self.source.what(at)? {
+            What::Name(name) if name.len() <= crate::crypto::MAX_NAME => Some(name),
+            _ => None,
+        }
+    }
+
+    pub(super) fn mate(&self, at: usize) -> Option<usize> {
+        let mate = *self.mates.get(at)?;
+        (mate != u32::MAX).then_some(mate as usize)
+    }
+
+    fn next(&self, at: usize) -> usize {
+        self.mate(at).filter(|&mate| mate > at).unwrap_or(at) + 1
+    }
+
+    pub(super) fn call_at(&self, mut at: usize) -> Option<usize> {
+        if self.source.is(at, b'[') {
+            at = self.mate(at)? + 1;
+        }
+        self.source.is(at, b'(').then_some(at)
+    }
+
+    pub(super) fn split(&self, (from, to): Span, work: &Work<'_>) -> Option<Vec<Span>> {
+        let (mut at, mut start) = (from, from);
+        let mut out = Vec::new();
+        while at < to {
+            work.spend(1)?;
+            if self.source.is(at, b',') {
+                out.push((start, at));
+                start = at + 1;
+            }
+            at = self.next(at);
+        }
+        if start < to {
+            out.push((start, to));
+        }
+        Some(out)
+    }
+
+    pub(super) fn bare(&self, (mut from, mut to): Span, work: &Work<'_>) -> Option<Span> {
+        while to > from + 2 && self.source.is(from, b'(') && self.mate(from) == Some(to - 1) {
+            work.spend(1)?;
+            from += 1;
+            to -= 1;
+        }
+        Some((from, to))
+    }
+
+    fn line_break(&self, at: usize) -> bool {
+        if at == 0 || at >= self.source.tokens.len() {
+            return true;
+        }
+        self.source.tokens[at].line > self.source.tokens[at - 1].end_line
+            && match self.source.what(at - 1) {
+                Some(What::Name(name)) => !matches!(
+                    name,
+                    "case"
+                        | "chan"
+                        | "const"
+                        | "default"
+                        | "defer"
+                        | "else"
+                        | "for"
+                        | "func"
+                        | "go"
+                        | "if"
+                        | "import"
+                        | "interface"
+                        | "map"
+                        | "package"
+                        | "range"
+                        | "select"
+                        | "struct"
+                        | "switch"
+                        | "type"
+                        | "var"
+                ),
+                Some(What::Text(_) | What::Number(_) | What::Sign(b')' | b']' | b'}')) => true,
+                Some(What::Sign(sign @ (b'+' | b'-'))) => at >= 2 && self.source.is(at - 2, sign),
+                _ => false,
+            }
+    }
+
+    pub(super) fn statement(&self, mut at: usize, end: usize, work: &Work<'_>) -> Option<usize> {
+        let start = at;
+        while at < end {
+            work.spend(1)?;
+            if at > start && self.line_break(at)
+                || matches!(self.source.what(at), Some(What::Sign(b';' | b')' | b'}')))
+                || self.source.is(at, b':') && !self.source.is(at + 1, b'=')
+            {
+                break;
+            }
+            at = self.next(at);
+        }
+        Some(at.min(end))
+    }
+
+    fn left(&self, mut at: usize, work: &Work<'_>) -> Option<usize> {
+        while at > 0 && !self.line_break(at) {
+            work.spend(1)?;
+            let before = at - 1;
+            if matches!(
+                self.source.what(before),
+                Some(
+                    What::Name("case" | "if" | "for" | "switch")
+                        | What::Sign(b';' | b'{' | b':' | b'=')
+                )
+            ) {
+                break;
+            }
+            if matches!(self.source.what(before), Some(What::Sign(b'(' | b'['))) {
+                break;
+            }
+            at = self
+                .mate(before)
+                .filter(|&open| open < before)
+                .unwrap_or(before);
+        }
+        Some(at)
+    }
+
+    fn body(&self, mut at: usize, work: &Work<'_>) -> Option<Option<usize>> {
+        let start = at;
+        while at < self.source.tokens.len() {
+            work.spend(1)?;
+            match self.source.what(at) {
+                Some(What::Sign(b'{')) => return Some(Some(at)),
+                Some(What::Sign(b'}' | b')' | b']')) => break,
+                _ => {}
+            }
+            // The Go spec gives an unparenthesized literal with a type name
+            // the same opening brace as the statement's block.
+            let literal = matches!(self.name(at), Some("map" | "struct" | "interface" | "func"))
+                || self.source.is(at, b'[')
+                    && (at == start || self.line_break(at) || !self.ends_operand(at - 1));
+            if literal {
+                if let Some(end) = self.type_end(at, work)? {
+                    at = if self.source.is(end, b'{') {
+                        self.next(end)
+                    } else {
+                        end
+                    };
+                    continue;
+                }
+            }
+            at = self.next(at);
+        }
+        Some(None)
+    }
+
+    fn ends_operand(&self, at: usize) -> bool {
+        match self.source.what(at) {
+            Some(What::Name(name)) => !matches!(name, "if" | "for" | "switch" | "range" | "chan"),
+            Some(What::Text(_) | What::Number(_) | What::Sign(b')' | b']' | b'}')) => true,
+            _ => false,
+        }
+    }
+
+    /// The token after a type. Prefixes each lead to one element or result type.
+    fn type_end(&self, mut at: usize, work: &Work<'_>) -> Option<Option<usize>> {
+        let source = self.source;
+        loop {
+            work.spend(1)?;
+            match source.what(at) {
+                Some(What::Sign(b'[') | What::Name("map")) => {
+                    if source.what(at) == Some(What::Name("map")) {
+                        at += 1;
+                    }
+                    let Some(end) = self.group_end(at, b'[') else {
+                        return Some(None);
+                    };
+                    at = end;
+                }
+                Some(What::Name("struct" | "interface")) => {
+                    return Some(self.group_end(at + 1, b'{'));
+                }
+                Some(What::Name("func")) => {
+                    let Some(end) = self.group_end(at + 1, b'(') else {
+                        return Some(None);
+                    };
+                    if self.line_break(end)
+                        || matches!(
+                            source.what(end),
+                            None | Some(What::Sign(b'{' | b'}' | b';' | b',' | b')' | b']'))
+                        )
+                    {
+                        return Some(Some(end));
+                    }
+                    at = end;
+                }
+                Some(What::Sign(b'*')) => at += 1,
+                Some(What::Name("chan")) => {
+                    at += 1;
+                    if source.is(at, b'<') && source.is(at + 1, b'-') {
+                        at += 2;
+                    }
+                }
+                Some(What::Sign(b'<'))
+                    if source.is(at + 1, b'-') && self.name(at + 2) == Some("chan") =>
+                {
+                    at += 3
+                }
+                Some(What::Sign(b'(')) => return Some(self.group_end(at, b'(')),
+                Some(What::Name(_)) => {
+                    at += 1;
+                    if source.is(at, b'.') && matches!(source.what(at + 1), Some(What::Name(_))) {
+                        at += 2;
+                    }
+                    return Some(if source.is(at, b'[') {
+                        self.group_end(at, b'[')
+                    } else {
+                        Some(at)
+                    });
+                }
+                _ => return Some(None),
+            }
+        }
+    }
+
+    fn group_end(&self, at: usize, open: u8) -> Option<usize> {
+        if !self.source.is(at, open) {
+            return None;
+        }
+        self.mate(at).map(|end| end + 1)
+    }
+
+    fn hash_type(&self, (from, to): Span) -> bool {
+        if to == from + 1 && self.name(from) == Some("Hash") {
+            return self
+                .source
+                .open
+                .iter()
+                .any(|import| import.path == "crypto");
+        }
+        to == from + 3
+            && self.source.is(from + 1, b'.')
+            && self.name(from + 2) == Some("Hash")
+            && self
+                .name(from)
+                .and_then(|name| self.source.imports.get(name))
+                .is_some_and(|import| import.path == "crypto")
+    }
+
+    fn named(&self, parts: &[Span]) -> Vec<(usize, usize, bool)> {
+        let (mut named, mut hash) = (false, false);
+        parts
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(index, &(from, to))| {
+                let name = self.name(from)?;
+                if to > from + 1 {
+                    named = !matches!(name, "func" | "struct" | "interface" | "chan" | "map")
+                        && !self.source.is(from + 1, b'.');
+                    hash = named && self.hash_type((from + 1, to));
+                }
+                named.then_some((from, index, hash))
+            })
+            .collect()
+    }
+
+    pub(super) fn signature(
+        &self,
+        at: usize,
+        root: bool,
+        work: &Work<'_>,
+    ) -> Option<Option<Signature>> {
+        let mut head = at + 1;
+        let mut declaration = None;
+        let mut receiver = None;
+        if root {
+            if self.name(head).is_some() {
+                declaration = Some(head);
+                head += 1;
+            } else if self.source.is(head, b'(') {
+                if let Some(end) = self.mate(head) {
+                    if self.name(end + 1).is_some() && self.source.is(end + 2, b'(') {
+                        receiver = (end > head + 2).then_some(head + 1);
+                        head = end + 2;
+                    }
+                }
+            }
+        }
+        let Some(open) = self.call_at(head) else {
+            return Some(None);
+        };
+        let Some(close) = self.mate(open) else {
+            return Some(None);
+        };
+        let result = close + 1;
+        let result_list = self
+            .source
+            .is(result, b'(')
+            .then(|| self.mate(result))
+            .flatten();
+        if self.line_break(result) {
+            return Some(None);
+        }
+        let body = if let Some(end) = result_list {
+            end + 1
+        } else if self.source.is(result, b'{') {
+            result
+        } else if let Some(end) = self.type_end(result, work)? {
+            end
+        } else {
+            return Some(None);
+        };
+        if !self.source.is(body, b'{') || self.line_break(body) {
+            return Some(None);
+        }
+        let params = self.named(&self.split((open + 1, close), work)?);
+        let results = match result_list {
+            Some(end) => self.named(&self.split((result + 1, end), work)?),
+            None => Vec::new(),
+        };
+        Some(Some(Signature {
+            body,
+            declaration,
+            receiver,
+            params,
+            results,
+        }))
+    }
+
+    pub(super) fn factory_type(&self, (from, to): Span) -> bool {
+        self.name(from) == Some("func")
+            && self.source.is(from + 1, b'(')
+            && self.mate(from + 1) == Some(from + 2)
+            && from + 3 < to
+    }
+}
+
+pub(super) struct Signature {
+    pub body: usize,
+    pub declaration: Option<usize>,
+    receiver: Option<usize>,
+    params: Vec<(usize, usize, bool)>,
+    results: Vec<(usize, usize, bool)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Value {
+    Alias(Span),
+    Parameter { function: usize, index: usize },
+    Type,
+    Open,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Local {
+    start: usize,
+    pub value: Value,
+    pub hash: bool,
+}
+
+#[derive(Default)]
+struct Block<'a> {
+    parent: usize,
+    end: usize,
+    head: Option<usize>,
+    switch_name: Option<usize>,
+    names: HashMap<&'a str, Vec<usize>>,
+}
+
+pub(super) struct Scopes<'a> {
+    blocks: Vec<Block<'a>>,
+    at: Vec<u32>,
+    locals: Vec<Local>,
+    declarations: HashSet<usize>,
+    pub(super) functions: Vec<usize>,
+}
+
+impl<'a> Scopes<'a> {
+    pub(super) fn read(syntax: &Syntax<'_, 'a>, work: &Work<'_>) -> Option<Self> {
+        let source = syntax.source;
+        let end = source.tokens.len();
+        let mut scopes = Self {
+            blocks: vec![Block {
+                end,
+                ..Block::default()
+            }],
+            at: vec![0; end],
+            locals: Vec::new(),
+            declarations: HashSet::new(),
+            functions: Vec::new(),
+        };
+        let mut stack = vec![0];
+        let mut signatures = HashMap::new();
+        let mut switches = HashMap::new();
+        let mut writes = Vec::new();
+        let mut definition_equals = HashSet::new();
+        for at in 0..end {
+            work.spend(1)?;
+            while stack.len() > 1 && at >= scopes.blocks[*stack.last()?].end {
+                stack.pop();
+            }
+            let mut block = *stack.last()?;
+            if syntax.name(at) == Some("func") {
+                if let Some(signature) = syntax.signature(at, block == 0, work)? {
+                    if let Some(declaration) = signature.declaration {
+                        scopes.functions.push(declaration);
+                        scopes.declarations.insert(declaration);
+                    }
+                    signatures.entry(signature.body).or_insert(signature);
+                }
+            }
+            if matches!(syntax.name(at), Some("if" | "for" | "switch")) && block != 0 {
+                if let Some(body) = syntax.body(at + 1, work)? {
+                    if let Some(close) = syntax.mate(body) {
+                        let mut end = close + 1;
+                        while syntax.name(end) == Some("else") {
+                            work.spend(1)?;
+                            let Some(next) = syntax.body(end + 1, work)? else {
+                                break;
+                            };
+                            let Some(close) = syntax.mate(next) else {
+                                break;
+                            };
+                            end = close + 1;
+                        }
+                        block = scopes.block(&mut stack, end, Some(body))?;
+                    }
+                }
+            }
+            if matches!(syntax.name(at), Some("case" | "default")) && block != 0 {
+                let outer_end = scopes.blocks[block].end;
+                let colon = syntax.statement(at + 1, outer_end, work)?;
+                if source.is(colon, b':') {
+                    let mut end = colon + 1;
+                    while end < outer_end {
+                        work.spend(1)?;
+                        if matches!(syntax.name(end), Some("case" | "default")) {
+                            break;
+                        }
+                        end = syntax.next(end);
+                    }
+                    let parent = block;
+                    block = scopes.block(&mut stack, end, Some(colon))?;
+                    if let Some(name_at) = scopes.blocks[parent].switch_name {
+                        let hash = syntax.hash_type((at + 1, colon));
+                        scopes.declare(syntax, block, name_at, colon + 1, Value::Open, hash)?;
+                    }
+                }
+            }
+            if source.is(at, b'{') {
+                if let Some(close) = syntax.mate(at) {
+                    block = scopes.block(&mut stack, close, None)?;
+                    scopes.blocks[block].switch_name = switches.remove(&at);
+                    if let Some(signature) = signatures.remove(&at) {
+                        for (name, index, hash) in signature.params {
+                            let value = signature.declaration.map_or(Value::Open, |function| {
+                                Value::Parameter { function, index }
+                            });
+                            scopes.declare(syntax, block, name, at + 1, value, hash)?;
+                        }
+                        for (name, _, hash) in signature.results {
+                            scopes.declare(syntax, block, name, at + 1, Value::Open, hash)?;
+                        }
+                        if let Some(name) = signature.receiver {
+                            scopes.declare(syntax, block, name, at + 1, Value::Open, false)?;
+                        }
+                    }
+                }
+            }
+            scopes.at[at] = block as u32;
+            if let Some(kind @ ("var" | "const" | "type")) = syntax.name(at) {
+                if at > 0 && source.is(at - 1, b'(') && kind == "type" && source.is(at + 1, b')') {
+                    continue;
+                }
+                let (mut first, end) = if source.is(at + 1, b'(') {
+                    (at + 2, syntax.mate(at + 1).unwrap_or(at + 2))
+                } else {
+                    (
+                        at + 1,
+                        syntax.statement(at + 1, scopes.end(block, at), work)?,
+                    )
+                };
+                while first < end {
+                    let last = syntax.statement(first, end, work)?;
+                    scopes.definition(
+                        syntax,
+                        block,
+                        kind,
+                        (first, last),
+                        &mut definition_equals,
+                        work,
+                    )?;
+                    first = last + usize::from(source.is(last, b';') || last == first);
+                }
+            }
+            if source.is(at, b'=')
+                && !source.is(at + 1, b'=')
+                && !definition_equals.contains(&at)
+                && at > 0
+            {
+                let previous = source.what(at - 1);
+                if matches!(previous, Some(What::Sign(b'=' | b'!'))) {
+                    continue;
+                }
+                let short = previous == Some(What::Sign(b':'));
+                let compound = matches!(
+                    previous,
+                    Some(What::Sign(
+                        b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'<' | b'>'
+                    ))
+                );
+                let mut operator = at - usize::from(short || compound);
+                if compound
+                    && operator > 0
+                    && matches!(source.what(operator), Some(What::Sign(b'<' | b'>' | b'^')))
+                    && matches!(
+                        source.what(operator - 1),
+                        Some(What::Sign(b'<' | b'>' | b'&'))
+                    )
+                {
+                    operator -= 1;
+                }
+                if compound
+                    && matches!(previous, Some(What::Sign(b'<' | b'>')))
+                    && operator == at - 1
+                {
+                    continue;
+                }
+                let first = syntax.left(operator, work)?;
+                let parts = syntax.split((first, operator), work)?;
+                if short {
+                    let end = syntax.statement(at + 1, scopes.end(block, at), work)?;
+                    if end >= at + 5
+                        && syntax.name(end - 2) == Some("type")
+                        && source.is(end - 3, b'(')
+                        && source.is(end - 1, b')')
+                    {
+                        if let Some(body) = scopes.blocks[block].head.filter(|&body| body == end) {
+                            if let Some(&(name, _)) = parts.first() {
+                                switches.insert(body, name);
+                            }
+                        }
+                        continue;
+                    }
+                    let values = syntax.split((at + 1, end), work)?;
+                    for (index, &(name, after)) in parts.iter().enumerate() {
+                        if after != name + 1 {
+                            continue;
+                        }
+                        if let Some(binding) = syntax
+                            .name(name)
+                            .and_then(|word| scopes.in_block(block, word, at))
+                        {
+                            writes.push((name, Some(binding)));
+                        } else {
+                            let value = if values.len() == parts.len()
+                                && syntax.name(at + 1) != Some("range")
+                            {
+                                Value::Alias(values[index])
+                            } else {
+                                Value::Open
+                            };
+                            scopes.declare(syntax, block, name, end, value, false)?;
+                        }
+                    }
+                } else {
+                    for part in parts {
+                        let (name, after) = syntax.bare(part, work)?;
+                        if after == name + 1 && syntax.name(name).is_some() {
+                            writes.push((name, None));
+                        }
+                    }
+                }
+            }
+            if source.is(at, b'&') && !source.is(at + 1, b'&') {
+                let from = at + 1;
+                let to = if source.is(from, b'(') {
+                    syntax.next(from)
+                } else {
+                    from + 1
+                };
+                let (name, after) = syntax.bare((from, to), work)?;
+                if after == name + 1 && syntax.name(name).is_some() {
+                    writes.push((name, None));
+                }
+            }
+            if let Some(What::Sign(sign @ (b'+' | b'-'))) = source.what(at) {
+                if at > 0
+                    && source.is(at + 1, sign)
+                    && syntax.name(at - 1).is_some()
+                    && (at < 2 || !source.is(at - 2, b'.'))
+                {
+                    writes.push((at - 1, None));
+                }
+            }
+            if writes.len() > MAX_ENTRIES {
+                return None;
+            }
+        }
+        for (at, binding) in writes {
+            work.spend(1)?;
+            let binding = match (binding, syntax.name(at)) {
+                (None, Some(name)) => scopes.find(at, name, work)?,
+                _ => binding,
+            };
+            if let Some(id) = binding {
+                scopes.locals[id].value = Value::Open;
+            }
+        }
+        Some(scopes)
+    }
+
+    fn block(&mut self, stack: &mut Vec<usize>, end: usize, head: Option<usize>) -> Option<usize> {
+        let id = self.blocks.len();
+        if id == MAX_ENTRIES {
+            return None;
+        }
+        self.blocks.push(Block {
+            parent: *stack.last()?,
+            end,
+            head,
+            ..Block::default()
+        });
+        stack.push(id);
+        Some(id)
+    }
+
+    fn end(&self, block: usize, at: usize) -> usize {
+        let current = &self.blocks[block];
+        current
+            .head
+            .filter(|&head| at < head)
+            .unwrap_or(current.end)
+    }
+
+    fn declare(
+        &mut self,
+        syntax: &Syntax<'_, 'a>,
+        block: usize,
+        at: usize,
+        start: usize,
+        value: Value,
+        hash: bool,
+    ) -> Option<()> {
+        let Some(name) = syntax.name(at).filter(|&name| name != "_") else {
+            return Some(());
+        };
+        if self.locals.len() == MAX_ENTRIES {
+            return None;
+        }
+        self.declarations.insert(at);
+        self.blocks[block]
+            .names
+            .entry(name)
+            .or_default()
+            .push(self.locals.len());
+        let start = if block == 0 { 0 } else { start };
+        self.locals.push(Local { start, value, hash });
+        Some(())
+    }
+
+    fn definition(
+        &mut self,
+        syntax: &Syntax<'_, 'a>,
+        block: usize,
+        kind: &str,
+        (first, last): Span,
+        equals: &mut HashSet<usize>,
+        work: &Work<'_>,
+    ) -> Option<()> {
+        let source = syntax.source;
+        if kind == "type" {
+            let mut value_at = first + 1;
+            value_at += usize::from(source.is(value_at, b'='));
+            let value = if syntax.factory_type((value_at, last)) {
+                Value::Type
+            } else {
+                Value::Open
+            };
+            return self.declare(syntax, block, first, first + 1, value, false);
+        }
+        let mut equal = first;
+        while equal < last && !source.is(equal, b'=') {
+            work.spend(1)?;
+            equal = syntax.next(equal);
+        }
+        let names = syntax.split((first, equal.min(last)), work)?;
+        let values = if equal < last {
+            equals.insert(equal);
+            syntax.split((equal + 1, last), work)?
+        } else {
+            Vec::new()
+        };
+        let hash = names
+            .last()
+            .is_some_and(|&(from, to)| syntax.hash_type((from + 1, to)));
+        for (index, &(name, _)) in names.iter().enumerate() {
+            let value = if values.len() == names.len() && (block != 0 || kind == "const") {
+                Value::Alias(values[index])
+            } else {
+                Value::Open
+            };
+            self.declare(syntax, block, name, last, value, hash)?;
+        }
+        Some(())
+    }
+
+    fn in_block(&self, block: usize, name: &str, at: usize) -> Option<usize> {
+        let ids = self.blocks[block].names.get(name)?;
+        let before = ids.partition_point(|&id| self.locals[id].start <= at);
+        before.checked_sub(1).map(|before| ids[before])
+    }
+
+    fn find(&self, at: usize, name: &str, work: &Work<'_>) -> Option<Option<usize>> {
+        let mut block = self.at.get(at).copied().unwrap_or(0) as usize;
+        loop {
+            work.spend(1 + name.len() / 16)?;
+            if let Some(id) = self.in_block(block, name, at) {
+                return Some(Some(id));
+            }
+            if block == 0 {
+                return Some(None);
+            }
+            block = self.blocks[block].parent;
+        }
+    }
+
+    pub(super) fn local(&self, at: usize, name: &str, work: &Work<'_>) -> Option<Option<Local>> {
+        Some(self.find(at, name, work)?.map(|id| self.locals[id]))
+    }
+
+    pub(super) fn declares(&self, at: usize) -> bool {
+        self.declarations.contains(&at)
+    }
+}

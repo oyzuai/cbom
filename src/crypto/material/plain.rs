@@ -128,7 +128,7 @@ fn close(budget: &Budget, out: &mut Vec<u8>, level: &Level, outer: u8) -> Option
     Some(true)
 }
 
-fn push_length(out: &mut Vec<u8>, length: usize) {
+pub(super) fn push_length(out: &mut Vec<u8>, length: usize) {
     if length < 0x80 {
         out.push(length as u8);
         return;

@@ -70,7 +70,7 @@ public class Commands
     {
         var words = new List<string> { "dgst", "-blake2b512" };
         words.Add(file);
-        Process.Start(Tool, string.Join(" ", words)); // uses: BLAKE2b
+        Process.Start(Tool, string.Join(" ", words)); // uses: BLAKE2b-512
     }
 
     private static void Run(string tool, params string[] words)

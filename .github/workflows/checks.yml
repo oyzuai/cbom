@@ -46,7 +46,7 @@ jobs:
             name=$(basename "$file" .rs)
             [ "$name" = hostile ] || tests+=(--test "$name")
           done
-          cargo test --locked --lib --bins "${tests[@]}"
+          cargo test --locked --no-fail-fast --lib --bins "${tests[@]}"
 
   scripts:
     if: github.event.repository.private != true
@@ -65,6 +65,7 @@ jobs:
       - run: python3 .github/checks/test_contribution.py
       - run: python3 .github/checks/test_guard.py
       - run: python3 .github/checks/test_ai_review.py
+      - run: python3 .github/checks/test_fuzz_find.py
       # With gVisor, so that the tests of the box run too.
       - run: sudo sh watch/machine.sh
       - run: PATH="/opt/cbom-watch:$PATH" python3 watch/test_watch.py
