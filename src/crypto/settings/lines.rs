@@ -189,7 +189,7 @@ fn assignments<'t>(
             Cow::Borrowed(value)
         };
         let said = reader.said;
-        reader.generic(path, name, &filled, line, false);
+        reader.generic(path, name, &filled, line);
         reader.unknown_password(said, value, &path.shown(name), line);
     }
 }
