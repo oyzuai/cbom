@@ -100,6 +100,9 @@ impl Names {
     }
 }
 
+/// Any of these can start and end a text, whatever the other end is.
+const QUOTES: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{ff02}'];
+
 fn name(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -216,7 +219,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 text = &text[c.len_utf8()..];
                 continue;
             }
-            '\'' | '\u{2018}' | '\u{2019}' => {
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{ff07}' => {
                 text = &text[text.find('\n').unwrap_or(text.len())..];
                 continue;
             }
@@ -234,16 +237,16 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 };
                 (Kind::Xml, len)
             }
-            quote @ ('"' | '\u{201c}' | '\u{201d}') => {
+            quote if QUOTES.contains(&quote) => {
                 let mut at = quote.len_utf8();
                 loop {
-                    let Some(end) = text[at..].find(['"', '\u{201c}', '\u{201d}']) else {
+                    let Some(end) = text[at..].find(QUOTES) else {
                         return Ok((out, true));
                     };
                     at += end;
                     at += text[at..].chars().next().ok_or(BROKEN)?.len_utf8();
                     let next = text[at..].chars().next();
-                    if let Some(next @ ('"' | '\u{201c}' | '\u{201d}')) = next {
+                    if let Some(next) = next.filter(|next| QUOTES.contains(next)) {
                         at += next.len_utf8();
                     } else {
                         break;
@@ -1683,11 +1686,8 @@ impl<'a> Lower<'a> {
                         ..part.text.len()
                             - part.text.chars().next_back().ok_or(BROKEN)?.len_utf8()];
                     let word = if inner.len() <= 4096 {
-                        self.words.number(
-                            &inner
-                                .replace(['\u{201c}', '\u{201d}'], "\"")
-                                .replace("\"\"", "\""),
-                        )
+                        self.words
+                            .number(&inner.replace(QUOTES, "\"").replace("\"\"", "\""))
                     } else {
                         self.gap.get_or_insert(OTHER);
                         LONG

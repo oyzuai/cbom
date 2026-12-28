@@ -1785,6 +1785,8 @@ struct Walker<'a, 'b, 'c> {
     end: usize,
     depth: usize,
     locals: Locals,
+    /// Where the statement behind an `else` ends, as far as that is known.
+    else_ends: HashMap<usize, usize>,
     /// Methods inside of this one, by what they give back.
     inner: HashMap<Word, Type>,
     gives: Option<Type>,
@@ -1813,6 +1815,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             end: to as usize,
             depth: 0,
             locals: Locals::default(),
+            else_ends: HashMap::new(),
             inner: HashMap::new(),
             gives: None,
             given: Type::unknown(),
@@ -2018,7 +2021,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         self.locals.restore(mark);
     }
 
-    fn statement_scope(&self, limit: usize) -> Option<(usize, usize)> {
+    fn statement_scope(&mut self, limit: usize) -> Option<(usize, usize)> {
         let head = self.at + 1;
         let body = |head| self.code.close(head).min(limit) + 1;
         let (start, end) = match self.what() {
@@ -2035,7 +2038,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 (start, self.embedded_end(start, limit))
             }
             What::Name(ELSE | DO) if !self.code.is(head, b'{') => {
-                (head, self.embedded_end(head, limit))
+                let end = self.else_ends.get(&self.at).copied();
+                (head, end.unwrap_or_else(|| self.embedded_end(head, limit)))
             }
             _ => return None,
         };
@@ -2066,8 +2070,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         at
     }
 
-    fn embedded_end(&self, mut at: usize, limit: usize) -> usize {
+    fn embedded_end(&mut self, mut at: usize, limit: usize) -> usize {
         let mut tails = Vec::new();
+        // `else if (…) … else if (…) …` ends in one place for all of them.
+        let mut chain = Vec::new();
         'statement: while at < limit && self.all.budget.spend(4).is_some() {
             match self.code.what(at) {
                 What::Sign(b'{') => at = self.code.close(at) + 1,
@@ -2111,6 +2117,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             while let Some(tail) = tails.pop() {
                 match (tail, self.code.what(at)) {
                     (IF, What::Name(ELSE)) | (TRY, What::Name(FINALLY)) => {
+                        if tail == IF && tails.is_empty() {
+                            chain.push(at);
+                        }
                         at += 1;
                         continue 'statement;
                     }
@@ -2128,6 +2137,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             break;
         }
+        self.else_ends
+            .extend(chain.into_iter().map(|from| (from, at)));
         at
     }
 

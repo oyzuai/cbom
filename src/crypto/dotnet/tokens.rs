@@ -147,13 +147,17 @@ impl Words {
         let number = Word::try_from(self.texts.len()).expect("fewer names than fit in memory");
         self.kept += text.len() + 96;
         let trusts = checks::trusts(text);
+        self.telling.push(Self::tells(text));
         let text: Arc<str> = text.into();
         self.texts.push(text.clone());
-        self.telling
-            .push(api::is_telling(&text) || super::implements(&text).is_some() || trusts);
         self.trusts |= trusts;
         self.numbers.insert(text, number);
         number
+    }
+
+    /// Whether something by this name is of interest.
+    pub fn tells(text: &str) -> bool {
+        api::is_telling(text) || super::implements(text).is_some() || checks::trusts(text)
     }
 
     /// The number of a name that is known, without making it one.

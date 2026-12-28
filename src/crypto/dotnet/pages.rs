@@ -301,6 +301,15 @@ fn web<'a>(text: &'a str, handler: bool, budget: &Budget) -> Result<Web<'a>> {
             stream.until(">").ok_or(WEB)?;
             code.push(part, line, Form::Members, budget)?;
         } else {
+            // A file that is put in here can have any code, and a control can
+            // make what it has the name of.
+            let is_included = stream
+                .rest
+                .strip_prefix("<!--")
+                .is_some_and(|rest| has_prefix(rest.trim_start(), "#include"));
+            if is_included || has_prefix(stream.rest, "System.Security.Cryptography") {
+                code.gap.get_or_insert(WEB);
+            }
             // A malformed handler without a directive is still source we didn't read.
             if handler && !stream.rest.starts_with(char::is_whitespace) {
                 code.gap.get_or_insert(LANGUAGE);
@@ -499,30 +508,36 @@ fn fence(
 fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
     let mut stream = Text::new(text);
     let mut code = Code::default();
-    let mut adjacent = false;
+    let mut before = None;
     let mut tags = Vec::new();
-    let mut flows = Vec::new();
+    let mut flows = Vec::<Flow>::new();
     let mut tag_until = usize::MAX;
     let mut text_until = usize::MAX;
     while !stream.rest.is_empty() {
         budget.spend(1).ok_or(SPENT)?;
         let line = stream.line;
         let in_tag = stream.rest.len() > tag_until;
-        let in_code =
-            !in_tag && stream.rest.len() <= text_until && flows.last() == Some(&tags.len());
-        if in_code && stream.rest.starts_with('}') {
+        let in_code = !in_tag
+            && stream.rest.len() <= text_until
+            && flows.last().is_some_and(|flow| flow.tags == tags.len());
+        let in_section = in_code && flows.last().is_some_and(|flow| flow.is_section);
+        let is_end = in_code && stream.rest.starts_with('}');
+        let in_code = in_code && !in_section;
+        if is_end {
             stream.take(1);
             flows.pop();
             code.render.push(sign(b'}'));
-            let rest = stream.rest.trim_start();
-            budget.spend(stream.rest.len() - rest.len()).ok_or(SPENT)?;
+            let rest = match in_section {
+                true => "",
+                false => after_comments(stream.rest, budget)?,
+            };
             if rest
                 .strip_prefix("else")
                 .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '{'))
             {
                 stream.take(stream.rest.len() - rest.len() + 4);
                 razor_flow(&mut stream, "else", line, words, budget, &mut code)?;
-                flows.push(tags.len());
+                flows.push(Flow::code(tags.len()));
             }
         } else if stream.rest.starts_with("@*") {
             stream.take(2);
@@ -540,7 +555,7 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
             }
             stream.take(2);
             code.render.push(sign(b'{'));
-            flows.push(tags.len());
+            flows.push(Flow::code(tags.len()));
         } else if stream.rest.starts_with("@(") {
             stream.take(2);
             let (tokens, gap) = fence(&mut stream, b')', words, budget)?;
@@ -554,10 +569,17 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
         } else if stream.rest.starts_with('@') {
             stream.take(1);
             let name = &stream.rest[..name_len(stream.rest)];
-            if adjacent && !name.is_empty() && stream.rest[name.len()..].starts_with('.') {
-                // Razor leaves email addresses in markup.
+            let is_address = before.is_some_and(char::is_alphanumeric)
+                && !name.is_empty()
+                && stream.rest[name.len()..].starts_with('.');
+            if is_address {
+                // Razor leaves email addresses in markup. It knows other letters
+                // and digits than Rust does.
+                if !before.is_some_and(|c| c.is_ascii()) {
+                    code.gap.get_or_insert(RAZOR);
+                }
                 stream.take(name.len());
-                adjacent = false;
+                before = None;
                 continue;
             }
             let remainder = &stream.rest[name.len()..];
@@ -572,6 +594,10 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                     let (mut tokens, gap) =
                         csharp(directive.trim_end_matches(';'), line, words, budget)
                             .map_err(as_razor)?;
+                    // Attributes that are code can then have it under any name.
+                    if is_renamed(&tokens, words) {
+                        code.gap.get_or_insert(RAZOR);
+                    }
                     let mut import = vec![word(USING)];
                     import.append(&mut tokens);
                     import.push(sign(b';'));
@@ -587,6 +613,9 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                     }
                     stream.take(1);
                     let (tokens, gap) = fence(&mut stream, b'}', words, budget)?;
+                    if markup(&tokens) {
+                        code.gap.get_or_insert(RAZOR);
+                    }
                     code.push(Form::Members, tokens, gap)?;
                 }
                 "inject" => {
@@ -621,7 +650,10 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                     }
                     stream.take(name.len());
                     razor_flow(&mut stream, name, line, words, budget, &mut code)?;
-                    flows.push(tags.len());
+                    flows.push(Flow {
+                        tags: tags.len(),
+                        is_section: name == "section",
+                    });
                 }
                 "else" | "do" | "switch" | "try" | "helper" | "attribute" | "language" => {
                     code.gap.get_or_insert(RAZOR);
@@ -722,8 +754,8 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                     }
                     stream.take(head.len());
                     razor_flow(&mut stream, head, line, words, budget, &mut code)?;
-                    flows.push(tags.len());
-                    adjacent = false;
+                    flows.push(Flow::code(tags.len()));
+                    before = None;
                     continue;
                 }
                 let (mut tokens, gap) = fence(&mut stream, b';', words, budget)?;
@@ -732,20 +764,82 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                 }
                 tokens.push(sign(b';'));
                 code.push(Form::Statements, tokens, gap)?;
-                adjacent = false;
+                before = None;
                 continue;
+            } else if is_name(c) && !before.is_some_and(is_name) {
+                // An attribute of a tag helper can be code without saying so.
+                let (name, rest) = stream.rest.split_at(name_len(stream.rest));
+                if Words::tells(name) {
+                    let member = match in_tag {
+                        true => match after_comments(rest, budget)?.strip_prefix('.') {
+                            Some(rest) => Some(after_comments(rest, budget)?),
+                            None => None,
+                        },
+                        // `MD5. The next sentence`
+                        false => rest.strip_prefix('.'),
+                    };
+                    if member.is_some_and(|rest| rest.starts_with(is_name)) {
+                        code.gap.get_or_insert(RAZOR);
+                    }
+                }
             }
             stream.take(c.len_utf8());
-            adjacent = c.is_alphanumeric() || c == '_';
+            before = Some(c);
             continue;
         }
-        adjacent = false;
+        before = None;
         code.check_size()?;
     }
     if !flows.is_empty() {
         code.gap.get_or_insert(RAZOR);
     }
     Ok(code)
+}
+
+/// Code that markup can stand in, or a section, which is markup up to its bracket.
+struct Flow {
+    /// How many tags are open around it.
+    tags: usize,
+    is_section: bool,
+}
+
+impl Flow {
+    fn code(tags: usize) -> Self {
+        Self {
+            tags,
+            is_section: false,
+        }
+    }
+}
+
+/// What comes behind the space and the comments that can stand before `else`.
+fn after_comments<'a>(text: &'a str, budget: &Budget) -> Result<&'a str> {
+    let mut rest = text.trim_start();
+    loop {
+        let end = match rest.get(..2) {
+            Some("@*") => "*@",
+            Some("/*") => "*/",
+            Some("//") => "\n",
+            _ => break,
+        };
+        let Some((_, after)) = rest[2..].split_once(end) else {
+            budget.spend(rest.len()).ok_or(SPENT)?;
+            break;
+        };
+        rest = after.trim_start();
+    }
+    budget.spend(text.len() - rest.len()).ok_or(SPENT)?;
+    Ok(rest)
+}
+
+/// `using static System.Security.Cryptography.MD5`, or with a name of one's own
+fn is_renamed(tokens: &[Token], words: &Words) -> bool {
+    let has = |what| tokens.iter().any(|token| token.what == what);
+    (has(What::Name(tokens::STATIC)) || has(What::Sign(b'=')))
+        && tokens.iter().any(|token| match token.what {
+            What::Name(word) => words.is_telling(word) || words.text(word) == "Cryptography",
+            _ => false,
+        })
 }
 
 fn void_tag(name: &str) -> bool {
@@ -821,11 +915,11 @@ fn is_directive_modifier(c: char) -> bool {
 }
 
 fn markup(tokens: &[Token]) -> bool {
-    // At a statement boundary, '<' followed by a name or '/' is a tag.
+    // At a statement boundary, '<' followed by a name, '/' or '!' is a tag.
     tokens.windows(2).enumerate().any(|(at, pair)| {
         pair[0].what == What::Sign(b'<')
-            && matches!(pair[1].what, What::Name(_) | What::Sign(b'/'))
-            && (at == 0 || matches!(tokens[at - 1].what, What::Sign(b'{' | b'}' | b';')))
+            && matches!(pair[1].what, What::Name(_) | What::Sign(b'/' | b'!'))
+            && (at == 0 || matches!(tokens[at - 1].what, What::Sign(b'{' | b'}' | b';' | b':')))
     })
 }
 
@@ -836,10 +930,15 @@ fn implicit(
 ) -> Result<(Vec<Token>, Option<&'static str>)> {
     let mut out = Vec::new();
     let mut gap = None;
-    if stream.rest.starts_with("await ") {
-        let (tokens, _) = csharp(stream.take(6), stream.line, words, budget).map_err(as_razor)?;
-        out.extend(tokens);
-        let rest = stream.rest.trim_start_matches([' ', '\t']);
+    let is_space = |c: char| c.is_whitespace() && c != '\n';
+    let after = stream.rest.strip_prefix("await");
+    if after.is_some_and(|rest| rest.starts_with(is_space)) {
+        out.push(Token {
+            what: What::Name(tokens::AWAIT),
+            line: stream.line,
+        });
+        stream.take(5);
+        let rest = stream.rest.trim_start_matches(is_space);
         stream.take(stream.rest.len() - rest.len());
     }
     loop {
@@ -850,12 +949,16 @@ fn implicit(
         let line = stream.line;
         let (tokens, _) = csharp(stream.take(end), line, words, budget).map_err(as_razor)?;
         out.extend(tokens);
-        while let Some((open, close)) = match stream.rest.as_bytes().first() {
-            Some(b'(') => Some((b'(', b')')),
-            Some(b'[') => Some((b'[', b']')),
+        // `Model!.Name`, `Model?[0]`
+        while let Some((signs, open, close)) = match stream.rest.as_bytes() {
+            [b'(', ..] => Some((1, b'(', b')')),
+            [b'!', b'(', ..] => Some((2, b'(', b')')),
+            [b'[', ..] => Some((1, b'[', b']')),
+            [b'!' | b'?', b'[', ..] => Some((2, b'[', b']')),
+            [b'!', b'?', b'[', ..] => Some((3, b'[', b']')),
             _ => None,
         } {
-            stream.take(1);
+            stream.take(signs);
             out.push(Token {
                 what: What::Sign(open),
                 line: stream.line,
@@ -870,6 +973,9 @@ fn implicit(
             if out.len() > MAX_TOKENS {
                 return Err(SPENT);
             }
+        }
+        if stream.rest.starts_with("!.") || stream.rest.starts_with("!?.") {
+            stream.take(1);
         }
         let dot = if stream.rest.starts_with("?.") {
             "?."
