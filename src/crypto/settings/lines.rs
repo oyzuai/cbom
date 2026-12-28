@@ -3,8 +3,9 @@
 use super::{
     super::{algorithms::ssh, Evidence},
     meaning::{
-        alone, is_crypto, lists_packages, low, names_any, ssh_list, Reader, Setting, SettingPath,
-        OPEN, OPEN_NAMED, OTHER_SETTINGS, TOO_MUCH, UNKNOWN,
+        alone, begins_kept, has_kept, is_crypto, lists_packages, low, may_be_kept, names_any,
+        ssh_list, Reader, Setting, SettingPath, OPEN, OPEN_NAMED, OTHER_SETTINGS, TOO_MUCH,
+        UNKNOWN,
     },
     Format,
 };
@@ -63,6 +64,9 @@ fn assignments<'t>(
     let mut depth = 0;
     let is_project = reader.is_project();
     let mut in_packages = false;
+    // Also one that can't be read otherwise, such as `testenv:lint`.
+    let mut under = "";
+    let mut section_lists = false;
     let compatible = matches!(format, Format::Ini | Format::Env);
     for (line, row) in input {
         // More lines of a list are indented.
@@ -71,10 +75,11 @@ fn assignments<'t>(
         if is_project && !row.is_empty() {
             in_packages = is_more && in_packages
                 || !row.starts_with('[')
-                    && section
-                        .split('.')
-                        .chain([assignment(row).0])
-                        .any(lists_packages);
+                    && (section_lists
+                        || lists_packages(
+                            reader.file.name(),
+                            under.split('.').chain([assignment(row).0]),
+                        ));
             if in_packages {
                 continue;
             }
@@ -91,6 +96,8 @@ fn assignments<'t>(
         }
         if let Some(heading) = row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
             let heading = heading.trim();
+            under = heading;
+            section_lists = is_project && lists_packages(reader.file.name(), heading.split('.'));
             if !plain_name(heading) {
                 unsupported = true;
                 if unread.is_none() && relevant(row) {
@@ -176,23 +183,34 @@ fn assignments<'t>(
         if value.contains(['$', '{']) && reader.password_hash(value, &path.shown(name), line) {
             continue;
         }
-        let value = if literal.is_none() && value.contains('$') {
+        let filled = if literal.is_none() && value.contains('$') {
             Cow::Owned(variables(value))
         } else {
             Cow::Borrowed(value)
         };
-        reader.generic(path, name, &value, line, false);
+        let said = reader.said;
+        reader.generic(path, name, &filled, line, false);
+        reader.unknown_password(said, value, &path.shown(name), line);
     }
 }
 
 fn relevant(row: &str) -> bool {
     let (name, rest) = assignment(row);
     let name = name.rsplit('.').next().unwrap_or(name);
+    if holds_kept(row) {
+        return true;
+    }
     // A malformed assignment can still have an identifiable credential name.
     if rest.starts_with(['=', ':']) && plain_name(name) && super::meaning::is_secret(&low(name)) {
-        return false;
+        return may_be_kept(rest[1..].trim(), true);
     }
     names_any(row)
+}
+
+/// Whether what is kept of a password is in a line, wherever that is.
+fn holds_kept(row: &str) -> bool {
+    let value = assignment(row).1.trim_start_matches(['=', ':']).trim();
+    may_be_kept(value, false) || has_kept(row)
 }
 
 fn assignment(row: &str) -> (&str, &str) {
@@ -278,6 +296,10 @@ fn plain_text<'t>(text: &'t str, depth: &mut usize) -> (&'t str, bool) {
                     *depth += 1;
                 }
             }
+            // `{SSHA}` and what is kept of a password after it.
+            None if byte == b'{' && begins_kept(&text[at..]) => {
+                bytes.by_ref().find(|(_, byte)| *byte == b'}');
+            }
             None if byte == b'{' => {
                 valid = false;
                 *depth += 1;
@@ -285,6 +307,9 @@ fn plain_text<'t>(text: &'t str, depth: &mut usize) -> (&'t str, bool) {
             None if byte == b'}' => {
                 valid = false;
                 *depth = depth.saturating_sub(1);
+            }
+            None if byte == b';' && at + 1 == text.len() && holds_kept(text) => {
+                return (&text[..at], valid);
             }
             None if matches!(byte, b';' | b'\\' | b'`') => valid = false,
             None => {}

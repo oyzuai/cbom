@@ -68,11 +68,20 @@ levels. For example, `[tls]` makes `min_version` a TLS version. The occurrence s
 the two closest enclosing names and the last key part, at the line of the assignment.
 A name that selects algorithms can use a TOML list. Without a selecting name, only
 a scalar with a specific full algorithm or suite name counts, or a scalar with several
-of them, separated by commas, colons, semicolons or spaces. A text that names one among
-other words gives an unread reason. Bare labels such as `AES`, `DES` and `RSA`, TOML
+of them, separated by commas, colons, semicolons or spaces. A text that names one in
+any other way gives an unread reason, whatever stands between the names. Bare labels such as `AES`, `DES` and `RSA`, TOML
 arrays, and lists of features or keywords supply no choice and give no reason. Fields
 for exclusions and disabled algorithms supply none either. A checksum digest is data.
 An explicit hash name in a checksum setting can name the algorithm.
+
+A setting that is turned on and has a version of TLS in its name allows that version.
+Where the program isn't known, a number other than `0` under a name for cryptography
+gives an unread reason, unless the name says that it is an amount, such as a time limit,
+a size or a port.
+
+Names of packages can be those of algorithms. They are passed over only in the places
+where `pyproject.toml`, `setup.cfg`, `tox.ini`, `Pipfile` and Gradle's `*.versions.toml`
+list them. Every other setting in these files is read as anywhere else.
 
 Credential sections can contain ordinary algorithm settings. A scalar whose own
 name is a credential counts only if its complete value names an algorithm.

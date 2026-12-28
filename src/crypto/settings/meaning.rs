@@ -9,7 +9,7 @@ use super::{
     super::{
         algorithms::{curve, ffdhe, size, ssh, tls, Algorithm},
         checks::{self, Checks},
-        Cryptography, Evidence, File, Finding, Occurrence, NO_SETTINGS,
+        Cryptography, Evidence, File, Finding, Occurrence, WorkParameters, WorkValue, NO_SETTINGS,
     },
     java,
     names::{self, Algorithms, Word},
@@ -114,26 +114,96 @@ impl<'a> SettingPath<'a> {
     }
 }
 
-/// Whether the settings of a Python project list packages under this name, which
-/// can be called like an algorithm.
-pub(super) fn lists_packages(name: &str) -> bool {
-    matches!(
-        low(name).replace(['-', '_'], "").as_str(),
-        "dependencies"
-            | "devdependencies"
-            | "optionaldependencies"
-            | "constraintdependencies"
-            | "overridedependencies"
-            | "builddependencies"
-            | "dependencygroups"
-            | "extras"
-            | "requires"
-            | "installrequires"
-            | "setuprequires"
-            | "testsrequire"
-            | "extrasrequire"
-            | "deps"
-    )
+/// The places in files about a project that list packages, which can be called
+/// like an algorithm. `*` stands for any one name, and what is below is meant too.
+const PACKAGES: &[(&str, &[&str])] = &[
+    (
+        "pyproject.toml",
+        &[
+            "build-system.requires",
+            "dependency-groups",
+            "project.dependencies",
+            "project.optional-dependencies",
+            "tool.flit.metadata.dev-requires",
+            "tool.flit.metadata.requires",
+            "tool.flit.metadata.requires-extra",
+            "tool.hatch.envs.*.dependencies",
+            "tool.hatch.envs.*.extra-dependencies",
+            "tool.pdm.dev-dependencies",
+            "tool.pdm.overrides",
+            "tool.pixi.dependencies",
+            "tool.pixi.feature.*.dependencies",
+            "tool.pixi.feature.*.pypi-dependencies",
+            "tool.pixi.pypi-dependencies",
+            "tool.poetry.dependencies",
+            "tool.poetry.dev-dependencies",
+            "tool.poetry.extras",
+            "tool.poetry.group.*.dependencies",
+            "tool.setuptools.dynamic.dependencies",
+            "tool.setuptools.dynamic.optional-dependencies",
+            "tool.uv.build-constraint-dependencies",
+            "tool.uv.constraint-dependencies",
+            "tool.uv.dev-dependencies",
+            "tool.uv.extra-build-dependencies",
+            "tool.uv.override-dependencies",
+            "tool.uv.sources",
+        ],
+    ),
+    (
+        "setup.cfg",
+        &[
+            "options.extras_require",
+            "options.install_requires",
+            "options.setup_requires",
+            "options.tests_require",
+        ],
+    ),
+    (
+        "tox.ini",
+        &[
+            "testenv.deps",
+            "testenv.extras",
+            "testenv:*.deps",
+            "testenv:*.extras",
+            "tox.requires",
+        ],
+    ),
+    // All but these are groups of packages, with names of one's own.
+    ("pipfile", &["*.*"]),
+    (
+        ".versions.toml",
+        &["bundles", "libraries", "metadata", "plugins", "versions"],
+    ),
+];
+const OF_PIPENV: &[&str] = &["source", "requires", "scripts", "pipenv", "pipfile"];
+
+/// Whether a file about a project lists packages at this place in it.
+pub(super) fn lists_packages<'n>(file: &str, path: impl Iterator<Item = &'n str> + Clone) -> bool {
+    let file = file.to_ascii_lowercase();
+    let Some((name, places)) = PACKAGES.iter().find(|(name, _)| match name {
+        name if name.starts_with('.') => file.ends_with(name),
+        name => file == *name,
+    }) else {
+        return false;
+    };
+    if *name == "pipfile"
+        && path
+            .clone()
+            .next()
+            .is_some_and(|top| OF_PIPENV.contains(&top))
+    {
+        return false;
+    }
+    let same = |part: &str, name: &str| match part.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => part == name,
+    };
+    places.iter().any(|place| {
+        let mut path = path.clone();
+        place
+            .split('.')
+            .all(|part| path.next().is_some_and(|name| same(part, name)))
+    })
 }
 
 fn ignored(name: &str, low: &str) -> bool {
@@ -185,6 +255,44 @@ fn is_joined(value: &str) -> bool {
         })
 }
 
+/// Whether a word names one algorithm, suite, version or group, and nothing else.
+fn is_specific(word: &str) -> bool {
+    specific_name(word)
+        && (names::group(word).is_some()
+            || self::word(word.as_bytes()).is_some()
+                && (names::version(word, false).is_some()
+                    || names::algorithms(word).is_some()
+                    || names::suite(word).is_some()))
+}
+
+/// Whether any part of a text is such a word, whatever stands between them.
+fn names_one(text: &str) -> bool {
+    let is_inside = |c: char| c.is_ascii_alphanumeric() || "-_./+@".contains(c);
+    // As in `image@sha256:9333a0ba...`.
+    let parts = text.split(|c: char| c.is_whitespace() || ",;@\"'()".contains(c));
+    let parts = parts.filter(|part| !is_hash(part));
+    let mut words = parts.flat_map(|part| part.split(|c: char| !is_inside(c)));
+    words.any(|word| {
+        is_specific(word)
+            || word
+                .split(['/', '+', '@'])
+                .any(|word| is_specific(word) || word.split(['_', '.']).any(is_specific))
+            || word.split("--").any(is_specific)
+    })
+}
+
+/// Whether a text is nothing but words for ciphers, as in `ECDHE+AESGCM`.
+fn is_mixed(text: &str) -> bool {
+    let words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    let words = words.filter(|word| !word.is_empty());
+    words.clone().count() > 1
+        && words.into_iter().all(|word| {
+            word.bytes().all(|byte| byte.is_ascii_digit())
+                || names::cipher_word(word).is_some()
+                || names::algorithms(word).is_some()
+        })
+}
+
 pub(super) fn is_secret(low: &str) -> bool {
     matches!(low, "credentials" | "secrets")
         || ["password", "passwd", "passphrase", "secret", "token", "key"]
@@ -220,11 +328,10 @@ pub(super) struct Reader<'a, 'f> {
 }
 
 impl Reader<'_, '_> {
-    /// Whether it is about a Python project, and the packages that it needs.
+    /// Whether it is about a project, and the packages that it needs.
     pub(super) fn is_project(&self) -> bool {
-        const FILES: [&str; 3] = ["pyproject.toml", "setup.cfg", "tox.ini"];
-        let name = self.file.name();
-        FILES.iter().any(|file| name.eq_ignore_ascii_case(file))
+        let name = self.file.name().to_ascii_lowercase();
+        PACKAGES.iter().any(|(file, _)| name.ends_with(file))
     }
 
     /// Other settings are read here, from a file or all of a folder.
@@ -350,23 +457,29 @@ impl Reader<'_, '_> {
                 });
         let shown = super::super::name(original);
         let leaf = low(name);
-        if is_secret(&leaf) {
+        let is_secret = is_secret(&leaf);
+        // In a list of ciphers the others are told first.
+        let is_listed = leaf.contains("cipher")
+            && kept(value.trim()).is_none()
+            && value.split(':').next().is_some_and(names_any);
+        if !is_listed && self.password_hash(value, &shown, line) {
+            return;
+        }
+        if is_secret {
             self.secret_choice(&shown, value, line);
             return;
         }
-        if self.password_hash(value, &shown, line) {
-            return;
-        }
-        let value = if !literal && value.contains('$') {
+        let filled = if !literal && value.contains('$') {
             Cow::Owned(super::lines::variables(value))
         } else {
             Cow::Borrowed(value)
         };
+        let said = self.said;
         self.interpret(
             &Setting {
                 name: name_of_choice(name, &leaf),
                 shown: &shown,
-                value: &value,
+                value: &filled,
                 line,
                 tls: path.tls || command,
                 named: path.named,
@@ -375,12 +488,27 @@ impl Reader<'_, '_> {
             },
             SettingMode::CompatibleLine,
         );
+        self.unknown_password(said, value, &shown, line);
+    }
+
+    /// Where nothing was told of a setting since `said`, it can still have what is
+    /// kept of a password in a form that isn't known.
+    pub(super) fn unknown_password(&mut self, said: usize, value: &str, shown: &str, line: u32) {
+        if self.said == said && may_be_kept(value, false) {
+            self.missed(shown, line, UNKNOWN);
+        }
     }
 
     /// A password hash uses the same dollar signs as a variable, so this comes
     /// before those are looked for.
     pub(super) fn password_hash(&mut self, value: &str, shown: &str, line: u32) -> bool {
-        value.len() <= MAX_VALUE && self.kept_password(value.trim(), shown, line)
+        let value = value.trim();
+        if value.len() > MAX_VALUE {
+            return false;
+        }
+        // Docker Compose takes two dollar signs for one.
+        self.kept_password(value, shown, line)
+            || value.contains("$$") && self.kept_password(&value.replace("$$", "$"), shown, line)
     }
 
     /// A file of an unknown program has no program-specific defaults, and its
@@ -404,10 +532,17 @@ impl Reader<'_, '_> {
             }
             return;
         }
-        if is_name(&leaf) && leaf != "checksum" {
+        let value = value.trim();
+        if self.version_switch(path, name, &leaf, value, line) {
             return;
         }
-        let value = value.trim();
+        if is_name(&leaf) && leaf != "checksum" {
+            // `tls_group`, and not where a file is.
+            if !list && is_crypto(name) && value.len() <= MAX_VALUE && !is_place(&leaf, value) {
+                self.unnamed(path, name, &leaf, value, line);
+            }
+            return;
+        }
         let choice = matches!(
             leaf.as_str(),
             "hash" | "digest" | "signature" | "kem" | "checksum"
@@ -458,23 +593,55 @@ impl Reader<'_, '_> {
         );
     }
 
-    /// A text of more than one name, under a name that says nothing. A list of
-    /// algorithms counts as each of them would alone.
+    /// `TLSv1.1 = 1` and `ssl.v3.enabled = true`, where the names above it say
+    /// which version it is about.
+    fn version_switch(
+        &mut self,
+        path: SettingPath<'_>,
+        name: &str,
+        leaf: &str,
+        value: &str,
+        line: u32,
+    ) -> bool {
+        let is_part = !leaf.is_empty() && leaf.bytes().all(|byte| byte.is_ascii_digit());
+        if !path.tls || !is_part && !matches!(leaf, "enable" | "enabled" | "allow" | "allowed") {
+            return false;
+        }
+        let names = path.parents.map(low).concat() + leaf;
+        let Some(version) = version_in(&names).or_else(|| version_in(&format!("tls{names}")))
+        else {
+            return false;
+        };
+        let shown = path.shown(name);
+        let is_on = value == "1" || switch(value) == Some(true);
+        let is_off = value == "0" || switch(value) == Some(false);
+        if is_on && !has_any(&names, REFUSES) {
+            self.tls(&shown, line).versions.insert(version);
+        } else if !is_off || has_any(&names, REFUSES) {
+            self.missed(&shown, line, UNKNOWN);
+        }
+        true
+    }
+
+    /// A text under a name that says nothing. A list of algorithms counts as each
+    /// of them would alone. What names one in any other way is told, unless it is
+    /// a word that has other meanings too.
     fn unnamed(&mut self, path: SettingPath<'_>, name: &str, leaf: &str, value: &str, line: u32) {
-        if !names_any(value) || is_hash(value) {
+        let work = value.len().saturating_mul(48);
+        if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
+            if names_any(value) {
+                self.missed(name, line, TOO_MUCH);
+            }
             return;
         }
-        let work = value.len().saturating_mul(16);
-        if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
-            return self.missed(name, line, TOO_MUCH);
+        if is_hash(value) {
+            return;
         }
-        let is_known = |part: &str| {
-            specific_name(part)
-                && word(part.as_bytes()).is_some()
-                && (names::algorithms(part).is_some() || names::suite(part).is_some())
-        };
         let parts = value.split(|c: char| c.is_whitespace() || ",:;".contains(c));
         let parts = parts.filter(|part| !part.is_empty());
+        let is_known = |part: &str| {
+            is_specific(part) && (names::algorithms(part).is_some() || names::suite(part).is_some())
+        };
         if parts.clone().count() > 1 && parts.clone().all(is_known) {
             for part in parts {
                 if self.file.budget.spend(64 + 4 * name.len()).is_none() {
@@ -484,8 +651,18 @@ impl Reader<'_, '_> {
             }
             return;
         }
-        let mut words = value.split(|c: char| !c.is_ascii_alphanumeric() && !"-_./+@".contains(c));
-        if matches!(leaf, "run" | "command") || is_joined(value) || words.any(is_known) {
+        if is_place("", value) {
+            return;
+        }
+        let is_command = matches!(leaf, "run" | "command");
+        // As Java writes them: `RSA/ECB/OAEPWithSHA-256AndMGF1Padding`.
+        let is_java = value.to_ascii_lowercase().ends_with("padding")
+            && value.split('/').count() == 3
+            && value.split('/').next().is_some_and(names_any);
+        if names_one(value)
+            || is_java
+            || names_any(value) && (is_command || is_joined(value) || is_mixed(value))
+        {
             let reason = if is_open(value) { CHOSEN } else { UNKNOWN };
             self.missed(name, line, reason);
         }
@@ -493,13 +670,15 @@ impl Reader<'_, '_> {
 
     fn secret_choice(&mut self, shown: &str, value: &str, line: u32) {
         let value = value.trim();
-        if !specific_name(value) {
-            return;
-        }
-        if let Some(Ok(algorithm)) = super::signature_names::lookup(value, shown) {
-            self.set(&[algorithm], shown, line);
-        } else if let Some(algorithms) = names::algorithms(value) {
+        let algorithms =
+            specific_name(value).then(|| match super::signature_names::lookup(value, shown) {
+                Some(Ok(algorithm)) => Some(vec![algorithm]),
+                _ => names::algorithms(value),
+            });
+        if let Some(algorithms) = algorithms.flatten() {
             self.set(&algorithms, shown, line);
+        } else if may_be_kept(value, true) {
+            self.missed(shown, line, UNKNOWN);
         }
     }
 
@@ -570,6 +749,7 @@ impl Reader<'_, '_> {
             low: &low,
             value,
             tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
+            is_any: mode != SettingMode::Known,
             of: setting,
         };
         if !ignored(setting.name, &low) && !is_name(&low) {
@@ -581,7 +761,7 @@ impl Reader<'_, '_> {
                 };
             }
         }
-        if self.by_name(&one) {
+        if self.by_own_name(&one) || self.by_name(&one) {
             return;
         }
         // Any program that takes such a name means the algorithm.
@@ -610,11 +790,35 @@ impl Reader<'_, '_> {
             return true;
         }
         // Also `name:$2y$...`, as Apache writes them.
-        let after = value.split_once(':').map_or("", |(_, after)| after);
-        let Some(name) = kept(value).or_else(|| kept(after)) else {
+        let (before, after) = value.split_once(':').unwrap_or_default();
+        let (before, hash) = match kept(value) {
+            Some(_) => ("", value),
+            None => (before, after),
+        };
+        let Some((name, work)) = kept(hash) else {
             return false;
         };
-        self.set(&names::algorithms(name).unwrap_or_default(), shown, line);
+        let cost = value.len().saturating_mul(48);
+        if value.len() > MAX_VALUE || self.file.budget.spend(cost).is_none() {
+            self.missed(shown, line, TOO_MUCH);
+            return true;
+        }
+        // Neither who has the password nor what is kept of it names cryptography.
+        let rest = hash.get(1..).and_then(|hash| hash.split_once(['$', '}']));
+        let rest = rest.map_or("", |(_, rest)| rest);
+        if names_any(before) || names_one(before) || names_one(rest) {
+            self.missed(shown, line, UNKNOWN);
+        }
+        let algorithms = names::algorithms(name).unwrap_or_default();
+        if work.is_empty() {
+            self.set(&algorithms, shown, line);
+            return true;
+        }
+        for algorithm in algorithms {
+            let place = self.place(shown, line, Evidence::Config);
+            self.into
+                .found_with_work(algorithm, None, place, work.clone());
+        }
         true
     }
 
@@ -668,6 +872,32 @@ impl Reader<'_, '_> {
                     ..*setting
                 });
             }
+        }
+    }
+
+    /// What a setting turns on or off by its own name: `sslv3 = 1`, `allow_rc4 = yes`.
+    fn by_own_name(&mut self, one: &One) -> bool {
+        let Setting { shown, line, .. } = *one.of;
+        let version = version_in(one.low);
+        let on = match one.value {
+            "0" | "1" if version.is_none() && is_amount(one.of.name) => None,
+            "0" => Some(false),
+            "1" => Some(true),
+            value => switch(value),
+        };
+        match (has_any(one.low, REFUSES), on, version) {
+            (false, Some(true), Some(version)) => {
+                self.tls(shown, line).versions.insert(version);
+                true
+            }
+            // It isn't refused, and whether it is used depends on the program.
+            (true, Some(false), _)
+                if one.is_any && (version.is_some() || names_one(one.of.name)) =>
+            {
+                self.missed(shown, line, UNKNOWN);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -764,7 +994,8 @@ impl Reader<'_, '_> {
         } else {
             return match switch(value) {
                 Some(on) => self.switched(one, on),
-                None => value == "1" && is_switch(low) && self.switched(one, true),
+                None if value == "1" && is_switch(low) => self.switched(one, true),
+                None => false,
             };
         }
         true
@@ -1113,7 +1344,15 @@ impl Reader<'_, '_> {
             return;
         }
         if is_number(value) {
-            if value == "1" && is_switch(low) && one.is_crypto() {
+            let is_told = match one.is_any {
+                true => {
+                    value.contains(|c: char| !"0.".contains(c))
+                        && is_plain_number(value)
+                        && !(value.contains('.') && is_dependency(shown))
+                }
+                false => value == "1" && is_switch(low),
+            };
+            if is_told && one.is_crypto() && !is_amount(one.of.name) {
                 self.missed(shown, line, UNKNOWN);
             }
             return;
@@ -1137,6 +1376,8 @@ struct One<'a, 's> {
     low: &'a str,
     value: &'a str,
     tls: bool,
+    /// The program that reads it isn't known.
+    is_any: bool,
     of: &'a Setting<'s>,
 }
 
@@ -1558,6 +1799,61 @@ pub(super) fn switch(value: &str) -> Option<bool> {
     })
 }
 
+/// Words that turn what a setting is about into its opposite.
+const REFUSES: &[&str] = &[
+    "disable", "skip", "without", "notls", "nossl", "deny", "reject", "forbid", "block", "exclude",
+    "ignore", "prevent", "remove",
+];
+
+/// A version of TLS in a setting's name: `allowsslv3`, `tls10enabled`.
+fn version_in(low: &str) -> Option<&'static str> {
+    let found = ["tls", "ssl"]
+        .iter()
+        .flat_map(|name| low.match_indices(name));
+    found.into_iter().find_map(|(at, name)| {
+        let number = low[at + name.len()..].trim_start_matches('v');
+        let end = number.find(|c: char| !c.is_ascii_digit());
+        let number = &number[..end.unwrap_or(number.len())];
+        names::version(&format!("{name}v{number}"), false)
+    })
+}
+
+/// Whether a number in a setting for TLS is how much of something there is.
+fn is_amount(name: &str) -> bool {
+    const PARTS: &[&str] = &[
+        "buffer", "cache", "count", "delay", "depth", "expir", "interval", "length", "lifetime",
+        "limit", "period", "retr", "seconds", "size", "thread", "timeout", "worker",
+    ];
+    // Parts of other words too, such as `insecure` and `supported`.
+    const WORDS: &[&str] = &[
+        "age", "days", "hours", "max", "min", "num", "port", "sec", "time", "ttl",
+    ];
+    let spaced: String = name
+        .char_indices()
+        .flat_map(|(at, c)| {
+            let is_new =
+                at > 0 && c.is_ascii_uppercase() && name.as_bytes()[at - 1].is_ascii_lowercase();
+            is_new.then_some(' ').into_iter().chain([match c {
+                c if c.is_ascii_alphanumeric() => c.to_ascii_lowercase(),
+                _ => ' ',
+            }])
+        })
+        .collect();
+    let words = spaced.split(' ').map(|word| {
+        let mut word = word;
+        for name in ["openssl", "gnutls", "https", "tls", "ssl"] {
+            word = word.strip_prefix(name).unwrap_or(word);
+        }
+        word
+    });
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    // The size of a key is about an algorithm.
+    !is_crypto(&words.join("_"))
+        && words
+            .iter()
+            .any(|word| has_any(word, PARTS) || WORDS.contains(word))
+}
+
 /// Whether a name is that of something to turn on, where `1` is no amount.
 fn is_switch(low: &str) -> bool {
     let starts = ["use", "enable", "require", "force"];
@@ -1712,36 +2008,136 @@ fn is_hash(value: &str) -> bool {
     };
     is_hex(value)
         || value.split_once([':', '-']).is_some_and(|(name, rest)| {
-            let is_kind = matches!(
-                &*name.to_ascii_lowercase(),
-                "md5" | "sha1" | "sha256" | "sha384" | "sha512"
-            );
-            is_kind && (is_hex(rest) || rest.len() >= 24 && !rest.contains([' ', '-', '_', ':']))
+            // As long as what that one gives, in Base64.
+            let length = match &*name.to_ascii_lowercase() {
+                "md5" => 22,
+                "sha1" => 27,
+                "sha256" => 43,
+                "sha384" => 64,
+                "sha512" => 86,
+                _ => return false,
+            };
+            let is_base64 = |byte: u8| byte.is_ascii_alphanumeric() || b"+/_-".contains(&byte);
+            let text = rest.trim_end_matches('=');
+            is_hex(rest) || text.len() == length && text.bytes().all(is_base64)
         })
+}
+
+/// Whether a text looks like what is kept of a password, in whatever form:
+/// `$NAME$...`, `NAME$...`, `{NAME}...` or `NAME:...`. The last also looks like
+/// other things, so it takes a `$` behind it or a name that says it is a secret.
+pub(super) fn may_be_kept(value: &str, is_secret: bool) -> bool {
+    const LONGEST: usize = 40;
+    // Those of `crypt` that don't say what they are.
+    const SHORT: &[&str] = &["y", "gy", "3", "8", "9", "H", "P", "S"];
+    if value.len() > MAX_VALUE {
+        return names_any(value);
+    }
+    let is_inside = |byte: &u8| byte.is_ascii_alphanumeric() || b"-_@.+/".contains(byte);
+    // The hash of a file, or a key made from one.
+    if is_hash(value) {
+        return false;
+    }
+    if has_kept(value) {
+        return true;
+    }
+    let mut before = b' ';
+    for (at, byte) in value.bytes().enumerate() {
+        let starts = before.is_ascii_whitespace() || b":,;'\"".contains(&before);
+        before = byte;
+        if !starts {
+            continue;
+        }
+        let opened = matches!(byte, b'$' | b'{');
+        let text = &value.as_bytes()[at + usize::from(opened)..];
+        let length = text
+            .iter()
+            .take(LONGEST)
+            .take_while(|b| is_inside(b))
+            .count();
+        let (word, rest) = text.split_at(length);
+        // As PostgreSQL writes them.
+        let hash = word.strip_prefix(b"md5").filter(|hash| hash.len() == 32);
+        if hash.is_some_and(|hash| hash.iter().all(u8::is_ascii_hexdigit)) {
+            return true;
+        }
+        let Some((end, rest)) = rest.split_first().filter(|(_, rest)| rest.len() > 20) else {
+            continue;
+        };
+        let word = std::str::from_utf8(word).unwrap_or_default();
+        let is_kept = match (byte, end) {
+            (b'$', b'$') => SHORT.contains(&word) || names_any(word),
+            (b'{', b'}') => names_any(word),
+            (b'$' | b'{', _) => false,
+            (_, b'$') => names_any(word),
+            (_, b':') => names_any(word) && (is_secret || rest.contains(&b'$')),
+            _ => false,
+        };
+        if is_kept {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether what is kept of a password is anywhere in a text, in a form that is known.
+pub(super) fn has_kept(text: &str) -> bool {
+    text.match_indices(['{', '$'])
+        .any(|(at, _)| begins_kept(&text[at..]))
+}
+
+/// Whether a text begins with what is kept of a password. Only its start is looked at.
+pub(super) fn begins_kept(text: &str) -> bool {
+    let name = text.as_bytes().get(1..).unwrap_or_default();
+    if !name.iter().take(48).any(|byte| matches!(byte, b'}' | b'$')) {
+        return false;
+    }
+    let end = (0..=text.len().min(256))
+        .rev()
+        .find(|end| text.is_char_boundary(*end));
+    let start = &text[..end.unwrap_or(0)];
+    let start = start.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'));
+    start.take(1).any(|start| kept(start).is_some())
 }
 
 /// How a password is kept, by the start of what is kept of it. The programs that
 /// check it go by the same.
-fn kept(value: &str) -> Option<&'static str> {
+fn kept(value: &str) -> Option<(&'static str, WorkParameters)> {
     if let Some((kind, rest)) = value
         .strip_prefix('{')
         .and_then(|rest| rest.split_once('}'))
     {
+        let is_any = |names: &[&str]| names.iter().any(|name| kind.eq_ignore_ascii_case(name));
         let name = match kind {
-            "SHA" | "SSHA" => "SHA-1",
-            "SHA256" | "SSHA256" => "SHA-256",
-            "SHA512" | "SSHA512" => "SHA-512",
-            "MD5" | "SMD5" => "MD5",
-            // As Spring writes them.
-            "SHA-1" => "SHA-1",
-            "SHA-256" | "sha256" => "SHA-256",
+            // The last of each as Spring writes them.
+            _ if is_any(&["SHA", "SSHA", "SHA-1"]) => "SHA-1",
+            _ if is_any(&["SHA256", "SSHA256", "SHA-256"]) => "SHA-256",
+            _ if is_any(&["SHA512", "SSHA512", "SHA-512"]) => "SHA-512",
+            _ if is_any(&["MD5", "SMD5"]) => "MD5",
+            // What comes after it says which one.
+            _ if is_any(&["CRYPT", "SHA256-CRYPT", "SHA512-CRYPT", "BLF-CRYPT"])
+                && rest.starts_with('$') =>
+            {
+                return kept(rest);
+            }
             "bcrypt" => "bcrypt",
             _ if kind.starts_with("pbkdf2") => "PBKDF2",
             _ if kind.starts_with("scrypt") => "scrypt",
             _ if kind.starts_with("argon2") => "Argon2",
             _ => return None,
         };
-        return (rest.len() > 20).then_some(name);
+        return (rest.len() > 20).then(|| {
+            let work = if rest.starts_with('$')
+                && matches!(name, "bcrypt" | "Argon2" | "scrypt" | "PBKDF2")
+            {
+                kept(rest)
+                    .filter(|(found, _)| *found == name)
+                    .map_or_else(Box::default, |(_, work)| work)
+            } else {
+                Box::default()
+            };
+            (name, work)
+        });
     }
     let (kind, rest) = value.strip_prefix('$')?.split_once('$')?;
     let name = match kind {
@@ -1753,7 +2149,68 @@ fn kept(value: &str) -> Option<&'static str> {
         "argon2i" | "argon2d" | "argon2id" => "Argon2",
         _ => return None,
     };
-    (rest.len() > 20).then_some(name)
+    (rest.len() > 20).then(|| (name, stored_work(kind, rest)))
+}
+
+/// Only parse the fields before the opaque payload.
+fn stored_work(kind: &str, rest: &str) -> WorkParameters {
+    fn decimal(text: &str, limit: usize) -> Option<u64> {
+        (!text.is_empty() && text.len() <= limit && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| text.parse().ok())
+            .flatten()
+    }
+
+    let scheme = match kind {
+        "2" => "bcrypt-2",
+        "2a" => "bcrypt-2a",
+        "2b" => "bcrypt-2b",
+        "2x" => "bcrypt-2x",
+        "2y" => "bcrypt-2y",
+        "argon2i" => "argon2i",
+        "argon2d" => "argon2d",
+        "argon2id" => "argon2id",
+        "5" => "sha256crypt",
+        "6" => "sha512crypt",
+        _ => return Box::default(),
+    };
+    let mut work = vec![("scheme", WorkValue::Scheme(scheme))];
+    let (head, tail) = rest.split_once('$').unwrap_or_default();
+    if scheme.starts_with("bcrypt") {
+        // The two cost digits end before bcrypt's combined opaque field.
+        if head.len() == 2 {
+            work.extend(decimal(head, 2).map(|value| ("cost", WorkValue::Number(value))));
+        }
+    } else if scheme.starts_with("argon2") {
+        let params = match head.strip_prefix("v=") {
+            Some(version) => {
+                work.extend(decimal(version, 3).map(|value| ("version", WorkValue::Number(value))));
+                tail.split_once('$').map_or("", |(params, _)| params)
+            }
+            None => head,
+        };
+        let mut parts = params.split(',');
+        if let (Some(memory), Some(passes), Some(lanes), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            for (field, prefix, name) in [
+                (memory, "m=", "memory-kib"),
+                (passes, "t=", "passes"),
+                (lanes, "p=", "lanes"),
+            ] {
+                if let Some(number) = field
+                    .strip_prefix(prefix)
+                    .and_then(|value| decimal(value, 10))
+                {
+                    work.push((name, WorkValue::Number(number)));
+                }
+            }
+        }
+    } else if let Some(rounds) = head.strip_prefix("rounds=") {
+        work.extend(decimal(rounds, 9).map(|value| ("iterations", WorkValue::Number(value))));
+    } else {
+        work.push(("iterations", WorkValue::Default));
+    }
+    work.into_boxed_slice()
 }
 
 /// Whoever has one of these set for TLS speaks it.
@@ -1788,6 +2245,19 @@ pub(super) fn is_place(low: &str, value: &str) -> bool {
         || value.contains("://")
         || !value.contains(' ') && ENDS.iter().any(|end| value.ends_with(end))
         || low.ends_with("command")
+}
+
+/// Whether a setting is in a group of `dependencies`, where a number is a version.
+fn is_dependency(shown: &str) -> bool {
+    let groups = shown.rsplit_once('.').map_or("", |(groups, _)| groups);
+    low(groups).ends_with("dependencies")
+}
+
+/// A number without a unit.
+fn is_plain_number(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
 }
 
 /// A number, a size or a time.
