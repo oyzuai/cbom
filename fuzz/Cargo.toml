@@ -16,7 +16,7 @@ unsafe_code = "deny"
 
 [dependencies]
 libfuzzer-sys = "0.4"
-oyzu-cbom = { path = ".." , version = "0.1.0" }
+oyzu-cbom = { path = ".." , version = "0.2.0" }
 serde_json = "1"
 
 [[bin]]
