@@ -41,6 +41,8 @@ struct Runtimes {
 
 struct Dotnet {
     frozen: Option<Range<u64>>,
+    /// Other bytes look like a module header too, and only one of them can be it.
+    is_unsure: bool,
 }
 
 /// Read the module table from loadable bytes, even in an ELF without sections.
@@ -61,16 +63,16 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
         for hit in RUNTIME.find_iter(bytes) {
             file.budget.spend(16).ok_or(SPENT)?;
             match hit.pattern().as_usize() {
-                0 if runtimes.dotnet.is_none() => {
-                    runtimes.dotnet = module(&bytes[hit.start()..], object.is_64(), file)?;
+                0 => {
+                    let found = module(&bytes[hit.start()..], object.is_64(), file)?;
+                    if let (Some(first), Some(_)) = (&mut runtimes.dotnet, &found) {
+                        first.is_unsure = true;
+                    }
+                    runtimes.dotnet = runtimes.dotnet.or(found);
                 }
                 1 => version = true,
                 2 => platform = true,
                 _ => {}
-            }
-            if runtimes.dotnet.is_some() && version && platform {
-                runtimes.graal = true;
-                return Ok(runtimes);
             }
         }
     }
@@ -130,7 +132,10 @@ fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Dotnet>, &'sta
             }
         }
     }
-    Ok((manager && has_frozen).then_some(Dotnet { frozen }))
+    Ok((manager && has_frozen).then_some(Dotnet {
+        frozen,
+        is_unsure: false,
+    }))
 }
 
 fn is_heap(name: &str) -> bool {
@@ -237,6 +242,15 @@ fn read_dotnet(
         return shims(into, object, file, names, found);
     }
     if !names.bcrypt_open {
+        return Ok(());
+    }
+    if dotnet.is_unsure {
+        for segment in object.segments() {
+            file.budget.spend(32).ok_or(SPENT)?;
+            if let Ok(bytes) = segment.data() {
+                cng(file, bytes, found)?;
+            }
+        }
         return Ok(());
     }
     let mut bytes = None;
