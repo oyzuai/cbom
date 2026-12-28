@@ -184,9 +184,10 @@ fn auth_constraint(method: &str) -> Option<(Algorithm, Option<&str>)> {
         || strength.is_empty()
         || !strength.bytes().all(|b| b.is_ascii_digit())
         || digests.is_some_and(|list| {
-            !list
-                .split('-')
-                .all(|name| matches!(name, "sha1" | "sha224" | "sha256" | "sha384" | "sha512"))
+            !list.split('-').all(|name| {
+                matches!(name, "sha1" | "sha256" | "sha384" | "sha512")
+                    || kind == "rsa" && name == "sha224"
+            })
         })
     {
         return None;
