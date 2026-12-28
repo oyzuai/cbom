@@ -274,7 +274,7 @@ impl Reader<'_, '_> {
                 return self.set(&algorithms, setting.shown, setting.line);
             }
             for algorithm in algorithms {
-                let place = self.place("password", setting.line, Evidence::Config);
+                let place = self.place(setting.shown, setting.line, Evidence::Config);
                 self.into
                     .found_with_work(algorithm, None, place, work.clone());
             }
