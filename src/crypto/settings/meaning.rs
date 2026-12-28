@@ -840,7 +840,6 @@ impl Reader<'_, '_> {
         if signature_list(setting.name) || signature_list(setting.shown) {
             return self.schemes(&one, signature_excluded);
         }
-        // In `skipper.signature` the group says nothing about what is left out.
         let leaf = setting.name.rsplit('.').next().unwrap_or(setting.name);
         if !is_name(&low) && (signature_excluded || !ignored(leaf, &self::low(leaf))) {
             if let Some(found) = super::signature_names::lookup(value, setting.shown) {
