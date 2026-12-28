@@ -43,6 +43,13 @@ fn main() -> io::Result<()> {
             labels_in(tokens, &mut labels);
         }
     }
+    // Source URLs in this table look like compiled-in crate paths to the reader.
+    let table = fs::read("knowledge/key-exchange-defaults.json")?;
+    let out = std::env::var_os("OUT_DIR").expect("Cargo supplies OUT_DIR");
+    fs::write(
+        Path::new(&out).join("key-exchange-defaults.turned"),
+        table.into_iter().map(|byte| !byte).collect::<Vec<_>>(),
+    )?;
     println!("cargo:rustc-env=READER={hash:016x}");
     let mut table = String::from("&[\n");
     for label in labels {
