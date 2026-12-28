@@ -2518,3 +2518,28 @@ fn position(parts: &[Part<'_>], delimiter: &str) -> Option<usize> {
     let first = split(parts, delimiter).next()?;
     (first.len() < parts.len()).then_some(first.len())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_end_is_a_statement() {
+        let mut words = Words::default();
+        let mut names = Names::default();
+        let budget = Budget::of(4096);
+        let mut lower = Lower::new(&mut words, &mut names, &budget);
+        lower
+            .fragment(
+                "Module Sample\nSub Run()\nEnd\nEnd Sub\nEnd Module",
+                1,
+                false,
+            )
+            .unwrap();
+        lower.whole().unwrap();
+        assert!(lower.gap.is_none());
+        assert!(!lower.out.iter().any(|token| {
+            matches!(token.what, What::Name(word) if lower.words.text(word).eq_ignore_ascii_case("end"))
+        }));
+    }
+}

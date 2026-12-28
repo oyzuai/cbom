@@ -219,6 +219,32 @@ End Module"#,
 }
 
 #[test]
+fn visual_basic_uses_the_same_condition_in_imports_and_methods() {
+    read_basic(
+        r#"#If DEBUG Then
+Imports Hash = Example.Hash
+#Else
+Imports Hash = System.Security.Cryptography.MD5
+#End If
+Namespace Example
+    Class Hash
+        Shared Sub Create()
+        End Sub
+    End Class
+End Namespace
+Module Sample
+#If debug Then
+    Sub Read()
+        Hash.Create()
+    End Sub
+#End If
+End Module"#,
+        "covered",
+        &[],
+    );
+}
+
+#[test]
 fn visual_basic_reads_array_declarations_and_bounds() {
     read_basic(
         r#"Imports System.Security.Cryptography
@@ -266,6 +292,81 @@ End Class"#,
         "covered",
         &[10, 13, 15],
     );
+}
+
+#[test]
+fn visual_basic_reads_a_lambda_after_a_continued_argument_list() {
+    for continuation in ["", " _"] {
+        let source = format!(
+            "Imports System\nImports System.Security.Cryptography\n\
+             Module Sample\nSub Run(action As Action)\naction()\nEnd Sub\n\
+             Sub Read()\nRun({continuation}\nSub()\nMD5.Create()\nEnd Sub)\n\
+             SHA256.Create()\nEnd Sub\nEnd Module"
+        );
+        read_basic(&source, "covered", &[10, 12]);
+    }
+}
+
+#[test]
+fn visual_basic_keeps_the_prefix_of_a_single_line_if() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read(first As Boolean, second As Boolean)
+        If first Then MD5.Create() : If second Then Return
+        SHA256.Create()
+    End Sub
+End Module"#,
+        "partial",
+        &[4, 5],
+    );
+}
+
+#[test]
+fn visual_basic_reports_an_integer_outside_its_range() {
+    let answer = read(
+        "Sample.vb",
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read()
+        Dim count = 18446744073709551615UL
+        MD5.Create()
+    End Sub
+End Module"#,
+    );
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(
+        answer["detectors"][0]["parts"]
+            .to_string()
+            .contains("integer"),
+        "{answer}"
+    );
+    assert_eq!(findings(&answer)[0]["name"], "MD5", "{answer}");
+}
+
+#[test]
+fn visual_basic_follows_commands_across_array_statements() {
+    let answer = read(
+        "Sample.vb",
+        r#"Imports Microsoft.VisualBasic
+Module Sample
+    Sub Read()
+        Dim args As String() = {"openssl", "dgst", "-sha256", "input"}
+        Shell(String.Join(" ", args))
+        ReDim Preserve args(0 To 1)
+        Shell(String.Join(" ", args))
+        ReDim args(0)
+        Shell(String.Join(" ", args))
+    End Sub
+End Module"#,
+    );
+    let lines: Vec<_> = findings(&answer)
+        .iter()
+        .filter(|finding| finding["name"] == "SHA-256")
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| place["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lines, [5], "{answer}");
 }
 
 #[test]
