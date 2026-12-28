@@ -12,9 +12,8 @@ mod bind;
 mod zone;
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> bool {
-    let Ok(text) = std::str::from_utf8(file.bytes) else {
-        return false;
-    };
+    // Comments are often in an older encoding, and what is no letter is no name.
+    let text = String::from_utf8_lossy(file.bytes);
     let text = text.trim_start_matches('\u{feff}');
     zone::read(into, file, text) || bind::read(into, file, text)
 }

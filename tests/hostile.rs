@@ -128,6 +128,29 @@ fn dns_bounds_continuations_and_repeated_records() {
     assert!(unread(&answer).contains("too large"), "{answer}");
 }
 
+#[test]
+fn dns_reads_files_with_letters_of_older_encodings() {
+    let zone =
+        b"; M\xfcller\n@ IN SOA ns1.example. root.example. 1 2 3 4 5\n@ IN NSEC3PARAM 1 0 0 -\n";
+    let answer = scan("anything", zone, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(answer["findings"].to_string().contains("SHA-1"), "{answer}");
+
+    let answer = scan(
+        "anything",
+        &[&zone[..], b"\xff IN NSEC3PARAM 1 0 0 -\n"].concat(),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+
+    let keys = b"// M\xfcller\nkey \"a\" { algorithm hmac-sha256; secret \"AAAA\"; };\n";
+    let answer = scan("named.conf", keys, Limits::default());
+    assert!(
+        answer["findings"].to_string().contains("HMAC-SHA-256"),
+        "{answer}"
+    );
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 
