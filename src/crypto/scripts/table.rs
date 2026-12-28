@@ -1623,7 +1623,7 @@ pub(super) fn sodium(name: &str) -> Option<(Ask, Option<&'static str>)> {
 
 /// Whether the registries know a package by this name that is a library for
 /// cryptography.
-pub(super) fn is_package(name: &str) -> bool {
+pub(in crate::crypto) fn is_package(name: &str) -> bool {
     LIBRARIES.iter().any(|known| match known.strip_suffix('/') {
         Some(owner) => name.split_once('/').is_some_and(|(of, _)| of == owner),
         None => name == *known,

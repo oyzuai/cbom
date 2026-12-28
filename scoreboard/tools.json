@@ -19,8 +19,8 @@
   "columns": {"CBOMkit": null}
  },
  "cdxgen": {
-  "version": "12.9.3",
-  "about": "its command `cbom`, which got the source. It works best on a full checkout that it can build, and here it only had the source files, so it may do better on your own project.",
+  "version": "13.12.0",
+  "about": "its command `cbom`, which got the source. It works best on a full checkout that it can build, and here it only had the source files, so it may do better on your own project. Until December 27, 2026 this page had its older version 12.9.3, which found 7 of the 58. Its helper `atom` didn't start through its Node.js wrapper on our machine, so `ATOM_CMD` pointed at the same program inside of the npm package. On jsch the helper failed after 21 minutes and nothing was left, where 12.9.3 had found 16.",
   "command": ["{program}", "-t", "{stack}", "--no-install-deps", "--no-validate", "-o", "{output}", "{source}"],
   "columns": {"cdxgen": null}
  }

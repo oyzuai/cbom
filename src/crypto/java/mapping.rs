@@ -31,8 +31,21 @@ struct Method {
 }
 
 /// The path and text of each mapping, by the folder or archive that it is in.
-#[derive(Default)]
-pub(super) struct Mappings(BTreeMap<String, (String, String)>);
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Mappings(
+    #[serde(with = "crate::wire::path_keys")] BTreeMap<String, (String, String)>,
+);
+
+impl Mappings {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self(mappings) = other;
+        if mappings.keys().any(|scope| self.0.contains_key(scope)) {
+            return None;
+        }
+        self.0.extend(mappings);
+        Some(())
+    }
+}
 
 /// Whether this is such a file, whatever it is called. Every line of one has the
 /// same form, and no other text does.
@@ -622,7 +635,9 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
         let places = findings
             .values()
             .flat_map(|finding| finding.places.all.keys());
-        places.filter(|place| is_android(place))
+        places
+            .map(|(place, _)| place)
+            .filter(|place| is_android(place))
     };
     // A caller is a class, or one of its methods.
     let callers = all().filter_map(|place| place.caller.as_deref());
@@ -643,11 +658,18 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
     let about = |path: &str| mappings.get(known.chosen.get(path)?);
     let mut lost = BTreeSet::new();
     for finding in findings.values_mut() {
-        if !finding.places.all.keys().any(is_android) {
+        if !finding
+            .places
+            .all
+            .keys()
+            .any(|(place, _)| is_android(place))
+        {
             continue;
         }
-        for (mut place, checks) in std::mem::take(&mut finding.places.all) {
-            into.kept = into.kept.saturating_sub(place.size());
+        for ((mut place, work), checks) in std::mem::take(&mut finding.places.all) {
+            into.kept = into
+                .kept
+                .saturating_sub(super::super::Places::size(&place, &work));
             if is_android(&place) {
                 let line = place.line.take();
                 if let Some(classes) = about(&place.location) {
@@ -655,7 +677,10 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
                 }
             }
             let location = place.location.clone();
-            if !finding.places.add(place, checks, &mut into.kept) {
+            if !finding
+                .places
+                .add_with_work(place, work, checks, &mut into.kept)
+            {
                 lost.insert(location);
             }
         }

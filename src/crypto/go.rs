@@ -55,6 +55,7 @@ struct Build {
     module: Option<String>,
     /// Settings that change the defaults of the standard library.
     debug: String,
+    modules: String,
 }
 
 impl Build {
@@ -63,6 +64,7 @@ impl Build {
             release: None,
             module: None,
             debug: String::new(),
+            modules: String::new(),
         })
     }
 
@@ -101,6 +103,7 @@ impl Build {
             debug: line("build\tDefaultGODEBUG=")
                 .unwrap_or_default()
                 .to_owned(),
+            modules,
         })
     }
 
@@ -193,6 +196,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         return Err("the names of its Go functions were taken out");
     }
     let build = Build::read(file.bytes);
+    super::libraries::go_build(into, file, &build.modules);
     match build.release.map(|release| (release, release.unchecked())) {
         None => into.missed(
             file.path,
@@ -722,6 +726,7 @@ mod tests {
                 release: Release::read(&format!("go1.{minor}")),
                 module: None,
                 debug: debug.to_owned(),
+                modules: String::new(),
             };
             build.groups().len()
         };
