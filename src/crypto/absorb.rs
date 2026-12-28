@@ -158,6 +158,7 @@ impl Cryptography {
             go,
             dotnet,
             shared,
+            kernel_sources,
             unread,
             notes,
             kept,
@@ -225,6 +226,13 @@ impl Cryptography {
                 duplicate += text.len() + size_of::<String>();
             } else {
                 self.texts.insert(text);
+            }
+        }
+        for path in kernel_sources {
+            if self.kernel_sources.contains(&path) {
+                duplicate += path.len() + size_of::<String>();
+            } else {
+                self.kernel_sources.insert(path);
             }
         }
         self.assemblies.extend(assemblies);
