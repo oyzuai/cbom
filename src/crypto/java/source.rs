@@ -386,6 +386,46 @@ const OTHER_MODULES: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Where the other modules start or use cryptography. What their types say about
+/// a name, a ticket or an element says nothing about an algorithm.
+const OTHER_CALLS: &[(&str, &[&str])] = &[
+    ("javax/security/auth/kerberos/KerberosKey", &["<init>"]),
+    (
+        "javax/security/sasl/Sasl",
+        &["createSaslClient", "createSaslServer"],
+    ),
+    ("javax/security/sasl/SaslClient", &["wrap", "unwrap"]),
+    ("javax/security/sasl/SaslServer", &["wrap", "unwrap"]),
+    ("javax/xml/crypto/dsig/Reference", &["validate"]),
+    ("javax/xml/crypto/dsig/XMLSignature", &["sign", "validate"]),
+    (
+        "javax/xml/crypto/dsig/XMLSignature$SignatureValue",
+        &["validate"],
+    ),
+    (
+        "javax/xml/crypto/dsig/XMLSignatureFactory",
+        &["newDigestMethod", "newSignatureMethod"],
+    ),
+    (
+        "org/ietf/jgss/GSSContext",
+        &[
+            "acceptSecContext",
+            "getMIC",
+            "initSecContext",
+            "unwrap",
+            "verifyMIC",
+            "wrap",
+        ],
+    ),
+    ("org/ietf/jgss/GSSManager", &["createContext"]),
+];
+
+fn is_other_call(path: &str, name: &str) -> bool {
+    OTHER_CALLS
+        .iter()
+        .any(|(class, names)| *class == path && names.contains(&name))
+}
+
 fn other_platform_module(path: &str) -> bool {
     OTHER_MODULES
         .iter()
@@ -651,15 +691,6 @@ impl<'a> Index<'a> {
 
     fn owns(&self, program: &Program, class: Name) -> bool {
         self.classes.contains_key(&class) && !platform_type(program.name(class))
-    }
-
-    fn declares(&self, program: &Program, path: &str) -> bool {
-        let outer = path.split_once('$').map_or(path, |(outer, _)| outer);
-        [path, outer].into_iter().any(|name| {
-            program
-                .find(name)
-                .is_some_and(|name| self.classes.contains_key(&name))
-        })
     }
 
     /// The class and those around it, nearest first.
@@ -2961,10 +2992,8 @@ impl<'a> Follower<'a> {
     /// A method of a known library that isn't known here is reported.
     fn leaves(&self, into: &mut Cryptography, class: Name, name: Name, file: usize) {
         let program = &into.java.program;
-        let path = program.name(class);
-        if libraries::is_left(path, program.name(name))
-            || other_platform_module(path) && self.all.declares(program, path)
-        {
+        let (path, member) = (program.name(class), program.name(name));
+        if libraries::is_left(path, member) || is_other_call(path, member) {
             self.not_told(into, class, Some(name), file);
         }
     }
@@ -3314,8 +3343,7 @@ impl<'a> Follower<'a> {
                 }
                 let called = program.name(name);
                 let does = libraries::by_call(path, called).unwrap_or_default();
-                let modeled = !does.is_empty();
-                if modeled {
+                if !does.is_empty() {
                     let place = self.seen(program, &libraries::symbol(path, called), spot);
                     let owner = crate::crypto::name(path);
                     crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
@@ -3367,11 +3395,6 @@ impl<'a> Follower<'a> {
                         }
                         self.ask(into, &asked, (file, call), *argument, spot);
                     }
-                } else if !modeled
-                    && platform_security_type(path)
-                    && (self.all.declares(program, path) || other_platform_module(path))
-                {
-                    self.not_told(into, owner, Some(name), file);
                 }
             }
             Target::Methods(methods) => {

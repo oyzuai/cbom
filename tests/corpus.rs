@@ -758,7 +758,33 @@ fn java_platform_cipher_calls() {
         let answer = java_source(&source, "A.java");
         assert_eq!(
             found_by_line(&answer),
-            BTreeSet::from([(2, "AES".to_owned())])
+            BTreeSet::from([(2, "AES-ECB".to_owned())])
+        );
+    }
+}
+
+/// Only what starts or uses cryptography is a reason, and not what a name or a
+/// ticket says about itself.
+#[test]
+fn java_modules_for_sign_on_are_told_where_they_use_cryptography() {
+    let quiet = "import javax.security.auth.kerberos.*;\nimport org.ietf.jgss.*;\n\
+        class A { Object f(KerberosTicket t, GSSContext c) throws Exception {\n\
+        if (c.isEstablished()) { return c.getSrcName().toString(); }\n\
+        return t.getServer().getRealm() + t.getEndTime(); } }";
+    let answer = java_source(quiet, "A.java");
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    for call in [
+        "GSSManager.getInstance().createContext((GSSCredential) null)",
+        "c.wrap(b, 0, 1, null)",
+        "javax.security.sasl.Sasl.createSaslServer(null, null, null, null, null)",
+    ] {
+        let source = format!(
+            "import org.ietf.jgss.*;\nclass A {{ Object f(GSSContext c, byte[] b) throws Exception {{ return {call}; }} }}"
+        );
+        let answer = java_source(&source, "A.java");
+        assert_eq!(
+            answer["detectors"][0]["state"], "partial",
+            "{call}: {answer}"
         );
     }
 }
