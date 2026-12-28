@@ -887,7 +887,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         file.budget.spend(kind.symbol.len()).ok_or(SPENT)?;
         // Nothing shows that anything uses it.
         let place = Occurrence {
-            evidence: Evidence::LibraryName,
+            evidence: if super::marks::presence_only(name) {
+                Evidence::Linked
+            } else {
+                Evidence::LibraryName
+            },
             location: file.path.to_owned(),
             line: None,
             symbol,
