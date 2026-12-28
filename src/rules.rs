@@ -971,9 +971,12 @@ impl Rules {
         artifacts: &[cyclonedx::Artifact<'_>],
         strict: bool,
     ) -> Result<Report<'_>, String> {
-        let document = cyclonedx::bill(artifacts);
-        cyclonedx::validate_export(&document)?;
-        self.evaluate(&document, strict)
+        self.check_document(&cyclonedx::bill(artifacts), strict)
+    }
+
+    pub fn check_document(&self, document: &Value, strict: bool) -> Result<Report<'_>, String> {
+        cyclonedx::validate_export(document)?;
+        self.evaluate(document, strict)
     }
 
     pub(crate) fn broken_at(&self, finding: &Value, place: &Value) -> Option<&Rule> {
@@ -1152,30 +1155,13 @@ impl Evaluation<'_> {
                 self.observe(&asset, &asset_place, fallback)?;
             }
             let facts = self.place_facts(component)?;
-            let mut local_check = false;
             for (index, place) in places.iter().enumerate() {
                 if !place.is_object() {
                     return Err("CBOM occurrence must be an object".to_owned());
                 }
                 let facts = facts.get(&(index as u64)).copied().unwrap_or_default();
-                local_check |= facts.check.is_some();
                 let place = Place::saved(place, &asset_place, facts);
                 self.observe(&asset, &place, fallback)?;
-            }
-            if asset.combined && !local_check {
-                // The writer records the worst certificate setting for the whole
-                // asset. Its place is lost when several occurrences were merged.
-                if check.is_some() {
-                    self.observe(
-                        &asset,
-                        &Place {
-                            check,
-                            evidence: Some("config"),
-                            ..Place::default()
-                        },
-                        fallback,
-                    )?;
-                }
             }
         }
         for inner in list(component, "components")? {

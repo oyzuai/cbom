@@ -643,7 +643,7 @@ class Password {
     Object cipher() throws Exception { return Cipher.getInstance("PBEWithMD5AndDES"); }
 }"#,
     );
-    let (saved, live) = round_trip(&files, &[java.as_os_str()]);
+    let (saved, live) = round_trip(&files, &["--source".as_ref(), java.as_os_str()]);
     for report in [saved, live] {
         assert_eq!(rule(&report, "des")["broken"], 1, "{report}");
         assert_eq!(rule(&report, "md5-signature")["broken"], 0, "{report}");
@@ -652,6 +652,27 @@ class Password {
     for id in ["des", "3des", "rc4"] {
         assert_eq!(rule(&report, id)["unknown"], 1, "{report}");
     }
+}
+
+#[test]
+fn pkcs8_names_3des_and_sha1_without_claiming_a_signature() {
+    let files = Files::new("pbes1-pkcs8");
+    let input = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/made/rules/p8v1.der");
+    let (saved, live) = round_trip(&files, &[input.as_os_str()]);
+    for report in [saved, live] {
+        assert_eq!(rule(&report, "3des")["broken"], 1, "{report}");
+        assert_eq!(rule(&report, "sha1-signature")["broken"], 0, "{report}");
+    }
+    let document: Value =
+        serde_json::from_slice(&fs::read(files.0.join("saved.cdx.json")).unwrap()).unwrap();
+    assert!(
+        document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["name"] == "SHA-1"),
+        "{document}"
+    );
 }
 
 #[test]
@@ -756,4 +777,50 @@ fn a_partial_use_list_cannot_rule_out_an_unrecognized_use() {
     asset["properties"] = json!([{"name":"oyzu-cbom:occurrence-use","value":facts.to_string()}]);
     let report = saved_report(bill(asset));
     assert_eq!(rule(&report, "sha1-signature")["unknown"], 1, "{report}");
+}
+
+#[test]
+fn custom_rule_fields_stay_open_without_observations() {
+    let fields = json!({
+        "algorithm":"RSA", "family":"FFDH", "min_bits":2048, "min_level":112,
+        "mode":"cbc", "curve":"P-256", "protocol_version":"TLS 1.1", "use":"signature",
+        "evidence":"own-call", "ships":"yes", "certificate_check":"off", "path":"app"
+    });
+    let lines = fields
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(field, value)| {
+            let mut rule =
+                json!({"id":field,"because":"Test a rule with no observation for its field"});
+            rule[field] = value.clone();
+            rule.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rules = oyzu_cbom::rules::Rules::parse(lines.as_bytes()).unwrap();
+    let input = bill(json!({"type":"cryptographic-asset"}));
+    let report = serde_json::to_value(
+        rules
+            .check_bytes(input.to_string().as_bytes(), false)
+            .unwrap(),
+    )
+    .unwrap();
+    for row in report["rules"].as_array().unwrap() {
+        assert_eq!(row["kept"], 0, "{row}");
+        assert_eq!(row["unknown"], 1, "{row}");
+    }
+}
+
+#[test]
+fn a_combined_certificate_setting_does_not_answer_for_a_place() {
+    let mut asset = protocol(None, Some("on"));
+    asset["evidence"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"location":"app!/elsewhere","additionalContext":"config"}));
+    let report = saved_report(bill(asset));
+    let row = rule(&report, "certificate-check");
+    assert_eq!(row["kept"], 0, "{row}");
+    assert_eq!(row["unknown"], 2, "{row}");
 }

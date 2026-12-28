@@ -868,12 +868,18 @@ in an image.
 another can refer to it.
 
 An explicit `--rules` argument sends the scan's CycloneDX view to the build gate.
-`check` reads the same view from a saved CycloneDX JSON CBOM. A use belongs to
-its occurrence and travels with that occurrence in kept layers. The older wire
-form retains its certificate check and leaves its use open. The gate reports
-its answers alongside unread parts and can set the exit code or raise a SARIF
-finding to `error`.
+`check` reads the same view from a saved CycloneDX JSON CBOM. Uses and TLS
+version statements travel with their occurrences through image layer absorption
+and kept layers. Older kept records can lack these facts. The gate reports answers
+alongside unread parts and can set the exit code or raise a SARIF finding to `error`.
 [Rules and data flow](rules.md)
+
+| Source of TLS versions | Facts used by the gate | Where support stays open |
+| --- | --- | --- |
+| nginx | A complete `ssl_protocols` list of explicit versions. | Unread list members and values supplied by a template or include. |
+| Node | Bounds from a literal options object passed to a resolved TLS API. | Open or overwritten options, unresolved callees and defaults. |
+| Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
+| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. | Runtime values and version summaries whose role is unresolved. |
 
 Signature digests are recorded where the reader has both the operation and its
 digest. These are the forms the readers can follow:
@@ -886,7 +892,7 @@ digest. These are the forms the readers can follow:
 | Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
 | Go source | A direct RSA sign or verify call with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. | An indirect call, a digest chosen elsewhere, or a choice not carried through the compiled Go call. |
 | Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
-| OpenSSL and settings | A known digest constructor or digest name in a direct EVP signature initialization, a digest in a recognized signature command, or a setting that names both. | A digest chosen through an unidentified argument, pointer, external setting or runtime provider. |
+| OpenSSL and settings | A known digest in an EVP initialization with a directly constructed asymmetric key, or a recognized command or setting that names the signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
 
 ## Choices
 
