@@ -993,11 +993,9 @@ impl<'a> Program<'a> {
                     && self.is_open(index + 1, b"(")
                 {
                     let parts = self.parts(index + 2, self.pair(index + 1));
-                    if let ([(from, _), (start, end), ..], Some(_)) =
-                        (&*parts, self.fixed(index + 2))
-                    {
-                        let raw = self.text(*from);
-                        let name = raw.get(1..raw.len() - 1).unwrap_or_default();
+                    if let ([_, (start, end), ..], Some(name)) = (&*parts, self.fixed(index + 2)) {
+                        // Its value, however it is written.
+                        let name = name.trim_ascii().as_bytes();
                         self.declare(Of::Constant, name, Source::Value(*start, *end));
                     }
                 } else if let (true, Some(source)) = (self.is_own(index), source) {

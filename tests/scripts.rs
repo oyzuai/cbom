@@ -602,3 +602,12 @@ fn a_place_that_no_table_has_is_not_known() {
     assert!(names(&answer).contains(&"SHA-1"));
     assert!(!unread(&answer).contains("broke this tool"), "{answer}");
 }
+
+#[test]
+fn a_php_constant_can_have_its_name_in_double_quotes() {
+    has(
+        "a.php",
+        "<?php\ndefine(\"ALG\", \"md5\");\ndefine('OTHER', 'sha1');\necho hash(ALG, $a), hash(OTHER, $a);",
+        &["MD5", "SHA-1"],
+    );
+}
