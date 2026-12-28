@@ -13,6 +13,8 @@ use std::{
     rc::Rc,
 };
 
+pub(super) const INTERACTION: &str = "Microsoft.VisualBasic.Interaction";
+
 /// How many commands one call can stand for, and what one text can be.
 const MAX_COMMANDS: usize = 16;
 /// More words are not told, and count as open.
@@ -175,6 +177,11 @@ enum Part {
     Changed,
 }
 
+enum StartAs {
+    Program,
+    CommandLine,
+}
+
 /// What was noted while the code was gone through.
 #[derive(Default)]
 pub(super) struct Notes {
@@ -185,7 +192,7 @@ pub(super) struct Notes {
     /// Where each object is made, as a number of the reader.
     objects: Vec<u32>,
     /// What is started, and where.
-    started: Vec<(Text, u32)>,
+    started: Vec<(Text, u32, StartAs)>,
     kept: usize,
 }
 
@@ -245,10 +252,10 @@ impl Notes {
         self.tells(builder, Part::Append, text);
     }
 
-    fn starts(&mut self, what: Text, at: u32) {
+    fn starts(&mut self, what: Text, at: u32, as_what: StartAs) {
         // Without room for it, the end says so.
         self.keep();
-        self.started.push((what, at));
+        self.started.push((what, at, as_what));
     }
 
     /// Something of .NET is called at a place that the reader has a number for. The
@@ -295,8 +302,12 @@ impl Notes {
                         object
                     }
                 };
-                self.starts(what.clone(), at);
+                self.starts(what.clone(), at, StartAs::Program);
                 what
+            }
+            (INTERACTION, "Shell") => {
+                self.starts(first, at, StartAs::CommandLine);
+                Text::Open
             }
             ("StringBuilder", ".ctor") => {
                 let object = self.builder(at);
@@ -410,9 +421,23 @@ impl Notes {
         };
         let is_known = self.kept <= MAX_KEPT && end.order().is_some();
         let mut seen = BTreeSet::new();
-        for (what, at) in &self.started {
+        for (what, at, as_what) in &self.started {
             if !is_known {
                 out.push((*at, None));
+                continue;
+            }
+            if let StartAs::CommandLine = as_what {
+                for line in end.texts(what, 0) {
+                    if budget.spend(line.len()).is_none() {
+                        out.push((*at, None));
+                        break;
+                    }
+                    let mut words = split(&line);
+                    if let Some(file) = words.first_mut() {
+                        *file = name(file);
+                    }
+                    out.push((*at, Some(Rc::new(Start::Words(words, true)))));
+                }
                 continue;
             }
             let found = end.objects(what);

@@ -11293,6 +11293,50 @@ fn source_that_is_all_numbers_is_cheap() {
     }
 }
 
+#[test]
+fn dotnet_source_stops_at_its_limits() {
+    for (name, source) in [
+        (
+            "large.vb",
+            "Module M\nSub F()\n".to_owned() + &"F(".repeat(300_000),
+        ),
+        (
+            "large.aspx",
+            "<%@ Page Language=\"VB\" %>\n".to_owned() + &"<%= x %>".repeat(300_000),
+        ),
+        ("large.razor", "@(".to_owned() + &"F(".repeat(300_000)),
+    ] {
+        is_cheap_source(name, source.as_bytes());
+    }
+}
+
+#[test]
+fn dotnet_source_reports_unread_expressions() {
+    for (name, code) in [
+        (
+            "broken.aspx",
+            "<%@ Page Language=\"VB\" %><span title='<%= F('></span>",
+        ),
+        (
+            "broken.razor",
+            "<button @onclick=\"@(() => F(\">Go</button>",
+        ),
+        (
+            "broken.vb",
+            "Module M\nSub F()\nWith g\n.Run(\nEnd With\nEnd Sub\nEnd Module",
+        ),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            code.as_bytes(),
+            name,
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+}
+
 /// A program that Dart compiled, with these texts in it.
 fn dart(texts: &[u8]) -> Vec<u8> {
     dart_with(&[], texts)
@@ -12075,6 +12119,33 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
     // `ask(&__imp_GetProcAddress)`, which calls it from there.
     assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
+}
+
+#[test]
+fn visual_basic_attributes_go_on_with_what_they_are_about() {
+    let read = |head: &str| {
+        let source = format!(
+            "Imports System.Security.Cryptography\n{head}\nPartial Class A\n<Obsolete()> _\n\
+             Public Sub New()\nDim h = MD5.Create()\nEnd Sub\nEnd Class\n"
+        );
+        let mut detector = Cryptography::of_source([]);
+        let detectors: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(source.as_bytes(), "A.vb", detectors, Limits::default())
+    };
+    for head in [
+        "<Serializable()> _",
+        "<Serializable(), _\nObsolete(\"x\")>  _",
+        "<Serializable> _\n<Obsolete> _",
+        "<Serializable()>",
+    ] {
+        let answer = read(head);
+        assert!(finds(&answer, "MD5"), "{head}: {answer}");
+        assert_eq!(state(&answer), "covered", "{head}: {answer}");
+    }
+    // Something else before it is still told.
+    for head in ["<Serializable() _", "<Serializable> Dim x _", "x = _"] {
+        assert_eq!(state(&read(head)), "partial", "{head}");
+    }
 }
 
 /// What a hash gives goes through many functions that ask it for names of their own.
