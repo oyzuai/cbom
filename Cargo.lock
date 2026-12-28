@@ -508,6 +508,7 @@ dependencies = [
  "lz4_flex",
  "lzma-rust2",
  "miniz_oxide",
+ "num-bigint",
  "object",
  "proc-macro2",
  "rustc-demangle",
