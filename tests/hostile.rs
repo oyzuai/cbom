@@ -41,7 +41,11 @@ fn check_rejects_large_deep_and_high_work_inputs() {
             "{ran:?}"
         );
     }
-    fs::write(&input, r#"{"bomFormat":"CycloneDX","components":[]}"#).unwrap();
+    fs::write(
+        &input,
+        r#"{"bomFormat":"CycloneDX","specVersion":"1.7","components":[]}"#,
+    )
+    .unwrap();
     fs::write(&rules, " ".repeat(256 * 1024 + 1)).unwrap();
     let ran = check();
     assert_eq!(ran.status.code(), Some(1), "{ran:?}");
@@ -58,6 +62,7 @@ fn check_cleans_place_names_and_preserves_missing_coverage() {
     let file = dir.join("bill.json");
     fs::write(&file, json!({
         "bomFormat":"CycloneDX",
+        "specVersion":"1.7",
         "components":[{"type":"cryptographic-asset","name":"RC4",
             "evidence":{"occurrences":[{"location":"odd\x1b[2J\n\u{202e}.py","additionalContext":"own-call"}]}}]
     }).to_string()).unwrap();

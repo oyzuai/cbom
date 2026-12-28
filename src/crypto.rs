@@ -15,7 +15,7 @@ mod absorb;
 mod address;
 mod algorithms;
 pub(crate) use algorithms::security_levels;
-pub(crate) use algorithms::{rule_catalog, rule_curve};
+pub(crate) use algorithms::{rule_catalog, rule_curve, Algorithm as RuleAlgorithm};
 mod android;
 mod beam;
 mod checks;

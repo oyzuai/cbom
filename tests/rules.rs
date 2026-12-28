@@ -188,6 +188,8 @@ fn check_reports_partial_coverage_and_errors() {
         r#"{"id":"a","because":"reason","evidence":"maybe"}"#,
         r#"{"id":"a","because":"reason","family":"ZZZ"}"#,
         r#"{"id":"a","because":"reason","algorithm":"AES","family":"DES"}"#,
+        r#"{"id":"a","because":"reason","algorithm":"MD5","mode":"gcm"}"#,
+        r#"{"id":"a","because":"reason","algorithm":"MD5","mode":null}"#,
         r#"{"id":"a","because":"reason","algorithm":"MD5"}
 {"id":"a","because":"reason","algorithm":"MD5"}"#,
     ] {
@@ -202,6 +204,18 @@ fn check_reports_partial_coverage_and_errors() {
     }
     let ran = check(&files.0.join("missing.jsonl"), &[]);
     assert_eq!(ran.status.code(), Some(1));
+    let stricter = files.write(
+        "strict.jsonl",
+        r#"{"unsure":"fail"}
+{"id":"strict-hash","because":"No MD5 signatures","algorithm":"MD5","use":"signature"}"#,
+    );
+    assert_eq!(check(&stricter, &[]).status.code(), Some(4));
+    let broken = files.write(
+        "broken.jsonl",
+        r#"{"unsure":"fail"}
+{"id":"no-md5","because":"No MD5","algorithm":"MD5","path":"app"}"#,
+    );
+    assert_eq!(check(&broken, &[]).status.code(), Some(3));
     let ran = program()
         .args(["check", "--rules", "broken-today"])
         .arg(files.0.join("missing.json"))
@@ -264,6 +278,13 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     let ruled = scan(&["--rules", "broken-today"]);
     assert_eq!(ruled.status.code(), Some(3), "{ruled:?}");
     assert_eq!(plain.stdout, ruled.stdout);
+    let saved = files.write("scan.cdx.json", &ruled.stdout);
+    let checked = program()
+        .args(["check", "--rules", "broken-today", "--strict"])
+        .arg(saved)
+        .output()
+        .unwrap();
+    assert_eq!(checked.status.code(), Some(3), "{checked:?}");
     let sarif = scan(&["--rules", "broken-today", "--format", "sarif"]);
     assert_eq!(sarif.status.code(), Some(3), "{sarif:?}");
     let report: Value = serde_json::from_slice(&sarif.stdout).unwrap();

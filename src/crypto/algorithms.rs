@@ -5,7 +5,7 @@ pub(crate) mod security_levels;
 
 /// One algorithm or protocol. Two uses with the same name are the same thing.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
-pub(super) struct Algorithm {
+pub(crate) struct Algorithm {
     pub name: &'static str,
     /// `None` for a protocol or a generator outside cryptography.
     pub primitive: Option<&'static str>,
@@ -409,11 +409,14 @@ const MODES: &[(&str, &str)] = &[
 ];
 
 /// The catalog used to validate the selectors in a rules file.
-pub(crate) fn rule_catalog() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+pub(crate) fn rule_catalog() -> impl Iterator<Item = Algorithm> {
     ALGORITHMS
         .iter()
-        .map(|&(name, _, family, _)| (name, family))
-        .chain(["TLS", "SSH", MT19937.name, MATH_RANDOM.name].map(|name| (name, None)))
+        .map(|&(name, primitive, family, parameter)| Algorithm {
+            mode: mode_of(name),
+            ..Algorithm::new(name, primitive, family, parameter)
+        })
+        .chain([tls(), ssh(), MT19937, MATH_RANDOM])
 }
 
 pub(crate) fn rule_curve(name: &str) -> bool {
@@ -447,12 +450,16 @@ fn protocol(name: &'static str) -> Algorithm {
 pub(super) fn named(name: &str) -> Option<Algorithm> {
     let (name, primitive, family, parameter) = *ALGORITHMS.iter().find(|row| row.0 == name)?;
     Some(Algorithm {
-        mode: MODES
-            .iter()
-            .find(|(of, _)| *of == name)
-            .map(|(_, mode)| *mode),
+        mode: mode_of(name),
         ..Algorithm::new(name, primitive, family, parameter)
     })
+}
+
+fn mode_of(name: &str) -> Option<&'static str> {
+    MODES
+        .iter()
+        .find(|(of, _)| *of == name)
+        .map(|(_, mode)| *mode)
 }
 
 /// The key sizes that are in use.

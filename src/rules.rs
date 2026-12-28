@@ -245,11 +245,10 @@ impl Rule {
             return Err("because must have 1 to 512 bytes of text".to_owned());
         }
         let (algorithm, family) = (self.algorithm.as_deref(), self.family.as_deref());
-        if algorithm.is_some_and(|word| !crypto::rule_catalog().any(|(name, _)| name == word)) {
+        if algorithm.is_some_and(|word| !crypto::rule_catalog().any(|item| item.name == word)) {
             return Err("unknown algorithm".to_owned());
         }
-        if family
-            .is_some_and(|word| !crypto::rule_catalog().any(|(_, family)| family == Some(word)))
+        if family.is_some_and(|word| !crypto::rule_catalog().any(|item| item.family == Some(word)))
         {
             return Err("unknown family".to_owned());
         }
@@ -296,26 +295,7 @@ impl Rule {
         {
             return Err("min_bits must be 2 to 65536 and min_level 2 to 512".to_owned());
         }
-        let tls = self.protocol_version.is_some() || self.certificate_check.is_some();
-        if (tls && (algorithm.is_some_and(|name| name != "TLS") || family.is_some()))
-            || ((tls || matches!(algorithm, Some("TLS" | "SSH")))
-                && (self.min_bits.is_some()
-                    || self.min_level.is_some()
-                    || self.curve.is_some()
-                    || self.mode.is_some()
-                    || self.use_as.is_some()))
-            || algorithm.zip(family).is_some_and(|(algorithm, family)| {
-                !crypto::rule_catalog().any(|(name, of)| {
-                    of == Some(family)
-                        && (variant(name, algorithm) || algorithm_matches(algorithm, name))
-                })
-            })
-            || algorithm
-                .and_then(|name| name.rsplit_once('-'))
-                .and_then(|(_, size)| key_bits(size))
-                .zip(self.min_bits)
-                .is_some_and(|(size, limit)| size >= limit)
-        {
+        if !crypto::rule_catalog().any(|item| self.could_match(item)) {
             return Err("rule cannot match: its fields contradict each other".to_owned());
         }
         if [
@@ -338,6 +318,40 @@ impl Rule {
             return Err("rule cannot match: name at least one condition".to_owned());
         }
         Ok(())
+    }
+
+    fn could_match(&self, item: crypto::RuleAlgorithm) -> bool {
+        let tls = self.protocol_version.is_some() || self.certificate_check.is_some();
+        let parameters = self.min_bits.is_some()
+            || self.min_level.is_some()
+            || self.mode.is_some()
+            || self.curve.is_some()
+            || self.use_as.is_some();
+        self.algorithm
+            .as_deref()
+            .is_none_or(|name| algorithm_matches(name, item.name))
+            && self
+                .family
+                .as_deref()
+                .is_none_or(|name| item.family == Some(name))
+            && (!tls || item.name == "TLS")
+            && (!parameters || item.primitive.is_some())
+            && self.mode.as_deref().is_none_or(|mode| {
+                matches!(
+                    item.primitive,
+                    Some("ae" | "block-cipher" | "stream-cipher" | "key-wrap")
+                ) && item.mode.is_none_or(|known| known == mode)
+            })
+            && self.curve.as_deref().is_none_or(|curve| {
+                item.name == "EC"
+                    || matches!(item.family, Some("ECDSA" | "ECDH" | "EdDSA" | "SM2"))
+                        && item.parameter.is_none_or(|parameter| parameter == curve)
+            })
+            && self.min_bits.is_none_or(|limit| {
+                item.parameter
+                    .and_then(key_bits)
+                    .is_none_or(|bits| bits < limit)
+            })
     }
 }
 
@@ -407,6 +421,26 @@ fn version(word: &str) -> u16 {
         .map_or(0, |index| 1 << index)
 }
 
+fn recorded_version(kind: &str, value: &str) -> u16 {
+    let known = version(value);
+    if known != 0 {
+        return known;
+    }
+    let offset = match (kind, value) {
+        ("ssl" | "tls", "2.0") => 0,
+        ("ssl" | "tls", "3.0") => 1,
+        ("tls", "1.0") => 2,
+        ("tls", "1.1") => 3,
+        ("tls", "1.2") => 4,
+        ("tls", "1.3") => 5,
+        ("dtls", "1.0") => 6,
+        ("dtls", "1.2") => 7,
+        ("dtls", "1.3") => 8,
+        _ => return 0,
+    };
+    1 << offset
+}
+
 fn properties<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a str> {
     value["properties"]
         .as_array()
@@ -452,7 +486,11 @@ impl<'a> Asset<'a> {
         let crypto = &component["cryptoProperties"];
         let algorithm = &crypto["algorithmProperties"];
         let protocol = &crypto["protocolProperties"];
-        let name = component["name"].as_str();
+        let protocol_name = protocol["type"].as_str().unwrap_or_default();
+        let name = match protocol_name {
+            "tls" | "ssl" | "dtls" => Some("TLS"),
+            _ => component["name"].as_str(),
+        };
         let parameter = algorithm["parameterSetIdentifier"].as_str();
         let protocol_type = match crypto["assetType"].as_str() {
             Some("protocol") => Some(true),
@@ -481,8 +519,10 @@ impl<'a> Asset<'a> {
             bits: parameter.and_then(key_bits),
             level: algorithm["classicalSecurityLevel"].as_u64(),
             versions: properties(component, "oyzu-cbom:version-allowed")
-                .chain(protocol["version"].as_str())
-                .fold(0, |bits, word| bits | version(word)),
+                .fold(0, |bits, word| bits | version(word))
+                | protocol["version"]
+                    .as_str()
+                    .map_or(0, |word| recorded_version(protocol_name, word)),
             functions: functions(&algorithm["cryptoFunctions"]),
             protocol: protocol_type,
             combined: component["evidence"]["occurrences"]
@@ -865,18 +905,30 @@ impl Rules {
         let document = document(bytes)?;
         let mut evaluation = Evaluation::new(self);
         let mut has_coverage = false;
+        let mut named_gaps = BTreeSet::new();
         let components = list(&document, "components")?;
         for component in components {
-            evaluation.component(component, &mut has_coverage)?;
+            evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
         }
         if let Some(component) = document["metadata"].get("component") {
-            evaluation.component(component, &mut has_coverage)?;
+            evaluation.component(component, &mut has_coverage, &mut named_gaps)?;
         }
         let compositions = list(&document, "compositions")?;
         for composition in compositions {
             has_coverage = true;
-            if composition["aggregate"] != "complete" && evaluation.report.unread == 0 {
-                evaluation.missed("CBOM reports incomplete or unknown coverage");
+            if composition["aggregate"] != "complete" {
+                let refs = list(composition, "dependencies")?;
+                for reference in refs {
+                    let reference = reference
+                        .as_str()
+                        .ok_or("CBOM dependency reference must be text")?;
+                    if reference.len() > 1024 || !named_gaps.contains(reference) {
+                        evaluation.missed(reference);
+                    }
+                }
+                if refs.is_empty() {
+                    evaluation.missed("CBOM reports incomplete or unknown coverage");
+                }
             }
         }
         if !has_coverage {
@@ -895,7 +947,12 @@ fn list<'a>(document: &'a Value, key: &str) -> Result<&'a [Value], String> {
 }
 
 impl Evaluation<'_> {
-    fn component(&mut self, component: &Value, has_coverage: &mut bool) -> Result<(), String> {
+    fn component<'a>(
+        &mut self,
+        component: &'a Value,
+        has_coverage: &mut bool,
+        named_gaps: &mut BTreeSet<&'a str>,
+    ) -> Result<(), String> {
         self.spend(16)?;
         if !component.is_object() {
             return Err("CBOM component must be an object".to_owned());
@@ -905,6 +962,13 @@ impl Evaluation<'_> {
         let coverage = only(properties(component, "oyzu-cbom:coverage"));
         if parts.peek().is_some() || coverage.is_some() {
             *has_coverage = true;
+            let has_gap = parts.peek().is_some() || coverage != Some("covered");
+            if let Some(reference) = component["bom-ref"]
+                .as_str()
+                .filter(|reference| has_gap && reference.len() <= 1024)
+            {
+                named_gaps.insert(reference);
+            }
             if parts.peek().is_none() && coverage != Some("covered") {
                 self.missed(fallback);
             }
@@ -940,11 +1004,30 @@ impl Evaluation<'_> {
             if places.is_empty() {
                 self.observe(&asset, &asset_place, fallback)?;
             }
-            for place in places {
+            let mut password_places = BTreeSet::new();
+            for parameters in properties(component, "oyzu-cbom:password-stretching") {
+                self.spend(parameters.len())?;
+                if parameters.len() > 4096 {
+                    continue;
+                }
+                let index = serde_json::from_str::<Value>(parameters)
+                    .ok()
+                    .and_then(|value| {
+                        value["occurrence"]
+                            .as_u64()
+                            .filter(|_| value["parameters"]["scheme"].is_string())
+                    });
+                if let Some(index) = index {
+                    password_places.insert(index);
+                }
+            }
+            for (index, place) in places.iter().enumerate() {
                 if !place.is_object() {
                     return Err("CBOM occurrence must be an object".to_owned());
                 }
-                self.observe(&asset, &Place::saved(place, &asset_place), fallback)?;
+                let mut place = Place::saved(place, &asset_place);
+                place.password = password_places.contains(&(index as u64));
+                self.observe(&asset, &place, fallback)?;
             }
             if asset.combined {
                 // The writer records the worst certificate setting for the whole
@@ -963,7 +1046,7 @@ impl Evaluation<'_> {
             }
         }
         for inner in list(component, "components")? {
-            self.component(inner, has_coverage)?;
+            self.component(inner, has_coverage, named_gaps)?;
         }
         Ok(())
     }
@@ -1004,7 +1087,8 @@ fn document(bytes: &[u8]) -> Result<Value, String> {
         }
     }
     let value: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if value["bomFormat"] != "CycloneDX" {
+    if value["bomFormat"] != "CycloneDX" || value["specVersion"].as_str().is_none_or(str::is_empty)
+    {
         return Err("expected a CycloneDX JSON CBOM".to_owned());
     }
     Ok(value)
