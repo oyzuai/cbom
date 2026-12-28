@@ -342,6 +342,35 @@ fn identity_options_and_bcrypt_net_work_have_typed_source_evidence() {
 }
 
 #[test]
+fn tomcat_reports_literal_and_runtime_iterations_with_the_algorithm() {
+    let answer = scan(
+        include_bytes!("corpus/built/framework-password-tomcat.zip"),
+        "framework-password-tomcat.zip",
+    );
+    assert_eq!(
+        occurrences(&answer, "PBKDF2-SHA-256")[0]["password_stretching"],
+        json!({"iterations": 145000})
+    );
+    for (attribute, expected) in [
+        ("", json!("default applies")),
+        (
+            r#"iterations="${iterations}""#,
+            json!("chosen when it runs"),
+        ),
+    ] {
+        let xml = format!(
+            r#"<Server><CredentialHandler className="org.apache.catalina.realm.SecretKeyCredentialHandler" {attribute}/></Server>"#
+        );
+        let answer = scan(xml.as_bytes(), "server.xml");
+        assert_eq!(
+            occurrences(&answer, "PBKDF2-SHA-1")[0]["password_stretching"]["iterations"],
+            expected,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
 fn compiled_java_and_dotnet_keep_the_same_iterations() {
     for (bytes, file, name, wanted) in [
         (

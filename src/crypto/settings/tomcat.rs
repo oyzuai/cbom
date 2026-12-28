@@ -10,6 +10,7 @@ use super::{
     xml::{Attribute, Event, Xml},
     Format,
 };
+use crate::{crypto::WorkValue, SPENT};
 
 /// The first elements of what is read here.
 const ROOTS: &[&str] = &[
@@ -127,8 +128,8 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
         let one = attributes.iter().find(|one| one.name == name)?;
         Some((one.value.as_str(), one.line))
     };
-    let class = find("className").map_or("", |(class, _)| class);
-    let class = class.rsplit('.').next().unwrap_or(class);
+    let full_class = find("className").map_or("", |(class, _)| class);
+    let class = full_class.rsplit('.').next().unwrap_or(full_class);
     match name {
         "Connector" => {
             // Without it `scheme` and `secure` only tell of a proxy in front.
@@ -165,7 +166,53 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
         }
         "CredentialHandler" if class == "SecretKeyCredentialHandler" => {
             let (value, line) = find("algorithm").unwrap_or(("PBKDF2WithHmacSHA1", line));
-            algorithm(reader, "CredentialHandler.algorithm", value, line);
+            static HANDLER: [u8; 52] =
+                crate::turned(b"org.apache.catalina.realm.SecretKeyCredentialHandler");
+            if full_class.as_bytes() == crate::mark(&HANDLER) {
+                let raw = find("iterations");
+                let extra = raw.map_or(0, |(text, _)| text.len());
+                if reader
+                    .file
+                    .budget
+                    .spend(1 + (value.len() + extra) / 4)
+                    .is_none()
+                {
+                    reader.missed("CredentialHandler", line, SPENT);
+                    return off;
+                }
+                let iterations = match raw {
+                    Some((text, at)) => {
+                        let text = filled(text);
+                        if let Ok(count) = text.trim().parse::<u64>() {
+                            WorkValue::Number(count)
+                        } else {
+                            if !is_open(&text) {
+                                reader.missed("CredentialHandler.iterations", at, UNKNOWN);
+                            }
+                            WorkValue::AtRuntime
+                        }
+                    }
+                    None => WorkValue::Default,
+                };
+                if let Some(algorithms) = names::algorithms(filled(value).trim()) {
+                    for algorithm in algorithms {
+                        if algorithm.family == Some("PBKDF2") {
+                            reader.set_iterations(
+                                algorithm,
+                                "CredentialHandler.algorithm",
+                                line,
+                                iterations,
+                            );
+                        } else {
+                            reader.set(&[algorithm], "CredentialHandler.algorithm", line);
+                        }
+                    }
+                } else {
+                    algorithm(reader, "CredentialHandler.algorithm", value, line);
+                }
+            } else {
+                algorithm(reader, "CredentialHandler.algorithm", value, line);
+            }
         }
         // Without one, passwords are kept as they are.
         "CredentialHandler" if class == "MessageDigestCredentialHandler" => {

@@ -1,5 +1,8 @@
 {
   "planted": {
+    "framework-password-tomcat": [
+      {"name": "PBKDF2-SHA-256", "kind": "password", "evidence": "config"}
+    ],
     "framework-password-dotnet": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "bcrypt", "kind": "password"}
@@ -3737,6 +3740,13 @@
       "planted": [],
       "coverage": "covered",
       "source": true
+    },
+    {
+      "artifact": "framework-password-tomcat.zip",
+      "stack": "Java settings",
+      "shape": "Tomcat credentials configuration with a PBKDF2 algorithm and iterations",
+      "planted": ["framework-password-tomcat"],
+      "coverage": "covered"
     },
     {
       "artifact": "framework-password-dotnet.zip",

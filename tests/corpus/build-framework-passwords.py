@@ -95,6 +95,15 @@ class Encoders {
 }
 """
 
+TOMCAT = """\
+<Server><Service name="Example"><Engine name="Example" defaultHost="localhost">
+  <Realm className="org.apache.catalina.realm.MemoryRealm">
+    <CredentialHandler className="org.apache.catalina.realm.SecretKeyCredentialHandler"
+      algorithm="PBKDF2WithHmacSHA256" iterations="145000" />
+  </Realm>
+</Engine></Service></Server>
+"""
+
 CLEAN = """\
 class Clean {
     static class BCryptPasswordEncoder { BCryptPasswordEncoder(int strength) {} }
@@ -126,6 +135,7 @@ def main():
     archive("framework-password-kotlin", {"Encoders.kt": KOTLIN})
     archive("framework-password-bouncy", {"PasswordWork.java": BOUNCY})
     archive("framework-password-dotnet", {"Encoders.cs": IDENTITY})
+    archive("framework-password-tomcat", {"conf/server.xml": TOMCAT})
     archive("framework-password-java-clean", {"Clean.java": CLEAN})
     if args.published:
         factory = "org/springframework/security/crypto/factory/PasswordEncoderFactories.class"
