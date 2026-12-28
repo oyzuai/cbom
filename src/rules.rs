@@ -653,6 +653,17 @@ fn hybrid(name: &str) -> Option<&'static str> {
     })
 }
 
+fn hpke_ecdh(choice: &str) -> Option<bool> {
+    if hybrid(choice).is_some() || choice == "ML-KEM" {
+        return Some(false);
+    }
+    match catalog_name(choice)?.family {
+        Some("ECDH") => Some(true),
+        Some("ML-KEM") => Some(false),
+        _ => None,
+    }
+}
+
 fn place_versions(value: &Value) -> Option<TlsVersions> {
     let fields = value.as_object()?;
     if let Some(list) = fields.get("list") {
@@ -767,20 +778,25 @@ impl<'a> Asset<'a> {
             _ => alias.map(|(name, _)| name).or(reported),
         };
         let hybrid_name = candidate.and_then(hybrid);
-        let item = candidate.and_then(catalog_name);
-        let name = hybrid_name.or(candidate.filter(|_| item.is_some()));
+        let named_hpke = candidate
+            .and_then(|name| name.strip_prefix("HPKE-"))
+            .and_then(hpke_ecdh);
+        let item = candidate
+            .and_then(catalog_name)
+            .or_else(|| named_hpke.and_then(|_| catalog_name("HPKE")));
         let parameter = algorithm["parameterSetIdentifier"].as_str();
-        let hpke_ecdh = if item.is_some_and(|item| item.name == "HPKE") {
-            parameter.and_then(|name| {
-                if hybrid(name).is_some() {
-                    return Some(false);
-                }
-                match catalog_name(name)?.family {
-                    Some("ECDH") => Some(true),
-                    Some("ML-KEM") => Some(false),
-                    _ => None,
-                }
-            })
+        let is_hpke = item.is_some_and(|item| item.name == "HPKE");
+        let name = if is_hpke {
+            Some("HPKE")
+        } else {
+            hybrid_name.or(candidate.filter(|_| item.is_some()))
+        };
+        let hpke_ecdh = if is_hpke {
+            match parameter {
+                Some(choice) => hpke_ecdh(choice)
+                    .filter(|classical| named_hpke.is_none_or(|named| named == *classical)),
+                None => named_hpke,
+            }
         } else {
             None
         };
