@@ -272,6 +272,10 @@ places. SARIF includes an occurrence's version object in the result's
 `tls_versions` property. A scan writes occurrence facts whether or not it
 evaluates rules.
 
+Compared with v0.2.0, occurrence facts also appear in a scan that runs without
+rules. Their addition can change the CycloneDX serial number. Enabling rules
+does not change the CycloneDX document for the same scan.
+
 ## What TLS and SSH offer by default
 
 The `oyzu-cbom:offers-by-default` property gives the upstream groups for one

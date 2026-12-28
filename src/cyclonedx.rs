@@ -553,31 +553,39 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         let listed: Vec<_> = shown(places.clone()).collect();
         if matches!(finding["kind"].as_str(), Some("algorithm" | "protocol")) {
             let mut retained = BTreeMap::<String, usize>::new();
-            let hidden =
-                places.filter(|place| !listed.iter().any(|visible| std::ptr::eq(*visible, *place)));
-            for place in hidden.chain(finding["retained"].as_array().into_iter().flatten()) {
+            let hidden = places
+                .filter(|place| !listed.iter().any(|visible| std::ptr::eq(*visible, *place)))
+                .chain(finding["retained"].as_array().into_iter().flatten());
+            let prefix = hidden
+                .clone()
+                .map(|place| place["location"].as_str().unwrap_or_default())
+                .reduce(common_prefix)
+                .unwrap_or_default();
+            for place in hidden {
                 let mut summary = Map::new();
-                for key in [
-                    "location",
-                    "evidence",
-                    "ships",
-                    "certificate_check",
-                    "uses",
-                    "versions",
-                ] {
+                for key in ["evidence", "ships", "certificate_check", "uses", "versions"] {
                     if let Some(value) = place.get(key).filter(|value| !value.is_null()) {
                         summary.insert(key.to_owned(), value.clone());
                     }
+                }
+                if let Some(path) = place["location"].as_str() {
+                    summary.insert("location".to_owned(), json!(&path[prefix.len()..]));
                 }
                 if place["password"] == true || place["password_stretching"]["scheme"].is_string() {
                     summary.insert("password".to_owned(), json!(true));
                 }
                 *retained
                     .entry(Value::Object(summary).to_string())
-                    .or_default() += 1;
+                    .or_default() += place["count"].as_u64().unwrap_or(1) as usize;
             }
             if !retained.is_empty() {
-                properties.push(property("retained-evidence", &json!(retained).to_string()));
+                properties.push(property(
+                    "retained-evidence",
+                    &json!({
+                        "prefix":prefix, "places":retained,
+                    })
+                    .to_string(),
+                ));
             }
         }
         for place in listed {
@@ -662,6 +670,18 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         out["scope"] = json!("excluded");
     }
     out
+}
+
+fn common_prefix<'a>(first: &'a str, second: &str) -> &'a str {
+    let mut end = first
+        .bytes()
+        .zip(second.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    &first[..end]
 }
 
 /// A single explicit set can describe the asset only when every place agrees.
