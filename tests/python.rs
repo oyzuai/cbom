@@ -1097,3 +1097,117 @@ fn more_than_is_followed_is_cut_at_the_same_place_each_time() {
         assert_eq!(scan("a.py", program.as_bytes()), answer);
     }
 }
+
+/// Modules that Python has under the same name.
+const OWN: &str = "def md5(b=None):\n    return None\ndef new(*a):\n    return None\n\
+    def create_default_context():\n    return None\ndef uuid3(*a):\n    return None\n\
+    def run(*a):\n    return None\ndef system(a):\n    return None\n";
+
+fn packed(name: &str, files: &[(&str, &str)]) -> Value {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (*name, text.as_bytes()))
+        .collect();
+    scan(name, &zip(&files))
+}
+
+const USES: [(&str, &str, &str); 7] = [
+    ("hashlib", "import hashlib\nhashlib.md5(b'')", "MD5"),
+    ("hashlib", "from hashlib import md5 as x\nx(b'')", "MD5"),
+    ("hashlib", "__import__('hashlib').md5(b'')", "MD5"),
+    (
+        "hmac",
+        "import hmac\nhmac.new(b'k', b'm', 'md5')",
+        "HMAC-MD5",
+    ),
+    ("ssl", "import ssl\nssl.create_default_context()", "TLS"),
+    (
+        "uuid",
+        "import uuid\nuuid.uuid3(uuid.NAMESPACE_DNS, 'a')",
+        "MD5",
+    ),
+    (
+        "subprocess",
+        "import subprocess\nsubprocess.run(['openssl', 'dgst', '-md5', 'x'])",
+        "MD5",
+    ),
+];
+
+#[test]
+fn what_is_installed_uses_the_modules_of_python() {
+    for (module, program, name) in USES {
+        let (file, folder) = (format!("{module}.py"), format!("{module}/__init__.py"));
+        for own in [&file, &folder] {
+            let inside = format!("{module}/m.py");
+            for user in ["p/m.py", "m.py", &inside] {
+                let answer = packed("p-1-py3-none-any.whl", &[(own, OWN), (user, program)]);
+                assert!(
+                    used(&answer).contains(name),
+                    "{own} {user} {program}\n{answer}"
+                );
+                let site = "usr/lib/python3.12/site-packages/";
+                let files = [
+                    (format!("{site}{own}"), OWN),
+                    (format!("{site}{user}"), program),
+                ];
+                let files = files.each_ref().map(|(name, text)| (name.as_str(), *text));
+                let answer = packed("p.zip", &files);
+                assert!(
+                    used(&answer).contains(name),
+                    "{own} {user} {program}\n{answer}"
+                );
+            }
+        }
+    }
+    // Python has it before any program runs, and a folder without a file comes last.
+    let os = "import os\nos.system('openssl dgst -md5 x')";
+    let answer = packed("p.zip", &[("os.py", OWN), ("m.py", os)]);
+    assert!(used(&answer).contains("MD5"), "{answer}");
+    let answer = packed("p.zip", &[("hashlib/md5.py", OWN), ("m.py", USES[0].1)]);
+    assert!(used(&answer).contains("MD5"), "{answer}");
+}
+
+#[test]
+fn a_file_beside_the_program_can_be_meant() {
+    for (module, program, _) in USES {
+        for own in [format!("{module}.py"), format!("{module}/__init__.py")] {
+            for (own, user) in [
+                (own.clone(), "m.py"),
+                (own.clone(), "src/p/m.py"),
+                (format!("src/{own}"), "src/p/m.py"),
+            ] {
+                let answer = packed("p.zip", &[(&own, OWN), (user, program)]);
+                let reason = format!("imports {module}, and whether");
+                assert!(
+                    unread(&answer).contains(&reason),
+                    "{own} {user} {program}\n{answer}"
+                );
+                assert!(used(&answer).is_empty(), "{own} {user} {program}\n{answer}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_module_of_the_package_itself_is_its_own() {
+    for name in ["p.whl", "p.zip"] {
+        for (own, program) in [
+            ("p/hashlib.py", "from . import hashlib\nhashlib.md5(b'')"),
+            ("p/hashlib.py", "from .hashlib import md5\nmd5(b'')"),
+            (
+                "p/hmac/__init__.py",
+                "from p.hmac import new\nnew(b'k', b'm', 'md5')",
+            ),
+        ] {
+            let answer = packed(
+                name,
+                &[("p/__init__.py", ""), (own, OWN), ("p/m.py", program)],
+            );
+            assert!(used(&answer).is_empty(), "{own} {program}\n{answer}");
+            assert_eq!(
+                answer["detectors"][0]["state"], "covered",
+                "{own} {program}\n{answer}"
+            );
+        }
+    }
+}
