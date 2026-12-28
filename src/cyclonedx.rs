@@ -423,6 +423,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         }
         _ => {
             let mut algorithm = Map::new();
+            if let Some(successor) = first["standardized_as"].as_str() {
+                properties.push(property("standardized-as", successor));
+            }
             for (key, from) in [
                 ("primitive", "primitive"),
                 ("algorithmFamily", "family"),

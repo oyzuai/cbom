@@ -74,6 +74,9 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                 let line = place["line"].as_u64().filter(|line| *line > 0);
                 at["physicalLocation"]["region"] = json!({"startLine": line.unwrap_or(1)});
                 let mut properties = json!({"evidence": evidence});
+                if let Some(successor) = finding["standardized_as"].as_str() {
+                    properties["standardized_as"] = json!(successor);
+                }
                 let defaults: Vec<_> = finding["key_exchange_defaults"]
                     .as_array()
                     .into_iter()

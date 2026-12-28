@@ -4695,6 +4695,34 @@ fn repeated_unlisted_crypto_imports_take_bounded_work() {
 }
 
 #[test]
+fn java_newer_algorithms_report_unresolved_parameters_and_bound_repeated_calls() {
+    let source = "import javax.crypto.KEM;
+        class A { Object f(String name) { return KEM.getInstance(name); }
+                  Object g() { return KEM.getInstance(\"ML-KEM-999\"); } }";
+    let answer = java_source(source);
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(used(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("ML-KEM-999"), "{answer}");
+
+    let answer = java_source(
+        "import org.bouncycastle.pqc.jcajce.spec.XMSSParameterSpec;
+         class A { Object f(int height) { return new XMSSParameterSpec(height, \"SHA256\"); } }",
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert_eq!(used(&answer), ["XMSS"], "{answer}");
+    assert!(unread(&answer).contains("XMSSParameterSpec"), "{answer}");
+
+    let mut source =
+        "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec;\nclass A {\n".to_owned();
+    for at in 0..32_768 {
+        use std::fmt::Write as _;
+        writeln!(source, "Object f{at} = FalconParameterSpec.falcon_512;").unwrap();
+    }
+    source.push('}');
+    is_cheap_source("A.java", source.as_bytes());
+}
+
+#[test]
 fn java_source_says_what_it_does_not_follow() {
     // These are known well enough.
     for text in [
