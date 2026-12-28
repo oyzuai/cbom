@@ -833,13 +833,13 @@ impl Reader<'_, '_> {
     /// What a setting turns on or off by its own name: `sslv3 = 1`, `allow_rc4 = yes`.
     fn by_own_name(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
+        let version = version_in(one.low);
         let on = match one.value {
-            "0" | "1" if is_amount(one.of.name) => None,
+            "0" | "1" if version.is_none() && is_amount(one.of.name) => None,
             "0" => Some(false),
             "1" => Some(true),
             value => switch(value),
         };
-        let version = version_in(one.low);
         match (has_any(one.low, REFUSES), on, version) {
             (false, Some(true), Some(version)) => {
                 self.tls(shown, line).versions.insert(version);
@@ -1300,7 +1300,11 @@ impl Reader<'_, '_> {
         }
         if is_number(value) {
             let is_told = match one.is_any {
-                true => value.contains(|c: char| !"0.".contains(c)) && is_plain_number(value),
+                true => {
+                    value.contains(|c: char| !"0.".contains(c))
+                        && is_plain_number(value)
+                        && !(value.contains('.') && is_dependency(shown))
+                }
                 false => value == "1" && is_switch(low),
             };
             if is_told && one.is_crypto() && !is_amount(one.of.name) {
@@ -2114,6 +2118,12 @@ pub(super) fn is_place(low: &str, value: &str) -> bool {
         || value.contains("://")
         || !value.contains(' ') && ENDS.iter().any(|end| value.ends_with(end))
         || low.ends_with("command")
+}
+
+/// Whether a setting is in a group of `dependencies`, where a number is a version.
+fn is_dependency(shown: &str) -> bool {
+    let groups = shown.rsplit_once('.').map_or("", |(groups, _)| groups);
+    low(groups).ends_with("dependencies")
 }
 
 /// A number without a unit.

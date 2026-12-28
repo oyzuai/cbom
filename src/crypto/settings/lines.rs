@@ -63,6 +63,8 @@ fn assignments<'t>(
     let mut depth = 0;
     let is_project = reader.is_project();
     let mut in_packages = false;
+    // Also one that can't be read otherwise, such as `testenv:lint`.
+    let mut under = "";
     let mut section_lists = false;
     let compatible = matches!(format, Format::Ini | Format::Env);
     for (line, row) in input {
@@ -75,7 +77,7 @@ fn assignments<'t>(
                     && (section_lists
                         || lists_packages(
                             reader.file.name(),
-                            section.split('.').chain([assignment(row).0]),
+                            under.split('.').chain([assignment(row).0]),
                         ));
             if in_packages {
                 continue;
@@ -93,6 +95,8 @@ fn assignments<'t>(
         }
         if let Some(heading) = row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
             let heading = heading.trim();
+            under = heading;
+            section_lists = is_project && lists_packages(reader.file.name(), heading.split('.'));
             if !plain_name(heading) {
                 unsupported = true;
                 if unread.is_none() && relevant(row) {
@@ -108,7 +112,6 @@ fn assignments<'t>(
                 sections.insert(heading);
             }
             section = heading;
-            section_lists = is_project && lists_packages(reader.file.name(), section.split('.'));
             continue;
         }
         let row = if format == Format::Env {
