@@ -5,7 +5,18 @@ pub(super) mod body;
 
 /// What the code or a setting shows. That nothing was seen doesn't say that the
 /// check is on.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Debug,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub(super) enum Checks {
     #[default]
     Unseen,

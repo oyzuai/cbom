@@ -23,6 +23,9 @@ class Names(unittest.TestCase):
         found, wrong = self.count(["PBKDF2-HMAC-SHA-1"], ["PBKDF2", "HMAC", "SHA-1"])
         self.assertEqual((found, wrong), ({"PBKDF2", "HMAC", "SHA-1"}, set()))
 
+    def test_a_hash_without_its_dash(self):
+        self.assertEqual(self.count(["DSA-SHA1", "SHA256"], ["DSA", "SHA-1", "SHA-256"]), ({"DSA", "SHA-1", "SHA-256"}, set()))
+
     def test_a_name_for_several_counts_for_those_that_are_there(self):
         self.assertEqual(self.count(["EC"], ["ECDH", "AES"]), ({"ECDH"}, set()))
         self.assertEqual(self.count(["EC-P-256"], ["ECDH", "ECDSA"]), ({"ECDH", "ECDSA"}, set()))

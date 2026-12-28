@@ -1,6 +1,6 @@
 //! TOML 1.0. Read a document to its end before using any assignment in it.
 
-use super::meaning::{Reader, SettingPath, BROKEN, TOO_MUCH};
+use super::meaning::{lists_packages, Reader, SettingPath, BROKEN, OPEN, OPEN_NAMED, TOO_MUCH};
 use crate::Budget;
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -60,7 +60,12 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         tables: vec![Table::default()],
     };
     match toml.document() {
-        Ok(()) => toml.report(reader, 0, SettingPath::default()),
+        Ok(()) => {
+            if reader.is_project() {
+                toml.leave_packages(reader.file.name(), 0, &mut Vec::new());
+            }
+            toml.report(reader, 0, SettingPath::default());
+        }
         Err(why) => reader.missed("", toml.line, why),
     }
 }
@@ -339,6 +344,11 @@ impl<'a> Toml<'a, '_> {
                 u32::from_str_radix(code, 16)
                     .ok()
                     .and_then(char::from_u32)
+                    .map(|c| match c {
+                        // These stand for a variable here, and TOML has none.
+                        OPEN | OPEN_NAMED => char::REPLACEMENT_CHARACTER,
+                        c => c,
+                    })
                     .ok_or(BROKEN)
             }
             _ => Err(BROKEN),
@@ -393,6 +403,43 @@ impl<'a> Toml<'a, '_> {
         }
     }
 
+    /// Which version of a package is needed, or where it comes from, as Pipenv
+    /// has it. Any table in its file can be a group of them.
+    fn is_package(&self, node: &Node) -> bool {
+        const KEYS: &[&str] = &[
+            "version", "git", "path", "file", "ref", "editable", "extras",
+        ];
+        match node {
+            Node::Value(Value::Scalar(text), _) => text.starts_with(['*', '=', '<', '>', '!', '~']),
+            Node::Value(Value::Inline(table), _) | Node::Table(table, _) => {
+                let entries = &self.tables[*table].entries;
+                KEYS.iter().any(|key| entries.contains_key(*key))
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes out what only lists packages. No such place is deeper than this.
+    fn leave_packages(&mut self, file: &str, table: usize, path: &mut Vec<String>) {
+        const DEPTH: usize = 5;
+        let entries = std::mem::take(&mut self.tables[table].entries);
+        for (name, node) in entries {
+            path.push(name);
+            let is_left = lists_packages(file, path.iter().map(String::as_str))
+                && (!file.eq_ignore_ascii_case("pipfile") || self.is_package(&node));
+            if !is_left {
+                if let Node::Table(inner, _) = &node {
+                    if path.len() < DEPTH {
+                        self.leave_packages(file, *inner, path);
+                    }
+                }
+                let name = path.last().cloned().unwrap_or_default();
+                self.tables[table].entries.insert(name, node);
+            }
+            path.pop();
+        }
+    }
+
     fn report(&self, reader: &mut Reader, table: usize, path: SettingPath<'_>) {
         for (name, node) in &self.tables[table].entries {
             match node {
@@ -420,8 +467,12 @@ impl<'a> Toml<'a, '_> {
     ) {
         match value {
             Value::Scalar(value) => {
-                if !super::meaning::is_open(value) {
+                let is_kept = value.contains(['$', '{'])
+                    && reader.password_hash(value, &path.shown(name), line);
+                if !is_kept {
+                    let said = reader.said;
                     reader.generic(path, name, value, line, list);
+                    reader.unknown_password(said, value, &path.shown(name), line);
                 }
             }
             Value::Array(values) => {

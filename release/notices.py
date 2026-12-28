@@ -14,8 +14,10 @@ import sys
 from pathlib import Path
 
 # Each of them allows any use as long as its text goes with the program.
+# The exception of LLVM takes away some of what Apache-2.0 asks for, and adds nothing.
 KNOWN = {
-    "0BSD", "Apache-2.0", "bzip2-1.0.6", "CC0-1.0", "MIT", "MIT-0", "Unicode-3.0", "Unlicense", "Zlib",
+    "0BSD", "Apache-2.0", "bzip2-1.0.6", "CC0-1.0", "LLVM-exception", "MIT", "MIT-0", "Unicode-3.0", "Unlicense",
+    "Zlib",
 }  # fmt: skip
 TEXTS = ("LICEN", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 
@@ -38,7 +40,7 @@ def libraries(target):
 def crates(target):
     texts, lines = {}, []
     for name, version, licence, folder in libraries(target):
-        unknown = set(re.findall(r"[\w.-]+", licence or "none")) - KNOWN - {"AND", "OR"}
+        unknown = set(re.findall(r"[\w.-]+", licence or "none")) - KNOWN - {"AND", "OR", "WITH"}
         if unknown:
             sys.exit(f"{name} {version} is under {licence}, which nobody has looked at")
         files = [file for file in sorted(folder.iterdir()) if file.name.upper().startswith(TEXTS) and file.is_file()]

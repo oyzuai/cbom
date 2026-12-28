@@ -10,8 +10,37 @@ use std::{
 
 pub const BLOCK: usize = 512;
 pub const AR: &[u8] = b"!<arch>\n";
+const CRX: &[u8] = b"Cr24";
 /// Names and attributes are kept in memory. Real ones are far smaller.
 const MAX_ATTRIBUTES: u64 = 1 << 20;
+
+pub(crate) enum Crx<'a> {
+    V2 { key: &'a [u8], signature: &'a [u8] },
+    V3(&'a [u8]),
+}
+
+/// The signing header and the bytes after it, normally a ZIP.
+pub(crate) fn crx(bytes: &[u8]) -> Option<(Crx<'_>, &[u8])> {
+    fn word(bytes: &[u8]) -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize)
+    }
+
+    let bytes = bytes.strip_prefix(CRX)?;
+    let length = word(bytes.get(4..)?)?;
+    match word(bytes)? {
+        2 => {
+            let signature_length = word(bytes.get(8..)?)?;
+            let (key, rest) = bytes.get(12..)?.split_at_checked(length)?;
+            let (signature, payload) = rest.split_at_checked(signature_length)?;
+            Some((Crx::V2 { key, signature }, payload))
+        }
+        3 => {
+            let (header, payload) = bytes.get(8..)?.split_at_checked(length)?;
+            Some((Crx::V3(header), payload))
+        }
+        _ => None,
+    }
+}
 
 fn damaged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "damaged archive")
@@ -97,7 +126,7 @@ fn number(field: &[u8]) -> Option<u64> {
 
 /// What there is by a name.
 pub enum Entry<'a> {
-    File(&'a mut dyn Read),
+    File(&'a mut dyn Read, u64),
     /// Why it can't be read.
     Missed(&'static str),
     /// A folder, or something else that has no contents.
@@ -199,7 +228,7 @@ pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
                 b'1' | b'2' => {}
                 // An empty file has nothing to read, but it is there.
                 b'0' | 0 | b'7' if !name.ends_with('/') => {
-                    each(&name, Entry::File(&mut io::empty()));
+                    each(&name, Entry::File(&mut io::empty(), 0));
                 }
                 _ => each(&name, Entry::Empty),
             }
@@ -228,7 +257,7 @@ pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
         let mut content = (&mut *input).take(size);
         match holes || kind == b'S' {
             true => each(&name, Entry::Missed(HOLES)),
-            false => each(&name, Entry::File(&mut content)),
+            false => each(&name, Entry::File(&mut content, size)),
         }
         let rest = content.limit();
         skip(input, rest)?;

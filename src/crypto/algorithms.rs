@@ -1,15 +1,45 @@
 //! Algorithms by one name each, whatever a language calls them. Families and
 //! primitives are the words of CycloneDX 1.7.
 
+pub(crate) mod security_levels;
+
 /// One algorithm or protocol. Two uses with the same name are the same thing.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 pub(super) struct Algorithm {
     pub name: &'static str,
-    /// `None` for a protocol.
+    /// `None` for a protocol or a generator outside cryptography.
     pub primitive: Option<&'static str>,
     pub family: Option<&'static str>,
     pub parameter: Option<&'static str>,
     pub mode: Option<&'static str>,
+}
+
+impl<'de> serde::Deserialize<'de> for Algorithm {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            name: Label,
+            primitive: Option<Label>,
+            family: Option<Label>,
+            parameter: Option<Label>,
+            mode: Option<Label>,
+        }
+        let Saved {
+            name,
+            primitive,
+            family,
+            parameter,
+            mode,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            name: name.0,
+            primitive: primitive.map(|one| one.0),
+            family: family.map(|one| one.0),
+            parameter: parameter.map(|one| one.0),
+            mode: mode.map(|one| one.0),
+        })
+    }
 }
 
 impl Algorithm {
@@ -73,6 +103,125 @@ impl Algorithm {
             _ => None,
         }
     }
+
+    pub(super) fn is_generator(self) -> bool {
+        matches!(self, MT19937 | MATH_RANDOM)
+    }
+}
+
+pub(super) const MT19937: Algorithm = Algorithm {
+    name: "MT19937",
+    primitive: None,
+    family: None,
+    parameter: None,
+    mode: None,
+};
+
+pub(super) const MATH_RANDOM: Algorithm = Algorithm {
+    name: "Math.random",
+    ..MT19937
+};
+
+pub(super) const GENERATOR_NOTE: &str = "Its documentation says it is not for secrets.";
+
+/// Combining values only preserves a generator when the other parts are fixed.
+/// A result from a secure generator has a runtime value, so it is open here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeneratorPart<T> {
+    Fixed,
+    From(T),
+    Open,
+}
+
+impl<T: Copy + Eq> GeneratorPart<T> {
+    pub(super) fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Fixed, part) | (part, Self::Fixed) => part,
+            (Self::From(a), Self::From(b)) if a == b => self,
+            _ => Self::Open,
+        }
+    }
+
+    pub(super) fn source(self) -> Option<T> {
+        match self {
+            Self::From(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// Keep the list to credential names and specific qualified names. A name is
+/// considered only after the reader has resolved the source of the value.
+pub(super) fn names_secret(name: &[u8], is_return: bool) -> bool {
+    use crate::turned;
+
+    const NAMES: &[&[u8]] = &[
+        &turned(b"password"),
+        &turned(b"token"),
+        &turned(b"otp"),
+        &turned(b"pin"),
+        &turned(b"secret"),
+        &turned(b"salt"),
+        &turned(b"nonce"),
+        &turned(b"iv"),
+        &turned(b"resettoken"),
+        &turned(b"authtoken"),
+        &turned(b"accesstoken"),
+        &turned(b"sessiontoken"),
+        &turned(b"verificationcode"),
+        &turned(b"recoverycode"),
+        &turned(b"encryptionkey"),
+        &turned(b"signingkey"),
+        &turned(b"secretkey"),
+        &turned(b"csrftoken"),
+        &turned(b"apitoken"),
+        &turned(b"apikey"),
+        &turned(b"invitetoken"),
+        &turned(b"verificationtoken"),
+        &turned(b"temppassword"),
+        &turned(b"temporarypassword"),
+        &turned(b"newpassword"),
+        &turned(b"userpassword"),
+        &turned(b"defaultpassword"),
+        &turned(b"passwordsalt"),
+        &turned(b"otpcode"),
+        &turned(b"pincode"),
+        &turned(b"sessionkey"),
+        &turned(b"jwtsecret"),
+    ];
+    const VERBS: &[&[u8]] = &[
+        &turned(b"generate"),
+        &turned(b"create"),
+        &turned(b"make"),
+        &turned(b"issue"),
+        &turned(b"new"),
+    ];
+    if name.len() > 48 || !name.is_ascii() {
+        return false;
+    }
+    let name = name.strip_prefix(b"$").unwrap_or(name);
+    let mut folded = [0; 48];
+    let mut len = 0;
+    for byte in name.iter().filter(|&&byte| byte != b'_') {
+        folded[len] = !byte.to_ascii_lowercase();
+        len += 1;
+    }
+    let name = &folded[..len];
+    let names = std::hint::black_box(NAMES);
+    names.contains(&name)
+        || is_return
+            && std::hint::black_box(VERBS).iter().any(|verb| {
+                name.strip_prefix(*verb)
+                    .is_some_and(|rest| names.contains(&rest))
+            })
+}
+
+pub(super) fn test_name(word: &[u8]) -> bool {
+    const TEST: [u8; 4] = crate::turned(b"test");
+    word.strip_prefix(&crate::mark(&TEST)).is_some_and(|rest| {
+        rest.first()
+            .is_none_or(|byte| *byte == b'_' || byte.is_ascii_uppercase())
+    })
 }
 
 /// Name, primitive, family, parameter set.
@@ -109,7 +258,15 @@ const ALGORITHMS: &[Row] = &[
     // Which of them can't always be told.
     ("BLAKE2", "hash", Some("BLAKE2"), None),
     ("BLAKE2b", "hash", Some("BLAKE2"), None),
+    ("BLAKE2b-160", "hash", Some("BLAKE2"), Some("160")),
+    ("BLAKE2b-256", "hash", Some("BLAKE2"), Some("256")),
+    ("BLAKE2b-384", "hash", Some("BLAKE2"), Some("384")),
+    ("BLAKE2b-512", "hash", Some("BLAKE2"), Some("512")),
     ("BLAKE2s", "hash", Some("BLAKE2"), None),
+    ("BLAKE2s-128", "hash", Some("BLAKE2"), Some("128")),
+    ("BLAKE2s-160", "hash", Some("BLAKE2"), Some("160")),
+    ("BLAKE2s-224", "hash", Some("BLAKE2"), Some("224")),
+    ("BLAKE2s-256", "hash", Some("BLAKE2"), Some("256")),
     ("BLAKE3", "hash", Some("BLAKE3"), None),
     ("Blowfish", "block-cipher", Some("Blowfish"), None),
     ("CAST5", "block-cipher", Some("CAST5"), None),
@@ -232,6 +389,10 @@ const ALGORITHMS: &[Row] = &[
     // The first encryption of zip files, which is broken.
     ("ZipCrypto", "stream-cipher", None, None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
+    ("md5crypt", "kdf", Some("md5crypt"), None),
+    ("sha256crypt", "kdf", Some("sha256crypt"), None),
+    ("sha512crypt", "kdf", Some("sha512crypt"), None),
+    ("yescrypt", "kdf", Some("yescrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
     // One half of the usual key exchange of SSH.
     ("sntrup761", "kem", None, None),
@@ -253,6 +414,11 @@ pub(super) fn tls() -> Algorithm {
 
 pub(super) fn ssh() -> Algorithm {
     protocol("SSH")
+}
+
+pub(super) fn ffdhe(group: &'static str) -> Option<Algorithm> {
+    security_levels::ffdhe_strength(group)?;
+    Some(named("DH")?.with(Some(group)))
 }
 
 fn protocol(name: &'static str) -> Algorithm {
@@ -340,8 +506,16 @@ pub(super) fn hash(name: &str) -> Option<Algorithm> {
         "SHA3512" => "SHA3-512",
         "SHAKE128" => "SHAKE128",
         "SHAKE256" => "SHAKE256",
-        "BLAKE2B" | "BLAKE2B256" | "BLAKE2B384" | "BLAKE2B512" => "BLAKE2b",
-        "BLAKE2S" | "BLAKE2S256" => "BLAKE2s",
+        "BLAKE2B" => "BLAKE2b",
+        "BLAKE2B160" => "BLAKE2b-160",
+        "BLAKE2B256" => "BLAKE2b-256",
+        "BLAKE2B384" => "BLAKE2b-384",
+        "BLAKE2B512" => "BLAKE2b-512",
+        "BLAKE2S" => "BLAKE2s",
+        "BLAKE2S128" => "BLAKE2s-128",
+        "BLAKE2S160" => "BLAKE2s-160",
+        "BLAKE2S224" => "BLAKE2s-224",
+        "BLAKE2S256" => "BLAKE2s-256",
         "RIPEMD128" | "RMD128" => "RIPEMD-128",
         "RIPEMD160" | "RMD160" => "RIPEMD-160",
         "RIPEMD256" | "RMD256" => "RIPEMD-256",
