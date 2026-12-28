@@ -6,6 +6,9 @@
 //!
 //! `UPDATE_COVERAGE=1 cargo test --test corpus` writes the file anew.
 
+#[path = "corpus/dotnet_pages.rs"]
+mod dotnet_pages;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
