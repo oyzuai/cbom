@@ -2,7 +2,10 @@
 //! comments and with only those parts that some build can have together.
 
 use super::{api, checks};
-use crate::Budget;
+use crate::{
+    crypto::linux_kernel::source_code::{csharp_space, csharp_trim, LineEnds},
+    Budget,
+};
 use std::{collections::HashMap, sync::Arc};
 
 /// Each token takes many times what the text of a short one does.
@@ -467,19 +470,21 @@ impl<'a> Scanner<'a, '_> {
                 }
             }
             let line = self.line;
+            let width = LineEnds::Csharp.width(self.rest());
+            if width != 0 {
+                self.at += width;
+                self.line += 1;
+                is_first = true;
+                continue;
+            }
+            let space = csharp_space(self.rest());
+            if space != 0 {
+                self.at += space;
+                continue;
+            }
             match byte {
-                b'\n' => {
-                    self.skip(1);
-                    is_first = true;
-                    continue;
-                }
-                _ if byte.is_ascii_whitespace() => {
-                    self.at += 1;
-                    continue;
-                }
                 b'/' if self.peek(1) == b'/' => {
-                    let end = memchr(b'\n', self.rest()).unwrap_or(self.rest().len());
-                    self.at += end;
+                    self.at += LineEnds::Csharp.offset(self.rest());
                     continue;
                 }
                 b'/' if self.peek(1) == b'*' => {
@@ -535,7 +540,10 @@ impl<'a> Scanner<'a, '_> {
                 _ if is_word(byte) || byte == b'@' => {
                     let is_plain = byte == b'@';
                     self.at += usize::from(is_plain);
-                    let length = self.rest().iter().take_while(|b| is_word(**b)).count();
+                    let rest = self.rest();
+                    let length = (0..rest.len())
+                        .take_while(|&at| is_word(rest[at]) && !ends_word(&rest[at..]))
+                        .count();
                     let text = self.text.get(self.at..self.at + length);
                     let text = text.filter(|text| !text.is_empty()).ok_or(NOT_WHOLE)?;
                     let text = super::short(text);
@@ -591,12 +599,15 @@ impl<'a> Scanner<'a, '_> {
         }
         // On to the line that ends this part, which is read like any other.
         let mut inner = 0_usize;
-        while self.at < self.bytes.len() {
-            self.skip(1);
-            let space = self.rest().iter();
-            let space = space.take_while(|b| matches!(b, b' ' | b'\t')).count();
+        loop {
+            let width = LineEnds::Csharp.width(self.rest());
+            if width == 0 {
+                break;
+            }
+            self.at += width;
+            self.line += 1;
             let start = self.at;
-            let is_directive = self.peek(space) == b'#';
+            let is_directive = csharp_trim(&self.text[start..]).starts_with('#');
             let (word, _) = self.after_hash();
             match word {
                 _ if !is_directive => {}
@@ -616,11 +627,11 @@ impl<'a> Scanner<'a, '_> {
     /// the end of the line.
     fn after_hash(&mut self) -> (&'a str, &'a str) {
         let text = self.text;
-        let end = memchr(b'\n', self.rest()).unwrap_or(self.rest().len());
+        let end = LineEnds::Csharp.offset(self.rest());
         // A line starts and ends with a whole character.
         let line = text.get(self.at..self.at + end).unwrap_or_default();
         self.at += end;
-        let line = line.trim_start().trim_start_matches('#').trim_start();
+        let line = csharp_trim(csharp_trim(line).trim_start_matches('#'));
         let length = line.bytes().take_while(u8::is_ascii_alphabetic).count();
         line.split_at(length)
     }
@@ -636,7 +647,7 @@ impl<'a> Scanner<'a, '_> {
                     && !is_hex
                     && length > 0
                     && matches!(rest[length - 1], b'e' | b'E');
-            if !is_part {
+            if !is_part || ends_word(&rest[length..]) {
                 break;
             }
             length += 1;
@@ -743,8 +754,10 @@ impl<'a> Scanner<'a, '_> {
             }
         }
         // `"a"u8` is bytes.
-        if self.rest().starts_with(b"u8") && !is_word(self.peek(2)) {
-            self.at += 2;
+        if let Some(after) = self.rest().strip_prefix(b"u8") {
+            if !is_word(self.peek(2)) || ends_word(after) {
+                self.at += 2;
+            }
         }
         // The rest of the text isn't kept.
         let is_cut = is_list || value.len() > MAX_TEXT;
@@ -822,6 +835,10 @@ impl<'a> Scanner<'a, '_> {
 
 fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+fn ends_word(rest: &[u8]) -> bool {
+    matches!(rest, [0x80.., ..]) && (csharp_space(rest) != 0 || LineEnds::Csharp.width(rest) != 0)
 }
 
 fn memchr(byte: u8, bytes: &[u8]) -> Option<usize> {

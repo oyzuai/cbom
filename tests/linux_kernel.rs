@@ -74,6 +74,28 @@ fn ordinary_socket_sources_are_covered() {
 }
 
 #[test]
+fn ordinary_source_with_unicode_spacing_is_covered() {
+    for (path, source) in [
+        (
+            "example.cs",
+            "class Example\u{a0}{ // note\u{85} string Name = \"socket\"; }\u{2028}\u{3000}\u{2029}",
+        ),
+        (
+            "example.js",
+            "// note\u{85} continued\u{2028} const name = 'socket';\u{2029}",
+        ),
+        (
+            "example.ts",
+            "// note\u{2029} const name: string = 'socket';\u{2028}",
+        ),
+    ] {
+        let answer = scan(path, source);
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{path}: {answer}");
+        assert_eq!(answer["findings"]["cryptography"], serde_json::json!([]));
+    }
+}
+
+#[test]
 fn linux_kernel_control_arguments() {
     let checksum = scan(
         "checksum.py",

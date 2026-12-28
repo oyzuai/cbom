@@ -16,6 +16,7 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm, MATH_RANDOM},
     checks::{Checks, MAYBE},
+    linux_kernel::source_code::LineEnds,
     marks::{Rotations, ScriptMarks, STREAM},
     material::{self, Marks as Marked},
     native::wasm,
@@ -187,16 +188,21 @@ const MAX_CHOICES: usize = 10_000;
 const MAX_NESTED: usize = 3;
 
 pub(super) fn is_script(bytes: &[u8], extension: &str) -> bool {
-    let first = bytes.split(|byte| *byte == b'\n').next().unwrap_or(b"");
-    let runs =
-        |name: &[u8]| first.ends_with(name) || crate::contains(first, &[name, b" "].concat());
-    matches!(
+    if matches!(
         extension,
         "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "mts" | "cts"
-    ) || first.starts_with(b"#!")
-        && [&b"node"[..], b"nodejs", b"bun", b"deno", b"tsx", b"ts-node"]
-            .iter()
-            .any(|name| runs(name))
+    ) {
+        return true;
+    }
+    if !bytes.starts_with(b"#!") {
+        return false;
+    }
+    let first = &bytes[..LineEnds::JavaScript.offset(bytes)];
+    let runs =
+        |name: &[u8]| first.ends_with(name) || crate::contains(first, &[name, b" "].concat());
+    [&b"node"[..], b"nodejs", b"bun", b"deno", b"tsx", b"ts-node"]
+        .iter()
+        .any(|name| runs(name))
 }
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
@@ -755,12 +761,15 @@ fn code(
             super::libraries::import(into, file, super::libraries::Kind::Npm, &package);
         }
     }
-    let is_end = |at: &usize| match bytes[*at] {
-        b'\n' => true,
-        b'\r' => bytes.get(at + 1) != Some(&b'\n'),
-        _ => false,
-    };
-    let ends: Vec<_> = (0..bytes.len()).filter(is_end).collect();
+    let mut ends = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let width = LineEnds::JavaScript.width(&bytes[at..]);
+        if width != 0 {
+            ends.push(at + width - 1);
+        }
+        at += width.max(1);
+    }
     let line = |token: u32| {
         let line = from.line + ends.partition_point(|end| *end < program.start(token));
         u32::try_from(line).ok()
