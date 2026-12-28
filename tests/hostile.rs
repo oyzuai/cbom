@@ -8062,6 +8062,87 @@ fn numbers_show_an_algorithm_without_its_name() {
 }
 
 #[test]
+fn cipher_marks_stay_linked_when_code_uses_indirect_calls() {
+    let source = "let t=[1634760805,857760878,2036477234,1797285236];(function(f){f()})(()=>t);";
+    let answer = scan("indirect.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "ChaCha20 or Salsa20");
+    assert_eq!(found[0]["occurrences"][0]["evidence"], "linked");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("which is not told"), "{answer}");
+}
+
+#[test]
+fn cipher_marks_in_rust_source_are_told_from_the_source() {
+    let source = "pub const A: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+pub const B: [u64; 4] = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1];
+pub const C: [u8; 16] = [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3];";
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    for name in ["BLAKE2b", "ChaCha20 or Salsa20"] {
+        let one = found.iter().find(|one| one["name"] == name);
+        let one = one.unwrap_or_else(|| panic!("{name}: {answer}"));
+        assert_eq!(one["occurrences"][0]["evidence"], "source", "{answer}");
+    }
+}
+
+#[test]
+fn a_rotate_helper_is_followed_only_to_its_own_binding() {
+    let read = |code: &str, expected| {
+        let code = format!("let t=[0x65787061,0x6e642033,0x322d6279,0x7465206b];{code}");
+        let answer = scan("rotates.js", code.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], expected);
+        assert_eq!(found[0]["occurrences"][0]["evidence"], "linked");
+    };
+    read(
+        "function f(x){return r(x,16)^r(x,12)^r(x,8)^r(x,7)}function r(x,n){return x<<n|x>>>32-n}",
+        "ChaCha20",
+    );
+    read(
+        "function f(x,r){return r(x,16)^r(x,12)^r(x,8)^r(x,7)}function r(x,n){return x<<n|x>>>32-n}",
+        "ChaCha20 or Salsa20",
+    );
+}
+
+#[test]
+fn javascript_cipher_marks_read_parenthesized_distances() {
+    for source in [
+        "let t='expand 32-byte k';function f(u){u=u<<7|u>>>(32-7);u=u<<9|u>>>(32-9);u=u<<13|u>>>(32-13);return u<<18|u>>>(32-18)}",
+        "let t='expand 32-byte k';function f(u){return r(u,7)^r(u,9)^r(u,13)^r(u,18)}function r(v,c){return v<<c|v>>>(32-c)}",
+    ] {
+        let answer = scan("rotates.js", source.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], "Salsa20", "{answer}");
+        assert_eq!(found[0]["occurrences"][0]["evidence"], "linked", "{answer}");
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn javascript_blake_marks_read_both_halves_of_initial_words() {
+    let source = "let v=[0xf3bcc908,0x6a09e667,0x84caa73b,0xbb67ae85,0xfe94f82b,0x3c6ef372,0x5f1d36f1,0xa54ff53a];let s=[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3];";
+    let answer = scan("permutations.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "BLAKE2b", "{answer}");
+    assert_eq!(found[0]["occurrences"][0]["evidence"], "linked", "{answer}");
+}
+
+#[test]
+fn repeated_cipher_marks_take_bounded_work() {
+    let source = "x=[1634760805,857760878,2036477234,1797285236];".repeat(15_000);
+    let started = Instant::now();
+    let answer = scan("constants.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.len() <= 1, "{answer}");
+    assert!(started.elapsed() < limit::seconds(20));
+}
+
+#[test]
 fn scripts_that_ask_for_much_work_end_soon() {
     let twice = |n: usize| {
         let names = (1..n).map(|i| format!("let a{i}=a{0}+a{0};", i - 1));
@@ -8393,6 +8474,15 @@ fn asked(name: &str, source: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[test]
+fn cipher_constants_in_c_and_cpp_are_source_evidence() {
+    let source =
+        "const unsigned long long iv[] = { 0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL };";
+    for name in ["hash.c", "hash.cpp"] {
+        assert_eq!(asked(name, source), ["BLAKE2b - 1"]);
+    }
 }
 
 #[test]
@@ -8925,6 +9015,34 @@ fn libraries_that_a_program_loads_itself_are_named() {
         Limits::default(),
     );
     assert!(!finds(&answer, "MD5"), "{answer}");
+    // In Rust, texts of 16 bytes can be next to each other, and are not a function.
+    for (text, is_there) in [
+        ("crypto_shorthashHashAlgorithmNamurce", false),
+        ("crypto_sign_opengnutls_hmac_fast", false),
+        ("crypto_secretbox", false),
+        ("crypto_secretbox_easy", true),
+        ("crypto_auth_hmacsha256", true),
+        ("a\0crypto_sign_open", true),
+    ] {
+        // Where such a text can be, which is every 16 bytes.
+        let bytes = (0..16)
+            .map(|more| {
+                let start = "a".repeat(more);
+                let texts = format!("rustc version 1.99.1 (000000000)\0{start}\0{text}\0");
+                with_names(&["dlsym"], &[], texts.as_bytes())
+            })
+            .find(|bytes| {
+                let at = bytes
+                    .windows(text.len())
+                    .position(|part| part == text.as_bytes());
+                at.unwrap() % 16 == 0
+            })
+            .unwrap();
+        let answer = scan("tool", &bytes, Limits::default());
+        let names = ["SipHash", "Ed25519", "XSalsa20-Poly1305", "HMAC-SHA-256"];
+        let found = names.iter().any(|name| finds(&answer, name));
+        assert_eq!(found, is_there, "{text}: {answer}");
+    }
     // And one that loads something else is like any other.
     let answer = scan(
         "tool",

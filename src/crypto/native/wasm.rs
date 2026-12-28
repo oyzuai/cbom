@@ -84,7 +84,11 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File, from: From) 
     if file.budget.spend(ONE + bytes.len() + code).is_none() {
         return into.missed(file.path, crate::SPENT);
     }
-    let mut found = by_marks(&marks::find_in_wasm(bytes, &module.code));
+    let mut found = by_marks(&marks::find_in_wasm(
+        bytes,
+        &module.code,
+        own.iter().map(|algorithm| algorithm.name),
+    ));
     not_told(&mut found, &own);
     if !rust::module(into, file, from.line, &found) {
         for algorithm in found {

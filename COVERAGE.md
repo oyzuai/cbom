@@ -171,6 +171,8 @@ the lists under the table say what is known to go wrong.
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | Bundle made by webpack, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – | – |
+| Node.js | Web page with minified cipher signatures | Yes | 2 of 2 | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Node.js | Web page with minified integer operations | Yes | – | – | – | – | – | – | – | – | – |
 | Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – | – |
@@ -372,7 +374,7 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - BLAKE3 is reported as BLAKE3. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
-- ChaCha20-Poly1305 is reported as ChaCha. Only that it is there, and not in which size or mode, since no names are left.
+- ChaCha20-Poly1305 is reported as ChaCha20 or Salsa20. The shared constants do not distinguish the stream ciphers.
   In: Rust (Program for Linux on ARM, without its names).
 - ECDSA-P-256 is reported as ECDSA. Only that it is there, and not in which size or mode, since no names are left.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
@@ -397,7 +399,9 @@ the lists under the table say what is known to go wrong.
 - SHA3-256 is reported as SHA-3. Only that it is there, and not in which size or mode, since no names are left.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Only that it is there, since no names are left to say who uses it.
-  In: Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+  In: Rust (Program for Windows, without its names).
+- ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Its constants show that it is linked, without telling who uses it.
+  In: Rust (Program made as small as it can be, without its names).
 - HKDF is reported as HKDF. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program made as small as it can be, without its names).
 
@@ -432,7 +436,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Classic .NET Framework, Visual Basic | Assemblies, programs | **Started** | **Started** |
 | ASP.NET Web Forms and Razor | Pages, controls, handlers, views and components | **Started** | **Started** |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
+| JavaScript, TypeScript | npm packages, bundles, minified browser scripts, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
