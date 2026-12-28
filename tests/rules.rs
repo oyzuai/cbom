@@ -587,6 +587,137 @@ fn unlinked_or_omitted_tls_group_places_stay_unknown() {
 }
 
 #[test]
+fn grouped_coverage_leaves_possible_tls_settings_open() {
+    let files = Files::new("tls-coverage-scope");
+    for (name, group) in [
+        ("X25519", "X25519"),
+        ("X25519 + ML-KEM-768", "X25519MLKEM768"),
+    ] {
+        let mut other = offered_group_place(3);
+        other["location"] = json!("another.conf");
+        let coverage = json!({"name":"server","type":"application","properties":[
+            {"name":"oyzu-cbom:not-read","value":"2 times, such as in nginx.conf:3 (ssl_ecdh_curve): names a group that is not known"}
+        ]});
+        let mut tls = offered_tls(&[3, 9], &[group]);
+        let mut algorithm = if group == "X25519" {
+            offered_x25519(&[3, 9])
+        } else {
+            offered_modern(name, 3)
+        };
+        if group != "X25519" {
+            algorithm["evidence"]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .push(offered_group_place(9));
+        }
+        for asset in [&mut tls, &mut algorithm] {
+            asset["evidence"]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .push(other.clone());
+        }
+        let report = check_offered_tls(&files, &[coverage, tls, algorithm]);
+        let row = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(row["unknown"], 3, "{row}");
+        assert_eq!(row["broken"], 0, "{row}");
+        assert_eq!(row["kept"], 3, "{row}");
+    }
+}
+
+#[test]
+fn custom_family_rules_judge_classical_tls_offers() {
+    let files = Files::new("tls-family");
+    let hybrid = "X25519MLKEM768";
+    for (family, group, member) in [
+        ("ECDH", "X25519", offered_x25519(&[3])),
+        ("FFDH", "ffdhe3072", {
+            let mut member = algorithm(
+                "DH-ffdhe3072",
+                json!({
+                    "primitive":"key-agree","algorithmFamily":"FFDH","parameterSetIdentifier":"ffdhe3072"
+                }),
+            );
+            member["evidence"]["occurrences"] = json!([offered_group_place(3)]);
+            member
+        }),
+    ] {
+        let both = json!({"id":"custom","because":"Local key agreement policy","family":family,
+            "at_least_level":112,"disallowed_from":"2020-01-01"});
+        let tls = json!({"id":"classical-offers","because":"Local TLS policy",
+            "tls_classical_groups":true,"disallowed_from":"2036-01-01"});
+        for (rows, date, custom_broken) in [
+            (both.to_string(), "2036-01-01", 1),
+            (format!("{both}\n{tls}"), "2035-12-31", 1),
+            (format!("{both}\n{tls}"), "2036-01-01", 0),
+        ] {
+            let set = files.write("own.jsonl", rows);
+            let mut bill = bill(offered_tls(&[3], &[group]));
+            bill["components"]
+                .as_array_mut()
+                .unwrap()
+                .push(member.clone());
+            let saved = files.write("offer.json", bill.to_string());
+            let report = dated_check(&saved, set.as_os_str(), Some(date));
+            assert_eq!(report["status"], 3, "{report}");
+            assert_eq!(rule(&report, "custom")["broken"], custom_broken, "{report}");
+
+            bill["components"] = json!([
+                offered_tls(&[3], &[group, hybrid]),
+                member.clone(),
+                offered_modern("X25519 + ML-KEM-768", 3)
+            ]);
+            let saved = files.write("offer.json", bill.to_string());
+            let report = dated_check(&saved, set.as_os_str(), Some(date));
+            assert_eq!(rule(&report, "custom")["unknown"], 1, "{report}");
+            assert_eq!(report["status"], 0, "{report}");
+        }
+    }
+}
+
+#[test]
+fn live_and_saved_reports_use_the_same_tls_offer() {
+    use oyzu_cbom::{
+        cyclonedx::{self, Artifact},
+        rules::Rules,
+    };
+    let place =
+        json!({"location":"nginx.conf","line":3,"symbol":"ssl_ecdh_curve","evidence":"config"});
+    let findings = json!({
+        "detectors": [{"name":"cryptography","state":"covered"}],
+        "findings": {"cryptography":[
+            {"name":"TLS","kind":"protocol","groups":["X25519","X25519MLKEM768"],
+                "groups_from":"config","groups_usage":"allowed","occurrences":[place]},
+            {"name":"X25519","kind":"algorithm","primitive":"key-agree","family":"ECDH",
+                "parameter":"X25519","occurrences":[place]},
+            {"name":"X25519 + ML-KEM-768","kind":"algorithm","primitive":"key-agree","occurrences":[place]}
+        ]}
+    });
+    let artifacts = [Artifact {
+        name: "nginx.conf",
+        sha256: None,
+        answer: &findings,
+        is_source: true,
+    }];
+    let rules = Rules::load("nist-ir-8547".as_ref())
+        .unwrap()
+        .as_of(Some("2036-01-01".parse().unwrap()));
+    let saved = cyclonedx::bill(&artifacts);
+    let live = serde_json::to_value(rules.scan(&artifacts, false).unwrap()).unwrap();
+    let checked = serde_json::to_value(
+        rules
+            .check_bytes(saved.to_string().as_bytes(), false)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(live, checked);
+    assert_eq!(live["status"], 0, "{live}");
+    assert_eq!(
+        rule(&live, "tls-key-exchange-transition")["unknown_at"],
+        json!(["nginx.conf:3 (the setting offers both classical and hybrid or ML-KEM groups)"])
+    );
+}
+
+#[test]
 fn saved_tls_hybrids_use_exact_aliases() {
     let files = Files::new("saved-tls-aliases");
     for (compact, expanded) in [
