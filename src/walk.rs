@@ -15,7 +15,7 @@ use crate::{
     crypto::Cryptography,
     image::{self, Images},
     links::{self, Links},
-    packed, phar, shortened,
+    packed, path_text, phar, shortened,
     unpack::{
         self, compress, cpio,
         disk::{Disk, OnDisk, Pieces},
@@ -556,6 +556,10 @@ impl Walk<'_, '_> {
             if !outcome.parts.is_empty() {
                 record["parts"] = json!(outcome.parts);
             }
+            let details = detector.details();
+            if !details.is_null() {
+                record["details"] = details;
+            }
             detectors.push(record);
             findings[detector.name()] = json!(outcome.findings);
         });
@@ -563,6 +567,9 @@ impl Walk<'_, '_> {
         let images = images.answer(&findings);
         let mut answer =
             json!({"detectors": detectors, "findings": findings, "containers": containers});
+        if let Some((digest, _)) = self.contents.digests(artifact) {
+            answer["artifact_sha256"] = json!(digest);
+        }
         if !images.is_empty() {
             answer["images"] = json!(images);
         }
@@ -606,10 +613,19 @@ impl Walk<'_, '_> {
     fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
         if kind.is_dir() {
-            let mut entries: Vec<_> = std::fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
-            entries.sort_by_key(std::fs::DirEntry::file_name);
-            for entry in entries {
-                let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
+            let entries = std::fs::read_dir(path)?.map(|entry| {
+                let entry = entry?;
+                let name = path_text(Path::new(&entry.file_name()));
+                Ok((name, entry))
+            });
+            let mut entries: Vec<_> = entries.collect::<io::Result<_>>()?;
+            entries.sort_by(|(left, a), (right, b)| {
+                left.cmp(right)
+                    .then_with(|| a.file_name().cmp(&b.file_name()))
+            });
+            let slash = if name.ends_with('/') { "" } else { "/" };
+            for (entry_name, entry) in entries {
+                let inner = format!("{name}{slash}{entry_name}");
                 let read = |walk: &mut Self| walk.top(&entry.path(), &inner, root);
                 self.guarded(&inner, "could not be read", read);
             }
@@ -625,9 +641,8 @@ impl Walk<'_, '_> {
                 let disk = OnDisk::new(file.try_clone()?)?;
                 let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
                 if is_image && walk.image(name, &disk, 0)? {
-                    // The digest of the artifact itself is known already.
                     let mut digest = None;
-                    if walk.contents.inside > inside && !root.is_file() {
+                    if root.is_file() || walk.contents.inside > inside {
                         file.seek(io::SeekFrom::Start(0))?;
                         digest = Hashed::new(&mut file).finish();
                     }
@@ -680,33 +695,45 @@ impl Walk<'_, '_> {
             self.unread(path, PAST_LIMIT);
             return Ok(());
         }
-        let before = self.contents.take(path);
-        let mut input = Hashed::new(Metered {
+        let mut input = Metered {
             input,
             left: self.left,
             retry: self.retry,
-        });
-        let read = self.open(path, &mut input, depth);
+        };
+        let mut head = Vec::new();
+        input
+            .by_ref()
+            .take(archive::BLOCK as u64)
+            .read_to_end(&mut head)?;
+        let before = self.contents.take(path);
+        let mut hashed = Hashed::new(Cursor::new(&head).chain(input));
+        if !is_stream(&head) {
+            hashed.stop();
+        }
+        let read = self.open(path, &head, &mut hashed, depth);
         // What stands behind the end of an archive belongs to its digest too.
-        let digest = if read.is_ok() { input.finish() } else { None };
+        let is_container = compress::kind(&head).is_none()
+            || self.contents.digests(path).is_some()
+            || self.images.has_layer_or_document(path);
+        let digest = if read.is_ok() && is_container {
+            hashed.finish()
+        } else {
+            None
+        };
         self.contents.read(path, digest, before);
         read
     }
 
     /// Tars and compressed files are read as they come, since an image can be
     /// larger than memory. Everything else is read whole.
-    fn open<R: Read>(&mut self, path: &str, input: &mut Hashed<R>, depth: usize) -> io::Result<()> {
-        let mut head = Vec::new();
-        input
-            .by_ref()
-            .take(archive::BLOCK as u64)
-            .read_to_end(&mut head)?;
-        if !is_stream(&head) {
-            // Few of them need a digest, and it can still be made of the bytes.
-            input.stop();
-        }
-        let mut whole = Cursor::new(head.clone()).chain(input);
-        if dmg::may_begin(&head) {
+    fn open(
+        &mut self,
+        path: &str,
+        head: &[u8],
+        mut whole: impl Read,
+        depth: usize,
+    ) -> io::Result<()> {
+        if dmg::may_begin(head) {
             let most = self.room();
             let bytes = if self.counts.is_some() {
                 self.read_whole(&mut whole, most)?
@@ -719,7 +746,7 @@ impl Walk<'_, '_> {
             let read = if dmg::is_dmg(&&bytes[..]) {
                 self.count_file();
                 let read = self.image(path, &&bytes[..], depth).map(|_| ());
-                if !is_stream(&head) {
+                if !is_stream(head) {
                     let digest = contents::sha256(&bytes);
                     self.contents.add(path, Content::new(digest, false));
                 }
@@ -732,12 +759,12 @@ impl Walk<'_, '_> {
                 self.whole(path, &bytes, depth);
                 Ok(())
             } else {
-                self.sequence(path, &head, Cursor::new(&bytes).chain(whole), depth)
+                self.sequence(path, head, Cursor::new(&bytes).chain(whole), depth)
             };
             self.held.release(bytes.len() as u64);
             return read;
         }
-        self.sequence(path, &head, whole, depth)
+        self.sequence(path, head, whole, depth)
     }
 
     /// How much more can be read at once.

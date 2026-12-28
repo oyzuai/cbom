@@ -12,7 +12,8 @@ use super::{
 use crate::crypto::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
     checks::{Checks, MAYBE},
-    name as short, Cryptography, Evidence, File, Occurrence, MORE_PLACES,
+    name as short, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
+    MORE_PLACES,
 };
 use crate::SPENT;
 use std::{
@@ -203,6 +204,7 @@ struct Pending {
     /// Its caller is still without its package.
     place: Occurrence,
     is_main: bool,
+    work: WorkParameters,
 }
 
 impl<'de> serde::Deserialize<'de> for Pending {
@@ -214,6 +216,7 @@ impl<'de> serde::Deserialize<'de> for Pending {
             checks: Checks,
             place: Occurrence,
             is_main: bool,
+            work: crate::crypto::SavedWork,
         }
         let Saved {
             algorithm,
@@ -221,6 +224,7 @@ impl<'de> serde::Deserialize<'de> for Pending {
             checks,
             place,
             is_main,
+            work,
         } = serde::Deserialize::deserialize(deserializer)?;
         Ok(Self {
             algorithm,
@@ -228,6 +232,7 @@ impl<'de> serde::Deserialize<'de> for Pending {
             checks,
             place,
             is_main,
+            work: work.0,
         })
     }
 }
@@ -290,7 +295,12 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         let caller = pending.place.caller.unwrap_or_default();
         pending.place.caller = Some(format!("{package}.{caller}"));
         match pending.checks {
-            Checks::Unseen => into.found(pending.algorithm, pending.function, pending.place),
+            Checks::Unseen => into.found_with_work(
+                pending.algorithm,
+                pending.function,
+                pending.place,
+                pending.work,
+            ),
             checks => into.found_checked(checks, pending.place),
         };
     }
@@ -525,7 +535,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let size = size_of::<Pending>() + size_of::<Found>() + file.path.len();
     let mut room = |found: &Found| {
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
-        into.keep(size + found.symbol.len() + caller)
+        into.keep(size + found.symbol.len() + caller + size_of_val(&*found.work))
     };
     let (found, coverage) = source.uses(file, &mut room)?;
     remember_source(into, file, &source, coverage)?;
@@ -550,6 +560,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 source: None,
             },
             is_main,
+            work: used.work,
         });
     }
     Ok(())
@@ -605,6 +616,7 @@ struct Found {
     symbol: Cow<'static, str>,
     line: u32,
     caller: Option<Rc<str>>,
+    work: WorkParameters,
 }
 
 /// A name of another package, and the first token behind it.
@@ -728,17 +740,46 @@ impl<'a> Source<'a> {
         if !self.is(behind, b'=') || self.is(behind + 1, b'=') {
             return None;
         }
-        // `size = 2048 * n` isn't 2048.
-        let goes_on = matches!(
-            self.what(behind + 2),
+        let (start, end) = (behind + 1, behind + 5);
+        if let Some(number) = self
+            .small_shift(start, end)
+            .filter(|_| !self.continues(end))
+        {
+            return Some(Some(number));
+        }
+        Some(match self.what(start) {
+            Some(What::Number(number)) if !self.continues(start + 1) => value(number),
+            _ => None,
+        })
+    }
+
+    fn continues(&self, at: usize) -> bool {
+        matches!(
+            self.what(at),
             Some(What::Sign(
                 b'*' | b'+' | b'-' | b'/' | b'<' | b'>' | b'%' | b'|' | b'&' | b'^' | b'.'
             ))
-        );
-        Some(match self.what(behind + 1) {
-            Some(What::Number(number)) if !goes_on => value(number),
-            _ => None,
-        })
+        )
+    }
+
+    fn small_shift(&self, from: usize, to: usize) -> Option<i32> {
+        if to != from + 4 || !self.is(from + 1, b'<') || !self.is(from + 2, b'<') {
+            return None;
+        }
+        let (Some(What::Number(left)), Some(What::Number(right))) =
+            (self.what(from), self.what(from + 3))
+        else {
+            return None;
+        };
+        let bits = u32::try_from(value(right)?).ok()?;
+        i32::try_from(
+            i64::from(value(left)?).checked_mul(
+                1_i64
+                    .checked_shl(bits)
+                    .filter(|multiplier| *multiplier > 0)?,
+            )?,
+        )
+        .ok()
     }
 
     /// Those that all of the file knows.
@@ -874,6 +915,9 @@ impl<'a> Source<'a> {
 
     /// The number of an argument, in the function that starts at `start`.
     fn number(&self, (from, to): (usize, usize), start: usize) -> Option<i32> {
+        if let Some(number) = self.small_shift(from, to) {
+            return Some(number);
+        }
         if to != from + 1 {
             return None;
         }
@@ -893,6 +937,37 @@ impl<'a> Source<'a> {
             self.is(at + 1, b'=') || step
         };
         (!inside.any(changes)).then_some(number)
+    }
+
+    fn work(
+        &self,
+        symbol: &str,
+        behind: usize,
+        start: usize,
+        file: &File,
+    ) -> Option<WorkParameters> {
+        let slots: &[(&str, usize)] = match symbol {
+            "crypto/pbkdf2.Key" => &[("iterations", 3)],
+            "golang.org/x/crypto/pbkdf2.Key" => &[("iterations", 2)],
+            "golang.org/x/crypto/bcrypt.GenerateFromPassword" => &[("cost", 1)],
+            "golang.org/x/crypto/scrypt.Key" => &[("n", 2), ("r", 3), ("p", 4)],
+            "golang.org/x/crypto/argon2.Key" | "golang.org/x/crypto/argon2.IDKey" => {
+                &[("passes", 2), ("memory-kib", 3), ("lanes", 4)]
+            }
+            _ => return Some(Box::default()),
+        };
+        let args = self.arguments(behind, file)?;
+        file.budget
+            .spend(behind.saturating_sub(start) * slots.len())?;
+        Some(
+            slots
+                .iter()
+                .map(|&(name, index)| {
+                    let number = args.get(index).and_then(|arg| self.number(*arg, start));
+                    (name, WorkValue::number(number.map(i64::from)))
+                })
+                .collect(),
+        )
     }
 
     /// Every use of something known, as long as there is room for it.
@@ -959,6 +1034,7 @@ impl<'a> Source<'a> {
                             symbol: "crypto/tls.Config".into(),
                             line: self.tokens[at].line,
                             caller: caller.clone(),
+                            work: Box::default(),
                         };
                         if !room(&found) {
                             return Err(MORE_PLACES);
@@ -996,7 +1072,7 @@ impl<'a> Source<'a> {
                 continue;
             };
             let behind = reference.behind;
-            let (algorithm, function, symbol) = match reference.what {
+            let (algorithm, function, symbol): (_, _, Cow<'static, str>) = match reference.what {
                 Known::Package(path, member, algorithm) if self.is(behind, b'(') => {
                     let algorithm = named(algorithm).expect("the table names known algorithms");
                     (
@@ -1027,6 +1103,7 @@ impl<'a> Source<'a> {
                     (algorithm, function, row.symbol.into())
                 }
             };
+            let work = self.work(&symbol, behind, start, file).ok_or(SPENT)?;
             let found = Found {
                 at,
                 algorithm,
@@ -1036,6 +1113,7 @@ impl<'a> Source<'a> {
                 symbol,
                 line: self.tokens[at].line,
                 caller: caller.clone(),
+                work,
             };
             if !room(&found) {
                 return Err(MORE_PLACES);
@@ -1152,6 +1230,7 @@ impl<'a> Source<'a> {
                                 symbol: "crypto.Hash.New".into(),
                                 line: self.tokens[at].line,
                                 caller: caller.clone(),
+                                work: WorkParameters::default(),
                             };
                             if !room(&candidate) {
                                 coverage.limited = true;

@@ -1,0 +1,436 @@
+//! Library attribution through the scanner and the CycloneDX report.
+
+#![allow(dead_code)]
+mod made;
+
+use oyzu_cbom::{
+    crypto::Cryptography,
+    cyclonedx::{bill, Artifact},
+    walk::{self, Limits},
+};
+use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+fn report(files: &[(&str, &[u8])], source: bool) -> Value {
+    if source {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "library-source-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+        for (name, bytes) in files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::artifact(&root, "example", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(root).unwrap();
+        return bill(&[Artifact {
+            name: "example",
+            sha256: None,
+            is_source: true,
+            answer: &answer,
+        }]);
+    }
+    let bytes = made::zip(files);
+    scan(&bytes, "example.zip", source)
+}
+
+fn scan(bytes: &[u8], name: &str, source: bool) -> Value {
+    let mut detector = if source {
+        Cryptography::of_source([])
+    } else {
+        Cryptography::new([])
+    };
+    let answer = walk::bytes(bytes, name, &mut [&mut detector], Limits::default());
+    bill(&[Artifact {
+        name,
+        sha256: None,
+        is_source: source,
+        answer: &answer,
+    }])
+}
+
+fn libraries(report: &Value) -> impl Iterator<Item = &Value> {
+    report["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|part| part["type"] == "library")
+}
+
+fn dependency<'a>(report: &'a Value, reference: &Value) -> &'a Value {
+    report["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| &one["ref"] == reference)
+        .unwrap()
+}
+
+#[test]
+fn installed_copies_keep_their_versions_and_provide_their_own_findings() {
+    let files: &[(&str, &[u8])] = &[
+        (
+            "one/node_modules/crypto-js/package.json",
+            br#"{"name":"crypto-js","version":"4.1.1"}"#,
+        ),
+        (
+            "one/node_modules/crypto-js/index.js",
+            b"require('node:crypto').createHash('sha256')",
+        ),
+        (
+            "two/node_modules/crypto-js/package.json",
+            br#"{"name":"crypto-js","version":"4.2.0"}"#,
+        ),
+        (
+            "two/node_modules/crypto-js/index.js",
+            b"require('node:crypto').createHash('sha512')",
+        ),
+        (
+            "three/node_modules/tweetnacl/package.json",
+            br#"{"name":"tweetnacl","version":"1.0.3"}"#,
+        ),
+    ];
+    let output = report(files, false);
+    assert_eq!(output.to_string(), report(files, false).to_string());
+    let libraries: Vec<_> = libraries(&output).collect();
+    assert_eq!(libraries.len(), 2, "{output}");
+    let artifact = &output["dependencies"][0];
+    for (version, algorithm) in [
+        ("4.1.1", "crypto:algorithm:sha-256"),
+        ("4.2.0", "crypto:algorithm:sha-512"),
+    ] {
+        let library = libraries
+            .iter()
+            .find(|one| one["version"] == version)
+            .unwrap();
+        assert_eq!(library["purl"], format!("pkg:npm/crypto-js@{version}"));
+        assert!(artifact["dependsOn"]
+            .as_array()
+            .unwrap()
+            .contains(&library["bom-ref"]));
+        assert_eq!(
+            dependency(&output, &library["bom-ref"])["provides"],
+            serde_json::json!([algorithm])
+        );
+        assert!(artifact["dependsOn"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from(algorithm)));
+    }
+}
+
+#[test]
+fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
+    for (file, bytes, name, version) in [
+        ("package.json", &br#"{"dependencies":{"crypto-js":"^4.2.0","react":"19.2.0"}}"#[..], "crypto-js", "^4.2.0"),
+        ("requirements.txt", &b"cryptography>=44.0.0\nrequests==2.32.3\n"[..], "cryptography", ">=44.0.0"),
+        ("pyproject.toml", &b"[project]\ndependencies = ['cryptography==44.0.0']\n"[..], "cryptography", "==44.0.0"),
+        ("pom.xml", &b"<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78</version></dependency></dependencies></project>"[..], "bcprov-jdk18on", "1.78"),
+        ("build.gradle.kts", &b"dependencies { implementation(\"org.bouncycastle:bcprov-jdk18on:1.78\") }\n"[..], "bcprov-jdk18on", "1.78"),
+        ("go.mod", &b"module example.org/app\n\ngo 1.24.0\n\nrequire golang.org/x/crypto v0.31.0\n"[..], "golang.org/x/crypto", "v0.31.0"),
+        ("Cargo.toml", &b"[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\naes = '0.8'\n"[..], "aes", "0.8"),
+        ("App.csproj", &b"<Project><ItemGroup><PackageReference Include=\"BouncyCastle.Cryptography\" Version=\"2.5.1\" /></ItemGroup></Project>"[..], "BouncyCastle.Cryptography", "2.5.1"),
+        ("packages.config", &b"<packages><package id=\"BouncyCastle.Cryptography\" version=\"2.5.1\" /></packages>"[..], "BouncyCastle.Cryptography", "2.5.1"),
+        ("composer.json", &br#"{"require":{"phpseclib/phpseclib":"^3.0"}}"#[..], "phpseclib/phpseclib", "^3.0"),
+        ("Gemfile", &b"source 'https://rubygems.org'\ngem 'rbnacl', '~> 7.1'\n"[..], "rbnacl", "~> 7.1"),
+        ("pubspec.yaml", &b"name: example\ndependencies:\n  pointycastle: ^3.9.1\n"[..], "pointycastle", "^3.9.1"),
+    ] {
+        let output = report(&[(file, bytes)], true);
+        let found: Vec<_> = libraries(&output).collect();
+        assert_eq!(found.len(), 1, "{file}: {output}");
+        let library = found[0];
+        assert_eq!(library["name"], name, "{file}");
+        let property = library["properties"].as_array().unwrap().iter().find(|one| one["name"] == "oyzu-cbom:declared-as").unwrap();
+        assert_eq!(property["value"], version, "{file}");
+        assert!(usage(library).is_none(), "{file}");
+        assert!(dependency(&output, &library["bom-ref"])["provides"].is_null(), "{file}");
+        assert!(!output["components"].as_array().unwrap().iter().any(|one| one["type"] == "cryptographic-asset"), "{file}");
+    }
+}
+
+#[test]
+fn a_range_in_a_declaration_is_not_a_package_url_version() {
+    let output = report(
+        &[(
+            "package.json",
+            br#"{"dependencies":{"crypto-js":"^4.2.0"}}"#,
+        )],
+        true,
+    );
+    let library = libraries(&output).next().unwrap();
+    assert!(library["purl"].is_null());
+}
+
+#[test]
+fn the_go_linkers_module_version_is_used() {
+    let output = scan(
+        include_bytes!("corpus/built/go-linux-amd64.zst"),
+        "go-linux-amd64.zst",
+        false,
+    );
+    let library = libraries(&output)
+        .find(|component| component["name"] == "golang.org/x/crypto")
+        .expect("Go module");
+    assert_eq!(library["purl"], "pkg:golang/golang.org/x/crypto@v0.62.0");
+    let edge = dependency(&output, &library["bom-ref"]);
+    let provides = edge["provides"].as_array().unwrap();
+    assert!(provides.contains(&Value::from("crypto:algorithm:bcrypt")));
+    assert!(!provides.contains(&Value::from("crypto:algorithm:md5")));
+}
+
+#[test]
+fn a_known_call_without_an_algorithm_is_still_a_use() {
+    let manifest = (
+        "package.json",
+        &br#"{"dependencies":{"tweetnacl":"1.0.3","crypto-js":"4.2.0"}}"#[..],
+    );
+    let code = ("index.js", &b"require('tweetnacl').randomBytes(32)"[..]);
+    let output = report(&[manifest, code], true);
+    let names: Vec<_> = libraries(&output)
+        .map(|one| one["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["crypto-js"]);
+}
+
+#[test]
+fn a_known_call_can_name_a_library_without_guessing_a_version() {
+    let output = report(
+        &[("index.js", b"require('crypto-js').SHA256('message')")],
+        false,
+    );
+    let library = libraries(&output)
+        .find(|one| one["name"] == "crypto-js")
+        .unwrap();
+    assert!(library["version"].is_null());
+    assert!(library["purl"].is_null());
+    assert_eq!(
+        dependency(&output, &library["bom-ref"])["provides"],
+        serde_json::json!(["crypto:algorithm:sha-256"])
+    );
+}
+
+fn usage(component: &Value) -> Option<&str> {
+    component["properties"]
+        .as_array()?
+        .iter()
+        .find(|property| property["name"] == "oyzu-cbom:usage")?["value"]
+        .as_str()
+}
+
+#[test]
+fn python_imports_count_with_and_without_algorithm_calls() {
+    let requirements = &b"cryptography==44.0.0\nPyJWT==2.10.1\npynacl==1.5.0\n"[..];
+    for dir in ["", "deploy/"] {
+        let manifest = format!("{dir}requirements.txt");
+        let output = report(
+            &[
+                (manifest.as_str(), requirements),
+                (
+                    "app/main.py",
+                    b"import jwt\nimport nacl.utils\nfrom cryptography import x509\n",
+                ),
+            ],
+            true,
+        );
+        assert!(
+            libraries(&output).all(|library| usage(library).is_none()),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn npm_imports_resolve_with_the_full_package_name() {
+    let output = report(
+        &[
+            (
+                "package.json",
+                br#"{"dependencies":{"hash.js":"1.1.7","node-forge":"1.3.1"}}"#,
+            ),
+            (
+                "node_modules/hash.js/package.json",
+                br#"{"name":"hash.js","version":"1.1.7"}"#,
+            ),
+            (
+                "node_modules/hash.js/lib/index.js",
+                b"require('node:crypto').createHash('sha256')",
+            ),
+            (
+                "main.js",
+                b"import 'node-forge'; require('hash.js').sha256().update('abc').digest('hex');",
+            ),
+        ],
+        true,
+    );
+    assert!(
+        libraries(&output).all(|library| usage(library).is_none()),
+        "{output}"
+    );
+    assert!(
+        libraries(&output).any(|library| library["purl"] == "pkg:npm/hash.js@1.1.7"),
+        "{output}"
+    );
+}
+
+#[test]
+fn java_calls_keep_their_qualified_library_types() {
+    let output = report(&[
+        ("pom.xml", b"<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78.1</version></dependency><dependency><groupId>io.jsonwebtoken</groupId><artifactId>jjwt-api</artifactId><version>0.12.6</version></dependency></dependencies></project>"),
+        ("src/A.java", b"import org.bouncycastle.crypto.digests.MD5Digest; class A { void f(){ new MD5Digest(); io.jsonwebtoken.Jwts.SIG.HS256.key(); } }"),
+    ], true);
+    for name in ["bcprov-jdk18on", "jjwt-api"] {
+        let component = libraries(&output).find(|one| one["name"] == name).unwrap();
+        assert!(usage(component).is_none(), "{output}");
+        assert!(
+            dependency(&output, &component["bom-ref"])["provides"].is_array(),
+            "{output}"
+        );
+    }
+}
+
+#[test]
+fn rust_generic_arguments_are_uses_of_their_crates() {
+    let output = report(&[
+        ("Cargo.toml", b"[package]\nname = 'sample'\nversion = '0.1.0'\n[dependencies]\nsha2 = '0.10'\nhmac = '0.12'\n"),
+        ("src/main.rs", b"fn main() { hmac::Hmac::<sha2::Sha256>::new_from_slice(b\"sample\"); }"),
+    ], true);
+    assert!(
+        libraries(&output).all(|library| library["name"] != "sha2" || usage(library).is_none()),
+        "{output}"
+    );
+}
+
+#[test]
+fn declaration_usage_requires_a_completed_source_reader() {
+    let manifest = (
+        "package.json",
+        &br#"{"dependencies":{"crypto-js":"4.2.0"}}"#[..],
+    );
+    let output = report(&[manifest], true);
+    assert!(
+        libraries(&output).all(|library| usage(library).is_none()),
+        "{output}"
+    );
+    let output = report(&[manifest, ("app.js", b"export const answer = 1;")], true);
+    assert!(
+        libraries(&output).any(|library| usage(library) == Some("declared-no-use-seen")),
+        "{output}"
+    );
+}
+
+#[test]
+fn project_manifests_follow_workspace_membership() {
+    let output = report(&[
+        ("package.json", br#"{"workspaces":["packages/*"],"dependencies":{"crypto-js":"4.2.0"}}"#),
+        ("packages/client/package.json", br#"{"dependencies":{"tweetnacl":"1.0.3"}}"#),
+        ("unrelated/package.json", br#"{"dependencies":{"node-forge":"1.3.1"}}"#),
+        ("node_modules/example/package.json", br#"{"name":"example","dependencies":{"bcryptjs":"3.0.3"}}"#),
+        ("pom.xml", b"<project><dependencyManagement><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78.1</version></dependency></dependencies></dependencyManagement></project>"),
+    ], true);
+    let names: std::collections::BTreeSet<_> = libraries(&output)
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["crypto-js", "tweetnacl"].into_iter().collect(),
+        "{output}"
+    );
+    let output = report(&[
+        ("package.json", br#"{"dependencies":{"crypto-js":"4.2.0"}}"#),
+        ("META-INF/maven/org.jasypt/jasypt/pom.xml", b"<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78.1</version></dependency></dependencies></project>"),
+    ], false);
+    assert_eq!(libraries(&output).count(), 0, "{output}");
+}
+
+#[test]
+fn dependency_declarations_have_a_reported_limit() {
+    let requirements: String = (0..1200)
+        .map(|version| format!("cryptography=={version}\n"))
+        .collect();
+    let output = report(&[("requirements.txt", requirements.as_bytes())], true);
+    assert_eq!(libraries(&output).count(), 1024);
+    assert!(output["components"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|one| {
+            one["name"] == "oyzu-cbom:not-read"
+                && one["value"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("dependency declarations"))
+        }));
+}
+
+#[test]
+fn cargo_tables_and_the_lockfile_supply_dependency_coordinates() {
+    let output = report(&[
+        ("Cargo.toml", b"[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\nring.workspace = true\nhmac = { version = \"0.12\", features = [\n \"std\",\n] }\n[dependencies.sha2]\nversion = \"0.10\"\n"),
+        ("Cargo.lock", b"version = 4\n[[package]]\nname = \"sha2\"\nversion = \"0.10.9\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"),
+        ("src/main.rs", b"fn main() { sha2::Sha256::digest(b\"sample\"); }"),
+    ], true);
+    let names: std::collections::BTreeSet<_> = libraries(&output)
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["hmac", "ring", "sha2"].into_iter().collect(),
+        "{output}"
+    );
+    let sha = libraries(&output)
+        .find(|one| one["name"] == "sha2")
+        .unwrap();
+    assert_eq!(sha["purl"], "pkg:cargo/sha2@0.10.9", "{output}");
+    let report = output["components"][0]["properties"].as_array().unwrap();
+    assert!(
+        !report.iter().any(|one| one["value"]
+            .as_str()
+            .is_some_and(|value| value.contains("package metadata that could not be read"))),
+        "{output}"
+    );
+}
+
+#[test]
+fn poetry_constraints_can_have_multiline_alternatives() {
+    let output = report(&[("pyproject.toml", b"[tool.poetry.dependencies]\ncryptography = [\n{ version = \"^43\", python = \"^3.10\" },\n{ version = \"^44\", python = \"^3.12\" },\n]\n")], true);
+    let library = libraries(&output).next().expect("declared library");
+    assert_eq!(library["name"], "cryptography");
+    let properties = library["properties"].as_array().unwrap();
+    assert!(properties
+        .iter()
+        .any(|p| p["name"] == "oyzu-cbom:declared-as"
+            && p["value"]
+                .as_str()
+                .is_some_and(|text| text.contains("^43") && text.contains("^44"))));
+}
+
+#[test]
+fn a_manifest_outside_the_project_keeps_its_uses_from_the_projects_version() {
+    let pom = |artifact: &str, version: &str| {
+        format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>{artifact}</artifactId><version>{version}</version></dependency></dependencies></project>")
+    };
+    let output = report(
+        &[
+            ("pom.xml", pom("bcprov-jdk15on", "1.50").as_bytes()),
+            ("example/pom.xml", pom("bcprov-jdk18on", "1.78").as_bytes()),
+            (
+                "example/src/A.java",
+                b"import org.bouncycastle.crypto.digests.MD5Digest; class A { void f(){ new MD5Digest(); } }",
+            ),
+        ],
+        true,
+    );
+    assert!(
+        libraries(&output).all(|one| dependency(&output, &one["bom-ref"])["provides"].is_null()),
+        "{output}"
+    );
+}
