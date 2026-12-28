@@ -786,7 +786,7 @@ fn code(
         });
         kernel::look(into, file, tokens, usize::from(language == Language::Perl))?;
     }
-    for reason in &code.missed {
+    for &reason in &code.missed {
         into.missed(path, reason);
     }
     if is_page {

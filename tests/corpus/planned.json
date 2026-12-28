@@ -13,7 +13,7 @@
     {"name": "Classic .NET Framework, Visual Basic", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "Visual Basic and ASP.NET pages"},
     {"name": "ASP.NET Web Forms and Razor", "forms": "Pages, controls, handlers, views and components", "artifact": "ASP.NET Web Forms", "source": "Visual Basic and ASP.NET pages"},
     {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
-    {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, source ZIPs, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
+    {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, minified browser scripts, source ZIPs, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
     {"name": "Python", "forms": "Wheels, sdists, zipapps, source ZIPs, PyInstaller programs", "artifact": "Python", "source": "Python"},
     {"name": "Rust", "forms": "Programs, libraries, crates, TLS provider selection", "artifact": "Rust", "source": "Rust"},
     {"name": "C, C++", "forms": "Programs, libraries, archives, source ZIPs", "artifact": "C and C++", "source": true},
@@ -44,6 +44,7 @@
     {"name": "Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust", "forms": "See Languages", "artifact": null, "source": true}
   ],
   "Packages and apps": [
+    {"name": "Scan comparison fixtures", "forms": "ZIP, Debian, wheels and container images with shell scripts", "artifact": "Shell archives", "source": false},
     {"name": "Bouncy Castle package attribution", "forms": "Standalone JARs, Spring Boot library JARs and NuGet assemblies", "artifact": null, "source": false},
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},

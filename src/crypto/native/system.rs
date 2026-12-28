@@ -790,9 +790,36 @@ fn nss(name: &str) -> Option<Meaning> {
         "PK11_FreeSlot" | "PK11_FreeSymKey" | "PK11_DestroyContext" | "PK11_Authenticate" => {
             Meaning::Uses(Vec::new())
         }
-        word if Library::Nss.harmless(word) => Meaning::Uses(Vec::new()),
-        word if has_prefix(
-            word,
+        // Hash tables have macros such as `HASH_ADD`, so only the names that NSS has.
+        "HASH_Begin"
+        | "HASH_Clone"
+        | "HASH_Destroy"
+        | "HASH_End"
+        | "HASH_GetHMACOidTagByHashOidTag"
+        | "HASH_GetHashOidTagByHMACOidTag"
+        | "HASH_GetHashOidTagByHashType"
+        | "HASH_GetHashTypeByOidTag"
+        | "HASH_GetType"
+        | "HASH_ResultLen"
+        | "HASH_ResultLenByOidTag"
+        | "HASH_ResultLenContext"
+        | "HASH_Update"
+        | "DTLS_ImportFD"
+        | "SSL_BadCertHook"
+        | "SSL_AuthCertificateHook"
+        | "SSL_VersionRangeSet"
+        | "SSL_VersionRangeSetDefault" => Unread(NSS),
+        _ => return None,
+    })
+}
+
+fn nss_family(name: &str) -> Option<Meaning> {
+    let name = name.strip_suffix("_Util").unwrap_or(name);
+    if Library::Nss.harmless(name) {
+        Some(Meaning::Uses(Vec::new()))
+    } else {
+        has_prefix(
+            name,
             &[
                 "PK11_",
                 "SECOID_",
@@ -806,33 +833,9 @@ fn nss(name: &str) -> Option<Meaning> {
                 "SEC_PKCS12",
                 "NSS_CMS",
             ],
-        ) || matches!(
-            word,
-            // Hash tables have macros such as `HASH_ADD`, so only the names that NSS has.
-            "HASH_Begin"
-                | "HASH_Clone"
-                | "HASH_Destroy"
-                | "HASH_End"
-                | "HASH_GetHMACOidTagByHashOidTag"
-                | "HASH_GetHashOidTagByHMACOidTag"
-                | "HASH_GetHashOidTagByHashType"
-                | "HASH_GetHashTypeByOidTag"
-                | "HASH_GetType"
-                | "HASH_ResultLen"
-                | "HASH_ResultLenByOidTag"
-                | "HASH_ResultLenContext"
-                | "HASH_Update"
-                | "DTLS_ImportFD"
-                | "SSL_BadCertHook"
-                | "SSL_AuthCertificateHook"
-                | "SSL_VersionRangeSet"
-                | "SSL_VersionRangeSetDefault"
-        ) =>
-        {
-            Unread(NSS)
-        }
-        _ => return None,
-    })
+        )
+        .then_some(Meaning::Unread(NSS))
+    }
 }
 
 pub(super) fn softoken(name: &str) -> Option<Meaning> {
@@ -878,8 +881,8 @@ pub(super) fn botan_name(name: &str) -> Vec<Known> {
     spelled(&text)
 }
 
-pub(super) fn function(name: &str) -> Option<Meaning> {
-    use Meaning::{Chooses, Later, Unread};
+pub(super) fn exact(name: &str) -> Option<Meaning> {
+    use Meaning::{Chooses, Later};
     Some(match name {
         "botan_hash_init"
         | "botan_mac_init"
@@ -911,13 +914,24 @@ pub(super) fn function(name: &str) -> Option<Meaning> {
         name if Library::Xcrypt.harmless(name) || Library::Botan.harmless(name) => {
             Meaning::Uses(Vec::new())
         }
+        _ => return nss(name),
+    })
+}
+
+pub(super) fn function(name: &str) -> Option<Meaning> {
+    exact(name).or_else(|| family(name))
+}
+
+fn family(name: &str) -> Option<Meaning> {
+    use Meaning::Unread;
+    Some(match name {
         name if name.starts_with("crypt_gensalt") => Unread(XCRYPT),
         "s2n_negotiate" => return None, // TLS is already reported by the shared table.
         name if name.starts_with("botan_") => Unread(BOTAN),
         name if name.starts_with("libssh2_") => Unread(SSH2),
         name if name.starts_with("s2n_") => Unread(S2N),
         name if name.starts_with("krb5_") => Unread(KERBEROS),
-        _ => return nss(name).or_else(|| mangled(name)),
+        _ => return nss_family(name).or_else(|| mangled(name)),
     })
 }
 
