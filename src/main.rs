@@ -274,9 +274,13 @@ fn run(options: &Options) -> Result<u8, String> {
     if reused != 0 {
         eprintln!("{TOOL}: reused {reused} image layers from --kept");
     }
+    let cbom = (format == Format::CycloneDx).then(|| bill_with_reuse(&artifacts, reused));
     let report = rules
         .as_ref()
-        .map(|rules| rules.scan(&artifacts, options.strict))
+        .map(|rules| match &cbom {
+            Some(document) => rules.check_document(document, options.strict),
+            None => rules.scan(&artifacts, options.strict),
+        })
         .transpose()?;
     let status = report.as_ref().map_or(0, |report| report.status());
     if let Some(report) = report.as_ref().filter(|_| format != Format::Json) {
@@ -292,42 +296,21 @@ fn run(options: &Options) -> Result<u8, String> {
                 && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
             text::report(&artifacts, colour).into_bytes()
         }
-        Format::CycloneDx | Format::Sarif => {
-            let mut document = if format == Format::Sarif {
-                let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
-                sarif::log_with_rules(
-                    &artifacts.iter().zip(paths).collect::<Vec<_>>(),
-                    rules.as_ref(),
-                )
-            } else {
-                cyclonedx::bill(&artifacts)
-            };
+        Format::CycloneDx => cyclonedx::encode(&cbom.expect("the CycloneDX bill was built"))?,
+        Format::Sarif => {
+            let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
+            let mut document = sarif::log_with_rules(
+                &artifacts.iter().zip(paths).collect::<Vec<_>>(),
+                rules.as_ref(),
+            );
             if reused != 0 {
-                if format == Format::Sarif {
-                    document["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
-                    #[cfg(windows)]
-                    {
-                        document["properties"]["oyzu-cbom:kept-ownership"] = json!("unchecked");
-                    }
-                } else {
-                    let properties =
-                        vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
-                    #[cfg(windows)]
-                    let properties = {
-                        let mut properties = properties;
-                        properties.push(
-                            json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}),
-                        );
-                        properties
-                    };
-                    document["properties"] = json!(properties);
+                document["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
+                #[cfg(windows)]
+                {
+                    document["properties"]["oyzu-cbom:kept-ownership"] = json!("unchecked");
                 }
             }
-            if format == Format::CycloneDx {
-                cyclonedx::encode(&document)?
-            } else {
-                json_bytes(&document)?
-            }
+            json_bytes(&document)?
         }
     };
     match &options.output {
@@ -337,6 +320,22 @@ fn run(options: &Options) -> Result<u8, String> {
         None => stdout.write_all(&bytes).map_err(|error| error.to_string()),
     }?;
     Ok(status)
+}
+
+fn bill_with_reuse(artifacts: &[Artifact<'_>], reused: usize) -> Value {
+    let mut document = cyclonedx::bill(artifacts);
+    if reused != 0 {
+        let properties =
+            vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+        #[cfg(windows)]
+        let properties = {
+            let mut properties = properties;
+            properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
+            properties
+        };
+        document["properties"] = json!(properties);
+    }
+    document
 }
 
 fn json_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {

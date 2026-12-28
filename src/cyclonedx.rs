@@ -14,8 +14,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, Write};
 
-/// A command can take any number of artifact paths. A document has its own
-/// limit so every successful export fits the reader, including multi-root scans.
+/// Limits for the document that the rules evaluator accepts.
 pub(crate) const DOCUMENT_BYTES: usize = 256 << 20;
 pub(crate) const DOCUMENT_TOKENS: usize = 2_000_000;
 const DOCUMENT_DEPTH: usize = 64;
@@ -88,8 +87,8 @@ fn write_document(document: &Value, output: impl Write) -> Result<(), String> {
 }
 
 pub fn encode(document: &Value) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    write_document(document, &mut bytes)?;
+    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
     Ok(bytes)
 }
 
@@ -555,6 +554,10 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                 "symbol": place["symbol"], "additionalContext": context});
             if let Some(line) = place["line"].as_u64() {
                 occurrence["line"] = json!(line);
+            }
+            if place["versions"].is_object() {
+                let value = json!({"occurrence": occurrences.len(), "versions": place["versions"]});
+                properties.push(property("occurrence-versions", &value.to_string()));
             }
             if let Some(uses) = place["uses"].as_array() {
                 let value = json!({"occurrence": occurrences.len(), "uses": uses});

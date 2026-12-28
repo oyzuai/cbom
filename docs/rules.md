@@ -64,14 +64,21 @@ could match. Older or third-party CBOMs may have fewer fields. A digest alone do
 not show whether it supplies a signature. Built-in rules count a relevant
 `library-name` finding as unknown because presence alone gives no use evidence.
 Custom rules can select those findings explicitly. Both commands evaluate the same
-CycloneDX view. Older CBOMs and kept layers can lack occurrence use. When a saved
-asset has more than one place, an asset-wide function alone leaves the use of each
-place unknown. Certificate evidence identifies a certificate's signature digest
-even in older bills. It cannot establish a current signing operation. A
-`sign` or `encrypt` rule needs an explicit operation attributable to one place.
-A version list or certificate setting reported only for a
-combined asset cannot answer which of its paths uses that setting. Places omitted
-by the scan's occurrence limit and absent coverage are reported alongside the gate.
+CycloneDX view. Older CBOMs and kept layers can lack occurrence facts. An
+asset-wide function or certificate setting cannot identify the place that uses it
+when several places share the asset. An algorithm name outside the catalog leaves
+algorithm rules open unless the spelling has an unambiguous mapping. A bare
+password-encryption scheme may also leave its constituent algorithms open.
+
+A complete TLS version list answers for the place that names it. A minimum
+excludes versions below it and allows versions from that endpoint through an
+explicit maximum. A maximum alone leaves earlier versions open. Defaults, partial
+lists and combined version summaries from older scans leave unspecified support
+open. Places omitted by the occurrence limit and absent coverage are reported
+alongside the gate.
+
+Certificate evidence identifies the digest, while a signing or encryption
+rule needs the operation attributable to one place.
 
 The signature rows inventory self-signed roots too. This records what the
 certificate says about its signature even when a client uses that certificate as a
@@ -80,11 +87,12 @@ rule and set `path` to the application subtree, such as `server.jar!/org/example
 
 Unknown rule fields or values, contradictory conditions, duplicate IDs and files
 without rules are errors with a line number. A rules file is limited to 256 KiB,
-128 rules and 4096 bytes per nonblank line. The CBOM writer and reader share a
-256 MiB limit, 64 JSON levels, and two million structural tokens. The scan walk
-allows a million files per artifact, paths up to 4096 bytes, and multiple artifacts
-per command. Those per-artifact limits do not give a finite limit for the combined
-document, so export stops at the document limit and returns an error.
+128 rules and 4096 bytes per nonblank line. Both `check` and `scan --rules` accept
+up to 256 MiB, 64 JSON levels and two million structural tokens in a CBOM. Above
+any of those limits the command returns an input error (exit 1). A scan without
+rules can export a CBOM larger than the rules evaluator accepts. The scan walk
+allows a million files per artifact, paths up to 4096 bytes and multiple artifacts
+per command.
 
 Evaluation allows 128 times the sum of the byte limit and 256 work units per
 structural token. The reader checks size, structure and depth before allocating
