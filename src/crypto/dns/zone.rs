@@ -10,7 +10,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 const BAD: &str = "has a malformed DNS master file record";
 const LARGE: &str = "has a DNS master file record that is too large to read";
 const GENERIC: &str = "has generic DNS record data that is not read";
-const BROKEN: &str = "has DNS records with cryptography beside a line that is not one";
+const BROKEN: &str = "has DNS records beside a line that is not one";
 const OTHER: &str = "has a DNS record type that is not read";
 const MAX_ROW: usize = 128 << 10;
 const MAX_WORDS: usize = 256;
@@ -20,7 +20,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> Option<b
     let mut anchored = false;
     let mut report = false;
     let mut whole = true;
-    let mut broken = None;
+    let mut doubt = false;
     let mut first = None;
     let stopped = rows(file, text, |line, row| {
         match row {
@@ -35,25 +35,25 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> Option<b
                 report |= key || text_has_cryptography(data);
             }
             Row::Crypto(..) | Row::Gap(..) => {
-                if matches!(row, Row::Crypto(..)) {
-                    first.get_or_insert(line);
-                }
+                first.get_or_insert(line);
                 qualified = true;
                 report = true;
             }
             Row::Bad if !anchored => {
-                broken = first;
+                doubt = true;
                 return false;
             }
             Row::Unknown | Row::Large | Row::Bad => {
+                doubt |= !qualified;
                 report = true;
                 whole = false;
             }
         }
         true
     });
-    if let Some(line) = broken {
-        missed(into, file, line, BROKEN);
+    if doubt && !anchored {
+        // Notes can have a record in them as an example.
+        missed(into, file, first?, BROKEN);
         return Some(false);
     }
     if stopped != Ok(true) || !qualified {

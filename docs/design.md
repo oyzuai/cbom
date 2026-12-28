@@ -232,7 +232,9 @@ SIG, CERT, DLV, TA, IPSECKEY, OPENPGPKEY, HIP, SMIMEA, TKEY, TSIG, ZONEMD and
 RKEY, are reported as unread. A zone's unread records are listed by line. It
 reads text master files and reports other BIND
 statements, including includes and trust-anchor or DNSSEC policy blocks, as unread.
-The reader reports when it reaches the record or work limits.
+The reader reports when it reaches the record or work limits. A file with a line
+that is not a record is read for other settings too. Without an SOA record or
+`$ORIGIN`, such a file is reported as unread, because notes can show a record.
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 

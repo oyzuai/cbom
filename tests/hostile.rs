@@ -1173,7 +1173,7 @@ fn dns_leaves_lists_of_libraries_and_other_settings_alone() {
         assert_eq!(state(&answer), "covered", "{answer}");
     }
 
-    let text = b"@ IN SOA ns1.example. root.example. 1 2 3 4 5\nssl_protocols TLSv1.2;\n";
+    let text = b"@ IN SOA ns1.example. root.example. 1 2 3 4 5\nssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;\nssl_protocols TLSv1.2;\n";
     let answer = scan("example.conf", text, Limits::default());
     assert_eq!(state(&answer), "partial", "{answer}");
     assert!(answer["findings"].to_string().contains("TLS"), "{answer}");
