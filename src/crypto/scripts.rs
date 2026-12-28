@@ -1935,6 +1935,13 @@ impl Reader<'_, '_> {
         match symbol {
             "Argon2::Password.create" | "Argon2::Password.new" => {
                 let options = skip + usize::from(symbol.ends_with(".create"));
+                if found.arguments.len() == options && !found.is_made && !self.has_spread(found) {
+                    return Box::new([
+                        ("passes", WorkValue::Default),
+                        ("memory-kib", WorkValue::Default),
+                        ("lanes", WorkValue::Default),
+                    ]);
+                }
                 let option = |key| self.work_number(self.ruby_option(found, options, key));
                 let memory = match option("m_cost") {
                     WorkValue::Number(exponent @ 3..=31) => WorkValue::Number(1 << exponent),
@@ -1954,6 +1961,10 @@ impl Reader<'_, '_> {
                 let count = found.arguments.len().saturating_sub(skip);
                 if !self.has_spread(found) {
                     let cost = match (symbol, count) {
+                        ("SCrypt::Password.create", 1) => {
+                            factors = [WorkValue::Default; 3];
+                            None
+                        }
                         ("SCrypt::Password.create", _) => self.ruby_option(found, skip + 1, "cost"),
                         ("SCrypt::Engine.generate_salt", _) => {
                             self.ruby_option(found, skip, "cost")

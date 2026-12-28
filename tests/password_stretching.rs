@@ -408,7 +408,7 @@ fn ruby_password_gems_report_factors_without_repeating_the_cost_string() {
         ("scrypt", json!({"n": 65536, "r": 8, "p": 3})),
         (
             "scrypt",
-            json!({"n": "chosen when it runs", "r": "chosen when it runs", "p": "chosen when it runs"}),
+            json!({"n": "default applies", "r": "default applies", "p": "default applies"}),
         ),
     ] {
         assert!(
