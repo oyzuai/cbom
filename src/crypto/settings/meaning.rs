@@ -512,6 +512,9 @@ impl Reader<'_, '_> {
             return;
         }
         let value = value.trim();
+        if self.version_switch(path, name, &leaf, value, line) {
+            return;
+        }
         if is_name(&leaf) && leaf != "checksum" {
             // `tls_group`, and not where a file is.
             if !list && is_crypto(name) && value.len() <= MAX_VALUE && !is_place(&leaf, value) {
@@ -565,6 +568,36 @@ impl Reader<'_, '_> {
             },
             SettingMode::Generic,
         );
+    }
+
+    /// `TLSv1.1 = 1` and `ssl.v3.enabled = true`, where the names above it say
+    /// which version it is about.
+    fn version_switch(
+        &mut self,
+        path: SettingPath<'_>,
+        name: &str,
+        leaf: &str,
+        value: &str,
+        line: u32,
+    ) -> bool {
+        let is_part = !leaf.is_empty() && leaf.bytes().all(|byte| byte.is_ascii_digit());
+        if !path.tls || !is_part && !matches!(leaf, "enable" | "enabled" | "allow" | "allowed") {
+            return false;
+        }
+        let names = path.parents.map(low).concat() + leaf;
+        let Some(version) = version_in(&names).or_else(|| version_in(&format!("tls{names}")))
+        else {
+            return false;
+        };
+        let shown = path.shown(name);
+        let is_on = value == "1" || switch(value) == Some(true);
+        let is_off = value == "0" || switch(value) == Some(false);
+        if is_on && !has_any(&names, REFUSES) {
+            self.tls(&shown, line).versions.insert(version);
+        } else if !is_off || has_any(&names, REFUSES) {
+            self.missed(&shown, line, UNKNOWN);
+        }
+        true
     }
 
     /// A text under a name that says nothing. A list of algorithms counts as each
@@ -801,13 +834,11 @@ impl Reader<'_, '_> {
     fn by_own_name(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
         let on = match one.value {
+            "0" | "1" if is_amount(one.of.name) => None,
             "0" => Some(false),
             "1" => Some(true),
             value => switch(value),
         };
-        if on.is_none() || is_amount(one.of.name) {
-            return false;
-        }
         let version = version_in(one.low);
         match (has_any(one.low, REFUSES), on, version) {
             (false, Some(true), Some(version)) => {
@@ -1748,16 +1779,30 @@ fn is_amount(name: &str) -> bool {
     const WORDS: &[&str] = &[
         "age", "days", "hours", "max", "min", "num", "port", "sec", "time", "ttl",
     ];
-    let mut rest = low(name);
-    for name in ["openssl", "gnutls", "https", "tls", "ssl"] {
-        rest = rest.replace(name, " ");
-    }
-    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    let spaced: String = name
+        .char_indices()
+        .flat_map(|(at, c)| {
+            let is_new =
+                at > 0 && c.is_ascii_uppercase() && name.as_bytes()[at - 1].is_ascii_lowercase();
+            is_new.then_some(' ').into_iter().chain([match c {
+                c if c.is_ascii_alphanumeric() => c.to_ascii_lowercase(),
+                _ => ' ',
+            }])
+        })
+        .collect();
+    let words = spaced.split(' ').map(|word| {
+        let mut word = word;
+        for name in ["openssl", "gnutls", "https", "tls", "ssl"] {
+            word = word.strip_prefix(name).unwrap_or(word);
+        }
+        word
+    });
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
     // The size of a key is about an algorithm.
-    !is_crypto(&rest)
-        && (has_any(&rest, PARTS)
-            || WORDS.contains(&rest.trim())
-            || words.any(|word| WORDS.contains(&&*word.to_ascii_lowercase())))
+    !is_crypto(&words.join("_"))
+        && words
+            .iter()
+            .any(|word| has_any(word, PARTS) || WORDS.contains(word))
 }
 
 /// Whether a name is that of something to turn on, where `1` is no amount.

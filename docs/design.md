@@ -453,7 +453,11 @@ itself is known by the names of its functions, or by the numbers and tables that
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
 Libraries that a program needs and that aren't in the artifact are named, and so are
-those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Linux can
+those that it can load while it runs (`dlopen`, `LoadLibrary`). For a
+program for Windows, the reader follows the names that its code hands to `LoadLibrary`
+and `GetProcAddress`, and when it can follow each of them, only those count. When one
+is made while the program runs, every such name among its texts counts, as for the
+other systems. A program for Linux can
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
