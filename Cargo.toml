@@ -2,7 +2,7 @@
 # A working name. The command, the library, the names in the output and the
 # help text all follow from this line.
 name = "oyzu-cbom"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Finds the cryptography inside built software and writes it as a CycloneDX CBOM"
@@ -28,11 +28,13 @@ gimli = { version = "0.34.1", default-features = false, features = ["read"] }
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 miniz_oxide = { version = "0.9.1", default-features = false }
+num-bigint = { version = "0.4.8", default-features = false }
 object = { version = "0.41.1", default-features = false, features = ["read_core", "elf", "pe", "macho", "std", "compression"] }
 rustc-demangle = "0.1.28"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_core = "1.0.230"
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 unicode-normalization = "0.1"
@@ -41,7 +43,13 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 [dev-dependencies]
 jsonschema = { version = "0.67.0", default-features = false }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "encoder"] }
-serde = { version = "1.0.230", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.7", default-features = false, features = ["fs", "process", "std"] }
+
+[build-dependencies]
+proc-macro2 = "1.0"
+syn = "2.0.119"
 
 [profile.dev]
 opt-level = 2

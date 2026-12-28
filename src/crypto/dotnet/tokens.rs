@@ -3,7 +3,7 @@
 
 use super::{api, checks};
 use crate::Budget;
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 
 /// Each token takes many times what the text of a short one does.
 const MAX_TOKENS: usize = 4 << 20;
@@ -109,8 +109,8 @@ pub(super) fn is_built_in(word: Word) -> bool {
 
 /// Every name and text once.
 pub(super) struct Words {
-    numbers: HashMap<Rc<str>, Word>,
-    texts: Vec<Rc<str>>,
+    numbers: HashMap<Arc<str>, Word>,
+    texts: Vec<Arc<str>>,
     /// Whether .NET has something for cryptography by this name.
     telling: Vec<bool>,
     pub kept: usize,
@@ -135,6 +135,10 @@ impl Default for Words {
 }
 
 impl Words {
+    pub fn is_pristine(&self) -> bool {
+        self.texts.len() == WORDS.len()
+    }
+
     pub fn number(&mut self, text: &str) -> Word {
         if let Some(number) = self.numbers.get(text) {
             return *number;
@@ -142,7 +146,7 @@ impl Words {
         let number = Word::try_from(self.texts.len()).expect("fewer names than fit in memory");
         self.kept += text.len() + 96;
         let trusts = checks::trusts(text);
-        let text: Rc<str> = text.into();
+        let text: Arc<str> = text.into();
         self.texts.push(text.clone());
         self.telling
             .push(api::is_telling(&text) || super::implements(&text).is_some() || trusts);
@@ -160,7 +164,7 @@ impl Words {
         &self.texts[word as usize]
     }
 
-    pub fn shared(&self, word: Word) -> Rc<str> {
+    pub fn shared(&self, word: Word) -> Arc<str> {
         self.texts[word as usize].clone()
     }
 

@@ -4,14 +4,42 @@
 pub(crate) mod security_levels;
 
 /// One algorithm or protocol. Two uses with the same name are the same thing.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
 pub(super) struct Algorithm {
     pub name: &'static str,
-    /// `None` for a protocol.
+    /// `None` for a protocol or a generator outside cryptography.
     pub primitive: Option<&'static str>,
     pub family: Option<&'static str>,
     pub parameter: Option<&'static str>,
     pub mode: Option<&'static str>,
+}
+
+impl<'de> serde::Deserialize<'de> for Algorithm {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            name: Label,
+            primitive: Option<Label>,
+            family: Option<Label>,
+            parameter: Option<Label>,
+            mode: Option<Label>,
+        }
+        let Saved {
+            name,
+            primitive,
+            family,
+            parameter,
+            mode,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            name: name.0,
+            primitive: primitive.map(|one| one.0),
+            family: family.map(|one| one.0),
+            parameter: parameter.map(|one| one.0),
+            mode: mode.map(|one| one.0),
+        })
+    }
 }
 
 impl Algorithm {
@@ -75,6 +103,125 @@ impl Algorithm {
             _ => None,
         }
     }
+
+    pub(super) fn is_generator(self) -> bool {
+        matches!(self, MT19937 | MATH_RANDOM)
+    }
+}
+
+pub(super) const MT19937: Algorithm = Algorithm {
+    name: "MT19937",
+    primitive: None,
+    family: None,
+    parameter: None,
+    mode: None,
+};
+
+pub(super) const MATH_RANDOM: Algorithm = Algorithm {
+    name: "Math.random",
+    ..MT19937
+};
+
+pub(super) const GENERATOR_NOTE: &str = "Its documentation says it is not for secrets.";
+
+/// Combining values only preserves a generator when the other parts are fixed.
+/// A result from a secure generator has a runtime value, so it is open here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeneratorPart<T> {
+    Fixed,
+    From(T),
+    Open,
+}
+
+impl<T: Copy + Eq> GeneratorPart<T> {
+    pub(super) fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Fixed, part) | (part, Self::Fixed) => part,
+            (Self::From(a), Self::From(b)) if a == b => self,
+            _ => Self::Open,
+        }
+    }
+
+    pub(super) fn source(self) -> Option<T> {
+        match self {
+            Self::From(source) => Some(source),
+            _ => None,
+        }
+    }
+}
+
+/// Keep the list to credential names and specific qualified names. A name is
+/// considered only after the reader has resolved the source of the value.
+pub(super) fn names_secret(name: &[u8], is_return: bool) -> bool {
+    use crate::turned;
+
+    const NAMES: &[&[u8]] = &[
+        &turned(b"password"),
+        &turned(b"token"),
+        &turned(b"otp"),
+        &turned(b"pin"),
+        &turned(b"secret"),
+        &turned(b"salt"),
+        &turned(b"nonce"),
+        &turned(b"iv"),
+        &turned(b"resettoken"),
+        &turned(b"authtoken"),
+        &turned(b"accesstoken"),
+        &turned(b"sessiontoken"),
+        &turned(b"verificationcode"),
+        &turned(b"recoverycode"),
+        &turned(b"encryptionkey"),
+        &turned(b"signingkey"),
+        &turned(b"secretkey"),
+        &turned(b"csrftoken"),
+        &turned(b"apitoken"),
+        &turned(b"apikey"),
+        &turned(b"invitetoken"),
+        &turned(b"verificationtoken"),
+        &turned(b"temppassword"),
+        &turned(b"temporarypassword"),
+        &turned(b"newpassword"),
+        &turned(b"userpassword"),
+        &turned(b"defaultpassword"),
+        &turned(b"passwordsalt"),
+        &turned(b"otpcode"),
+        &turned(b"pincode"),
+        &turned(b"sessionkey"),
+        &turned(b"jwtsecret"),
+    ];
+    const VERBS: &[&[u8]] = &[
+        &turned(b"generate"),
+        &turned(b"create"),
+        &turned(b"make"),
+        &turned(b"issue"),
+        &turned(b"new"),
+    ];
+    if name.len() > 48 || !name.is_ascii() {
+        return false;
+    }
+    let name = name.strip_prefix(b"$").unwrap_or(name);
+    let mut folded = [0; 48];
+    let mut len = 0;
+    for byte in name.iter().filter(|&&byte| byte != b'_') {
+        folded[len] = !byte.to_ascii_lowercase();
+        len += 1;
+    }
+    let name = &folded[..len];
+    let names = std::hint::black_box(NAMES);
+    names.contains(&name)
+        || is_return
+            && std::hint::black_box(VERBS).iter().any(|verb| {
+                name.strip_prefix(*verb)
+                    .is_some_and(|rest| names.contains(&rest))
+            })
+}
+
+pub(super) fn test_name(word: &[u8]) -> bool {
+    const TEST: [u8; 4] = crate::turned(b"test");
+    word.strip_prefix(&crate::mark(&TEST)).is_some_and(|rest| {
+        rest.first()
+            .is_none_or(|byte| *byte == b'_' || byte.is_ascii_uppercase())
+    })
 }
 
 /// Name, primitive, family, parameter set.
@@ -242,6 +389,10 @@ const ALGORITHMS: &[Row] = &[
     // The first encryption of zip files, which is broken.
     ("ZipCrypto", "stream-cipher", None, None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
+    ("md5crypt", "kdf", Some("md5crypt"), None),
+    ("sha256crypt", "kdf", Some("sha256crypt"), None),
+    ("sha512crypt", "kdf", Some("sha512crypt"), None),
+    ("yescrypt", "kdf", Some("yescrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
     // One half of the usual key exchange of SSH.
     ("sntrup761", "kem", None, None),

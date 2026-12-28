@@ -5,15 +5,19 @@
 //! This doesn't compile anything. Which side of an `#ifdef` is built depends on
 //! who builds it, so both are read, and macros are followed within one file.
 
+mod headers;
+pub(super) use headers::{finish, Later};
+
 use super::{
     super::{
         address::{self, ADDRESS},
         algorithms::{curve, named, size, tls},
         checks::{Checks, MAYBE},
-        ended, marks, Cryptography, Evidence, File, Occurrence,
+        ended, marks, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
+    system,
 };
 use crate::{shortened, Budget};
 use std::{
@@ -23,8 +27,6 @@ use std::{
 };
 
 const DAMAGED: &str = "is source code that ends in the middle";
-const CRYPTOPP: &str = "uses Crypto++, whose algorithms are not listed yet";
-const BOTAN: &str = "uses Botan, whose algorithms are not listed yet";
 /// How many values one name is followed to.
 const MAX_VALUES: usize = 8;
 const MAX_DEPTH: usize = 4;
@@ -46,7 +48,8 @@ const BRACES: &str = "has braces that don't match, so not every call is clear";
 /// complete once a macro was used.
 const PASTES: &[&str] = &[
     "AES_", "BCrypt", "CC_", "CCHmac", "CRYPTO_", "DES_", "EVP_", "HMAC_", "MD5", "RSA_", "SHA",
-    "crypto_", "gcry_", "gnutls_", "mbedtls_", "nettle_", "psa_", "wc_",
+    "botan_", "crypto_", "gcry_", "gnutls_", "mbedtls_", "nettle_", "PK11_", "psa_", "SECOID_",
+    "wc_",
 ];
 /// Words in front of a call, where a declaration has its type.
 const STATEMENTS: &[&str] = &[
@@ -505,7 +508,13 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
         let same = source.len() <= MAX_AGAIN
             && read_as(&mut other, file, &source, &breaks, knows, &mut seen).is_some_and(
                 |(others, whole)| {
-                    whole.is_some() && others.is_subset(&reasons) && into.has_all_of(&other)
+                    whole.is_some()
+                        && others.is_subset(&reasons)
+                        && into.has_all_of(&other)
+                        && into
+                            .native
+                            .source
+                            .same_file(&other.native.source, file.path)
                 },
             );
         if !same {
@@ -531,12 +540,28 @@ fn read_as(
 ) -> Option<(BTreeSet<&'static str>, Option<()>)> {
     let mut reasons = BTreeSet::new();
     let all = tokens(source, breaks, knows, seen, &mut reasons)?;
+    if file.budget.spend(all.len()).is_none() {
+        return Some((reasons, None));
+    }
+    let Some(headers) = headers::collect(into, file, &all) else {
+        return Some((reasons, None));
+    };
+    let values = values(&all);
+    let Some((local, changed)) = system_bindings(&all, &values, into, file) else {
+        return Some((reasons, None));
+    };
     let mut reader = Reader {
         into,
         file,
-        values: values(&all),
+        values,
         all: &all,
         nettle: source.contains("<nettle/"),
+        headers,
+        local,
+        changed,
+        cpp_depth: 0,
+        cpp_imports: Vec::new(),
+        openssl: false,
         reasons,
         ends: None,
         comparisons: None,
@@ -562,6 +587,24 @@ fn read_as(
         }
     }
     Some((reasons, whole))
+}
+
+fn evp_header(tokens: &[Token]) -> bool {
+    if matches!(tokens.first().map(|token| &token.kind), Some(Text(path)) if path == "openssl/evp.h")
+    {
+        return true;
+    }
+    let kinds = tokens.iter().take(8).map(|token| &token.kind);
+    kinds.eq([
+        &Sign(b'<'),
+        &Word("openssl"),
+        &Sign(b'/'),
+        &Word("evp"),
+        &Sign(b'.'),
+        &Word("h"),
+        &Sign(b'>'),
+        &End,
+    ])
 }
 
 fn place(
@@ -611,9 +654,28 @@ fn values<'a>(all: &'a [Token<'a>]) -> Values<'a> {
             _ => continue,
         };
         let length = all[start..].iter().take(16).position(ends);
-        let Some(length) = length.filter(|length| *length > 0) else {
+        let Some(mut length) = length.filter(|length| *length > 0) else {
             continue;
         };
+        if let Some(Token {
+            kind: Word(chooser),
+            ..
+        }) = all.get(start)
+        {
+            if matches!(
+                system::tomcrypt(chooser),
+                Some(Meaning::Chooses(_, By::Descriptor(_) | By::RegistryName(_)))
+            ) && matches!(
+                all.get(start + length).map(|token| &token.kind),
+                Some(Sign(b')'))
+            ) {
+                length = if all.get(start + length + 1).is_none_or(ends) {
+                    length + 1
+                } else {
+                    0
+                };
+            }
+        }
         let known = found.entry(name).or_default();
         match known.len() {
             0..MAX_VALUES => known.push(&all[start..start + length]),
@@ -637,6 +699,73 @@ fn is_declared(all: &[Token], at: usize) -> bool {
     }
 }
 
+fn system_bindings<'a>(
+    all: &[Token<'a>],
+    values: &Values<'a>,
+    into: &mut Cryptography,
+    file: &File,
+) -> Option<(HashSet<&'a str>, HashSet<&'a str>)> {
+    let mut local = HashSet::new();
+    let mut changed = HashSet::new();
+    let kind = |at: usize| all.get(at).map(|token| &token.kind);
+    for (at, token) in all.iter().enumerate() {
+        let Word(word) = token.kind else { continue };
+        let before = |back| at.checked_sub(back).and_then(kind);
+        if word.ends_with("_desc")
+            && is_declared(all, at)
+            && matches!(kind(at + 1), Some(Sign(b'=' | b';' | b',' | b')' | b'[')))
+        {
+            local.insert(word);
+        }
+        if kind(at + 1) == Some(&Sign(b'('))
+            && is_declared(all, at)
+            && (matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
+                || [
+                    system::Library::TomCrypt,
+                    system::Library::Ssh,
+                    system::Library::Gss,
+                ]
+                .into_iter()
+                .any(|library| library.resembles(word)))
+        {
+            let mut depth = 0;
+            for (offset, token) in all.iter().enumerate().skip(at + 1).take(96) {
+                file.budget.spend(1)?;
+                match token.kind {
+                    Sign(b'(') => depth += 1,
+                    Sign(b')') => {
+                        depth -= 1;
+                        if depth == 0 {
+                            let is_static = matches!(before(2), Some(Word("static")));
+                            let definition = kind(offset + 1) == Some(&Sign(b'{'));
+                            let declaration = kind(offset + 1) == Some(&Sign(b';'));
+                            if definition || is_static && declaration {
+                                local.insert(word);
+                            }
+                            if !is_static && (definition || declaration) {
+                                headers::declare(into, file, word)?;
+                            }
+                            break;
+                        }
+                    }
+                    Sign(b';' | b'{') => break,
+                    _ => {}
+                }
+            }
+        }
+        let prefix = before(1) == Some(&Sign(b'&'))
+            || matches!(before(1), Some(Sign(b'+' | b'-'))) && before(1) == before(2);
+        let suffix = matches!(
+            kind(at + 1),
+            Some(Sign(b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^'))
+        ) && (kind(at + 1) == kind(at + 2) || kind(at + 2) == Some(&Sign(b'=')));
+        if (prefix || suffix) && values.contains_key(word) {
+            changed.insert(word);
+        }
+    }
+    Some((local, changed))
+}
+
 struct Reader<'a, 'b> {
     into: &'b mut Cryptography,
     file: &'b File<'b>,
@@ -644,6 +773,12 @@ struct Reader<'a, 'b> {
     values: Values<'a>,
     /// Its headers give short names to its functions.
     nettle: bool,
+    headers: headers::Direct,
+    local: HashSet<&'a str>,
+    changed: HashSet<&'a str>,
+    cpp_depth: usize,
+    cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
+    openssl: bool,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
@@ -674,6 +809,7 @@ impl<'a> Reader<'a, '_> {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
                     match *word {
+                        "include" => self.openssl |= evp_header(&self.all[at + 1..]),
                         "if" | "ifdef" | "ifndef" => {
                             let is_never = self.is_never(at);
                             sides.push(Sides {
@@ -765,11 +901,20 @@ impl<'a> Reader<'a, '_> {
                         scope,
                         outer: around,
                     }));
+                    self.cpp_depth = depth + 1;
                     (head, is_value) = (at + 1, false);
                 }
                 Sign(b'}') => {
                     matches &= around.is_some();
                     around = around.and_then(|inside| inside.outer.clone());
+                    self.cpp_depth = around.as_ref().map_or(0, |inside| inside.depth);
+                    while self
+                        .cpp_imports
+                        .last()
+                        .is_some_and(|(depth, ..)| *depth > self.cpp_depth)
+                    {
+                        self.cpp_imports.pop();
+                    }
                     (head, is_value) = (at + 1, false);
                 }
                 Sign(sign @ (b'(' | b')'))
@@ -1159,17 +1304,190 @@ impl<'a> Reader<'a, '_> {
             return Some(());
         };
         let next = self.all.get(at + 1).map(|token| &token.kind);
-        if next == Some(&Sign(b':')) {
-            match word {
-                "CryptoPP" => drop(self.reasons.insert(CRYPTOPP)),
-                "Botan" => drop(self.reasons.insert(BOTAN)),
-                _ => {}
+        let previous = |back| at.checked_sub(back).map(|index| &self.all[index].kind);
+        let qualified = next == Some(&Sign(b':'))
+            && self
+                .all
+                .get(at + 2)
+                .is_some_and(|token| token.kind == Sign(b':'));
+        let namespace = match word {
+            "CryptoPP" | "Botan" => Some(word),
+            _ if qualified => match self.values.get(word).map(Vec::as_slice) {
+                Some(
+                    [[Token {
+                        kind: Word(namespace @ ("CryptoPP" | "Botan")),
+                        ..
+                    }]],
+                ) => Some(*namespace),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
+            let uses_namespace =
+                previous(1) == Some(&Word("namespace")) && previous(2) == Some(&Word("using"));
+            let aliases_namespace =
+                previous(1) == Some(&Sign(b'=')) && previous(3) == Some(&Word("namespace"));
+            let uses_name = qualified && previous(1) == Some(&Word("using"));
+            if uses_namespace || uses_name {
+                let class = match self.all.get(at + 3).map(|token| &token.kind) {
+                    Some(Word(class)) if uses_name => Some(*class),
+                    _ => None,
+                };
+                let ends = at + if uses_name { 4 } else { 1 };
+                if (!uses_name || class.is_some())
+                    && self
+                        .all
+                        .get(ends)
+                        .is_some_and(|token| token.kind == Sign(b';'))
+                    && self.cpp_imports.len() < 32
+                {
+                    self.cpp_imports.push((self.cpp_depth, namespace, class));
+                    if uses_namespace {
+                        self.reasons.insert(if namespace == "CryptoPP" {
+                            system::CRYPTOPP
+                        } else {
+                            system::BOTAN
+                        });
+                    }
+                    return Some(());
+                }
+            }
+            if uses_namespace
+                || uses_name
+                || aliases_namespace
+                || previous(1) == Some(&Word("namespace"))
+                || qualified && previous(1) == Some(&Word("typedef"))
+            {
+                self.reasons.insert(if namespace == "CryptoPP" {
+                    system::CRYPTOPP
+                } else {
+                    system::BOTAN
+                });
+                return Some(());
+            }
+            if qualified && previous(1) != Some(&Word("namespace")) {
+                return self.cpp(at, at + 3, namespace, caller);
+            }
+        } else if !self.cpp_imports.is_empty()
+            && matches!(next, Some(Word(_) | Sign(b'{' | b'<' | b':')))
+            && !matches!(
+                previous(1),
+                Some(Sign(b':' | b'.') | Word("using" | "class" | "struct"))
+            )
+        {
+            self.file.budget.spend(self.cpp_imports.len())?;
+            let mut candidates =
+                self.cpp_imports
+                    .iter()
+                    .rev()
+                    .filter_map(|&(_, namespace, class)| {
+                        (class == Some(word)
+                            || class.is_none() && system::cpp_class(namespace, word))
+                        .then_some(namespace)
+                    });
+            if let Some(namespace) = candidates.next() {
+                if candidates.any(|other| other != namespace) {
+                    self.reasons.insert(system::CRYPTOPP);
+                } else {
+                    return self.cpp(at, at, namespace, caller);
+                }
             }
         }
         if !runs {
             return Some(());
         }
         let is_call = next == Some(&Sign(b'('));
+        let member = previous(1) == Some(&Sign(b'.'))
+            || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
+        let plain = !member && !matches!(previous(1), Some(Sign(b':')));
+        let open = if is_call {
+            Some(at + 1)
+        } else if member
+            && next == Some(&Sign(b')'))
+            && self
+                .all
+                .get(at + 2)
+                .is_some_and(|token| token.kind == Sign(b'('))
+        {
+            Some(at + 2)
+        } else {
+            None
+        };
+        use system::Library::{Gss, Nss, Softoken, Ssh, TomCrypt, Xcrypt};
+        if open.is_some() && Softoken.resembles(word) && (plain || member) {
+            let known = system::softoken(word);
+            let without_header = plain && known.is_some();
+            let meaning = known.unwrap_or(Meaning::Unread(Softoken.unread()));
+            return self.with_header(at, open, caller, meaning, Softoken, without_header);
+        }
+        if is_call {
+            if let Some(library) = [Ssh, Gss]
+                .into_iter()
+                .find(|library| library.resembles(word))
+            {
+                if !plain || self.local.contains(word) {
+                    return Some(());
+                }
+                return self.with_header(
+                    at,
+                    open,
+                    caller,
+                    Meaning::Unread(library.unread()),
+                    library,
+                    library.exported(word),
+                );
+            }
+        }
+        let desc = word.ends_with("_desc")
+            && (previous(1) == Some(&Sign(b'&')) || next == Some(&Sign(b'.')))
+            && previous(1) != Some(&Sign(b'.'));
+        if (is_call || desc)
+            && !self.local.contains(word)
+            && !matches!(previous(1), Some(Sign(b'.' | b':' | b'>')))
+        {
+            let nettle = self.nettle && function(&format!("nettle_{word}")).is_some();
+            let tomcrypt = (function(word).is_none() && (!nettle || self.headers.has(TomCrypt)))
+                .then(|| {
+                    if desc {
+                        self.descriptor(word)
+                            .and_then(system::tomcrypt)
+                            .or_else(|| {
+                                system::tomcrypt(word).map(|_| Meaning::Unread(system::TOMCRYPT))
+                            })
+                    } else {
+                        system::tomcrypt(word).or_else(|| {
+                            TomCrypt
+                                .exported(word)
+                                .then_some(Meaning::Unread(TomCrypt.unread()))
+                        })
+                    }
+                })
+                .flatten();
+            if let Some(meaning) = tomcrypt {
+                return self.with_header(
+                    at,
+                    open,
+                    caller,
+                    meaning,
+                    TomCrypt,
+                    TomCrypt.exported(word),
+                );
+            }
+            if self.headers.has(Xcrypt)
+                && matches!(word, "setkey" | "setkey_r" | "encrypt" | "encrypt_r")
+            {
+                let one = named("DES")?;
+                return self.with_header(
+                    at,
+                    open,
+                    caller,
+                    Meaning::Uses(vec![(one, None)]),
+                    Xcrypt,
+                    false,
+                );
+            }
+        }
         if let Some((argument, checks)) = unchecked(word) {
             // `VerifySsl{false}`, `&QNetworkReply::ignoreSslErrors`
             if is_call
@@ -1231,16 +1549,50 @@ impl<'a> Reader<'a, '_> {
             }
             return Some(());
         }
-        let meaning = match (function(word), self.nettle) {
-            (None, true) => function(&format!("nettle_{word}")),
+        let known = function(word);
+        if is_call && matches!(known, Some(Meaning::Unread(why)) if why == Nss.unread()) {
+            return self.with_header(at, open, caller, Meaning::Unread(Nss.unread()), Nss, true);
+        }
+        if is_call && known.is_none() && plain {
+            for library in [Nss, Xcrypt] {
+                if library.resembles(word) && !library.harmless(word) {
+                    return self.with_header(
+                        at,
+                        open,
+                        caller,
+                        Meaning::Unread(library.unread()),
+                        library,
+                        false,
+                    );
+                }
+            }
+        }
+        if matches!(known, Some(Meaning::Chooses(_, By::CryptSetting))) && self.local.contains(word)
+        {
+            return Some(());
+        }
+        let meaning = match (known, self.nettle) {
             // A macro in the headers of OpenSSL.
             (None, _) if word == RSA_GEN => Some(Meaning::Chooses(0, By::Bits("RSA"))),
+            (None, true) => function(&format!("nettle_{word}")),
             (known, _) => known,
         };
         match meaning {
             Some(Meaning::Uses(all)) => {
+                let qualified = at > 0 && matches!(self.all[at - 1].kind, Sign(b'.' | b'>'));
+                let work =
+                    if is_call && self.openssl && !qualified && !self.values.contains_key(word) {
+                        self.password_work(word, at + 1)?
+                    } else {
+                        Box::default()
+                    };
                 for (algorithm, function) in all {
-                    self.into.found(algorithm, function, place(word));
+                    if matches!(algorithm.name, "PBKDF2" | "scrypt") {
+                        self.into
+                            .found_with_work(algorithm, function, place(word), work.clone());
+                    } else {
+                        self.into.found(algorithm, function, place(word));
+                    }
                 }
             }
             Some(Meaning::Tls(version)) => {
@@ -1265,6 +1617,17 @@ impl<'a> Reader<'a, '_> {
             }
             Some(Meaning::Unread(what)) => drop(self.reasons.insert(what)),
             Some(Meaning::Later) => drop(self.reasons.insert(LATER)),
+            Some(Meaning::Chooses(argument, by)) if is_call && by.is_system() => {
+                let (open, at) = (at + 1, usize::from(argument));
+                let written = self.written(open, at)?;
+                let all = self.system_argument(written, by, 0)?;
+                if all.is_empty() {
+                    self.reasons.insert(system::selection_unread(by));
+                }
+                for (algorithm, operation) in all {
+                    self.into.found(algorithm, operation, place(word));
+                }
+            }
             Some(Meaning::Chooses(argument, by)) if is_call => {
                 let (argument, by) = match by {
                     By::NameAndMore => {
@@ -1304,10 +1667,260 @@ impl<'a> Reader<'a, '_> {
                     self.into.found(algorithm, function, place(word));
                 }
             }
-            Some(Meaning::Chooses(..)) => drop(self.reasons.insert(LATER)),
+            Some(Meaning::Chooses(_, by)) => {
+                self.reasons.insert(system::selection_unread(by));
+            }
             Some(Meaning::Control) | None => {}
         }
         Some(())
+    }
+
+    fn with_header(
+        &mut self,
+        at: usize,
+        open: Option<usize>,
+        caller: Option<&str>,
+        meaning: Meaning,
+        library: system::Library,
+        without_header: bool,
+    ) -> Option<()> {
+        let (all, note) = match meaning {
+            Meaning::Uses(all) => (all, None),
+            Meaning::Chooses(argument, by) if open.is_some() => {
+                let written = self.written(open?, usize::from(argument))?;
+                let all = self.system_argument(written, by, 0)?;
+                let note = all.is_empty().then_some(system::selection_unread(by));
+                (all, note)
+            }
+            Meaning::Unread(why) => (Vec::new(), Some(why)),
+            _ => (Vec::new(), Some(LATER)),
+        };
+        if all.is_empty() && note.is_none() {
+            return Some(());
+        }
+        let Word(word) = self.all[at].kind else {
+            return Some(());
+        };
+        let place = place(
+            self.file,
+            Evidence::Source,
+            self.all[at].line,
+            &super::super::name(word),
+            caller,
+        );
+        let pending = headers::Pending {
+            place,
+            all,
+            note,
+            library,
+            without_header,
+        };
+        if self.headers.has(library) && !library.project_names() {
+            pending.tell(self.into);
+            Some(())
+        } else {
+            headers::offer(self.into, self.file, pending)
+        }
+    }
+
+    fn cpp(
+        &mut self,
+        at: usize,
+        mut class_at: usize,
+        namespace: &str,
+        caller: Option<&str>,
+    ) -> Option<()> {
+        let unread = if namespace == "CryptoPP" {
+            system::CRYPTOPP
+        } else {
+            system::BOTAN
+        };
+        let kind = |at: usize| self.all.get(at).map(|token| &token.kind);
+        let word = |at: usize| match kind(at) {
+            Some(Word(word)) => Some(*word),
+            _ => None,
+        };
+        let qualified =
+            |at: usize| kind(at) == Some(&Sign(b':')) && kind(at + 1) == Some(&Sign(b':'));
+        if namespace == "CryptoPP"
+            && matches!(word(class_at), Some("Weak" | "Weak1"))
+            && qualified(class_at + 1)
+        {
+            class_at += 3;
+        }
+        let class = word(class_at).unwrap_or("");
+        let method = qualified(class_at + 1)
+            .then(|| word(class_at + 3))
+            .flatten();
+        let open = class_at + if method.is_some() { 4 } else { 1 };
+        let template = class_at + 2;
+        let inner = if kind(class_at + 1) == Some(&Sign(b'<')) {
+            match word(template) {
+                Some(owner) if owner == namespace && qualified(template + 1) => word(template + 3),
+                // A user-defined type could happen to have the same name.
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let meaning = system::cpp(namespace, class, method, inner);
+        let place = || {
+            place(
+                self.file,
+                Evidence::Source,
+                self.all[at].line,
+                &super::super::name(&format!("{namespace}::{class}")),
+                caller,
+            )
+        };
+        match meaning {
+            Some(Meaning::Uses(all)) => {
+                for (algorithm, operation) in all {
+                    self.into.found(algorithm, operation, place());
+                }
+            }
+            Some(Meaning::Chooses(argument, by)) if kind(open) == Some(&Sign(b'(')) => {
+                let written = self.written(open, usize::from(argument))?;
+                let all = self.system_argument(written, by, 0)?;
+                if all.is_empty() {
+                    self.reasons.insert(LATER);
+                }
+                for (algorithm, operation) in all {
+                    self.into.found(algorithm, operation, place());
+                }
+            }
+            Some(Meaning::Unread(why)) => drop(self.reasons.insert(why)),
+            _ => drop(self.reasons.insert(unread)),
+        }
+        Some(())
+    }
+
+    fn system_argument(&self, written: &[Token<'a>], by: By, depth: usize) -> Option<Vec<Known>> {
+        use By::{Descriptor, Index, RegistryName};
+        self.file.budget.spend(written.len() + 1)?;
+        let [first, rest @ ..] = written else {
+            return Some(Vec::new());
+        };
+        match (&first.kind, rest, by) {
+            (Word(word), [], Index(..)) if self.changed.contains(word) => Some(Vec::new()),
+            (Word(word), [], _) if depth < MAX_DEPTH && self.values.contains_key(word) => {
+                let Some([given]) = self.values.get(word).map(Vec::as_slice) else {
+                    return Some(Vec::new());
+                };
+                self.system_argument(given, by, depth + 1)
+            }
+            (
+                Sign(b'&'),
+                [Token {
+                    kind: Word(name), ..
+                }],
+                Descriptor(registry),
+            ) => Some(
+                self.descriptor(name)
+                    .map(|name| registry.descriptor(name))
+                    .unwrap_or_default(),
+            ),
+            (
+                Word(chooser),
+                [Token {
+                    kind: Sign(b'('), ..
+                }, inside @ .., Token {
+                    kind: Sign(b')'), ..
+                }],
+                Index(registry, mode),
+            ) => {
+                let selection = if *chooser == registry.register() {
+                    Descriptor(registry)
+                } else if *chooser == registry.find() {
+                    RegistryName(registry)
+                } else {
+                    return Some(Vec::new());
+                };
+                let all = self.system_argument(inside, selection, depth + 1)?;
+                Some(system::index_mode(all, mode))
+            }
+            (Text(text), [], _) => Some(chosen(&Value::Text(text), by)),
+            (Number(number), [], _) => Some(
+                i64::try_from(*number)
+                    .map(|number| chosen(&Value::Number(number), by))
+                    .unwrap_or_default(),
+            ),
+            (Word(word), [], _) => Some(chosen(&Value::Name(word), by)),
+            _ => Some(Vec::new()),
+        }
+    }
+
+    fn descriptor(&self, mut name: &'a str) -> Option<&'a str> {
+        for _ in 0..MAX_DEPTH {
+            if self.local.contains(name) {
+                return None;
+            }
+            let Some(given) = self.values.get(name) else {
+                return Some(name);
+            };
+            let [given] = given.as_slice() else {
+                return None;
+            };
+            let [Token {
+                kind: Word(alias), ..
+            }] = *given
+            else {
+                return None;
+            };
+            name = alias;
+        }
+        None
+    }
+
+    fn password_work(&self, word: &str, open: usize) -> Option<WorkParameters> {
+        let wanted: &[(&str, usize)] = match word {
+            "PKCS5_PBKDF2_HMAC" | "PKCS5_PBKDF2_HMAC_SHA1" => &[("iterations", 4)],
+            "EVP_PBE_scrypt" => &[("n", 4), ("r", 5), ("p", 6)],
+            _ => &[],
+        };
+        wanted
+            .iter()
+            .map(|&(name, argument)| {
+                let tokens = self.written(open, argument)?;
+                let work = self.work_expression(tokens, MAX_DEPTH)?;
+                Some((name, work.map_or(WorkValue::AtRuntime, WorkValue::Number)))
+            })
+            .collect()
+    }
+
+    fn work_expression(&self, mut tokens: &[Token], depth: usize) -> Option<Option<u64>> {
+        self.file.budget.spend(tokens.len() + 1)?;
+        while let [Token {
+            kind: Sign(b'('), ..
+        }, inner @ .., Token {
+            kind: Sign(b')'), ..
+        }] = tokens
+        {
+            tokens = inner;
+        }
+        let value = |index: usize| match tokens.get(index)?.kind {
+            Number(value) => Some(value),
+            _ => None,
+        };
+        Some(match tokens {
+            [Token {
+                kind: Word(word), ..
+            }] if depth > 0 => match self.values.get(word).map(Vec::as_slice) {
+                Some([given]) => return self.work_expression(given, depth - 1),
+                _ => None,
+            },
+            [_] => value(0),
+            [_, Token {
+                kind: Sign(b'<'), ..
+            }, Token {
+                kind: Sign(b'<'), ..
+            }, _] => value(0).zip(value(3)).and_then(|(left, right)| {
+                let bits = u32::try_from(right).ok().filter(|&bits| bits < 31)?;
+                left.checked_mul(1 << bits)
+                    .filter(|&shifted| shifted <= i32::MAX as u64)
+            }),
+            _ => None,
+        })
     }
 
     /// What libcurl is told, which brings TLS by itself.
@@ -2016,6 +2629,11 @@ fn chosen(value: &Value, by: By) -> Vec<Known> {
     match (value, by) {
         (Value::Text(text), By::Name | By::NameAndMore) => spelled(text),
         (Value::Text(text), By::WideName) => windows(text),
+        (Value::Text(text), By::BotanName | By::BotanCppName) => system::botan_name(text),
+        (Value::Text(text), By::CryptSetting) => system::crypt_setting(text),
+        (Value::Text(text), By::RegistryName(registry)) => registry.algorithm(text),
+        (Value::Name(name), By::Nss(table)) => system::nss_name(table, name),
+        (Value::Number(number), By::Nss(table)) => system::nss_number(table, *number),
         (Value::Text(text), By::Curve) => on_curve(text).into_iter().collect(),
         (Value::Number(bits), By::Bits(name)) => {
             let bits = i32::try_from(*bits).ok().and_then(size);
@@ -2028,7 +2646,7 @@ fn chosen(value: &Value, by: By) -> Vec<Known> {
             let known = row.and_then(|(_, name)| sized(name));
             known.map(|one| (one, None)).into_iter().collect()
         }
-        (Value::Name(name), _) => constant(name),
+        (Value::Name(name), by) if !by.is_system() => constant(name),
         _ => Vec::new(),
     }
 }

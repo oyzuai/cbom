@@ -10,7 +10,7 @@ use super::{
     Meter, Out,
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, Read},
 };
 
@@ -393,9 +393,9 @@ fn names(
     root: Digest,
     folders: &HashMap<Digest, Vec<u8>>,
     out: &mut dyn Out,
-) -> io::Result<HashMap<Digest, Vec<String>>> {
+) -> io::Result<BTreeMap<Digest, Vec<String>>> {
     let meter = out.meter();
-    let mut names: HashMap<_, Vec<String>> = HashMap::new();
+    let mut names: BTreeMap<_, Vec<String>> = BTreeMap::new();
     let mut waiting = vec![(root, String::new(), 0)];
     while let Some((folder, path, depth)) = waiting.pop() {
         let Some(folder) = folders.get(&folder) else {

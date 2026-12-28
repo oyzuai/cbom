@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="282" viewBox="0 0 780 282" role="img" aria-labelledby="title desc">
+  <title id="title">Reading container image layers</title>
+  <desc id="desc">Archive members feed separate layer detectors. Their results are combined in archive order, then finalized against the manifest. At a limit, the first walk is discarded and the archive is read serially once.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7Z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect width="780" height="282" rx="12" fill="#f8fafc"/>
+  <g fill="none" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow)">
+    <path d="M147 103H172V51H193"/><path d="M147 103H193"/><path d="M147 103H172V155H193"/>
+    <path d="M328 51H349V103H371"/><path d="M328 103H371"/><path d="M328 155H349V103H371"/>
+    <path d="M556 103H592"/><path d="M459 126V221H371"/><path d="M193 221H147"/>
+  </g>
+  <g fill="#fff" stroke="#64748b" stroke-width="1.5">
+    <rect x="22" y="80" width="125" height="46" rx="6"/>
+    <rect x="193" y="32" width="135" height="38" rx="6"/><rect x="193" y="84" width="135" height="38" rx="6"/><rect x="193" y="136" width="135" height="38" rx="6"/>
+    <rect x="371" y="80" width="185" height="46" rx="6"/><rect x="592" y="80" width="165" height="46" rx="6"/>
+    <rect x="193" y="200" width="178" height="42" rx="6"/><rect x="22" y="200" width="125" height="42" rx="6"/>
+  </g>
+  <g fill="#0f172a" font-family="system-ui, sans-serif" font-size="13" text-anchor="middle" dominant-baseline="middle">
+    <text x="84" y="103">Archive members</text>
+    <text x="260" y="51">Layer detector</text><text x="260" y="103">Layer detector</text><text x="260" y="155">Layer detector</text>
+    <text x="463" y="103">Absorb in archive order</text><text x="674" y="103">Resolve manifest and report</text>
+    <text x="282" y="221">Discard first walk</text><text x="84" y="221">Read serially once</text>
+    <text x="513" y="182">Limit reached</text>
+  </g>
+</svg>
