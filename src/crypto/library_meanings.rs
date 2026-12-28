@@ -18,6 +18,7 @@ pub(super) struct Rule {
 #[derive(Clone, Copy)]
 pub(super) enum Meaning {
     Unknown,
+    Partial(&'static [&'static str]),
     Algorithms(&'static [&'static str]),
     Token(&'static str),
 }
@@ -27,7 +28,7 @@ impl Meaning {
         match self {
             Self::Unknown => None,
             Self::Token(name) => Some(token(name)),
-            Self::Algorithms(names) => Some(
+            Self::Algorithms(names) | Self::Partial(names) => Some(
                 names
                     .iter()
                     .map(|name| match *name {
