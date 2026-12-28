@@ -23,6 +23,17 @@ No decoder decides that the rest doesn't matter: each reads one stream, and the 
 goes on with what is left. A member of an `ar` archive that calls itself a table of
 names is only passed over if it is one.
 
+Chrome extensions put a CRX2 or CRX3 header before the ZIP. The walk shows the
+header as `(signature)` and opens the ZIP at the package's own path. Firefox
+XPI, VS Code VSIX, and Lambda deployment and layer ZIPs go through the same
+ZIP reader.
+
+The cryptography reader lists the public keys and signing algorithms declared
+in CRX headers. It also reads signer algorithms and certificates in Firefox's
+`META-INF` PKCS #7 and COSE signatures and in VS Code's `.signature.p7s` files.
+PKCS #7 signatures use the same certificate and key reader as other signed files.
+These findings describe the signing metadata carried with the package.
+
 Disks, file systems and Flatpak apps are read here and there instead of from one end
 to the other, so they can be larger than memory. Each is a `Disk` that gives the
 bytes at a place: a file on the disk of this machine, one in memory, a part of
@@ -84,7 +95,10 @@ it is, and has a reader for each:
   traces, also when it was stripped. Its tables say which function each piece of
   code came from, also after inlining, so calls are followed back to who makes them,
   with the file and line. HMAC, HKDF and PBKDF2 are given the digest that is named on
-  the same line.
+  the same line. In Go source the resolved package determines the argument
+  positions for PBKDF2, bcrypt, scrypt and Argon2. The reader follows their
+  literal work factors, simple shifts and the numbers it can follow by name.
+  A compiled Go call has no corresponding source expression available.
 - *Java* (`crypto/java.rs`): a class asks for an algorithm by its name. The code of
   every method is followed to tell which text goes to which call, and the names are
   then followed through the whole program (see below).
@@ -96,7 +110,10 @@ it is, and has a reader for each:
   A program that it starts, as in `new ProcessBuilder("openssl", …)`, is put together
   word by word (`java/commands.rs`) and goes to the reader for shell scripts.
   Algorithms that a class does itself are told by the numbers in its code
-  (`java/numbers.rs`), with the same list as for programs. HKDF and its like have no
+  (`java/numbers.rs`), with the same list as for programs. At a PBKDF2
+  factory's `generateSecret` call, a `PBEKeySpec` built in the same method
+  supplies the iteration count. The factory type and its algorithm must resolve.
+  A spec from elsewhere gives an open iteration count. HKDF and its like have no
   such numbers. A class that takes a hash or HMAC of Java is known as one by what it or
   a method of it is called (`crypto/derivations.rs`), so not when names were shortened.
 - *Android* (`crypto/java/dex.rs`, `crypto/android.rs`): an app has all of its classes
@@ -105,7 +122,11 @@ it is, and has a reader for each:
   instructions of each method say which it uses, in which order. So a mode, a curve
   or a digest goes with the call it is for, also when another method of the program
   made the cipher. The addresses that it connects to are followed through all of the
-  assembly (`crypto/dotnet/addresses.rs`), since only `https:` in them says that
+  assembly (`crypto/dotnet/addresses.rs`). The instruction reader uses the call
+  stack to read PBKDF2 iteration arguments. The C# reader uses the resolved
+  overload and the argument expression. A legacy two-argument constructor uses
+  the default, which is only numbered for a documented .NET target.
+  Only `https:` in an address says that
   `HttpClient` uses TLS. Algorithms that a type does itself are told by its numbers
   (`crypto/dotnet/numbers.rs`), and HKDF and its like as in Java
   (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put
@@ -113,6 +134,10 @@ it is, and has a reader for each:
   reader for shell scripts.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
+  In C source that includes OpenSSL's EVP header, the reader takes PBKDF2
+  and scrypt work factors from direct calls. It follows single-valued
+  assignments and macros within the same file. Calls through pointers and
+  imported values held elsewhere have no static work factor.
 - *WebAssembly* (`crypto/native/wasm.rs`): modules and components, as files or packed
   into a script. They are read like native programs, see below.
 - *JavaScript and TypeScript* (`crypto/node.rs`): these are shipped as text, often
@@ -121,18 +146,51 @@ it is, and has a reader for each:
   around a module (see below).
 - *Rust* (`crypto/rust.rs`): the names of functions carry the types they were made
   for, and most releases have none (see below).
+  The Rust source reader takes work factors from known PBKDF2 and bcrypt
+  calls and from scrypt and Argon2 parameter constructors. A single literal
+  shift and a numeric constant in the same file can supply an argument.
+  A builder or wrapper that the source reader can't follow leaves the value open.
 - *Python* (`crypto/python.rs`): Python ships its source, so that is parsed, and
   names are followed through the whole program (see below). A table of libraries
   (`crypto/python/libraries.rs`) says what each call uses.
   A function or class that does HKDF, PBKDF2 or the like itself is known by its name,
   where it or a helper of it takes a hash (`crypto/python/derives.rs`).
+  Password-stretching arguments come from the same call and name reader.
+  It follows positional and keyword arguments of resolved PBKDF2, scrypt,
+  bcrypt salt generation and Argon2 calls. It reads integer literals,
+  including small literal left shifts, and names with one known value.
+  Calculated or spread arguments with no known value are open on the occurrence.
+  Calls whose library or algorithm can't be resolved keep the existing
+  incomplete-read reporting.
 - *PHP, Ruby, Perl and Lua* (`crypto/scripts.rs`): they ship as they were written, so
   the code itself is read, in packages, phar files and finished apps (see below).
+  PHP's `password_hash` takes its work parameters from the options array,
+  including named options and values followed in the same file. An omitted
+  option uses the library default. When the array comes from code the reader
+  can't follow, the work parameters are open on the call.
+  Ruby reads the positional count in OpenSSL's PKCS5 module and keyword
+  work parameters in its KDF module, plus the cost of a bcrypt creation
+  call. A spread that can supply a work parameter leaves it open.
+- *Elixir and Erlang* (`crypto/beam.rs`): BEAM modules are read in releases,
+  `.ez` archives and the `contents.tar.gz` in Hex packages. Source-only Hex
+  packages, `.ex`, `.exs`, `.erl` and `.hrl` files are reported as unread.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
-  text inside any other file. Only the kind of a private key is ever kept.
+  text inside any other file. They are indexed by public key when it can be read.
+  For the Chrome plan, the X.509 reader takes the CA flag from basic constraints,
+  the key identifiers from SKI and AKI, and the allowed purposes from EKU. It
+  checks the lengths of the signature and those extensions. Unread fields are
+  reported where the certificate can have a Chrome-plan role. Other extensions
+  are read as opaque values.
+  P-256 is recognised by its name or its explicit curve parameters.
+  Once all files in the artifact have been read, the issuer's encoded name and
+  key identifier are matched to a CA's encoded subject name and key identifier.
+  The issuer's curve and the signature width determine the issuer role.
+  This compares the certificate fields without verifying a signature or building
+  a trust chain. CycloneDX keeps each certificate, and SARIF counts CA keys once
+  per file. [Certificate flow](chrome-p256.svg).
 - *DNS records and BIND keys* (`crypto/dns.rs`): DNS master files are identified
   by their records, including inherited owners, optional class and TTL, comments
   and parentheses around continued data. The reader checks the shape of the file
@@ -145,6 +203,9 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  The stored password reader takes numbers from the bcrypt, Argon2 and
+  SHA-crypt headers. It recognizes the modular fields before the opaque
+  payload. Other encodings give the algorithm where the setting identifies it.
 - *Any other text* that names cryptography is reported as not read.
 
 ![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
@@ -236,7 +297,11 @@ texts, patterns and markup, and `crypto/node/program.rs` finds what each name wa
 given. A name that can be something else too is open. An open name for the algorithm
 is reported as chosen when the program runs, and code that can't be taken apart is
 reported as not read. There is no full parser: only calls, names and values matter,
-so new syntax seldom gets in the way. A library bundled into an app loses its name
+so new syntax seldom gets in the way. Password stretching uses arguments of
+resolved Node crypto calls and selected package calls. It reads literal
+numbers, a single literal left shift, names with a known value, and named
+properties in known option objects. Unresolved options stay open at the call.
+A library bundled into an app loses its name
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
 
@@ -320,6 +385,48 @@ that chooses it when it runs. A library that isn't in the table is only seen whe
 own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
 packed with bzip2 are reported as not read.
 
+### Generators used for secrets
+
+![How the readers report a generator used for a secret](secret-generators.svg)
+
+The readers use the same argument values they already follow for cryptography. A
+generator finding needs a known call and a result that reaches a selected destination.
+The destination can be an assignment such as `reset_token`, a return from a function
+such as `generateOtp`, or a password, key, salt or IV argument of a known cryptography
+call. Bare `key`, `code` and `session` names are too broad, and so is `sessionId`:
+browsers number calls and page histories with it. A name beginning with
+`test_` or `test` followed by a capital letter is treated as a test function.
+Secret names also include qualified forms such as `csrf_token`, `apiKey`,
+`temporaryPassword`, `otpCode` and `jwt_secret`. The reader allows fixed pieces
+around one generator result. An unresolved piece, including a result from a
+secure generator, prevents a finding for the combined value.
+In Python, one draw out of few is no secret: what `choice`, `choices` or `sample`
+give back as it is (a word from a list), and a number from a range of up to 100 (a pin
+of a board, a number to guess). Put together with `join`, the draws count.
+
+| Reader | Forms it follows |
+| --- | --- |
+| Python | `randint`, `random`, `randrange`, `getrandbits`, `randbytes`, `choice`, `choices`, and `sample` on the `random` module or a known `Random` instance. The reader follows resolved aliases, literal `getattr`, a local return, `str`, f-strings, simple `%` and `format` fields, and `join` with a known iterable result or comprehension value. `SystemRandom` is excluded by its resolved type. |
+| JavaScript and TypeScript | The built-in `Math.random`, including aliases, optional calls and known bracket names. The reader follows local assignments and simple wrapper returns, addition and multiplication with known parts, `Math.floor`, `ceil`, `round` and `trunc`, `String`, `Number` and `parseInt`, and templates and concatenation. It follows `toString`, `slice`, `substring`, `substr`, `padStart`, `padEnd`, `toUpperCase`, `toLowerCase`, and `replace` with fixed arguments. Known text can be indexed or read with `charAt`, and the character can be appended to a local name with `+=`. |
+| PHP | The global `rand` and `mt_rand`, including resolved imports and callable strings, through local assignments and explicit returns. The reader follows `md5`, `sha1`, `hash`, `substr`, `str_pad`, `strval`, `dechex`, `base64_encode`, `uniqid` and `.`. A character picked from known text can be appended to a local name with `.=`. A namespace fallback alone does not establish the global function. |
+| Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. The reader follows local assignments, explicit or simple implicit returns, `to_s`, `rjust` and interpolation. Block results from `Array.new` and `map` are outside this check. |
+
+Python, PHP and Ruby report `MT19937`. JavaScript and TypeScript report `Math.random`,
+whose implementation is up to the runtime. The finding says the generator's documentation
+does not recommend it for secrets. CycloneDX has `oyzu-cbom:generator-for-secrets` set to
+`false` and leaves out the primitive. The documentation for each generator explains why.
+
+- [Python 3.12 `random` warning](https://docs.python.org/3.12/library/random.html#:~:text=The%20pseudo%2Drandom%20generators%20of%20this%20module%20should%20not%20be%20used%20for%20security%20purposes)
+- [ECMAScript `Math.random` security note on MDN](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random#:~:text=does%20not%20provide%20cryptographically%20secure%20random%20numbers)
+- [PHP `mt_rand` caution](https://www.php.net/manual/en/function.mt-rand.php#:~:text=This%20function%20does%20not%20generate%20cryptographically%20secure%20values) and [PHP `rand` caution](https://www.php.net/manual/en/function.rand.php#:~:text=This%20function%20does%20not%20generate%20cryptographically%20secure%20values)
+- [Ruby 3.4 `Random` security note](https://docs.ruby-lang.org/en/3.4/Random.html#:~:text=As%20this%20algorithm%20is%20not%20for%20cryptographical%20use)
+
+Silence does not mean there is no such generator use. An unresolved value, an
+unrecognized destination, or a name removed by a minifier can leave no generator
+finding. Runtime rebinding, unrecognized transforms and flows through other files are
+outside this check. The generator check leaves coverage unchanged. The readers still
+report their usual coverage notes for cryptography and hashing calls.
+
 ![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
 
 Python is read the other way around. Each file is parsed once (`lexer.rs`,
@@ -374,6 +481,31 @@ those that it can load while it runs (`dlopen`, `LoadLibrary`). A program for Li
 do without its list of sections, and then `native/loaded.rs` reads what the one who
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
+
+*Go source* (`crypto/go/source.rs`) uses the imports to name library calls. For
+HMAC, HKDF and PBKDF2, it follows the argument where that API takes its hash factory.
+
+![A Go library call leads through parameters and local aliases to each known digest or to a report that the digest is chosen at runtime](go-wrappers.svg)
+
+An imported hash constructor and the `New` method value of a known `crypto.Hash`
+constant identify a digest. A simple constant, local alias, parenthesised value,
+function-type conversion or function literal that returns a constructor's call can
+supply a factory. The reader also follows `id.New()` when a declaration gives `id`
+type `crypto.Hash`. Go declarations are read by block. A local declaration applies
+from the end of its statement to the end of its block. Direct calls in the same file
+can pass a value through several functions. Each known digest is reported at the
+library call. The reader keeps the plain findings and gives digest following its own
+share of the file's work budget.
+
+Exports, package variables, calls through function values, methods used as
+wrappers, fields, results of other calls, reassigned local variables and expressions
+without a known value can leave an argument open. An open argument, a call cycle or
+a chain that goes too deep produces one reason for the file. If the digest budget
+runs out, the answer says that the reader could not follow every digest argument.
+
+**Known limits.** When the reader follows a wrapper parameter in a package with
+several files, it reports the possibility of other callers in that package. The
+reader does not check which of those files names the wrapper.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
@@ -453,6 +585,48 @@ processors can share a layer, so where a find is told for each of them, if they 
 Text of an image goes into a report only as far as it can't carry a secret or act on
 a terminal: the name of an instruction, and of a command the program.
 
+  ![Layer members are read separately and combined in archive order. A scan that reaches a shared limit restarts with the serial walker.](image-layers.svg)
+
+  Each layer has a fresh detector. Tar layers can be read on workers, as many as there
+  are cores and at most four, because each holds what its layer told. The walk absorbs
+  the results in archive-member order, which preserves the first location of each
+  diagnostic. Only after that does it follow links, finish the detector and use manifest
+  order to resolve whiteouts and replacements. Archives inside workers use the serial
+  reader.
+
+  | Scope | How the layer walk applies the limit |
+  | --- | --- |
+  | Unpacked bytes, file count, work, and unread material checked by chance | The workers and the enclosing walk spend the same artifact counters. |
+  | Memory held by the walker | Buffers and decoders reserve space from one pool for the artifact. A packed layer waits for room before a worker starts. Layers too large to queue are streamed. |
+  | One file's size, work and nesting depth | Each layer uses the original per-file limits and starts at its actual depth. Path and link length limits also stay in the reader. |
+  | Detector occurrences, certificates, notes, reasons and retained text | The absorber checks the combined state, including the reader's own Java, JavaScript, Python and runtime limits. |
+  | Contents, links and image paths and documents | The absorber checks their combined limits. Archive identities and link names are kept until the artifact can be resolved. |
+  | Images, platforms, layer descriptions, whiteout lookups and links followed | The original limits apply when the walk resolves the whole artifact. |
+
+  If a shared limit is exhausted, or a reader's state cannot be absorbed exactly,
+  the walker discards the first attempt and joins its workers before starting one
+  serial read. That read stays serial in nested images too. Java and Python names
+  are renumbered when their states are combined. Cross-layer JavaScript source maps,
+  checkout-level C# or Java source state and deferred Android reading can require
+  the serial walk.
+
+  `scan --kept FOLDER` can replay a layer's detector, contents, links and image
+  state. The scanner hashes the packed bytes before checking the entry. The key also
+  includes the reader and detector versions, scan limits and context, entry format,
+  tool version and a digest of the writing program. The entry's digest covers the
+  whole key and the state. Stored locations are relative to the layer.
+
+  Share a cache only with people and jobs whose results you trust. The entry digest
+  detects damage, mix-ups and old entries. The cache assumes its writers are trusted.
+  On Unix the scanner checks ownership and write permissions on the folder and opens
+  plain entry files without following links. On Windows, keep the folder in your own
+  profile. A report that reuses layers gives their count and on Windows says that
+  ownership was unchecked. The scanner writes a temporary entry beside its final name
+  and renames it once complete. It touches entries on reuse. The caller cleans them up.
+  An entry of more than 96 MB isn't written, so such a layer is read every time.
+  Use a separate folder for each customer, and keep untrusted build jobs from writing
+  to those folders.
+
 ![In a program with names a call leads to the algorithm and to who asks for it. In one without, tables, constants and source files show what is there](rust-programs.svg)
 
 A Rust program with its names says which function asks for what: `crypto/rust/program.rs`
@@ -479,9 +653,124 @@ feature turns off. What another file hands on is not followed: the line that han
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
 
+### BEAM modules
+
+![A release or package goes through the archive walker. Each BEAM module goes from its tables and code to findings and unread calls.](beam.svg)
+
+The reader walks format 0 `Code` through its final instruction. Its generic
+opcode arities and operand layouts were checked against `genop.tab`,
+`beam_asm.erl`, `beam_disasm.erl` and the VM loader in OTP 21.3, 22.3, 23.3,
+24.3, 25.3.2.8, 26.2, 27.3 and 28.5.0.11. `label/1` defines a label with an
+unsigned operand. A local call's destination uses the label reference tag.
+
+`Atom` and `AtU8` give names, including the compact lengths in OTP 28 `AtU8`.
+`ImpT` identifies imported calls and `FunT` identifies local closures. `LitT`
+is zlib-compressed in the OTP 21 through 27 assemblers. OTP 28 also writes
+it plain. `Line` version 0 locates calls and `Type` versions 1 through 3 index
+typed registers. The reader leaves `StrT` bytes and type annotations out of
+value tracking. An unknown opcode, operand or table version, broken table,
+incomplete code stream, or exhausted limit leaves the module unread in part.
+
+The reader resolves direct external calls and their tail forms (`call_ext`,
+`call_ext_last`, `call_ext_only`), imported BIF calls, `apply` and `apply_last`,
+and the Erlang `apply/2` and `apply/3` functions. It follows `call_fun` and
+`call_fun2` through known local closures and external captures, including
+`erlang:make_fun/3` and literal exports. It also reads the local call and tail
+call instructions, and recognizes the MFA and fun forms of `spawn` and its
+variants and `hibernate`. The bodies of local calls and closures are read where
+they are defined. An ordinary call through a fun parameter, field or list does
+not add a gap by itself. A literal external capture can name its algorithm at
+the capture site. The reader follows it to a call when it can. A cryptographic
+capture that escapes through data can still leave an unread reason.
+
+A variable module with a known function and arity adds a gap when that method
+matches an algorithm or transport in the call table. Explicit `apply` with an
+unresolved target or list and a call through a variable function name still
+leave a gap. Loading modules at runtime and dispatch through unmodeled library
+callbacks cannot be followed.
+
+`move` and simple tuple and list construction carry atoms, closures and literal
+arguments within a block. Register facts do not travel from a caller into a
+callee or join across incoming branches. If a cryptography call takes an
+algorithm that is not known there, the reader says it is chosen at runtime.
+OTP calls are matched by module, function and arity. The legacy and current
+`crypto` operations and the short list of queries and continuations that need
+no finding are in `crypto/beam/calls/otp.rs`. Those lists use `crypto.erl`
+from OTP 21.3, 23.3, 25.3.2.8 and 28.5.0.11, with older wrappers checked against
+OTP 17.5. Other `crypto` calls and unclassified calls to known JOSE modules
+leave an unread reason.
+
+For `ssl:connect`, `ssl:listen`, `ssl:handshake` and the older `ssl_accept`,
+the TLS options can give the version, cipher suite and certificate check.
+`httpc:request` uses the URL in a string or request tuple. For HTTPS, its HTTP
+options can supply a nested `ssl` list. `verify_none` reports the check off.
+Runtime options, custom verification functions and cipher structures without a
+known suite name are reported as open. `gen_tcp` alone gives no TLS finding.
+
+Native files in a release go to the native reader. A text `.app` or `.rel`
+with an application or release term is recognised as metadata. A `.boot`
+with the external-term `script` header is identified and reported as unread.
+Unrelated files with those suffixes follow the ordinary readers. Release settings
+and upgrade metadata still leave an unread reason.
+
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Key identity
+
+![Certificate and key readers pass public fields to the SPKI encoder. Its digest joins certificates and key entries. Keys without public fields use their locations.](key-identity.svg)
+
+The material reader writes public fields as DER SubjectPublicKeyInfo (SPKI) and
+takes their SHA-256. It takes the RSA modulus and public exponent from PKCS #1
+and PKCS #8. For DSA it uses the public integer in the older encoding. For DSA
+and DH in PKCS #8 it computes the public integer from the group and exponent,
+with a modulus limit and a charge to the file's work budget. For EC it takes
+the point from SEC 1 or PKCS #8, and for OpenSSH and PuTTY PPK v2/v3 it reads
+the public fields outside the private payload. RFC 5958 private keys can also
+carry an explicit public field.
+
+When the file holds only private values, as with PKCS #8 Ed25519 and EC without
+its point, the key is indexed by its file and entry. The same applies to each
+locked private key in a Java key store and to symmetric keys named by settings.
+The scanner reports unread public records, wholly encrypted key blocks, unknown
+formats, and files that exceed its limits as incomplete. Key identities never
+use private or symmetric key fields or passwords as hash input.
+
+**Library attribution** (`src/crypto/libraries.rs`) matches the detector's
+existing findings to metadata in the scope of the finding. A nested
+`node_modules` gets its own scope, as do the classes in a JAR and the Go or
+Rust modules listed in one program. A namespace shared by multiple candidate
+versions leaves the precise version unresolved. The occurrence evidence
+continues to come from the language reader.
+
+- npm and Composer use the name and version in package JSON. Maven uses
+  matching Maven coordinates in `META-INF/maven/**/pom.properties`. A known
+  Bouncy Castle bundle manifest can supply its bundle version. Python reads
+  distribution headers in `.dist-info/METADATA`. Ruby reads the version
+  object in the gem's metadata, and a Rust registry archive can name
+  itself in `Cargo.toml`.
+- Go's build information and Rust's cargo-auditable list describe one binary.
+  A Go replacement and a Cargo non-registry source leave the package URL
+  open. A source `go.mod` uses a same-module replacement version when one is
+  written and leaves the version open for a directory replacement. The .NET
+  assembly table and OpenSSL-family version texts are claims about
+  an individual program or library. A libssl link can use a unique
+  OpenSSL libcrypto version from the same directory in the same layer.
+- Declarations are read from literal dependency sections in `package.json`,
+  `requirements.txt`, `pyproject.toml`, `pom.xml`, Gradle build files,
+  `go.mod`, `Cargo.toml`, `.csproj`, `packages.config`, `composer.json`,
+  `Gemfile`, and `pubspec.yaml`. This inventory uses the project root and
+  its declared workspace members. Manifests from installed dependencies
+  supply package identity. A use below a manifest that is not a part of the
+  project gets no version from the project's manifest. Maven's
+  `dependencyManagement` supplies version configuration. Declarations can carry requirements, exact
+  versions, or references to versions set elsewhere. Version catalogs,
+  inherited versions supplied by a build tool, and build expressions are
+  outside this reading. Cargo dependency tables, workspace references,
+  and Poetry alternatives can be read without running a resolver. A
+  Cargo declaration can use the version of a unique compatible registry
+  package in its lockfile. A declaration alone supplies no algorithm.
 
 ## Bills inside bills
 

@@ -1,21 +1,24 @@
 //! Certificates and keys, as files of their own, in key stores, and written into
-//! programs and settings. Only what kind a private key is gets reported, never
-//! any of it.
+//! programs and settings. Key identities come from public key fields.
 
 use super::{
     algorithms::{hash, named, size, Algorithm},
     checks::Checks,
-    settings, shortened, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES,
-    MAX_NAME, MORE_PLACES,
+    name, settings, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES, MAX_NAME,
+    MORE_PLACES,
 };
-use crate::finder;
+use crate::{finder, Budget};
 use aho_corasick::AhoCorasick;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, fmt::Write, sync::LazyLock};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write, sync::LazyLock};
 
+pub(crate) mod chrome;
 mod plain;
 use plain::{is_structure, plain};
+pub(super) mod extension;
+mod identity;
+use identity::{Fingerprint, DSA, EC, ED25519, RSA};
 
 const UNKNOWN: &str = "its format is not known";
 /// Structures in structures. Real ones stay under ten.
@@ -25,6 +28,7 @@ const MAX_BLOCK: usize = 16 << 20;
 
 /// What is kept of structures that had to be written anew, in all.
 const MAX_HELD: usize = 4 * MAX_BLOCK;
+pub(super) const MAX_KEYS: usize = 20_000;
 
 const SEQUENCE: u8 = 0x30;
 const INTEGER: u8 = 0x02;
@@ -97,6 +101,11 @@ impl<'a> Der<'a> {
         self.item()
             .filter(|item| item.tag == tag)
             .map(|item| item.content)
+    }
+
+    fn only(mut self, tag: u8) -> Option<&'a [u8]> {
+        let content = self.of(tag)?;
+        self.0.is_empty().then_some(content)
     }
 
     fn sequence(&mut self) -> Option<Der<'a>> {
@@ -257,52 +266,132 @@ fn key_algorithm(
     Ok(named(name).expect("these are all known").with(parameter))
 }
 
-/// SubjectPublicKeyInfo.
-fn public_key(mut key: Der) -> Option<Result<Algorithm, String>> {
-    let mut identifier = key.sequence()?;
-    let content = key.of(BITS)?;
-    Some(key_algorithm(&mut identifier, || {
-        bits(Der(content.get(1..)?).sequence()?.of(INTEGER)?)
-    }))
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeyInfo {
+    algorithm: Result<Algorithm, String>,
+    fingerprint: Option<Fingerprint>,
+    unread: bool,
 }
 
+/// SubjectPublicKeyInfo.
+fn public_key(mut key: Der) -> Option<KeyInfo> {
+    let mut identifier = key.sequence()?;
+    let content = key.of(BITS)?.strip_prefix(&[0])?;
+    if !key.0.is_empty() {
+        return None;
+    }
+    let mut algorithm_der = identifier;
+    let algorithm = key_algorithm(&mut algorithm_der, || {
+        bits(Der(content).sequence()?.of(INTEGER)?)
+    });
+    let id = identifier.of(OID)?;
+    let fingerprint = identity::public(id, identifier.0, content);
+    Some(KeyInfo {
+        algorithm,
+        fingerprint,
+        unread: false,
+    })
+}
+
+fn certificate_key(mut spki: Der) -> Option<KeyInfo> {
+    let mut key = public_key(spki)?;
+    if let Some(algorithm) = key
+        .algorithm
+        .as_mut()
+        .ok()
+        .filter(|algorithm| algorithm.name == "EC" && algorithm.parameter.is_none())
+    {
+        let mut identifier = spki.sequence()?;
+        identifier.of(OID)?;
+        if identifier
+            .only(SEQUENCE)
+            .and_then(|domain| chrome::p256_parameters(Der(domain)))
+            .is_some()
+        {
+            algorithm.parameter = Some("P-256");
+        }
+    }
+    Some(key)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Certificate {
     subject: String,
     issuer: String,
     serial: String,
     not_before: Option<String>,
     not_after: Option<String>,
-    key: Result<Algorithm, String>,
+    key: KeyInfo,
     signature: Result<Vec<Algorithm>, String>,
+    pub(super) chrome: Option<chrome::Details>,
+    chrome_unread: bool,
 }
 
 impl Certificate {
-    fn read(der: &[u8]) -> Option<Self> {
-        let mut certificate = Der(der).sequence()?;
+    fn read(der: &[u8], budget: &Budget) -> Option<Result<Self, &'static str>> {
+        let mut top = Der(der);
+        let mut certificate = top.sequence()?;
         let mut body = certificate.sequence()?;
-        let outer = certificate.sequence()?.of(OID).and_then(oid)?;
-        certificate.of(BITS)?;
+        let mut outer = certificate.sequence()?;
+        let outer_id = outer.of(OID)?;
+        let signed = certificate.of(BITS)?;
+        if !top.0.is_empty() || !certificate.0.is_empty() {
+            return None;
+        }
         body.optional(0xa0);
         let serial = body.of(INTEGER)?;
-        body.sequence()?;
+        let inner = body.sequence()?;
         let issuer = body.sequence()?;
         let mut validity = body.sequence()?;
         let (from, to) = (validity.item()?, validity.item()?);
         let subject = body.sequence()?;
-        let key = public_key(body.sequence()?)?;
+        let spki = body.sequence()?;
+        if budget.spend(der.len()).is_none() {
+            return Some(Err(crate::SPENT));
+        }
+        let key = certificate_key(spki)?;
+        let signature = signature(&oid(outer_id)?);
+        let ecdsa = signature
+            .as_ref()
+            .is_ok_and(|algorithms| algorithms.iter().any(|algorithm| algorithm.name == "ECDSA"));
+        let curve = key
+            .algorithm
+            .as_ref()
+            .ok()
+            .filter(|algorithm| algorithm.name == "EC");
+        let chrome = if chrome::valid_oid(outer_id)
+            && (!ecdsa || (inner.only(OID) == Some(outer_id) && outer.0.is_empty()))
+        {
+            chrome::Details::read(
+                body,
+                issuer.0,
+                subject.0,
+                spki.0,
+                curve.and_then(|algorithm| algorithm.parameter),
+                ecdsa.then_some(signed),
+            )
+        } else {
+            None
+        };
+        let chrome_unread = chrome.is_none()
+            && (ecdsa
+                || curve
+                    .is_some_and(|algorithm| matches!(algorithm.parameter, None | Some("P-256"))));
         let serial = serial
             .strip_prefix(&[0])
             .filter(|rest| !rest.is_empty())
             .unwrap_or(serial);
-        Some(Self {
-            subject: shortened(&distinguished(subject), MAX_NAME).into_owned(),
-            issuer: shortened(&distinguished(issuer), MAX_NAME).into_owned(),
+        Some(Ok(Self {
+            subject: super::name(&distinguished(subject)),
+            issuer: super::name(&distinguished(issuer)),
             serial: hexadecimal(serial.get(..64).unwrap_or(serial)),
             not_before: time(from),
             not_after: time(to),
             key,
-            signature: signature(&outer),
-        })
+            signature,
+            chrome,
+            chrome_unread,
+        }))
     }
 
     pub(super) fn render(&self, fingerprint: &str) -> Value {
@@ -312,11 +401,14 @@ impl Certificate {
             .flatten()
             .map(|a| a.full_name())
             .collect();
-        algorithms.extend(self.key.as_ref().ok().map(|a| a.full_name()));
+        algorithms.extend(self.key.algorithm.as_ref().ok().map(|a| a.full_name()));
         algorithms.dedup();
         let mut out = json!({"kind": "certificate", "name": self.subject,
             "subject": self.subject, "issuer": self.issuer, "serial": self.serial,
             "fingerprint": fingerprint, "algorithms": algorithms});
+        if let Some(public) = &self.key.fingerprint {
+            out["public_fingerprint"] = json!(public.as_str());
+        }
         if let Some(time) = &self.not_before {
             out["not_before"] = json!(time);
         }
@@ -416,7 +508,7 @@ fn time(item: Item) -> Option<String> {
 }
 
 /// A private key that no password protects.
-fn private_key(der: &[u8]) -> Option<Result<Algorithm, String>> {
+fn private_key(file: &File, der: &[u8]) -> Option<KeyInfo> {
     let mut key = Der(der).sequence()?;
     let version = key.of(INTEGER)?;
     if !matches!(version, [0] | [1]) {
@@ -426,33 +518,116 @@ fn private_key(der: &[u8]) -> Option<Result<Algorithm, String>> {
     match next.tag {
         SEQUENCE => {
             let content = key.of(OCTETS)?;
-            Some(key_algorithm(&mut Der(next.content), || {
+            let algorithm = key_algorithm(&mut Der(next.content), || {
                 let mut numbers = Der(content).sequence()?;
                 numbers.of(INTEGER)?;
                 bits(numbers.of(INTEGER)?)
-            }))
+            });
+            let mut identifier = Der(next.content);
+            let id = identifier.of(OID)?;
+            let parameters = identifier.0;
+            let mut unread = false;
+            // RFC 5958 allows an outer public field, after optional attributes.
+            key.optional(0xa0);
+            let explicit = if version == [1] {
+                key.optional(0x81)
+            } else {
+                None
+            };
+            let fingerprint = if let Some(explicit) = explicit {
+                explicit
+                    .strip_prefix(&[0])
+                    .and_then(|point| identity::public(id, parameters, point))
+            } else if matches!(id, RSA | identity::RSA_PSS) {
+                let mut numbers = Der(content).sequence()?;
+                numbers.of(INTEGER)?;
+                let public = identity::rsa(numbers.of(INTEGER)?, numbers.of(INTEGER)?)
+                    .and_then(|public| identity::public(id, parameters, &public));
+                unread = public.is_none();
+                public
+            } else if id == EC {
+                let mut sec1 = Der(content).sequence()?;
+                if sec1.of(INTEGER)? != [1] {
+                    return None;
+                }
+                sec1.of(OCTETS)?;
+                sec1_key(&mut sec1, parameters)
+            } else if matches!(id, DSA | identity::DH | identity::DH_PUBLIC_NUMBER) {
+                let fingerprint = identity::public_integer(file.budget, id, parameters, content)
+                    .and_then(|public| identity::public(id, parameters, &public));
+                unread = fingerprint.is_none();
+                fingerprint
+            } else {
+                None
+            };
+            unread |= !key.0.is_empty() || (explicit.is_some() && fingerprint.is_none());
+            Some(KeyInfo {
+                algorithm,
+                fingerprint,
+                unread,
+            })
         }
         // SEC 1.
         OCTETS => {
-            let on = key.optional(0xa0).and_then(|named| Der(named).of(OID));
-            let on = on.and_then(oid);
-            Some(Ok(named("EC")?.with(on.as_deref().and_then(curve))))
+            let mut copy = key;
+            let on = copy
+                .optional(0xa0)
+                .and_then(|named| Der(named).of(OID))
+                .and_then(oid);
+            let algorithm = Ok(named("EC")?.with(on.as_deref().and_then(curve)));
+            let fingerprint = sec1_key(&mut key, &[]);
+            Some(KeyInfo {
+                algorithm,
+                fingerprint,
+                unread: false,
+            })
         }
         // PKCS #1 has nine numbers, and the older form for DSA has six.
         INTEGER => {
-            let size = bits(next.content);
-            let mut count = 2;
-            while key.of(INTEGER).is_some() {
+            let p = next.content;
+            let size = bits(p);
+            let fields = key;
+            let mut count = 0;
+            while count < 7 && key.optional(INTEGER).is_some() {
                 count += 1;
             }
-            match count {
-                9.. => Some(Ok(named("RSA")?.with(size))),
-                6 => Some(Ok(named("DSA")?.with(size))),
-                _ => None,
-            }
+            let mut fields = fields;
+            let (algorithm, fingerprint) = match count {
+                7 => (
+                    named("RSA")?.with(size),
+                    identity::rsa(p, fields.of(INTEGER)?)
+                        .and_then(|public| identity::public(RSA, &[], &public)),
+                ),
+                4 if key.0.is_empty() => {
+                    let params = identity::dsa_params(p, fields.of(INTEGER)?, fields.of(INTEGER)?)?;
+                    let public = identity::integer(fields.of(INTEGER)?)?;
+                    (
+                        named("DSA")?.with(size),
+                        identity::public(DSA, &params, &public),
+                    )
+                }
+                _ => return None,
+            };
+            let unread = fingerprint.is_none();
+            Some(KeyInfo {
+                algorithm: Ok(algorithm),
+                fingerprint,
+                unread,
+            })
         }
         _ => None,
     }
+}
+
+fn sec1_key(key: &mut Der, parameters: &[u8]) -> Option<Fingerprint> {
+    let inner = key.optional(0xa0).unwrap_or_default();
+    let parameters = if parameters.is_empty() {
+        inner
+    } else {
+        parameters
+    };
+    let point = Der(key.optional(0xa1)?).of(BITS)?.strip_prefix(&[0])?;
+    identity::public(EC, parameters, point)
 }
 
 /// A private key behind a password.
@@ -483,17 +658,62 @@ fn place(file: &File, symbol: &str) -> Occurrence {
     }
 }
 
-pub(super) fn key(
-    into: &mut Cryptography,
-    file: &File,
-    algorithm: &str,
-    what: &'static str,
-    encrypted: bool,
-) {
-    key_at(into, algorithm, what, encrypted, place(file, what));
+#[derive(Clone, Copy, Default)]
+struct Position {
+    offset: usize,
+    entry: usize,
 }
 
-/// A key that is written in this place.
+#[derive(Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+pub(super) enum KeyId {
+    Public(Fingerprint),
+    At(
+        #[serde(with = "crate::wire::path")] String,
+        usize,
+        usize,
+        String,
+    ),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Key {
+    algorithm: String,
+    encrypted: bool,
+    clear: bool,
+    places: Places,
+}
+
+impl KeyId {
+    /// How much is kept for a key with this, without its places.
+    pub(super) fn kept(&self) -> usize {
+        let text = match self {
+            Self::At(location, _, _, symbol) => location.len() + symbol.len(),
+            Self::Public(_) => 64,
+        };
+        size_of::<Key>() + text + MAX_NAME
+    }
+}
+
+impl Key {
+    /// The same key in another layer of an image.
+    pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            algorithm,
+            encrypted,
+            clear,
+            places,
+        } = other;
+        // One without a place is only known from a certificate or private key.
+        if !places.all.is_empty() && (self.places.all.is_empty() || algorithm < self.algorithm) {
+            self.algorithm = algorithm;
+        }
+        self.encrypted |= encrypted;
+        self.clear |= clear;
+        self.places.absorb(places)
+    }
+}
+
+/// A symmetric key is known by where the setting is written.
 pub(super) fn key_at(
     into: &mut Cryptography,
     algorithm: &str,
@@ -501,13 +721,118 @@ pub(super) fn key_at(
     encrypted: bool,
     place: Occurrence,
 ) {
+    let id = KeyId::At(
+        place.location.clone(),
+        place.line.unwrap_or(0) as usize,
+        0,
+        name(&place.symbol),
+    );
     let path = place.location.clone();
-    let places = into.keys.entry((algorithm.to_owned(), what, encrypted));
-    if !places
-        .or_default()
-        .add(place, Checks::Unseen, &mut into.kept)
+    save_key(into, algorithm, (what, id), encrypted, &path, Some(place));
+}
+
+fn save_key(
+    into: &mut Cryptography,
+    algorithm: &str,
+    identity: (&'static str, KeyId),
+    encrypted: bool,
+    path: &str,
+    at: Option<Occurrence>,
+) {
+    if !into.keys.contains_key(&identity)
+        && (into.keys.len() >= MAX_KEYS || !into.keep(identity.1.kept()))
     {
-        into.missed(&path, MORE_PLACES);
+        into.missed(path, "has more keys than are listed");
+        return;
+    }
+    let key = into.keys.entry(identity).or_insert_with(|| Key {
+        algorithm: name(algorithm),
+        encrypted: false,
+        clear: false,
+        places: Places::default(),
+    });
+    if let Some(at) = at {
+        if key.places.all.is_empty() || algorithm < key.algorithm.as_str() {
+            key.algorithm = name(algorithm);
+        }
+        key.encrypted |= encrypted;
+        key.clear |= !encrypted;
+        if !key.places.add(at, Checks::Unseen, &mut into.kept) {
+            into.missed(path, MORE_PLACES);
+        }
+    }
+}
+
+fn key(
+    into: &mut Cryptography,
+    file: &File,
+    algorithm: &str,
+    what: &'static str,
+    encrypted: bool,
+    fingerprint: Option<Fingerprint>,
+    position: Position,
+) {
+    if let Some(public) = fingerprint.as_ref().filter(|_| what == "private-key") {
+        save_key(
+            into,
+            algorithm,
+            ("public-key", KeyId::Public(public.clone())),
+            false,
+            file.path,
+            None,
+        );
+    }
+    let id = fingerprint.map_or_else(
+        || {
+            KeyId::At(
+                file.path.to_owned(),
+                position.offset,
+                position.entry,
+                String::new(),
+            )
+        },
+        KeyId::Public,
+    );
+    save_key(
+        into,
+        algorithm,
+        (what, id),
+        encrypted,
+        file.path,
+        Some(place(file, what)),
+    );
+}
+
+pub(super) fn keys(into: &Cryptography, findings: &mut Vec<Value>, named: usize) {
+    let certified: BTreeSet<_> = into
+        .certificates
+        .values()
+        .filter_map(|(certificate, _)| certificate.key.fingerprint.as_ref())
+        .collect();
+    for ((what, id), key) in &into.keys {
+        let words = what.replace('-', " ");
+        let algorithm = &key.algorithm;
+        let mut out = json!({"kind": "key", "name": format!("{algorithm} {words}"),
+            "type": what, "algorithm": algorithm, "encrypted": key.encrypted});
+        match id {
+            KeyId::Public(public) => {
+                out["public_fingerprint"] = json!(public.as_str());
+                if *what == "private-key" && certified.contains(public) {
+                    out["with_certificate"] = json!(true);
+                }
+            }
+            KeyId::At(path, offset, entry, symbol) => {
+                out["key_place"] = json!([path, offset, entry, symbol]);
+                if *what == "private-key" {
+                    out["public_half_missing"] = json!(true);
+                }
+            }
+        }
+        if key.encrypted && key.clear {
+            out["also_unencrypted"] = json!(true);
+        }
+        key.places.render(&mut out, named);
+        findings.push(out);
     }
 }
 
@@ -521,21 +846,33 @@ fn unknown(into: &mut Cryptography, file: &File, id: &str) {
 fn known_key(
     into: &mut Cryptography,
     file: &File,
-    algorithm: Result<Algorithm, String>,
+    info: KeyInfo,
     what: &'static str,
+    position: Position,
 ) {
-    match algorithm {
+    if info.unread {
+        into.missed(file.path, "has a public key that could not be read");
+    }
+    match info.algorithm {
         Ok(algorithm) => {
             into.found(algorithm, None, place(file, what));
-            key(into, file, &algorithm.full_name(), what, false);
+            key(
+                into,
+                file,
+                &algorithm.full_name(),
+                what,
+                false,
+                info.fingerprint,
+                position,
+            );
         }
         Err(id) => unknown(into, file, &id),
     }
 }
 
-fn locked_key(into: &mut Cryptography, file: &File, scheme: Algorithm) {
+fn locked_key(into: &mut Cryptography, file: &File, scheme: Algorithm, position: Position) {
     into.found(scheme, None, place(file, "private-key"));
-    key(into, file, "Encrypted", "private-key", true);
+    key(into, file, "Encrypted", "private-key", true, None, position);
     into.missed(file.path, "has a private key behind a password");
 }
 
@@ -547,9 +884,22 @@ pub(super) fn used(into: &mut Cryptography, file: &File, name: &str, symbol: &st
 }
 
 pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
-    let Some(certificate) = Certificate::read(der) else {
+    let Some(certificate) = Certificate::read(der, file.budget) else {
         return false;
     };
+    let certificate = match certificate {
+        Ok(certificate) => certificate,
+        Err(reason) => {
+            into.missed(file.path, reason);
+            return true;
+        }
+    };
+    if certificate.chrome_unread {
+        into.missed(
+            file.path,
+            "has a certificate with extensions or a signature that could not be read",
+        );
+    }
     let fingerprint = hexadecimal(&Sha256::digest(der));
     let at = place(file, &certificate.subject);
     if !into.certificates.contains_key(&fingerprint) && into.certificates.len() >= MAX_CERTIFICATES
@@ -557,9 +907,25 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
         into.missed(file.path, "has more certificates than are listed");
         return true;
     }
-    match &certificate.key {
+    match &certificate.key.algorithm {
         Ok(algorithm) => {
             into.found(*algorithm, None, at.clone());
+            if let Some(public) = &certificate.key.fingerprint {
+                save_key(
+                    into,
+                    &algorithm.full_name(),
+                    ("public-key", KeyId::Public(public.clone())),
+                    false,
+                    file.path,
+                    None,
+                );
+            }
+            if algorithm.name == "EC" && algorithm.parameter.is_none() {
+                into.missed(
+                    file.path,
+                    "has a certificate with an elliptic curve that is not known",
+                );
+            }
         }
         Err(id) => unknown(into, file, id),
     }
@@ -583,7 +949,12 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
 
 /// Who signed something, from what goes with it (PKCS #7).
 pub(super) fn message(into: &mut Cryptography, file: &File, der: &[u8]) -> bool {
-    let seen = open(into, file, der, 0, MAX_HELD);
+    message_at(into, file, der, 0)
+}
+
+fn message_at(into: &mut Cryptography, file: &File, der: &[u8], offset: usize) -> bool {
+    let mut position = Position { offset, entry: 0 };
+    let seen = open(into, file, der, 0, MAX_HELD, &mut position);
     if seen.found && seen.unread {
         into.missed(
             file.path,
@@ -610,9 +981,16 @@ impl Seen {
 
 /// Looks through a structure that can be in BER. `room` is how much may be kept
 /// of it and of those around it.
-fn open(into: &mut Cryptography, file: &File, der: &[u8], depth: usize, room: usize) -> Seen {
+fn open(
+    into: &mut Cryptography,
+    file: &File,
+    der: &[u8],
+    depth: usize,
+    room: usize,
+    position: &mut Position,
+) -> Seen {
     if der.len() > room {
-        return hunt(into, file, der, depth, room);
+        return hunt(into, file, der, depth, room, position);
     }
     let Some(plain) = plain(file.budget, der) else {
         into.missed(file.path, crate::SPENT);
@@ -625,27 +1003,43 @@ fn open(into: &mut Cryptography, file: &File, der: &[u8], depth: usize, room: us
         Cow::Borrowed(_) => room,
         Cow::Owned(kept) => room.saturating_sub(kept.len()),
     };
-    hunt(into, file, &plain, depth, room)
+    hunt(into, file, &plain, depth, room, position)
 }
 
 /// Everything in a structure that is a certificate or a key: signatures and
 /// key stores hold them several levels down.
-fn hunt(into: &mut Cryptography, file: &File, der: &[u8], depth: usize, room: usize) -> Seen {
+fn hunt(
+    into: &mut Cryptography,
+    file: &File,
+    der: &[u8],
+    depth: usize,
+    room: usize,
+    position: &mut Position,
+) -> Seen {
     let mut seen = Seen::default();
     let mut rest = Der(der);
     while let Some(item) = rest.item() {
+        if file.budget.spend(1).is_none() {
+            into.missed(file.path, crate::SPENT);
+            return Seen {
+                found: true,
+                ..seen
+            };
+        }
         if item.tag == SEQUENCE {
             if certificate(into, file, item.whole) {
                 seen.found = true;
                 continue;
             }
             if let Some(scheme) = encrypted_key(item.whole) {
-                locked_key(into, file, scheme);
+                locked_key(into, file, scheme, *position);
+                position.entry += 1;
                 seen.found = true;
                 continue;
             }
-            if let Some(algorithm) = private_key(item.whole) {
-                known_key(into, file, algorithm, "private-key");
+            if let Some(info) = private_key(file, item.whole) {
+                known_key(into, file, info, "private-key", *position);
+                position.entry += 1;
                 seen.found = true;
                 continue;
             }
@@ -665,7 +1059,7 @@ fn hunt(into: &mut Cryptography, file: &File, der: &[u8], depth: usize, room: us
             seen.unread |= !text || is_structure(item.content);
         } else if text {
             // Any bytes can begin like this.
-            let mut inner = open(into, file, item.content, depth + 1, room);
+            let mut inner = open(into, file, item.content, depth + 1, room, position);
             inner.unread &= inner.found || is_structure(item.content);
             seen.add(inner);
         } else {
@@ -675,7 +1069,7 @@ fn hunt(into: &mut Cryptography, file: &File, der: &[u8], depth: usize, room: us
                 OCTETS => !are_pieces(item.content),
                 _ => false,
             };
-            seen.add(hunt(into, file, item.content, depth + 1, room));
+            seen.add(hunt(into, file, item.content, depth + 1, room, position));
         }
     }
     // Some fill the space behind a structure with zeros.
@@ -700,8 +1094,9 @@ pub(super) fn binary(into: &mut Cryptography, file: &File) -> Result<(), &'stati
         return java_store(into, file).ok_or("is a Java key store that could not be read");
     }
     if bytes.len() <= MAX_BLOCK && is_structure(bytes) {
-        if let Some(algorithm) = Der(bytes).sequence().and_then(public_key) {
-            known_key(into, file, algorithm, "public-key");
+        if let Some(info) = Der(bytes).sequence().and_then(public_key) {
+            file.budget.spend(bytes.len()).ok_or(crate::SPENT)?;
+            known_key(into, file, info, "public-key", Position::default());
             return Ok(());
         }
         if message(into, file, bytes) {
@@ -729,7 +1124,8 @@ fn java_store(into: &mut Cryptography, file: &File) -> Option<()> {
     let version = long(take(4)?)?;
     let entries = long(take(4)?)?;
     let mut locked = false;
-    for _ in 0..entries {
+    for entry in 0..entries {
+        file.budget.spend(1)?;
         let kind = long(take(4)?)?;
         let alias = short(take(2)?)?;
         take(alias + 8)?;
@@ -738,9 +1134,35 @@ fn java_store(into: &mut Cryptography, file: &File) -> Option<()> {
                 locked = true;
                 let length = long(take(4)?)?;
                 take(length)?;
+                key(
+                    into,
+                    file,
+                    "Encrypted",
+                    "private-key",
+                    true,
+                    None,
+                    Position { offset: 0, entry },
+                );
                 long(take(4)?)?
             }
             2 => 1,
+            3 if file.bytes.starts_with(&[0xce; 4]) => {
+                into.missed(
+                    file.path,
+                    "has a secret key behind a password, and what is behind it was not read",
+                );
+                key(
+                    into,
+                    file,
+                    "Encrypted",
+                    "secret-key",
+                    true,
+                    None,
+                    Position { offset: 0, entry },
+                );
+                // Its serialized object has no length in the outer store.
+                return Some(());
+            }
             _ => return None,
         };
         for _ in 0..certificates {
@@ -749,13 +1171,13 @@ fn java_store(into: &mut Cryptography, file: &File) -> Option<()> {
                 take(name)?;
             }
             let length = long(take(4)?)?;
+            file.budget.spend(length)?;
             if !certificate(into, file, take(length)?) {
                 return None;
             }
         }
     }
     if locked {
-        key(into, file, "Encrypted", "private-key", true);
         into.missed(file.path, "has a private key behind a password");
     }
     Some(())
@@ -791,25 +1213,37 @@ pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) -> M
                 continue;
             }
         }
-        let Some(start) = begun
-            .take()
-            .filter(|start| found.start() - start <= MAX_BLOCK)
-        else {
+        let Some(start) = begun.take() else {
             continue;
         };
+        if found.start() - start > MAX_BLOCK {
+            into.missed(file.path, "has a block that is too large to be a key");
+            continue;
+        }
+        if file.budget.spend(found.start() - start).is_none() {
+            into.missed(file.path, crate::SPENT);
+            break;
+        }
         let rest = &file.bytes[start..found.start()];
         let head = &rest[..rest.len().min(64)];
         let Some(end) = head.windows(5).position(|window| window == b"-----") else {
             continue;
         };
         if let Ok(label) = std::str::from_utf8(&head[..end]) {
-            block(into, file, label, &rest[end + 5..], is_text);
+            block(into, file, label, &rest[end + 5..], is_text, start);
         }
     }
     marks
 }
 
-fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text: bool) {
+fn block(
+    into: &mut Cryptography,
+    file: &File,
+    label: &str,
+    body: &[u8],
+    is_text: bool,
+    offset: usize,
+) {
     // Go calls the keys of its own tests so, and programs do ship them.
     let label = match label {
         "RSA TESTING KEY" => "RSA PRIVATE KEY",
@@ -819,7 +1253,15 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
     // The older way to protect a key says so in lines before it.
     let locked = body.windows(9).position(|window| window == b"ENCRYPTED");
     if label.ends_with("PRIVATE KEY") && locked.is_some() {
-        key(into, file, "Encrypted", "private-key", true);
+        key(
+            into,
+            file,
+            "Encrypted",
+            "private-key",
+            true,
+            None,
+            Position { offset, entry: 0 },
+        );
         into.missed(file.path, "has a private key behind a password");
         return;
     }
@@ -834,32 +1276,43 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
         }
         return;
     };
+    let position = Position { offset, entry: 0 };
     let read = match label {
-        "CERTIFICATE" | "X509 CERTIFICATE" => certificate(into, file, &der),
-        // A certificate with what it is trusted for behind it.
-        "TRUSTED CERTIFICATE" => {
-            let item = Der(&der).item();
-            item.is_some_and(|item| certificate(into, file, item.whole))
+        // OpenSSL passes over what is behind a certificate, and puts there what
+        // a trusted one is trusted for.
+        "CERTIFICATE" | "X509 CERTIFICATE" | "TRUSTED CERTIFICATE" => {
+            let mut rest = Der(&der);
+            let item = rest.item();
+            let read = item.is_some_and(|item| certificate(into, file, item.whole));
+            if read && label != "TRUSTED CERTIFICATE" && !rest.0.is_empty() {
+                into.missed(file.path, "has bytes behind a certificate");
+            }
+            read
         }
         "PUBLIC KEY" => match Der(&der).sequence().and_then(public_key) {
-            Some(algorithm) => {
-                known_key(into, file, algorithm, "public-key");
+            Some(info) => {
+                known_key(into, file, info, "public-key", position);
                 true
             }
             None => false,
         },
-        "RSA PUBLIC KEY" => {
+        "RSA PUBLIC KEY" => identity::public(RSA, &[], &der).is_some_and(|fingerprint| {
             let size = Der(&der)
                 .sequence()
                 .and_then(|mut key| bits(key.of(INTEGER)?));
-            let algorithm = named("RSA").map(|rsa| rsa.with(size));
-            known_key(into, file, algorithm.ok_or(String::new()), "public-key");
-            size.is_some()
-        }
+            let algorithm = Ok(named("RSA").expect("known").with(size));
+            let info = KeyInfo {
+                algorithm,
+                fingerprint: Some(fingerprint),
+                unread: false,
+            };
+            known_key(into, file, info, "public-key", position);
+            true
+        }),
         "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY" | "DSA PRIVATE KEY" => {
-            match private_key(&der) {
-                Some(algorithm) => {
-                    known_key(into, file, algorithm, "private-key");
+            match private_key(file, &der) {
+                Some(info) => {
+                    known_key(into, file, info, "private-key", position);
                     true
                 }
                 None => false,
@@ -867,12 +1320,12 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
         }
         "ENCRYPTED PRIVATE KEY" => match encrypted_key(&der) {
             Some(scheme) => {
-                locked_key(into, file, scheme);
+                locked_key(into, file, scheme, position);
                 true
             }
             None => false,
         },
-        "OPENSSH PRIVATE KEY" => open_ssh(into, file, &der).is_some(),
+        "OPENSSH PRIVATE KEY" => open_ssh(into, file, &der, position).is_some(),
         "DH PARAMETERS" => match Der(&der)
             .sequence()
             .and_then(|mut dh| bits(dh.of(INTEGER)?))
@@ -884,7 +1337,7 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
             }
             None => false,
         },
-        "PKCS7" | "CMS" => message(into, file, &der),
+        "PKCS7" | "CMS" => message_at(into, file, &der, offset),
         "CERTIFICATE REQUEST" | "NEW CERTIFICATE REQUEST" => {
             let request = Der(&der).sequence().and_then(|mut request| {
                 let mut body = request.sequence()?;
@@ -893,8 +1346,8 @@ fn block(into: &mut Cryptography, file: &File, label: &str, body: &[u8], is_text
                 public_key(body.sequence()?)
             });
             match request {
-                Some(algorithm) => {
-                    known_key(into, file, algorithm, "public-key");
+                Some(info) => {
+                    known_key(into, file, info, "public-key", position);
                     true
                 }
                 None => false,
@@ -960,51 +1413,279 @@ fn ssh_text<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(text)
 }
 
-fn ssh_algorithm(mut key: &[u8]) -> Option<Algorithm> {
-    let kind = std::str::from_utf8(ssh_text(&mut key)?).ok()?;
-    let (name, parameter) = match kind {
-        "ssh-rsa" => {
-            ssh_text(&mut key)?;
-            ("RSA", bits(ssh_text(&mut key)?))
+/// The wire encodings from RFC 4253, RFC 5656 and RFC 8709.
+fn ssh_public(mut key: &[u8], expected: Option<&[u8]>) -> Option<(Algorithm, Fingerprint)> {
+    let kind = ssh_text(&mut key)?;
+    if expected.is_some_and(|expected| expected != kind) {
+        return None;
+    }
+    let (algorithm, fingerprint) = match kind {
+        b"ssh-rsa" => {
+            let e = ssh_text(&mut key)?;
+            let n = ssh_text(&mut key)?;
+            let public = identity::rsa(n, e)?;
+            (
+                named("RSA")?.with(bits(n)),
+                identity::public(RSA, &[], &public)?,
+            )
         }
-        "ssh-dss" => ("DSA", bits(ssh_text(&mut key)?)),
-        "ssh-ed25519" | "sk-ssh-ed25519@openssh.com" => ("Ed25519", None),
-        "ecdsa-sha2-nistp256" | "sk-ecdsa-sha2-nistp256@openssh.com" => ("ECDSA", Some("P-256")),
-        "ecdsa-sha2-nistp384" => ("ECDSA", Some("P-384")),
-        "ecdsa-sha2-nistp521" => ("ECDSA", Some("P-521")),
+        b"ssh-dss" => {
+            let p = ssh_text(&mut key)?;
+            let q = ssh_text(&mut key)?;
+            let g = ssh_text(&mut key)?;
+            let y = identity::integer(ssh_text(&mut key)?)?;
+            let params = identity::dsa_params(p, q, g)?;
+            (
+                named("DSA")?.with(bits(p)),
+                identity::public(DSA, &params, &y)?,
+            )
+        }
+        b"ssh-ed25519" | b"sk-ssh-ed25519@openssh.com" | b"ssh-ed448" => {
+            let point = ssh_text(&mut key)?;
+            if kind.starts_with(b"sk-") {
+                ssh_text(&mut key)?;
+            }
+            let (algorithm, id) = if kind == b"ssh-ed448" {
+                ("Ed448", &b"\x2b\x65\x71"[..])
+            } else {
+                ("Ed25519", ED25519)
+            };
+            (named(algorithm)?, identity::public(id, &[], point)?)
+        }
+        b"ecdsa-sha2-nistp256"
+        | b"ecdsa-sha2-nistp384"
+        | b"ecdsa-sha2-nistp521"
+        | b"sk-ecdsa-sha2-nistp256@openssh.com" => {
+            let curve = ssh_text(&mut key)?;
+            if !kind
+                .strip_suffix(b"@openssh.com")
+                .unwrap_or(kind)
+                .ends_with(curve)
+            {
+                return None;
+            }
+            let (name, oid): (&str, &[u8]) = match curve {
+                b"nistp256" => ("P-256", b"\x2a\x86\x48\xce\x3d\x03\x01\x07"),
+                b"nistp384" => ("P-384", b"\x2b\x81\x04\x00\x22"),
+                b"nistp521" => ("P-521", b"\x2b\x81\x04\x00\x23"),
+                _ => return None,
+            };
+            let point = ssh_text(&mut key)?;
+            if kind.starts_with(b"sk-") {
+                ssh_text(&mut key)?;
+            }
+            let params = identity::tagged(OID, &[oid]);
+            (
+                named("ECDSA")?.with(Some(name)),
+                identity::public(EC, &params, point)?,
+            )
+        }
         _ => return None,
     };
-    Some(named(name)?.with(parameter))
+    key.is_empty().then_some((algorithm, fingerprint))
 }
 
-fn open_ssh(into: &mut Cryptography, file: &File, content: &[u8]) -> Option<()> {
-    let mut rest = content.strip_prefix(b"openssh-key-v1\0")?;
+fn ssh_private(
+    into: &mut Cryptography,
+    file: &File,
+    algorithm: Algorithm,
+    fingerprint: Fingerprint,
+    encrypted: bool,
+    position: Position,
+) {
+    into.found(algorithm, None, place(file, "private-key"));
+    key(
+        into,
+        file,
+        &algorithm.full_name(),
+        "private-key",
+        encrypted,
+        Some(fingerprint),
+        position,
+    );
+}
+
+fn open_ssh(
+    into: &mut Cryptography,
+    file: &File,
+    content: &[u8],
+    mut position: Position,
+) -> Option<()> {
+    static MAGIC: [u8; 15] = crate::turned(b"openssh-key-v1\0");
+    let mut rest = content.strip_prefix(crate::mark(&MAGIC).as_slice())?;
     let cipher = ssh_text(&mut rest)?;
     ssh_text(&mut rest)?;
     ssh_text(&mut rest)?;
-    let (_, after) = rest.split_first_chunk::<4>()?;
+    let (count, after) = rest.split_first_chunk::<4>()?;
     rest = after;
-    let algorithm = ssh_algorithm(ssh_text(&mut rest)?)?;
-    into.found(algorithm, None, place(file, "private-key"));
-    let encrypted = cipher != b"none";
-    key(into, file, &algorithm.full_name(), "private-key", encrypted);
+    let count = u32::from_be_bytes(*count);
+    if count == 0 {
+        return None;
+    }
+    for _ in 0..count {
+        file.budget.spend(1)?;
+        let public = ssh_text(&mut rest)?;
+        if let Some((algorithm, fingerprint)) = ssh_public(public, None) {
+            ssh_private(
+                into,
+                file,
+                algorithm,
+                fingerprint,
+                cipher != b"none",
+                position,
+            );
+        } else {
+            into.missed(
+                file.path,
+                "has an OpenSSH public key that could not be read",
+            );
+            key(
+                into,
+                file,
+                "Unknown",
+                "private-key",
+                cipher != b"none",
+                None,
+                position,
+            );
+        }
+        position.entry += 1;
+    }
+    let private = ssh_text(&mut rest)?;
+    (!private.is_empty() && rest.is_empty()).then_some(())
+}
+
+/// PuTTY's outer text format gives the public SSH wire blob in its own field.
+pub(super) fn putty(into: &mut Cryptography, file: &File) -> Option<Result<(), &'static str>> {
+    static MAGIC: [u8; 20] = crate::turned(b"PuTTY-User-Key-File-");
+    let body = file.bytes.strip_prefix(crate::mark(&MAGIC).as_slice())?;
+    if body.len() > MAX_BLOCK || file.budget.spend(body.len()).is_none() {
+        return Some(Err(crate::SPENT));
+    }
+    let read = read_putty(into, file, body);
+    if read.is_none() {
+        // It can be another file that only begins like one.
+        embedded(into, file, true);
+    }
+    Some(read.ok_or("has a PuTTY key whose public part could not be read"))
+}
+
+fn read_putty(into: &mut Cryptography, file: &File, body: &[u8]) -> Option<()> {
+    let mut lines = body
+        .split(|byte| matches!(byte, b'\r' | b'\n'))
+        .filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    let (version, kind) = first.split_at_checked(3)?;
+    if !matches!(version, b"2: " | b"3: ") {
+        return None;
+    }
+    let cipher = lines.next()?.strip_prefix(b"Encryption: ")?;
+    if !matches!(cipher, b"none" | b"aes256-cbc") {
+        return None;
+    }
+    lines.next()?.strip_prefix(b"Comment: ")?;
+    let count = line_count(lines.next()?.strip_prefix(b"Public-Lines: ")?)?;
+    if count == 0 || count > MAX_BLOCK / 64 {
+        return None;
+    }
+    let mut text = Vec::new();
+    for _ in 0..count {
+        let line = lines.next()?;
+        if !is_putty_line(line) {
+            return None;
+        }
+        text.extend_from_slice(line);
+    }
+    let (algorithm, public) = ssh_public(&base64(&text)?, Some(kind))?;
+    // Confirm the envelope without decoding the private section. Nothing else
+    // may stand in it, since nobody would look at that.
+    let count = loop {
+        let line = lines.next()?;
+        if let Some(count) = line.strip_prefix(b"Private-Lines: ") {
+            break line_count(count)?;
+        }
+        let is_known = [&b"Key-Derivation: "[..], b"Argon2-"]
+            .iter()
+            .any(|start| line.starts_with(start));
+        if !is_known {
+            return None;
+        }
+    };
+    if count == 0 {
+        return None;
+    }
+    for _ in 0..count {
+        if !is_putty_line(lines.next()?) {
+            return None;
+        }
+    }
+    lines.next()?.strip_prefix(b"Private-MAC: ")?;
+    if lines.next().is_some() {
+        return None;
+    }
+    ssh_private(
+        into,
+        file,
+        algorithm,
+        public,
+        cipher != b"none",
+        Position::default(),
+    );
     Some(())
 }
 
-/// A line of `authorized_keys` or a `.pub` file: its algorithm and comment.
-pub(super) fn ssh_key(line: &[u8]) -> Option<(Algorithm, String)> {
-    // No key is as short as most lines.
-    if line.len() < 40 {
-        return None;
+fn is_putty_line(line: &[u8]) -> bool {
+    line.len() <= 64
+        && line
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+}
+
+fn line_count(text: &[u8]) -> Option<usize> {
+    std::str::from_utf8(text).ok()?.parse().ok()
+}
+
+/// A line of authorized_keys or a .pub file.
+pub(super) fn ssh_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool {
+    if line.len() < 40 || line.trim_ascii_start().starts_with(b"#") {
+        return false;
     }
-    let line = std::str::from_utf8(line).ok()?;
+    let Ok(line) = std::str::from_utf8(line) else {
+        return false;
+    };
     let mut words = line.split_ascii_whitespace();
-    words.find(|word| {
+    let Some(kind) = words.find(|word| {
         ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
             .iter()
             .any(|start| word.starts_with(start))
-    })?;
-    let algorithm = ssh_algorithm(&base64(words.next()?.as_bytes())?)?;
-    let comment = words.next().unwrap_or("public-key").to_owned();
-    Some((algorithm, comment))
+    }) else {
+        return false;
+    };
+    let Some(blob) = words.next() else {
+        return false;
+    };
+    if blob.len() > MAX_BLOCK || file.budget.spend(blob.len()).is_none() {
+        into.missed(file.path, crate::SPENT);
+        return true;
+    }
+    let Some((algorithm, fingerprint)) =
+        base64(blob.as_bytes()).and_then(|public| ssh_public(&public, Some(kind.as_bytes())))
+    else {
+        if file.name() == "authorized_keys" || file.name().ends_with(".pub") {
+            into.missed(file.path, "has an SSH public key that could not be read");
+        }
+        return false;
+    };
+    let comment = words.next().unwrap_or("public-key");
+    into.found(algorithm, None, place(file, &name(comment)));
+    key(
+        into,
+        file,
+        &algorithm.full_name(),
+        "public-key",
+        false,
+        Some(fingerprint),
+        Position::default(),
+    );
+    true
 }
