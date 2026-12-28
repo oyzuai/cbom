@@ -449,7 +449,10 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
         walk::Limits::default(),
     );
     use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(fs::read(&artifact).unwrap()));
+    let digest: String = Sha256::digest(fs::read(&artifact).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let bill = cyclonedx::bill(&[Artifact {
         name: "weak.py",
         sha256: Some(&digest),

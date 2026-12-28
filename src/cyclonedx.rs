@@ -658,10 +658,10 @@ pub(crate) fn shown<'a>(
         .clone()
         .filter(|place| {
             let words = ["ships", "certificate_check"].map(|key| place[key].as_str());
-            let changed = words
-                .into_iter()
-                .flatten()
-                .fold(false, |any, word| answers.insert(word) || any);
+            let mut changed = false;
+            for word in words.into_iter().flatten() {
+                changed |= answers.insert(word);
+            }
             let signature = place["uses"]
                 .as_array()
                 .is_some_and(|uses| uses.iter().any(|use_as| use_as == "signature"));

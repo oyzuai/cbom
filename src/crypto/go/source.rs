@@ -619,6 +619,8 @@ struct Found {
     work: WorkParameters,
 }
 
+type SignatureUse = (&'static str, Option<Algorithm>, Cow<'static, str>);
+
 /// A name of another package, and the first token behind it.
 struct Reference<'a> {
     what: Known<'a>,
@@ -1200,7 +1202,7 @@ impl<'a> Source<'a> {
         at: usize,
         certificate: bool,
         file: &File,
-    ) -> Option<Option<(&'static str, Option<Algorithm>, Cow<'static, str>)>> {
+    ) -> Option<Option<SignatureUse>> {
         if self.is(at + 3, b'(') {
             if let Some(method) = self.qualified(at, "crypto/rsa") {
                 let (scheme, index) = match method {

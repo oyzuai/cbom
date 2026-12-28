@@ -98,10 +98,11 @@ fn read(path: &Path, most: usize) -> Result<Vec<u8>, String> {
         return Err(format!("{}: expected a regular file", path_text(path)));
     }
     let file = File::open(path).map_err(error)?;
-    if !file.metadata().map_err(error)?.is_file() {
+    let metadata = file.metadata().map_err(error)?;
+    if !metadata.is_file() {
         return Err(format!("{}: expected a regular file", path_text(path)));
     }
-    if file.metadata().map_err(error)?.len() > most as u64 {
+    if metadata.len() > most as u64 {
         return Err(format!(
             "{}:1: file is too large (limit {most} bytes)",
             path_text(path)
