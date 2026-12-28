@@ -353,6 +353,8 @@ Module Sample
     Sub Read()
         Dim args As String() = {"openssl", "dgst", "-sha256", "input"}
         Shell(String.Join(" ", args))
+        ReDim Preserve args(0 To 2)
+        Shell(String.Join(" ", args))
         ReDim Preserve args(0 To 1)
         Shell(String.Join(" ", args))
         ReDim args(0)
@@ -366,7 +368,87 @@ End Module"#,
         .flat_map(|finding| finding["occurrences"].as_array().unwrap())
         .map(|place| place["line"].as_u64().unwrap())
         .collect();
-    assert_eq!(lines, [5], "{answer}");
+    assert_eq!(lines, [5, 7], "{answer}");
+}
+
+#[test]
+fn visual_basic_reads_generic_construction_and_object_members() {
+    read_basic(
+        r#"Imports System.Collections.Generic
+Class Sample(Of T)
+    Sub Read(value As T)
+        Dim items As New List(Of T)()
+        value.ToString()
+        value.Equals(Nothing)
+        value.GetHashCode()
+        value.GetType()
+    End Sub
+End Class"#,
+        "covered",
+        &[],
+    );
+    read_basic(
+        "Class Sample(Of T As New)\nSub Read()\nDim value = New T()\nEnd Sub\nEnd Class",
+        "partial",
+        &[],
+    );
+}
+
+#[test]
+fn visual_basic_reads_typed_block_lambdas() {
+    read_basic(
+        r#"Imports System
+Imports System.Security.Cryptography
+Imports System.Threading.Tasks
+Module Sample
+    Sub Run(f As Func(Of Integer, Object))
+    End Sub
+    Sub Read()
+        Dim f = Function(value As Integer) As Object
+                    Return MD5.Create()
+                End Function
+        Run(Function(value As Integer) As Object
+                Return SHA256.Create()
+            End Function)
+        Dim g = Async Function() As Task(Of Object)
+                    Return SHA384.Create()
+                End Function
+        SHA512.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[9, 12, 15, 17],
+    );
+}
+
+#[test]
+fn visual_basic_reads_targets_in_the_sdk_attribute_list() {
+    read_basic(
+        r#"Imports System.Reflection
+<Assembly: AssemblyCompanyAttribute("BasicForms"), _
+ Assembly: AssemblyConfigurationAttribute("Release")>
+<Module: System.CLSCompliant(True)>
+"#,
+        "covered",
+        &[],
+    );
+}
+
+#[test]
+fn visual_basic_reads_jagged_and_nullable_declarations() {
+    read_basic(
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read()
+        Dim empty()() As Byte
+        Dim initialized()() As Byte = New Byte(3)() {}
+        Dim flag? As Boolean = Nothing
+        MD5.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[7],
+    );
 }
 
 #[test]
@@ -414,7 +496,7 @@ fn visual_basic_reads_the_companion_source_for_the_sdk_build() {
 #[test]
 fn visual_basic_names_forms_it_cannot_resolve() {
     for line in [
-        "Dim run = Function() As Object\n    Return Nothing\nEnd Function",
+        "Dim run = Function() As Object\n    Return $\"{1}\"\nEnd Function",
         "If flag Then If flag Then MD5.Create() Else SHA256.Create()",
         "Dim xs = From x In {1, 2} Select x",
         "Dim xs = New System.Collections.Generic.List(Of Integer) From {1, 2}",
