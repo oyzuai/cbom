@@ -239,3 +239,50 @@ impl Finding {
         Some(duplicate)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{algorithms::named, Evidence, Occurrence};
+    use serde_json::json;
+
+    #[test]
+    fn layer_use_survives_roundtrip_and_legacy_place_has_no_use() {
+        let mut artifact = Cryptography::new([]);
+        let mut layer = artifact.for_layer().unwrap();
+        let sha1 = named("SHA-1").unwrap();
+        layer.found(
+            sha1,
+            Some("sign"),
+            Occurrence {
+                evidence: Evidence::OwnCall,
+                location: "layer!/Signature.class".to_owned(),
+                line: Some(2),
+                symbol: "Signature.getInstance".to_owned(),
+                caller: None,
+                source: None,
+            },
+        );
+        let mut kept = crate::wire::within("layer", || serde_json::to_value(&layer)).unwrap();
+        let decode = |value| {
+            crate::wire::within("image.tar!/layer", || {
+                serde_json::from_value::<Cryptography>(value).unwrap()
+            })
+        };
+        artifact.absorb(decode(kept.clone())).unwrap();
+        let finding = artifact.findings[&sha1].render(sha1, 20);
+        assert_eq!(finding["occurrences"][0]["uses"], json!(["signature"]));
+        assert_eq!(
+            finding["occurrences"][0]["location"],
+            "image.tar!/layer!/Signature.class"
+        );
+
+        // Old layer entries saved only Checks as the value for an occurrence.
+        kept["findings"][0][1]["places"]["all"][0][1] = json!("Unseen");
+        let mut old = Cryptography::new([]);
+        old.absorb(decode(kept)).unwrap();
+        let finding = old.findings[&sha1].render(sha1, 20);
+        assert_eq!(finding["functions"], json!(["sign"]));
+        assert!(finding["occurrences"][0]["uses"].is_null());
+    }
+}

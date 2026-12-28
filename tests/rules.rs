@@ -38,6 +38,12 @@ fn algorithm(name: &str, properties: Value) -> Value {
     })
 }
 
+fn with_use(mut asset: Value, use_as: &str) -> Value {
+    let facts = json!({"occurrence":0,"uses":[use_as]});
+    asset["properties"] = json!([{"name":"oyzu-cbom:occurrence-use","value":facts.to_string()}]);
+    asset
+}
+
 fn protocol(version: Option<&str>, check: Option<&str>) -> Value {
     let mut properties = Vec::new();
     if let Some(version) = version {
@@ -66,8 +72,20 @@ fn every_builtin_row_has_three_answers() {
         cases.push((
             id,
             [
-                algorithm(name, json!({"cryptoFunctions":["sign"]})),
-                algorithm("SHA-256", json!({"cryptoFunctions":["sign"]})),
+                with_use(
+                    algorithm(
+                        name,
+                        json!({"primitive":"hash","cryptoFunctions":["digest"]}),
+                    ),
+                    "signature",
+                ),
+                with_use(
+                    algorithm(
+                        "SHA-256",
+                        json!({"primitive":"hash","cryptoFunctions":["digest"]}),
+                    ),
+                    "signature",
+                ),
                 algorithm(name, json!({"cryptoFunctions":["digest"]})),
             ],
         ));
@@ -149,6 +167,160 @@ fn every_builtin_row_has_three_answers() {
                 .unwrap();
             assert_eq!(row[key], 1, "{id} {key}: {row}");
         }
+    }
+}
+
+fn rule<'a>(report: &'a Value, id: &str) -> &'a Value {
+    report["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == id)
+        .unwrap()
+}
+
+fn round_trip(files: &Files, args: &[&std::ffi::OsStr]) -> (Value, Value) {
+    let plain = program().arg("scan").args(args).output().unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    let path = files.write("saved.cdx.json", &plain.stdout);
+    let live = program()
+        .args(["scan", "--rules", "broken-today", "--format", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    let saved = program()
+        .args(["check", "--rules", "broken-today", "--format", "json"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert_eq!(live.status, saved.status, "{live:?} {saved:?}");
+    (
+        serde_json::from_slice(&saved.stdout).unwrap(),
+        serde_json::from_slice(&live.stdout).unwrap(),
+    )
+}
+
+#[test]
+fn sha1_root_certificate_reports_the_signature() {
+    let files = Files::new("root-signature");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/made/rules/DigiCertGlobalRootCA.der");
+    let (saved, live) = round_trip(&files, &[path.as_os_str()]);
+    for report in [saved, live] {
+        assert_eq!(report["status"], 3, "{report}");
+        assert_eq!(rule(&report, "sha1-signature")["broken"], 1);
+        assert_eq!(rule(&report, "short-rsa")["broken"], 0);
+    }
+}
+
+#[test]
+fn java_signature_and_checksum_keep_their_own_uses() {
+    let files = Files::new("java-signature");
+    let input = Files::new("java-input");
+    let signing = input.write(
+        "Signing.java",
+        r#"import java.security.Signature;
+class Signing { Object use() throws Exception { return Signature.getInstance("SHA1withRSA"); } }"#,
+    );
+    let checksum = input.write("Checksum.java", r#"import java.security.MessageDigest;
+class Checksum { Object use(byte[] x) throws Exception { return MessageDigest.getInstance("SHA-1").digest(x); } }"#);
+    let (saved, live) = round_trip(&files, &["--source".as_ref(), input.0.as_os_str()]);
+    for report in [saved, live] {
+        let sha1 = rule(&report, "sha1-signature");
+        assert_eq!(sha1["broken"], 1, "{sha1}");
+        assert!(
+            sha1["broken_at"]
+                .to_string()
+                .contains(signing.file_name().unwrap().to_str().unwrap()),
+            "{sha1}"
+        );
+        assert!(
+            !sha1["broken_at"]
+                .to_string()
+                .contains(checksum.file_name().unwrap().to_str().unwrap()),
+            "{sha1}"
+        );
+    }
+}
+
+#[test]
+fn node_rsa_sha1_is_a_signature_use() {
+    let files = Files::new("node-signature");
+    let node = files.write(
+        "sign.js",
+        "const crypto = require('node:crypto'); crypto.createSign('RSA-SHA1');\n",
+    );
+    let (saved, live) = round_trip(&files, &[node.as_os_str()]);
+    for report in [saved, live] {
+        assert_eq!(rule(&report, "sha1-signature")["broken"], 1, "{report}");
+    }
+}
+
+#[test]
+fn an_asset_wide_use_does_not_label_each_location() {
+    use oyzu_cbom::rules::Rules;
+    let mut asset = algorithm(
+        "SHA-1",
+        json!({"primitive":"hash","cryptoFunctions":["sign"]}),
+    );
+    asset["evidence"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"location":"app!/another","additionalContext":"own-call"}));
+    let rules = Rules::load("broken-today".as_ref()).unwrap();
+    let report = rules
+        .check_bytes(bill(asset).to_string().as_bytes(), false)
+        .unwrap();
+    let row = serde_json::to_value(report).unwrap();
+    assert_eq!(rule(&row, "sha1-signature")["unknown"], 2, "{row}");
+}
+
+#[test]
+fn corpus_scan_and_saved_cbom_agree() {
+    use oyzu_cbom::{
+        crypto::Cryptography,
+        cyclonedx::{self, Artifact},
+        rules::Rules,
+        walk,
+    };
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    let rules = Rules::load("broken-today".as_ref()).unwrap();
+    let mut inputs: Vec<_> = fs::read_dir(built)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .collect();
+    inputs.sort_by_key(std::fs::DirEntry::file_name);
+    for input in inputs {
+        let name = input.file_name().into_string().unwrap();
+        let answer = walk::artifact(
+            &input.path(),
+            &name,
+            &mut [&mut Cryptography::new([])],
+            walk::Limits::default(),
+        );
+        let artifacts = [Artifact {
+            name: &name,
+            sha256: answer["artifact_sha256"].as_str(),
+            answer: &answer,
+            is_source: false,
+        }];
+        let saved = serde_json::to_vec_pretty(&cyclonedx::bill(&artifacts)).unwrap();
+        let live = rules.scan(&artifacts, false).unwrap();
+        let checked = rules
+            .check_bytes(&saved, false)
+            .unwrap_or_else(|reason| panic!("{name}: {reason}"));
+        assert_eq!(live.status(), checked.status(), "{name}");
+        let broken = |report| {
+            let out = serde_json::to_value(report).unwrap();
+            out["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["broken"].as_u64().unwrap() != 0)
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(broken(live), broken(checked), "{name}");
     }
 }
 
