@@ -295,7 +295,12 @@ every use of it is known to do nothing but read it. The server has to come from 
 system asks with (`challenge`) or from a constant of the function: a property can have
 another one each time. If the program sets by which certificates or rules servers are checked
 (`SecTrustSetAnchorCertificates`, `SecTrustSetPolicies`), it is only said that it may, since
-these aren't followed. What a module outside of the checkout
+these aren't followed. A credential can also come from elsewhere: a property, a function of
+the app, or a method that is called by its name. So nothing is said about one that is handed
+over only if it is `nil`, or is made right there or as a constant or variable of the same
+function, by `URLCredential(trust:)`, `(user:…)` or `(identity:…)`. The first of these is
+looked at as above. Any other one may take every server, and that is said, however the
+answer beside it is written. What a module outside of the checkout
 declares isn't known: it could have such a function or macro too. For this only the Swift files of a
 checkout are read. C, C++ and Objective-C beside them (an `.m` file, a bridging header, a C
 target of a package) can also set how servers are checked, and that isn't seen until

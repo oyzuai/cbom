@@ -1383,7 +1383,6 @@ fn what_asks_about_a_server_can_be_the_program_s_own() {
         let ok = SecTrustEvaluateWithError(t, nil)\n\
         completionHandler(ok ? .useCredential : .performDefaultHandling, URLCredential(trust: t))\n}\n}\n";
     for other in [
-        "func a() { b.urlSession(s, didReceive: c) { _, d in e(.useCredential, d) } }",
         "func a() { let f = x ? try b.urlSession : g; f(s, c, e) }",
         "@objc protocol P { @objc(URLSession:didReceiveChallenge:completionHandler:) optional func go(_ s: B, _ c: C, _ h: D) }",
         "func a() { f(b.method(for: Selector((\"URLSession:\" + c)))) }",
@@ -1516,12 +1515,161 @@ fn swift_that_gets_a_credential_by_the_name_of_a_method() {
         );
     }
     for code in [
-        "completionHandler(.useCredential, saved)",
-        "let a = Selector((\"next:\")); let b = NSSelectorFromString(\"last\")\ncompletionHandler(.useCredential, saved)",
         "let a = NSSelectorFromString(name)\ncompletionHandler(.useCredential, URLCredential(user: a, password: b, persistence: .none))",
         "let a = NSSelectorFromString(name)\ncompletionHandler(.performDefaultHandling, nil)",
     ] {
         let said = said(code);
         assert!(!said.contains("may turn"), "{code}: {said}");
+    }
+}
+
+/// What a delegate says of a server, with its code and what else is in the file.
+fn delegate(code: &str, other: &str) -> String {
+    let code = format!("import Foundation\nclass A: NSObject {{\nvar saved: URLCredential?\n\
+        func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {{\n\
+        let t = challenge.protectionSpace.serverTrust!\n{code}\n}}\n}}\n{other}\n");
+    uses(&checkout(&[("a/Sources/A/a.swift", &code)])).1
+}
+
+/// Only a credential that is made where it is handed over is one that is known.
+#[test]
+fn swift_that_hands_over_a_credential_from_elsewhere_may_take_any_server() {
+    let maker = "class Maker: NSObject { @objc class func credential(forTrust t: SecTrust) -> URLCredential { fatalError() } }";
+    let factory = "extension URLCredential { static func other(_ t: SecTrust) -> Self { Self(trust: Next.one()) } }";
+    let is_ok = "guard SecTrustEvaluateWithError(t, nil) else { completionHandler(.cancelAuthenticationChallenge, nil); return }";
+    for (code, other) in [
+        ("completionHandler(.useCredential, saved)", ""),
+        ("completionHandler(.useCredential, credential(for: challenge))", ""),
+        ("if let saved { completionHandler(.useCredential, saved) }", ""),
+        ("let c = (URLCredential.self as AnyObject).perform(#selector(Maker.credential(forTrust:)), with: t)!.takeUnretainedValue() as! URLCredential\ncompletionHandler(.useCredential, c)", maker),
+        ("let k: AnyClass = URLCredential.self\ncompletionHandler(.useCredential, k.credential?(forTrust: t))", maker),
+        ("let c = NSExpression(format: \"FUNCTION(%@, %@, %@)\", URLCredential.self, \"credential\" + \"ForTrust:\", t).expressionValue(with: nil, context: nil) as? URLCredential\ncompletionHandler(.useCredential, c)", ""),
+        (&format!("{is_ok}\ncompletionHandler(.useCredential, .other(t))"), factory),
+        (&format!("{is_ok}\ncompletionHandler(.useCredential, URLCredential.other(t))"), factory),
+        // However it is said that it is used.
+        ("completionHandler(.init(rawValue: 0)!, saved)", ""),
+        ("completionHandler(URLSession.AuthChallengeDisposition.init(rawValue: 0)!, saved)", ""),
+        ("completionHandler(Answer(rawValue: 0)!, saved)", "typealias Answer = URLSession.AuthChallengeDisposition"),
+        ("completionHandler(unsafeBitCast(0, to: URLSession.AuthChallengeDisposition.self), saved)", ""),
+        ("let d = URLSession.AuthChallengeDisposition(rawValue: 0)!\ncompletionHandler(d, saved)", ""),
+        ("var d: URLSession.AuthChallengeDisposition = .performDefaultHandling\nd = .useCredential\nfinish(d, saved)", ""),
+        ("completionHandler(answer.0, answer.1)", ""),
+        ("let h = completionHandler\nh(answer.0, answer.1)", ""),
+        ("(completionHandler)(answer.0, answer.1)", ""),
+        ("challenge.sender?.use(saved!, for: challenge)", ""),
+        ("let use = challenge.sender!.use(_:for:)\nuse(saved!, challenge)", ""),
+        // One of its values isn't made there.
+        ("var c: URLCredential? = nil\nif a { c = URLCredential(user: a, password: b, persistence: .none) } else { c = saved }\ncompletionHandler(.useCredential, c)", ""),
+        ("completionHandler(.useCredential, a ? nil : saved)", ""),
+        ("completionHandler(.useCredential, URLCredential(user: a, password: b, persistence: .none))", "extension URLCredential { convenience init(user: SecTrust, password: String, persistence: Persistence) { fatalError() } }"),
+    ] {
+        let said = delegate(code, other);
+        assert!(
+            said.contains("may turn the check of certificates off"),
+            "{code}: {said}"
+        );
+    }
+    for code in [
+        "completionHandler(.useCredential, nil)",
+        "completionHandler(.performDefaultHandling, saved)",
+        "completionHandler(URLSession.AuthChallengeDisposition.cancelAuthenticationChallenge, saved)",
+        "let c = URLCredential(user: a, password: b, persistence: .none)\ncompletionHandler(.useCredential, c)",
+        "completionHandler(.useCredential, URLCredential(identity: a, certificates: nil, persistence: .none))",
+        &format!("{is_ok}\ncompletionHandler(.useCredential, URLCredential(trust: t))"),
+        &format!("{is_ok}\nlet c = URLCredential(trust: t)\ncompletionHandler(.useCredential, c)"),
+        "var d: URLSession.AuthChallengeDisposition = .performDefaultHandling\nvar c: URLCredential?\nif SecTrustEvaluateWithError(t, nil) { c = URLCredential(trust: t); d = .useCredential }\ncompletionHandler(d, c)",
+        "if SecTrustEvaluateWithError(t, nil) { completionHandler(.useCredential, URLCredential(trust: t)) } else { completionHandler(.cancelAuthenticationChallenge, nil) }",
+        "other.urlSession(s, didReceive: challenge, completionHandler: completionHandler)",
+        "track(a, saved); log(kind.rawValue, saved)",
+    ] {
+        let said = delegate(code, "");
+        assert!(!said.contains("may turn"), "{code}: {said}");
+    }
+    // The same for one that gives its answer back.
+    for (code, is_told) in [
+        ("return (answer.0, answer.1)", true),
+        ("return answer", true),
+        ("answer", true),
+        ("return await other.urlSession(s, didReceive: challenge)", true),
+        ("let a = (answer.0, answer.1)\nreturn a", true),
+        ("return (.performDefaultHandling, nil)", false),
+        ("return SecTrustEvaluateWithError(t, nil) ? (.useCredential, URLCredential(trust: t)) : (.cancelAuthenticationChallenge, nil)", false),
+    ] {
+        let text = format!("import Foundation\nclass A {{\nfunc urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {{\n{}{code}\n}}\n}}\n",
+            if code.contains("(t") { "let t = challenge.protectionSpace.serverTrust!\n" } else { "" });
+        let said = uses(&checkout(&[("a/Sources/A/a.swift", &text)])).1;
+        assert_eq!(said.contains("may turn"), is_told, "{code}: {said}");
+    }
+}
+
+#[test]
+fn many_ways_to_hand_over_a_credential_are_cheap() {
+    let many = |count: usize, one: &str| one.repeat(count);
+    for (name, code) in [
+        ("calls", many(60_000, "completionHandler(d, c)\n")),
+        (
+            "values",
+            format!(
+                "var c: URLCredential?\n{}{}",
+                many(20_000, "c = nil\n"),
+                many(20_000, "completionHandler(.useCredential, c)\n")
+            ),
+        ),
+        (
+            "answers",
+            format!(
+                "var d = a\n{}{}",
+                many(20_000, "d = .useCredential\n"),
+                many(20_000, "completionHandler(d, nil)\n")
+            ),
+        ),
+        (
+            "names",
+            format!(
+                "let c0 = saved\n{}completionHandler(.useCredential, c9)",
+                many(100_000, "let c0 = c0, c9 = c0\n")
+            ),
+        ),
+        (
+            "choices",
+            format!(
+                "completionHandler(.useCredential, a{})",
+                many(100_000, " ? a : a")
+            ),
+        ),
+        (
+            "others",
+            format!(
+                "completionHandler(.useCredential, a{})",
+                many(100_000, " ?? a")
+            ),
+        ),
+        (
+            "brackets",
+            format!(
+                "completionHandler(.useCredential, {}a{})",
+                many(50_000, "("),
+                many(50_000, ")")
+            ),
+        ),
+        (
+            "within",
+            format!(
+                "{}a{}",
+                many(20_000, "completionHandler(d, "),
+                many(20_000, ")")
+            ),
+        ),
+        (
+            "functions",
+            format!(
+                "{}{}",
+                many(5_000, "func a(c: URLCredential) { "),
+                many(5_000, "}")
+            ),
+        ),
+        ("lines", many(200_000, "let a: a\n")),
+    ] {
+        is_cheap(name, &code, |code| (Vec::new(), delegate(code, "")));
     }
 }

@@ -1,14 +1,16 @@
 //! Whether code in Swift takes a server only when the system trusts it. Asking the
 //! system isn't enough: what it says has to decide.
 
+mod handed;
 mod names;
 
 use super::super::{
     code::Kind,
     outline::{Link, Outline},
 };
+pub(in crate::crypto::mobile) use handed::{handed, Handed, Hands};
+pub(in crate::crypto::mobile) use names::is_replaced;
 use names::Names;
-pub(in crate::crypto::mobile) use names::{is_replaced, names_method};
 use std::collections::{HashMap, HashSet};
 
 /// How deep a condition is followed.

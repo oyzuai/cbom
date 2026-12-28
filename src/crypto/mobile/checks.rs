@@ -18,8 +18,8 @@ use crate::{
     },
     Budget,
 };
-use trust::Trust;
-pub(super) use trust::{is_replaced, names_method};
+pub(super) use trust::is_replaced;
+use trust::{handed, Handed, Hands, Trust};
 
 /// Something that turns it off, and whether that is certain.
 pub(super) struct Off {
@@ -30,21 +30,11 @@ pub(super) struct Off {
     /// Only if the program has something of its own that is called like what asks the
     /// system.
     is_replaced: bool,
-    /// Only if the program can have a credential from elsewhere: an initializer of its
-    /// own, or a method that isn't named in its source.
-    is_named: bool,
-}
-
-/// What the files of a program can do to what the others ask.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Others {
-    pub is_replaced: bool,
-    pub names_method: bool,
 }
 
 impl Off {
-    pub fn tell(&self, into: &mut Cryptography, others: Others, place: Occurrence) {
-        if self.is_replaced && !others.is_replaced || self.is_named && !others.names_method {
+    pub fn tell(&self, into: &mut Cryptography, is_replaced: bool, place: Occurrence) {
+        if self.is_replaced && !is_replaced {
             return;
         }
         if self.is_certain {
@@ -115,7 +105,6 @@ pub(super) fn dart(outline: &Outline) -> Option<Vec<Off>> {
                 checks: Checks::Off,
                 is_certain,
                 is_replaced: false,
-                is_named: false,
             });
         }
     }
@@ -211,6 +200,17 @@ const KIND_OF_QUESTION: &[&str] = &[
     "var",
 ];
 
+/// Making a credential of what a server says of itself.
+const CREDENTIAL: &str = "URLCredential.trust";
+/// A file that answers for a server has one of these.
+const HANDS_OVER: &[&str] = &[
+    "AuthChallengeDisposition",
+    "URLAuthenticationChallenge",
+    "URLCredential",
+    "didReceive",
+    "useCredential",
+];
+
 /// `None` if it is too much work.
 pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
     let mut all = Vec::new();
@@ -219,14 +219,25 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
     let mut func = 0;
     // What is known of it, once that was asked.
     let mut known: Option<Taker> = None;
+    // The functions that are open here.
+    let mut open: Vec<((u32, u32), Hands)> = Vec::new();
+    // What is handed over that isn't made there, with the function that does it.
+    let mut handed_over = Vec::new();
+    let hands_over = (0..outline.count()).any(|at| HANDS_OVER.contains(&outline.word(at)));
     for at in 0..outline.count() {
         outline.budget.spend(1)?;
         if outline.kind(at) != Some(Kind::Word) {
             continue;
         }
         let word = outline.word(at);
+        while open.last().is_some_and(|((_, to), _)| *to <= at) {
+            open.pop();
+        }
         if word == "func" {
             function = code_of(outline, at)?;
+            if let Some(within) = function.filter(|_| hands_over) {
+                open.push((within, Hands::new(outline, at, within)?));
+            }
             func = at;
             known = None;
             if let Some(verdict) = evaluates(outline, at, function)? {
@@ -236,10 +247,27 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                     checks: Checks::Off,
                     is_certain: verdict == Some(true),
                     is_replaced: verdict.is_none(),
-                    is_named: false,
                 });
             }
             continue;
+        }
+        let hands = open.last().filter(|((from, _), _)| *from <= at);
+        let is_handed = match hands_over {
+            true => handed(outline, at, hands.map(|(_, hands)| hands))?,
+            false => Handed::Nothing,
+        };
+        if is_handed != Handed::Nothing {
+            let within = hands.map_or((at, at), |(within, _)| *within);
+            handed_over.push((
+                within,
+                Off {
+                    at,
+                    symbol: CREDENTIAL,
+                    checks: Checks::Off,
+                    is_certain: false,
+                    is_replaced: is_handed == Handed::Made,
+                },
+            ));
         }
         let mut off = |symbol, checks, is_certain| {
             all.push(Off {
@@ -248,7 +276,6 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 checks,
                 is_certain,
                 is_replaced: false,
-                is_named: false,
             });
         };
         if let Some((_, symbol)) = OPEN.iter().find(|row| row.0 == word) {
@@ -263,15 +290,6 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
                 other if other.starts_with(char::is_uppercase) => {}
                 _ => off(symbol, *checks, false),
             }
-        } else if uses_credential(outline, at) {
-            all.push(Off {
-                at,
-                symbol: "URLCredential.trust",
-                checks: Checks::Off,
-                is_certain: false,
-                is_replaced: false,
-                is_named: true,
-            });
         } else if outline.is(at + 1, "(") && outline.is(at + 2, "trust") {
             let Some(is_known) = is_credential(outline, at)? else {
                 continue;
@@ -291,42 +309,27 @@ pub(super) fn swift(outline: &Outline) -> Option<Vec<Off>> {
             };
             all.push(Off {
                 at,
-                symbol: "URLCredential.trust",
+                symbol: CREDENTIAL,
                 checks: Checks::Off,
                 is_certain: verdict == Some(true) && is_known,
                 is_replaced: verdict.is_none(),
-                is_named: false,
             });
         }
     }
-    Some(all)
-}
-
-/// Whether a credential is handed over here that can be from anywhere. One that is made
-/// right there is looked at by itself.
-fn uses_credential(outline: &Outline, at: u32) -> bool {
-    match outline.word(at) {
-        "useCredential" => {
-            !(outline.is(at + 1, ",")
-                && outline.is(at + 2, "URLCredential")
-                && outline.is(at + 3, "(")
-                && matches!(outline.word(at + 4), "identity" | "trust" | "user"))
+    // There is no doubt about a function that surely takes every server.
+    let certain = all
+        .iter()
+        .filter(|off| off.is_certain && off.symbol == CREDENTIAL)
+        .map(|off| off.at);
+    let certain: Vec<u32> = certain.collect();
+    for ((from, to), off) in handed_over {
+        outline.budget.spend(32)?;
+        let next = certain.partition_point(|at| *at < from);
+        if certain.get(next).is_none_or(|at| *at >= to) {
+            all.push(off);
         }
-        // `URLSession.AuthChallengeDisposition(rawValue: 0)`
-        "AuthChallengeDisposition" => outline.is(at + 1, "("),
-        // `challenge.sender?.use(credential, for: challenge)`
-        "use" => {
-            let end = if outline.is(at + 1, "(") {
-                outline.other(at + 1)
-            } else {
-                at
-            };
-            matches!(outline.word(at.saturating_sub(1)), "." | "?.")
-                && (at + 2..end.min(at + 16))
-                    .any(|at| outline.is(at, ",") && outline.is(at + 1, "for"))
-        }
-        _ => false,
     }
+    Some(all)
 }
 
 /// Whether a name with `(trust: …)` behind it makes the answer that a server is

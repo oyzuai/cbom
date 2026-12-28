@@ -253,8 +253,10 @@ impl<'a> Names<'a> {
             || outline.line(equals) > outline.line(equals - 1);
         if equals > first + 1 && is_ended {
             self.declare(outline, first, None, is_constant);
-            let all = self.all.get_mut(name).into_iter().flatten();
-            all.for_each(|one| one.is_bare |= one.at == first);
+            let last = self.all.get_mut(name).and_then(|all| all.last_mut());
+            if let Some(one) = last.filter(|one| one.at == first) {
+                one.is_bare = true;
+            }
             return Some(());
         }
         // `if let error {`
@@ -365,6 +367,40 @@ impl<'a> Names<'a> {
             [one] if self.is_steady(name) && !one.is_bare => Some((*name, one.at, one.value)),
             _ => None,
         })
+    }
+
+    /// All values that the name at a place can have. `None` within if there can be more.
+    pub fn sources(&self, outline: &Outline, at: u32) -> Option<Option<Vec<Value>>> {
+        let Some((name, _)) = self.words.get(&at) else {
+            return Some(None);
+        };
+        if self.has_types {
+            return Some(None);
+        }
+        let Some(one) = self.declared(outline, at)? else {
+            return Some(None);
+        };
+        let mut values = Vec::new();
+        match one.value {
+            Some(value) => values.push(value),
+            None if one.is_bare => {}
+            None => return Some(None),
+        }
+        // Nothing can change a `let` that has a value.
+        if one.is_constant && one.value.is_some() {
+            return Some(Some(values));
+        }
+        if self.odd.contains(name) || !self.has_one_value(outline, &one) && !one.is_bare {
+            return Some(None);
+        }
+        for change in self.changes.get(name).into_iter().flatten() {
+            outline.budget.spend(1)?;
+            if !outline.is(change + 1, "=") {
+                return Some(None);
+            }
+            values.push((change + 2, outline.value_end(change + 2)?));
+        }
+        Some(Some(values))
     }
 
     /// Gives what a block takes first a value.
@@ -634,8 +670,6 @@ const SELECTORS: &[&str] = &[
     "protectionSpace",
     "serverTrust",
 ];
-/// Those that make one.
-const MAKES: &[&str] = &["credentialForTrust", "initWithTrust"];
 
 /// Types that an answer of the system has.
 const OURS: &[&str] = &["Bool", "CFError", "SecTrustResultType"];
@@ -721,23 +755,6 @@ pub(in crate::crypto::mobile) fn is_replaced(outline: &Outline) -> Option<bool> 
     Some(false)
 }
 
-/// Whether a file can get a credential from a method or function that is only named when
-/// it runs: `perform(Selector(("credentialForTrust:")), with: trust)`.
-pub(in crate::crypto::mobile) fn names_method(outline: &Outline) -> Option<bool> {
-    let makes = |text: &str| MAKES.iter().any(|name| text.contains(name));
-    for at in 1..outline.count() {
-        outline.budget.spend(1)?;
-        if REPLACES.contains(&outline.word(at))
-            || outline.text(at).is_some_and(makes)
-            || is_open_selector(outline, at)
-            || has_own_credential(outline, at)?
-        {
-            return Some(true);
-        }
-    }
-    Some(false)
-}
-
 /// The name of a function that says or changes what the system says, as a text.
 fn is_answer(text: &str) -> bool {
     let name = text.trim_start_matches('_');
@@ -792,29 +809,6 @@ fn has_parameter(outline: &Outline, at: u32) -> Option<bool> {
     Some(false)
 }
 
-/// Whether a method is chosen by a name that isn't written there, so it can be one that
-/// makes a credential.
-fn is_open_selector(outline: &Outline, at: u32) -> bool {
-    match outline.word(at) {
-        "NSExpression" => outline.is(at + 1, "(") && outline.is(at + 2, "forFunction"),
-        "NSSelectorFromString" | "sel_getUid" | "sel_registerName" => {
-            !outline.is(at + 1, "(") || !is_text(outline, at + 1)
-        }
-        "Selector" if outline.is(at + 1, "(") => !is_text(outline, at + 1),
-        // `Selector.init`, `typealias Name = Selector`
-        "Selector" => outline.is(at + 1, ".") || outline.is(at - 1, "="),
-        _ => false,
-    }
-}
-
-/// `("name")`, `(("name"))`
-fn is_text(outline: &Outline, mut open: u32) -> bool {
-    if outline.is(open + 1, "(") {
-        open += 1;
-    }
-    outline.text(open + 1).is_some() && outline.is(open + 2, ")")
-}
-
 /// Whether a name of the system is used here in a way that can give it another meaning.
 fn is_shadowed(outline: &Outline, at: u32) -> bool {
     let word = outline.word(at);
@@ -830,9 +824,13 @@ fn is_shadowed(outline: &Outline, at: u32) -> bool {
     if !is_asker(word) {
         return false;
     }
-    // `import class Own.URLProtectionSpace`
-    if before == "." && outline.keyword(at.saturating_sub(4)) == "import" {
-        return !outline.word(at - 2).starts_with("Foundation");
+    // `import class Own.More.URLProtectionSpace`
+    let mut first = at;
+    while outline.is(first.saturating_sub(1), ".") && first > 2 && at - first < 32 {
+        first -= 2;
+    }
+    if first < at && outline.keyword(first.saturating_sub(2)) == "import" {
+        return outline.word(first) != "Foundation";
     }
     // `func check<URLProtectionSpace: Own>`, also with `where` or `==`. These aren't:
     // `[URLProtectionSpace: Int]`, `extension URLProtectionSpace: Has`, `case is …:`.
