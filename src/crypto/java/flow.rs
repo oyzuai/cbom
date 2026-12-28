@@ -169,6 +169,8 @@ pub(super) struct Call<'a> {
 pub(super) struct Flow<'a> {
     /// By where they are in the code.
     pub calls: BTreeMap<u32, Call<'a>>,
+    /// Call sites that were resolved from a language's runtime dispatch.
+    pub dispatched: BTreeSet<u32>,
     /// What is put into fields, by class, name and type.
     pub fields: BTreeMap<(&'a str, &'a str, &'a str), Value<'a>>,
     /// What is put into the array that is made at a place, or that a call gave
@@ -176,6 +178,10 @@ pub(super) struct Flow<'a> {
     pub items: BTreeMap<u32, Value<'a>>,
     /// The same by its place in the array, where all of its places are known.
     pub placed: BTreeMap<(u32, i32), Value<'a>>,
+    /// Lengths of object arrays made in this method, if every way agrees.
+    pub array_lengths: BTreeMap<u32, Option<usize>>,
+    /// The constructor call of a Groovy interpolated string, by its allocation.
+    pub gstrings: BTreeMap<u32, Option<u32>>,
     /// Arrays where they aren't.
     pub scattered: BTreeSet<u32>,
     /// Those of them that are a `URL` or `URI`, with the texts it is made of.
@@ -343,6 +349,23 @@ impl<'a> Flow<'a> {
     /// A call at a place. It is there once, whatever ways lead to it.
     pub(super) fn called(&mut self, place: u32, call: Call<'a>, room: &Room) -> Option<()> {
         self.puts_into(call.owner, call.name, &call.arguments, room)?;
+        if let (
+            super::dispatch::GSTRING,
+            "<init>",
+            "([Ljava/lang/Object;[Ljava/lang/String;)V",
+            [Value::One(Source::Made(at)), _, _],
+        ) = (call.owner, call.name, call.kind, call.arguments.as_slice())
+        {
+            room.budget.spend(1)?;
+            self.gstrings
+                .entry(*at)
+                .and_modify(|call| {
+                    if *call != Some(place) {
+                        *call = None;
+                    }
+                })
+                .or_insert(Some(place));
+        }
         if call.owner.is_empty() {
             // The code that is made has them, and does with them what it wants.
             let (parameters, _) = types(call.kind)?;
@@ -771,8 +794,24 @@ impl<'a> Run<'a, '_> {
             0xb6..=0xba => self.call(at, opcode, short()?, state)?,
             0xbb => state.push(Source::Made(u32::try_from(at).ok()?)),
             0xbd => {
-                state.pops(1)?;
-                state.push(Source::Made(u32::try_from(at).ok()?));
+                let length = match state.stack.pop()? {
+                    Value::One(Source::Number(n)) => usize::try_from(n).ok(),
+                    _ => None,
+                };
+                let at = u32::try_from(at).ok()?;
+                let slot = self.flow.array_lengths.entry(at);
+                match slot {
+                    std::collections::btree_map::Entry::Occupied(mut entry) => {
+                        if *entry.get() != length {
+                            entry.insert(None);
+                        }
+                    }
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        self.room.take(1)?;
+                        entry.insert(length);
+                    }
+                }
+                state.push(Source::Made(at));
             }
             0xbc | 0xbe | 0xc1 => {
                 state.pops(1)?;

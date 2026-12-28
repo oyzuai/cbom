@@ -30,6 +30,7 @@ mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
+mod linux_kernel;
 mod native;
 mod node;
 mod plist;
@@ -316,6 +317,8 @@ struct Finding {
     /// The key exchanges a protocol offers when nothing else is set.
     #[serde(deserialize_with = "crate::wire::labels")]
     groups: BTreeSet<&'static str>,
+    #[serde(with = "absorb::defaults")]
+    key_exchange_defaults: BTreeMap<(String, &'static str), Value>,
     /// Those that a setting names.
     #[serde(deserialize_with = "crate::wire::labels")]
     set_groups: BTreeSet<&'static str>,
@@ -340,6 +343,9 @@ impl Finding {
             "protocol"
         };
         let mut out = json!({"kind": kind, "name": algorithm.full_name()});
+        if let Some(successor) = algorithm.standardized_as() {
+            out["standardized_as"] = json!(successor);
+        }
         if algorithm.is_generator() {
             out["generator_for_secrets"] = json!(false);
             out["description"] = json!(algorithms::GENERATOR_NOTE);
@@ -355,9 +361,15 @@ impl Finding {
             }
         }
         // What is set takes the place of what a program does by itself.
-        let (groups, from) = match self.set_groups.is_empty() {
-            true => (&self.groups, "default"),
-            false => (&self.set_groups, "config"),
+        let (groups, from) = if !self.set_groups.is_empty() {
+            (&self.set_groups, "config")
+        } else if self.key_exchange_defaults.values().any(|entry| {
+            let status = entry["status"].as_str().unwrap_or_default();
+            status.starts_with(knowledge::key_exchange::BUILD)
+        }) {
+            (&self.groups, "build")
+        } else {
+            (&self.groups, "default")
         };
         for (key, values) in [
             ("functions", &self.functions),
@@ -375,6 +387,53 @@ impl Finding {
         }
         if !groups.is_empty() {
             out["groups_from"] = json!(from);
+        }
+        if !self.key_exchange_defaults.is_empty() {
+            let mut client_kex = false;
+            let mut server_kex = false;
+            if algorithm == algorithms::ssh() {
+                for (place, _) in self.places.all.keys() {
+                    if place.evidence != Evidence::Config
+                        || !place.symbol.eq_ignore_ascii_case("KexAlgorithms")
+                    {
+                        continue;
+                    }
+                    let path = &place.location;
+                    let server = path.ends_with("/sshd_config")
+                        || path == "sshd_config"
+                        || path.contains("sshd_config.d/");
+                    server_kex |= server;
+                    client_kex |= !server;
+                }
+            }
+            let defaults = self
+                .key_exchange_defaults
+                .values()
+                .cloned()
+                .map(|mut entry| {
+                    let configured = !self.set_groups.is_empty()
+                        || (entry["role"] == "client" && client_kex)
+                        || (entry["role"] == "server" && server_kex);
+                    if configured
+                        && (entry["status"] == knowledge::key_exchange::DEFAULT
+                            || entry["status"] == knowledge::key_exchange::UNCONFIRMED
+                            || entry["status"] == knowledge::key_exchange::BUILD)
+                    {
+                        let fields = entry.as_object_mut().expect("a default entry");
+                        for field in [
+                            "groups",
+                            "protocols",
+                            "source",
+                            "tls13-only",
+                            "x25519mlkem768",
+                        ] {
+                            fields.remove(field);
+                        }
+                        entry["status"] = json!("set by configuration");
+                    }
+                    entry
+                });
+            out["key_exchange_defaults"] = Value::Array(defaults.collect());
         }
         self.places.render(&mut out, named);
         out
@@ -406,8 +465,10 @@ pub struct Cryptography {
     packages: BTreeSet<String>,
     /// What waits until all Java classes are known.
     java: java::Later,
-    #[serde(with = "crate::wire::path_values")]
+    #[serde(with = "crate::wire::path_keys")]
     runtimes: java::runtime::Runtimes,
+    java_sets_groups: bool,
+    java_options_set_groups: bool,
     #[serde(with = "crate::wire::path_values")]
     nodes: node::runtime::Runtimes,
     /// The libraries that programs need, until all files are known.
@@ -447,6 +508,8 @@ pub struct Cryptography {
     dotnet: dotnet::Files,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
+    #[serde(with = "crate::wire::paths")]
+    kernel_sources: BTreeSet<String>,
     /// How many times each reason kept something from being read, and the first
     /// file it did.
     #[serde(with = "absorb::path_reasons")]
@@ -558,7 +621,7 @@ enum Kind {
     GoSource,
     Java,
     JavaSource,
-    CsharpSource,
+    DotnetSource(dotnet::DotnetSource),
     /// All classes of an Android app, or a part of them.
     Android,
     /// Something else that Android apps are made of.
@@ -1006,6 +1069,10 @@ impl Cryptography {
                 }
                 // The digests of what `go.mod` names.
                 "go.sum" => return Ok(()),
+                name if name.to_ascii_lowercase().ends_with(".vbproj") => {
+                    dotnet::basic_project(self, file)?;
+                    return Ok(());
+                }
                 name if [".csproj", ".props", ".targets"]
                     .iter()
                     .any(|end| name.ends_with(end))
@@ -1016,13 +1083,34 @@ impl Cryptography {
                 _ => {}
             }
         }
+        native::openssl::package(self, file)?;
+        java::runtime::options(self, file)?;
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
-            Kind::Other(_) if self.is_source && file.name().ends_with(".cs") => Kind::CsharpSource,
+            kind @ (Kind::Unknown | Kind::Text | Kind::Other(_)) if self.is_source => {
+                match dotnet::DotnetSource::of(file.name()) {
+                    Some(source) => Kind::DotnetSource(source),
+                    None if file.name().ends_with(".fs") => {
+                        Kind::Other("F# source is not read yet")
+                    }
+                    None => kind,
+                }
+            }
             kind => kind,
         };
+        if matches!(
+            kind,
+            Kind::NativeSource
+                | Kind::RustSource
+                | Kind::GoSource
+                | Kind::JavaSource
+                | Kind::DotnetSource(_)
+        ) || matches!(kind, Kind::Settings(format) if format.is_code())
+        {
+            linux_kernel::source_code::raw(self, file)?;
+        }
         // They can be written into any file, also into one that is not read.
         let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
         if is_text {
@@ -1061,7 +1149,7 @@ impl Cryptography {
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::JavaSource => java::source(self, file)?,
-            Kind::CsharpSource => dotnet::source(self, file)?,
+            Kind::DotnetSource(source) => dotnet::source(self, file, source)?,
             Kind::Android => java::read_dex(self, file)?,
             // An app of which only these are read is not read.
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
@@ -1229,6 +1317,7 @@ impl Detector for Cryptography {
         scripts::finish(self);
         python::finish(self);
         rust::finish(self);
+        linux_kernel::source_code::finish(self);
         self.look_for_needed();
         java::runtime::finish(self);
         node::runtime::finish(self);
@@ -1362,7 +1451,6 @@ fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     match extension {
         "pdb" => bytes.starts_with(b"BSJB") || bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n"),
         "kotlin_module" => bytes.starts_with(&[0, 0, 0, 3]),
-        "tasty" => bytes.starts_with(&[0x5c, 0xa1, 0xab, 0x1f]),
         "sjsir" => bytes.starts_with(&[0xca, 0xfe, 0x4a, 0x53]),
         _ => false,
     }
@@ -1480,13 +1568,18 @@ fn is_manual(bytes: &[u8]) -> bool {
 }
 
 /// Code in text, by its first line or the end of its name.
-fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
+fn script(bytes: &[u8], name: &str, extension: &str) -> Option<&'static str> {
+    if name == "jenkinsfile" {
+        return Some("source code is not read yet");
+    }
     Some(match extension {
         "pyx" | "pxd" | "pxi" => "Cython is not read yet",
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
         | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "r"
-        | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp" | "cshtml" | "razor"
-        | "astro" => "source code is not read yet",
+        | "jl" | "ex" | "exs" | "erl" | "clj" | "cljc" | "dart" | "sql" | "jsp" | "cshtml"
+        | "razor" | "astro" | "sc" | "sbt" | "cljs" | "cljr" | "bb" | "gvy" | "gy" | "gsh" => {
+            "source code is not read yet"
+        }
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
@@ -1539,6 +1632,13 @@ fn kind(file: &File) -> Kind {
         .find_map(|end| name.strip_suffix(end))
         .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if extension == "tasty" && bytes.starts_with(&[0x5c, 0xa1, 0xab, 0x1f]) {
+        return match java::tasty(file) {
+            Ok(true) => Kind::Other("has Scala code whose calls are not read"),
+            Ok(false) => Kind::Inert,
+            Err(reason) => Kind::Other(reason),
+        };
+    }
     if extension == "beam" || beam::is_beam(bytes) {
         return Kind::Beam;
     }
@@ -1603,7 +1703,7 @@ fn kind(file: &File) -> Kind {
         if node::is_script(bytes, extension) {
             return Kind::Script;
         }
-        if let Some(what) = script(bytes, extension) {
+        if let Some(what) = script(bytes, name, extension) {
             return Kind::Other(what);
         }
     }

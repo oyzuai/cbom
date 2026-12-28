@@ -194,6 +194,88 @@ fn a_shared_layer_uses_the_current_images_locations() {
     );
 }
 
+/// Files in a tar archive, each whole and readable by all.
+fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, bytes) in files {
+        let mut head = [0; 512];
+        head[..name.len()].copy_from_slice(name.as_bytes());
+        head[100..107].copy_from_slice(b"0000755");
+        head[124..135].copy_from_slice(format!("{:011o}", bytes.len()).as_bytes());
+        head[148..156].fill(b' ');
+        head[156] = b'0';
+        head[257..265].copy_from_slice(b"ustar\x0000");
+        let sum: u32 = head.iter().map(|byte| u32::from(*byte)).sum();
+        head[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        out.extend(head);
+        out.extend(*bytes);
+        out.resize(out.len().next_multiple_of(512), 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn what_libraries_offer_is_the_same_from_kept_layers() {
+    let scratch = Scratch::new();
+    let built = |name: &str| {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+        fs::read(folder.join(name)).unwrap()
+    };
+    let class = include_bytes!("made/Client.class");
+    let one = archive(&[
+        ("app/go.zst", &built("go-tls.zst")),
+        ("app/Client.class", class),
+        ("app/jvm.options", b"-Djdk.tls.namedGroups=x25519\n"),
+    ]);
+    let two = archive(&[
+        ("app/rust.zst", &built("rust-tls.zst")),
+        ("app/c.zst", &built("c-linux-amd64.zst")),
+        ("jdk-a/release", b"JAVA_VERSION=\"11.0.34\"\n"),
+        ("jdk-b/release", b"JAVA_VERSION=\"25.0.5\"\n"),
+    ]);
+    let layers = ["a", "b"].map(|digit| format!("{}/layer.tar", digit.repeat(64)));
+    let manifest = serde_json::json!([{"Config": "c.json", "RepoTags": null, "Layers": layers}]);
+    let config =
+        br#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#;
+    let image = archive(&[
+        (&layers[0], &one),
+        (&layers[1], &two),
+        ("c.json", config),
+        ("manifest.json", manifest.to_string().as_bytes()),
+    ]);
+    let path = scratch.0.join("image.tar");
+    fs::write(&path, image).unwrap();
+
+    let limits = Limits::default();
+    let mut serial = Cryptography::new([]);
+    let old = walk::artifact(&path, "image.tar", &mut [&mut serial], limits).to_string();
+    for library in ["crypto/tls", "SunJSSE", "rustls", "OpenSSL"] {
+        assert!(
+            old.contains(&format!("\"library\":\"{library}\"")),
+            "{library}"
+        );
+    }
+    let mut apart = Cryptography::new([]);
+    let new = walk::artifact_layers(&path, "image.tar", &mut apart, limits).to_string();
+    assert_eq!(old, new);
+
+    let folder = scratch.0.join("kept");
+    let fresh = scan(&path, None);
+    scan(&path, Some(&folder));
+    // Another name, so that each place in the report has to be the new one.
+    let moved = scratch.0.join("other.tar");
+    fs::rename(&path, &moved).unwrap();
+    let kept = scan(&moved, Some(&folder));
+    assert!(String::from_utf8_lossy(&kept.stderr).contains("reused 2 image layers"));
+    let fresh_there = scan(&moved, None);
+    assert_ne!(fresh.stdout, fresh_there.stdout);
+    assert_eq!(
+        without_reuse(&kept.stdout),
+        without_reuse(&fresh_there.stdout)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_writable_by_other_users_is_ignored() {

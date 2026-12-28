@@ -1,5 +1,33 @@
 {
   "planted": {
+    "cipher-marks": [
+      {"name": "ChaCha20", "kind": "cipher", "evidence": "linked"},
+      {"name": "Salsa20", "kind": "cipher", "evidence": "linked"},
+      {"name": "BLAKE2s", "kind": "digest", "evidence": "linked"},
+      {"name": "scrypt", "kind": "password", "evidence": "linked"}
+    ],
+    "linux-kernel": [
+      {"name": "AES-CBC", "kind": "cipher", "in": "cipher.c"},
+      {"name": "HMAC-SHA-1", "kind": "digest", "in": "digest.cpp"},
+      {"name": "AES-GCM", "kind": "cipher", "in": "aead.rs"},
+      {"name": "3DES-ECB", "kind": "cipher", "in": "cipher.go"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "aead.py"},
+      {"name": "HMAC-SHA-256", "kind": "digest", "in": "aead.py"}
+    ],
+    "java-newer-algorithms": [
+      {"name": "SLH-DSA-SHAKE-192s", "kind": "signature"},
+      {"name": "Kyber768", "kind": "key exchange"},
+      {"name": "X25519 + ML-KEM-768", "kind": "key exchange"},
+      {"name": "Falcon-512", "kind": "signature"},
+      {"name": "XMSS-SHA2_16_256", "kind": "signature"}
+    ],
+    "kotlin-newer-algorithms": [
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "FrodoKEM-976-SHAKE", "kind": "key exchange"},
+      {"name": "AES-GCM-256", "kind": "cipher"}
+    ],
+    "real-jvm-des": [{"name": "DES-ECB", "kind": "cipher"}],
+    "real-jvm-p192": [{"name": "EC-P-192", "kind": "signature"}],
     "java-library-calls": [
       {"name": "bcrypt", "kind": "password"},
       {"name": "SHA-256", "kind": "digest"},
@@ -537,6 +565,24 @@
         "kind": "digest"
       }
     ],
+    "dotnet-pages": [
+      {"name": "SHA-256", "kind": "digest", "in": "Seal.vb"},
+      {"name": "SHA-384", "kind": "digest", "in": "Seal.vb"},
+      {"name": "AES", "kind": "cipher", "in": "Seal.vb"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "Seal.vb"},
+      {"name": "SHA-512", "kind": "digest", "in": "Default.aspx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.ascx"},
+      {"name": "SHA-1", "kind": "digest", "in": "Hash.ashx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-512", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-256", "kind": "digest", "in": "Hash.razor"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.razor"}
+    ],
+    "webforms-compiled": [
+      {"name": "SHA-1", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-512", "kind": "digest"}
+    ],
     "basic": [
       {
         "name": "AES-ECB",
@@ -880,6 +926,12 @@
     "sha256": [
       {
         "name": "SHA-256",
+        "kind": "digest"
+      }
+    ],
+    "sha512": [
+      {
+        "name": "SHA-512",
         "kind": "digest"
       }
     ],
@@ -3150,6 +3202,12 @@
         "kind": "digest"
       }
     ],
+    "rust-library-tls": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "machines": [
       {
         "name": "AES-CBC-256",
@@ -3619,6 +3677,22 @@
   },
   "cases": [
     {
+      "artifact": "linux-kernel-source.tar",
+      "stack": "Linux kernel cryptography",
+      "shape": "C, C++, Rust, Go and Python sources using AF_ALG",
+      "planted": ["linux-kernel"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "linux-kernel-clean.tar",
+      "stack": "Linux kernel cryptography",
+      "shape": "Sources using ordinary socket addresses",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
       "artifact": "stretch-rust-source.zip",
       "stack": "Rust",
       "shape": "Source with password stretching calls and parameter constructors",
@@ -3980,7 +4054,7 @@
     {
       "artifact": "go-tls.zst",
       "stack": "Go",
-      "shape": "TLS server",
+      "shape": "TLS server with Go 1.27.5 build information",
       "planted": [
         "tls"
       ],
@@ -4064,6 +4138,30 @@
         "names cryptography, and a variable or template chooses which when it is used",
         "runs a command that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "java-newer-algorithms.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Java factories and Bouncy Castle parameter constants",
+      "planted": ["java-newer-algorithms"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "kotlin-newer-algorithms.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Aliased factory and Bouncy Castle and AndroidX parameter constants",
+      "planted": ["kotlin-newer-algorithms"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "java-newer-algorithms-clean.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Unrelated local factories and constants",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "java-library-calls.zip",
@@ -4266,6 +4364,511 @@
       "coverage": "covered"
     },
     {
+      "artifact": "clojure12-source.jar",
+      "stack": "Clojure",
+      "shape": "Jar with Clojure source only",
+      "planted": ["sha512"],
+      "coverage": "not-covered",
+      "unread": ["samples/clojure_call.clj: source code is not read yet"],
+      "misses": {"SHA-512": "The source in the jar has no compiled class"}
+    },
+    {
+      "artifact": "groovy25-get.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 JCA factory",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "DES-ECB": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy25-new.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 curve constructor",
+      "planted": [
+        "real-jvm-p192"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "EC-P-192": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy25-ext.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 digest extension",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "MD5": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy25-gstr.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 interpolated cipher name",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "DES-ECB": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy25-prop.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 TLS protocol property",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy25-nested.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 nested classes, which the compiler gives forwarding methods",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy25-clean.jar",
+      "stack": "Groovy",
+      "shape": "Clean Groovy 2.5.23 jar",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy25-url.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 2.5.23 URL text property",
+      "planted": ["tls"],
+      "coverage": "partial",
+      "unread": ["uses Groovy call-site arrays whose calls are not read"],
+      "misses": {"TLS": "This compiler uses Groovy call-site arrays"}
+    },
+    {
+      "artifact": "groovy30-get.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 JCA factory",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "DES-ECB": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy30-new.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 curve constructor",
+      "planted": [
+        "real-jvm-p192"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "EC-P-192": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy30-ext.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 digest extension",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "MD5": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy30-gstr.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 interpolated cipher name",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "uses Groovy call-site arrays whose calls are not read"
+      ],
+      "misses": {
+        "DES-ECB": "This compiler uses Groovy call-site arrays"
+      }
+    },
+    {
+      "artifact": "groovy30-prop.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 TLS protocol property",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy30-nested.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 nested classes, which the compiler gives forwarding methods",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy30-clean.jar",
+      "stack": "Groovy",
+      "shape": "Clean Groovy 3.0.22 jar",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-get.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 JCA factory",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-new.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 curve constructor",
+      "planted": [
+        "real-jvm-p192"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-ext.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 digest extension",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-gstr.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 interpolated cipher name",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-prop.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 TLS protocol property",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-nested.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 nested classes, which the compiler gives forwarding methods",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-clean.jar",
+      "stack": "Groovy",
+      "shape": "Clean Groovy 4.0.24 jar",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-digest.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 chained message digest",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-dyn.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 computed method name",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "DES-ECB": "The method name is chosen at run time"
+      }
+    },
+    {
+      "artifact": "groovy40-ref.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 method pointer",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "DES-ECB": "The method pointer may be invoked elsewhere"
+      }
+    },
+    {
+      "artifact": "groovy40-with.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 closure delegation",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "DES-ECB": "The closure delegate is chosen at run time"
+      }
+    },
+    {
+      "artifact": "groovy40-propuntyped.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 untyped protocol property",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "TLS": "The receiver type is unknown"
+      }
+    },
+    {
+      "artifact": "groovy40-url.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 URL text property",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-url2.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 text converted to a URL",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-exec.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 4.0.24 command extension",
+      "planted": [
+        "md5"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy30-indy-get.jar",
+      "stack": "Groovy",
+      "shape": "Groovy 3.0.22 JCA factory with invokedynamic",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "groovy40-noise.zip",
+      "stack": "Groovy",
+      "shape": "Groovy 4 ordinary dynamic calls",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [
+        "n_getInstance.jar!/G.class: an algorithm is chosen when it runs"
+      ]
+    },
+    {
+      "artifact": "clojure112-cget.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12.0 JCA factory",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clojure112-cgetd.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12.0 JCA factory reached through a Var",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": ["an algorithm is chosen when it runs"],
+      "misses": {"DES-ECB": "The compiler invokes the current value of a Clojure Var"}
+    },
+    {
+      "artifact": "clojure112-cnewd.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12.0 constructor with a runtime curve",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [
+        "a curve is chosen when it runs"
+      ]
+    },
+    {
+      "artifact": "clojure112-csetp.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12.0 reflective instance method",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "TLS": "The receiver type is unknown"
+      }
+    },
+    {
+      "artifact": "clojure112-cfld.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12.0 reflective field assignment",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ]
+    },
+    {
+      "artifact": "clojure112-cbean.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12.0 reflective factory with an unknown receiver",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "DES-ECB": "The reflective receiver type is unknown"
+      }
+    },
+    {
+      "artifact": "clojure112-cclean.jar",
+      "stack": "Clojure",
+      "shape": "Clojure 1.12.0 clean reflective getter",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "scala213-sget.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13.15 JCA factory",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "scala213-sinterp.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13.15 interpolated cipher name",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "DES-ECB": "The cipher mode is supplied when it runs"
+      }
+    },
+    {
+      "artifact": "scala213-smap.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13.15 mapped JCA factory",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "DES-ECB": "The argument passes through the collection library"
+      }
+    },
+    {
+      "artifact": "scala213-slazy.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13.15 lazy value",
+      "planted": [
+        "real-jvm-des"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "scala213-sstruct.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13.15 structural method lookup",
+      "planted": [
+        "tls"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "an algorithm is chosen when it runs"
+      ],
+      "misses": {
+        "TLS": "The structural receiver type is unknown"
+      }
+    },
+    {
+      "artifact": "scala213-sclean.jar",
+      "stack": "Scala",
+      "shape": "Scala 2.13.15 clean compiled class",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
       "artifact": "Planted.dll",
       "stack": ".NET",
       "shape": "Assembly",
@@ -4380,6 +4983,29 @@
       "unread": [
         "may turn the check of certificates off, which is only known when it runs"
       ]
+    },
+    {
+      "artifact": "dotnet-pages.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor source",
+      "planted": ["dotnet-pages"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "dotnet-pages-clean.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor without cryptography",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "webforms-compiled.zip",
+      "stack": "ASP.NET Web Forms",
+      "shape": "Precompiled pages, controls and handlers for .NET Framework 4.8.1",
+      "planted": ["webforms-compiled"],
+      "coverage": "covered"
     },
     {
       "artifact": "Basic.dll",
@@ -5032,6 +5658,21 @@
         "AES-GCM": "The call that encrypts, without the size",
         "ECDSA": "The call that signs, without the curve"
       }
+    },
+    {
+      "artifact": "cipher-marks-planted.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified cipher signatures",
+      "planted": ["cipher-marks"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cipher-marks-clean.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified integer operations",
+      "planted": [],
+      "coverage": "covered",
+      "nameless": true
     },
     {
       "artifact": "web.min.js",
@@ -6086,8 +6727,8 @@
           "Only that it is there, and not in which size or mode, since no names are left"
         ],
         "ChaCha20-Poly1305": [
-          "ChaCha",
-          "Only that it is there, and not in which size or mode, since no names are left"
+          "ChaCha20 or Salsa20",
+          "The shared constants do not distinguish the stream ciphers"
         ],
         "3DES-CBC": [
           "DES",
@@ -6153,7 +6794,7 @@
       "also": {
         "EC-P-256": "The curve of ECDSA",
         "SHA-512": "Ed25519 uses it",
-        "BLAKE2": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it"
       }
     },
     {
@@ -6266,7 +6907,7 @@
         ],
         "ChaCha20-Poly1305": [
           "ChaCha20-Poly1305",
-          "Only that it is there, since no names are left to say who uses it"
+          "Its constants show that it is linked, without telling who uses it"
         ],
         "3DES-CBC": [
           "DES",
@@ -6340,7 +6981,7 @@
     {
       "artifact": "rust-tls.zst",
       "stack": "Rust",
-      "shape": "Program that uses ring and rustls",
+      "shape": "Program that supplies the ring provider to rustls 0.23.49",
       "planted": [
         "rust-tls"
       ],
@@ -6441,6 +7082,22 @@
         "rust",
         "rust-off"
       ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-planted.zip",
+      "stack": "Rust",
+      "shape": "Source using TLS libraries",
+      "planted": ["rust-library-tls"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-clean.zip",
+      "stack": "Rust",
+      "shape": "Source using plain connections and local types",
+      "planted": [],
       "coverage": "covered",
       "source": true
     },
