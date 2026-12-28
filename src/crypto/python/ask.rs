@@ -49,8 +49,8 @@ pub(super) struct Asker<'a, 'p> {
     paddings: HashSet<(u32, u32)>,
     /// What isn't known of each library, and the first file that asks for it.
     unknown: BTreeMap<(Unknown, String), (String, BTreeSet<String>)>,
-    /// Functions that `partial` calls later on.
-    partly: HashSet<At>,
+    /// References covered by a call or setting.
+    covered: HashSet<At>,
     /// What was said of a line by now.
     said: HashSet<(u32, String)>,
     /// The file is one of a library that is reported as a whole.
@@ -86,7 +86,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         used: HashSet::new(),
         paddings: HashSet::new(),
         unknown: BTreeMap::new(),
-        partly: HashSet::new(),
+        covered: HashSet::new(),
         said: HashSet::new(),
         in_library: false,
         derives: Derives::default(),
@@ -98,7 +98,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         asker.used.clear();
         asker.around = None;
         asker.said.clear();
-        asker.partly.clear();
+        asker.covered.clear();
         asker.in_library = of_library[module.place as usize];
         asker.file(module);
         if asker.program.steps == 0 {
@@ -216,7 +216,7 @@ impl Asker<'_, '_> {
             }
         }
         for mention in &module.mentions {
-            if self.partly.contains(&mention.value) {
+            if self.covered.contains(&mention.value) {
                 continue;
             }
             (self.line, self.scope) = (mention.line, mention.scope);
@@ -287,7 +287,9 @@ impl Asker<'_, '_> {
             .found_versions(place, fact)
             .versions
             .extend(version);
-        if version.is_none() {
+        if version.is_some() {
+            self.covered.insert(set.value);
+        } else {
             self.missed("sets a TLS version that could not be read");
         }
     }
@@ -875,7 +877,7 @@ impl Asker<'_, '_> {
                     }
                     _ => continue,
                 };
-                self.partly.insert(*first);
+                self.covered.insert(*first);
                 if self.arg(at, arg).is_some() {
                     self.with_arguments(&path, means, at, None);
                 } else {
