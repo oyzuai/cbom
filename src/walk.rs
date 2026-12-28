@@ -215,8 +215,8 @@ impl Readers<'_, '_> {
     }
 }
 
-fn unread(detector: &mut dyn Detector, path: &str, reason: &Cow<'static, str>) {
-    match reason {
+fn unread_at(path: &str, reason: Cow<'static, str>) -> impl FnMut(&mut dyn Detector) + '_ {
+    move |detector| match &reason {
         Cow::Borrowed(text) => detector.unread_fixed(path, text),
         Cow::Owned(text) => detector.unread(path, text),
     }
@@ -587,9 +587,7 @@ impl Walk<'_, '_> {
     }
 
     fn unread(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
-        let reason = reason.into();
-        self.detectors
-            .each(|detector| unread(detector, path, &reason));
+        self.detectors.each(unread_at(path, reason.into()));
     }
 
     /// Why reading failed: the limit, or else this.
@@ -984,7 +982,7 @@ impl Walk<'_, '_> {
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
             let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
-                unread(detector, path, &reason);
+                unread_at(path, reason)(detector);
             }
         });
     }

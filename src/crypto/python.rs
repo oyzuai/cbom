@@ -357,7 +357,7 @@ fn sip_hash(rounds: usize, key: u64, bytes: &[u8]) -> u64 {
 
 /// The text of a source, whatever it is written in. Encodings in which a byte of
 /// ASCII can be a part of another letter could hide what is there.
-fn decoded(bytes: &[u8]) -> Result<String, String> {
+fn decoded(bytes: &[u8]) -> Result<String, &'static str> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut declared = bytes.split(|byte| *byte == b'\n').take(2).flat_map(|line| {
         let line = String::from_utf8_lossy(line.trim_ascii_start()).into_owned();
@@ -386,10 +386,9 @@ fn decoded(bytes: &[u8]) -> Result<String, String> {
         {
             Some(bytes.iter().copied().map(char::from).collect())
         }
-        _ => return Err("is written in an encoding that is not read".to_owned()),
+        _ => return Err("is written in an encoding that is not read"),
     };
-    text.filter(|text| !text.contains('\0'))
-        .ok_or_else(|| DAMAGED.to_owned())
+    text.filter(|text| !text.contains('\0')).ok_or(DAMAGED)
 }
 
 /// Whether anything in it could be about cryptography, or about code that is only
