@@ -634,6 +634,20 @@ fn third_party_algorithm_names_require_a_certain_mapping() {
 }
 
 #[test]
+fn openssl_header_identifies_a_tls_maximum() {
+    let files = Files::new("openssl-tls-max");
+    let path = files.write("max.c", "#include <openssl/ssl.h>\nvoid set(SSL_CTX *ctx) {\n    SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION);\n}\n");
+    let output = program().arg("scan").arg(path).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"new","because":"Check the explicit upper bound","protocol_version":"TLS 1.3"}"#,
+    )
+    .unwrap();
+    let report = serde_json::to_value(rules.check_bytes(&output.stdout, false).unwrap()).unwrap();
+    assert_eq!(rule(&report, "new")["kept"], 1, "{report}");
+}
+
+#[test]
 fn pbes1_names_the_cipher_and_hash_when_the_scheme_identifies_them() {
     let files = Files::new("pbes1");
     let java = files.write(

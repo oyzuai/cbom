@@ -590,22 +590,23 @@ fn read_as(
     Some((reasons, whole))
 }
 
-fn evp_header(tokens: &[Token]) -> bool {
-    if matches!(tokens.first().map(|token| &token.kind), Some(Text(path)) if path == "openssl/evp.h")
+fn openssl_header(tokens: &[Token]) -> bool {
+    if matches!(tokens.first().map(|token| &token.kind), Some(Text(path)) if matches!(path.as_str(), "openssl/evp.h" | "openssl/ssl.h"))
     {
         return true;
     }
-    let kinds = tokens.iter().take(8).map(|token| &token.kind);
-    kinds.eq([
-        &Sign(b'<'),
-        &Word("openssl"),
-        &Sign(b'/'),
-        &Word("evp"),
-        &Sign(b'.'),
-        &Word("h"),
-        &Sign(b'>'),
-        &End,
-    ])
+    ["evp", "ssl"].into_iter().any(|header| {
+        tokens.iter().take(8).map(|token| &token.kind).eq([
+            &Sign(b'<'),
+            &Word("openssl"),
+            &Sign(b'/'),
+            &Word(header),
+            &Sign(b'.'),
+            &Word("h"),
+            &Sign(b'>'),
+            &End,
+        ])
+    })
 }
 
 fn place(
@@ -810,7 +811,7 @@ impl<'a> Reader<'a, '_> {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
                     match *word {
-                        "include" => self.openssl |= evp_header(&self.all[at + 1..]),
+                        "include" => self.openssl |= openssl_header(&self.all[at + 1..]),
                         "if" | "ifdef" | "ifndef" => {
                             let is_never = self.is_never(at);
                             sides.push(Sides {
@@ -1538,7 +1539,14 @@ impl<'a> Reader<'a, '_> {
         }
         if sets_version(word) {
             let values = self.argument(at + 1, 1)?;
-            let single = values.len() == 1;
+            let bound = match word {
+                "SSL_set_min_proto_version" | "SSL_CTX_set_min_proto_version" => Some(true),
+                "SSL_set_max_proto_version" | "SSL_CTX_set_max_proto_version" => Some(false),
+                _ => None,
+            }
+            .filter(|_| self.openssl && plain && !self.local.contains(word));
+            let single = values.len() == 1 && self.is_one(at + 1, 1)? == Some(true);
+            let mut known = false;
             for value in values {
                 let version = match value {
                     Value::Name(name) => version(name),
@@ -1546,14 +1554,18 @@ impl<'a> Reader<'a, '_> {
                     Value::Text(_) | Value::Or => None,
                 };
                 if let Some(version) = version {
-                    let facts = if single && self.openssl && plain && !self.local.contains(word) {
-                        TlsVersions::bound(version, word.contains("_set_min_"))
-                    } else {
-                        TlsVersions::Unseen
-                    };
+                    let facts = bound
+                        .filter(|_| single)
+                        .map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
+                    known |= facts != TlsVersions::Unseen;
                     let finding = self.into.found_versions(place(word), facts);
                     finding.versions.insert(version);
                 }
+            }
+            if bound.is_some() && !known {
+                self.into.found(tls(), None, place(word));
+                self.reasons
+                    .insert("sets a TLS version that could not be read");
             }
             return Some(());
         }
