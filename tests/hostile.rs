@@ -1184,6 +1184,111 @@ fn beam_compiled_capture_names_the_algorithm() {
     assert!(!unread(&answer).contains("target is chosen when it runs"));
 }
 
+/// Modules that `erlc` of OTP 25 made of the file beside each.
+fn beam(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/beam/{name}.beam"));
+    scan("m.beam", &fs::read(path).unwrap(), Limits::default())
+}
+
+#[test]
+fn beam_calls_that_are_handed_on_are_not_overlooked() {
+    for name in [
+        "phi", "phi2", "phi3", "mapup", "mapup2", "mapup3", "funarg", "funarg2", "dynarg", "timer",
+        "tc", "rpc", "proc", "erpc", "later",
+    ] {
+        let answer = beam(name);
+        assert!(
+            unread(&answer).contains("external BEAM fun"),
+            "{name}: {answer}"
+        );
+    }
+    for name in ["clean", "cleanM", "rand", "httpc5"] {
+        let answer = beam(name);
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+        assert_eq!(names(&answer), [""; 0], "{name}: {answer}");
+    }
+}
+
+#[test]
+fn beam_calls_are_named() {
+    for (name, expected) in [
+        ("md5bif", "MD5"),
+        ("md5cap", "MD5"),
+        ("closure", "MD5"),
+        ("try2", "MD5"),
+        ("trim", "MD5"),
+        ("des", "3DES-CBC"),
+        ("mlkem", "ML-KEM-768"),
+        ("ssl9", "TLS"),
+        ("sshc", "SSH"),
+    ] {
+        let answer = beam(name);
+        assert_eq!(names(&answer), [expected], "{name}: {answer}");
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+    }
+    assert_eq!(
+        beam("ssl9")["findings"]["cryptography"][0]["certificate_check"],
+        "off"
+    );
+}
+
+#[test]
+fn a_key_among_the_constants_of_a_beam_module_is_found() {
+    let mut keys = Vec::new();
+    flate2::read::GzDecoder::new(&*built("keys.tar.gz"))
+        .read_to_end(&mut keys)
+        .unwrap();
+    let text = String::from_utf8_lossy(&keys);
+    let line = |word: &str| format!("-----{word} PRIVATE KEY-----\n");
+    let (start, end) = (text.find(&line("BEGIN")).unwrap(), line("END"));
+    let key = &text[start..start + text[start..].find(&end).unwrap() + end.len()];
+
+    // One text is all that the packed table of this module holds.
+    let long = |length: usize| u32::try_from(length).unwrap().to_be_bytes();
+    let term = [&[131, 109][..], &long(key.len()), key.as_bytes()].concat();
+    let table = [&long(1)[..], &long(term.len()), &term].concat();
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    packed.write_all(&table).unwrap();
+    let packed = [&long(table.len())[..], &packed.finish().unwrap()].concat();
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/beam/text.beam");
+    let module = fs::read(path).unwrap();
+    let at = module.windows(4).position(|word| word == b"LitT").unwrap() + 4;
+    let old = u32::from_be_bytes(module[at..at + 4].try_into().unwrap()) as usize;
+    let mut made = [&module[..at], &long(packed.len()), &packed].concat();
+    made.resize(made.len().next_multiple_of(4), 0);
+    made.extend_from_slice(&module[at + 4 + old.next_multiple_of(4)..]);
+    let size = long(made.len() - 8);
+    made[4..8].copy_from_slice(&size);
+
+    let answer = scan("m.beam", &made, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(
+        answer["findings"].to_string().contains("private-key"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn settings_in_an_erlang_application_are_not_overlooked() {
+    let app = |env: &str| {
+        format!("{{application, x, [{{applications, [ssl]}}, {{env ,\n [{env}]}}]}}.\n")
+    };
+    let answer = scan("x.app", app("").as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    is_reported(
+        "x.app",
+        app("{ssl_options, [{verify, verify_none}]}").as_bytes(),
+        "names cryptography",
+    );
+    for env in ["'env'", "% settings\n env"] {
+        let app = format!(
+            "{{application, x, [{{applications, [ssl]}}, {{{env}, [{{verify, verify_none}}]}}]}}.\n"
+        );
+        is_reported("x.app", app.as_bytes(), "names cryptography");
+    }
+}
+
 #[test]
 fn erlang_release_files_are_recognized_by_their_contents() {
     for (path, data) in [
@@ -10488,4 +10593,28 @@ func Tag(x any) {{ tag(sha256.New, x) }}
             "{subject}: {answer}"
         );
     }
+}
+
+/// `clang --target=x86_64-pc-windows-msvc -O2`, or aarch64, and lld-link without a
+/// library. One asks `GetProcAddress` for `Beep` alone and has `MD5_Init` as a text. The
+/// others also keep the address of `GetProcAddress` in a register and ask it for that.
+#[test]
+fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
+    let told = |bytes: &[u8]| {
+        let answer = scan("a.exe", bytes, Limits::default());
+        unread(&answer).contains("MD5_Init")
+            || answer["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["name"] == "MD5")
+    };
+    assert!(!told(include_bytes!("made/lookup-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-arm64.exe")));
+    // `GP keep = GetProcAddress;` outside of a function, as in SQLite's table.
+    assert!(told(include_bytes!("made/lookups-table-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
+    // `ask(&__imp_GetProcAddress)`, which calls it from there.
+    assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
 }
