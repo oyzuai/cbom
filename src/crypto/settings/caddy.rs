@@ -4,8 +4,8 @@ use super::{
     lines,
     meaning::{names_any, Reader, BROKEN, CHOSEN, TOO_MUCH, UNKNOWN},
 };
-use crate::crypto::{checks::Checks, Evidence};
-use std::borrow::Cow;
+use crate::crypto::{checks::Checks, material, Cryptography, Evidence, MAX_NAME};
+use std::{borrow::Cow, collections::BTreeSet};
 
 const KEYS: &[&str] = &["ed25519", "p256", "p384", "rsa2048", "rsa4096"];
 const CURVES: &[&str] = &[
@@ -34,6 +34,24 @@ const CIPHERS: &[&str] = &[
 const MAX_DEPTH: usize = 200;
 const MAX_WORDS: usize = 4096;
 const MAX_REASONS: usize = 16;
+const UNRESOLVED: &str = "names certificate files that were not resolved";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(in crate::crypto) struct CaddyFiles {
+    #[serde(with = "crate::wire::path")]
+    file: String,
+    pairs: Vec<Pair>,
+    missed: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Pair {
+    #[serde(with = "crate::wire::path")]
+    certificate: String,
+    #[serde(with = "crate::wire::path")]
+    key: String,
+    line: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -61,6 +79,7 @@ struct Block<'t> {
     line: u32,
     scope: Scope,
     curves: Option<(u32, Vec<Word<'t>>)>,
+    invalid_curves: bool,
 }
 
 struct Word<'t> {
@@ -247,9 +266,16 @@ impl<'t> Rows<'t> {
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let previous = reader.reason_limit.replace((MAX_REASONS, 0));
-    read_file(reader, text);
+    let mut pairs = Vec::new();
+    read_file(reader, text, &mut pairs);
     let count = std::mem::replace(&mut reader.reason_limit, previous).map_or(0, |(_, count)| count);
-    if count > MAX_REASONS {
+    if !pairs.is_empty() {
+        reader.into.caddy_files.push(CaddyFiles {
+            file: reader.file.path.to_owned(),
+            pairs,
+            missed: count,
+        });
+    } else if count > MAX_REASONS {
         reader.missed_at(
             "",
             0,
@@ -258,7 +284,40 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     }
 }
 
-fn read_file(reader: &mut Reader, text: &str) {
+pub(in crate::crypto) fn finish(into: &mut Cryptography) {
+    let files = std::mem::take(&mut into.caddy_files);
+    if files.is_empty() {
+        return;
+    }
+    let wanted: BTreeSet<_> = files
+        .iter()
+        .flat_map(|file| &file.pairs)
+        .flat_map(|pair| [pair.certificate.as_str(), pair.key.as_str()])
+        .collect();
+    let (certificates, keys) = material::tls_files(into, &wanted);
+    for file in files {
+        let mut count = file.missed;
+        for pair in file.pairs {
+            if !certificates.contains(&pair.certificate) || !keys.contains(&pair.key) {
+                count += 1;
+                if count <= MAX_REASONS {
+                    into.missed_at(
+                        &format!("{}:{} (tls)", file.file, pair.line),
+                        UNRESOLVED.into(),
+                    );
+                }
+            }
+        }
+        if count > MAX_REASONS {
+            into.missed_at(
+                &file.file,
+                format!("has {} more unread settings", count - MAX_REASONS).into(),
+            );
+        }
+    }
+}
+
+fn read_file(reader: &mut Reader, text: &str, pairs: &mut Vec<Pair>) {
     if reader.file.budget.spend(text.len()).is_none() {
         return reader.missed_at("", 1, TOO_MUCH);
     }
@@ -303,16 +362,24 @@ fn read_file(reader: &mut Reader, text: &str) {
         if opens {
             words.pop();
         }
-        if let Some(block) = blocks.last_mut().filter(|block| {
-            block.scope == Scope::Http
-                && words.first().is_some_and(|word| word.text == "tls_curves")
-        }) {
-            if opens {
-                reader.missed_at("tls_curves", line, BROKEN);
-                block.curves = None;
-            } else {
-                block.curves = Some((line, words.split_off(1)));
-                continue;
+        if let Some(block) = blocks.last_mut().filter(|block| block.scope == Scope::Http) {
+            match words.first().map(|word| &*word.text) {
+                Some("tls_curves") if opens || words.len() == 1 => {
+                    reader.missed_at("tls_curves", line, BROKEN);
+                    block.curves = None;
+                    block.invalid_curves = true;
+                    if !opens {
+                        continue;
+                    }
+                }
+                Some("tls_curves") => {
+                    if !block.invalid_curves {
+                        block.curves = Some((line, words.split_off(1)));
+                    }
+                    continue;
+                }
+                Some(name) if name == "import" || variable(name) => block.curves = None,
+                _ => {}
             }
         }
         let name = words.first().map_or("", |word| &*word.text);
@@ -380,7 +447,7 @@ fn read_file(reader: &mut Reader, text: &str) {
                 Scope::Site
             }
             (Some((scope, parent)), name) => {
-                directive(reader, scope, parent, name, args, line, opens)
+                directive(reader, (scope, parent), name, args, line, opens, pairs)
             }
         };
         if opens {
@@ -402,6 +469,7 @@ fn read_file(reader: &mut Reader, text: &str) {
                 line,
                 scope,
                 curves: None,
+                invalid_curves: false,
             });
             saw_block = true;
         }
@@ -417,12 +485,12 @@ fn variable(word: &str) -> bool {
 
 fn directive(
     reader: &mut Reader,
-    scope: Scope,
-    parent: &str,
+    (scope, parent): (Scope, &str),
     name: &str,
     args: &[Word<'_>],
     line: u32,
     opens: bool,
+    pairs: &mut Vec<Pair>,
 ) -> Scope {
     let arg = args.first().map_or("", |arg| &*arg.text);
     match (scope, name) {
@@ -441,7 +509,11 @@ fn directive(
                 }
                 2 if args.iter().all(|word| !word.text.is_empty()) => {
                     reader.tls(name, line);
-                    reader.missed_at(name, line, "names certificate files that were not resolved");
+                    if let Some(pair) = pair(reader, arg, &args[1].text, line) {
+                        pairs.push(pair);
+                    } else {
+                        reader.missed_at(name, line, UNRESOLVED);
+                    }
                 }
                 _ => {
                     reader.missed_at(name, line, BROKEN);
@@ -598,6 +670,46 @@ fn directive(
     }
 }
 
+fn pair(reader: &mut Reader, certificate: &str, key: &str, line: u32) -> Option<Pair> {
+    let file = reader.file.path;
+    let (directory, _) = file.rsplit_once('/')?;
+    let in_directory = |path: &str| {
+        if path.starts_with('/')
+            || path.contains([':', '\\', '!'])
+            || path.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let mut relative = path.split('/').filter(|part| !matches!(*part, "" | "."));
+        let first = relative.next()?;
+        let mut joined = format!("{directory}/{first}");
+        if first == ".." {
+            return None;
+        }
+        for part in relative {
+            if part == ".." {
+                return None;
+            }
+            joined.push('/');
+            joined.push_str(part);
+        }
+        Some(joined)
+    };
+    if file.len() > MAX_NAME || certificate.len() > MAX_NAME || key.len() > MAX_NAME {
+        return None;
+    }
+    let certificate = in_directory(certificate)?;
+    let key = in_directory(key)?;
+    reader
+        .into
+        .keep(certificate.len() + key.len() + file.len() + size_of::<Pair>())
+        .then(|| Pair {
+            certificate,
+            key,
+            line: reader.at(line),
+        })
+}
+
 fn upstreams(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32) {
     if args
         .iter()
@@ -631,10 +743,30 @@ fn list(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32, opens: bo
     {
         return reader.missed_at(name, line, UNKNOWN);
     }
-    let value = args
+    if known == "protocols" {
+        let min = &*args[0].text;
+        let max = args.get(1).map_or("tls1.3", |word| &*word.text);
+        let range = PROTOCOLS
+            .iter()
+            .copied()
+            .filter(|version| *version >= min && *version <= max)
+            .map(|version| &version[3..]);
+        reader.tls(name, line).versions.extend(range);
+        return;
+    }
+    let words: Vec<_> = args
         .iter()
         .map(|word| &*word.text)
-        .collect::<Vec<_>>()
-        .join(" ");
-    lines::tls_setting(reader, known, name, &value, line);
+        .filter(|word| known != "ciphers" || word.contains("_WITH_"))
+        .collect();
+    if words.len() != args.len() {
+        reader.missed_at(
+            name,
+            line,
+            "names cipher suites that cannot be configured here",
+        );
+    }
+    if !words.is_empty() {
+        lines::tls_setting(reader, known, name, &words.join(" "), line);
+    }
 }

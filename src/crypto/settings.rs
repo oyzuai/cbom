@@ -40,6 +40,7 @@ mod yaml;
 use super::{algorithms::size, material, Cryptography, File};
 use crate::Budget;
 use aho_corasick::AhoCorasick;
+pub(super) use caddy::{finish as finish_caddy, CaddyFiles};
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
 use meaning::{Reader, BROKEN, NOT_READ, OTHER_SETTINGS, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};

@@ -95,6 +95,22 @@ pub(super) fn is_openssl_command(name: &str) -> bool {
     name.eq_ignore_ascii_case("groups") || name.eq_ignore_ascii_case("curves")
 }
 
+fn openssl_group(name: &str) -> Option<&'static str> {
+    const NAMES: &str = "X25519 X448 X25519MLKEM768 SecP256r1MLKEM768 SecP384r1MLKEM1024
+        MLKEM512 MLKEM768 MLKEM1024 ffdhe2048 ffdhe3072 ffdhe4096 ffdhe6144 ffdhe8192
+        brainpoolP256r1 brainpoolP384r1 brainpoolP512r1
+        brainpoolP256r1tls13 brainpoolP384r1tls13 brainpoolP512r1tls13
+        secp160k1 secp160r1 secp160r2 secp192k1 secp192r1 secp224k1 secp224r1
+        secp256k1 secp256r1 secp384r1 secp521r1 prime192v1 prime256v1
+        P-192 P-224 P-256 P-384 P-521 sect163k1 sect163r1 sect163r2 sect193r1 sect193r2
+        sect233k1 sect233r1 sect239k1 sect283k1 sect283r1 sect409k1 sect409r1 sect571k1 sect571r1
+        K-163 B-163 K-233 B-233 K-283 B-283 K-409 B-409 K-571 B-571";
+    NAMES
+        .split_ascii_whitespace()
+        .find(|known| name.eq_ignore_ascii_case(known))
+        .and_then(names::group)
+}
+
 pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, openssl: bool) {
     reader.group_setting(shown, line);
     let work = value.len().saturating_mul(if openssl { 17 } else { 1 });
@@ -115,6 +131,7 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, o
             return;
         }
         let mut remove = false;
+        let mut optional = false;
         let mut word = word;
         if openssl {
             let name = word.trim_start_matches(['?', '*', '-']);
@@ -129,23 +146,45 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, o
                 return reader.missed(shown, line, UNKNOWN);
             }
             remove = signs.contains('-');
+            optional = signs.contains('?');
+            if matches!(
+                name.to_ascii_lowercase().as_str(),
+                "default" | "default_suite_b"
+            ) {
+                if remove || optional {
+                    return reader.missed(shown, line, UNKNOWN);
+                }
+                reader.missed(shown, line, LEFT);
+                continue;
+            }
             word = name;
         } else if word.starts_with(['?', '*', '+', '-']) {
             reader.missed(shown, line, UNKNOWN);
             continue;
         }
-        match group(word) {
+        let known = if openssl {
+            openssl_group(word)
+        } else {
+            group(word)
+        };
+        match known {
             Some(group) if remove => {
                 allowed.remove(group);
             }
             Some(group) => {
                 allowed.insert(group);
             }
-            None if word.eq_ignore_ascii_case("auto") || word.eq_ignore_ascii_case("default") => {
+            None if !openssl
+                && (word.eq_ignore_ascii_case("auto") || word.eq_ignore_ascii_case("default")) =>
+            {
                 reader.missed(shown, line, LEFT);
             }
-            None if is_open(word) => reader.missed(shown, line, CHOSEN),
-            None => reader.missed(shown, line, UNKNOWN),
+            None => {
+                reader.missed(shown, line, if is_open(word) { CHOSEN } else { UNKNOWN });
+                if openssl && !optional {
+                    return;
+                }
+            }
         }
     }
     for group in allowed {

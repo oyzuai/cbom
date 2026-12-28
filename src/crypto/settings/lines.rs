@@ -395,7 +395,8 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
             },
             "include" => reader.includes(&variables(value), line),
             "verify" | "verifychain" | "verifypeer" | "requirecert" | "checkhost" | "checkip"
-            | "checkemail" | "cafile" | "capath" | "cert" | "key" => {
+            | "checkemail" | "cafile" | "capath" | "cert" | "key" | "psksecrets"
+            | "pskidentity" | "crlfile" | "crlpath" => {
                 reader.missed_at(name, line, UNKNOWN);
             }
             "options" if !value.is_empty() => reader.missed(name, line, UNKNOWN),
@@ -535,16 +536,19 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         if sections.contains(value) {
             continue;
         }
-        let value = variables(value);
         if super::tls_groups::is_openssl_command(name) {
-            super::tls_groups::offers(reader, &value, name, *line, true);
+            let value = ['"', '\'']
+                .iter()
+                .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
+                .unwrap_or(value);
+            super::tls_groups::offers(reader, &variables(value), name, *line, true);
             continue;
         }
         let is_command = COMMANDS.contains(&&*low(name));
         reader.setting(&Setting {
             name,
             shown: name,
-            value: &value,
+            value: &variables(value),
             line: *line,
             tls: is_command,
             named: false,

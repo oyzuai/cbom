@@ -3,3 +3,9 @@ names from Caddy 2.11.9, modules/caddytls/values.go.
 
 Copyright 2015 Matthew Holt and The Caddy Authors
 Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The OpenSSL groups reader uses the group and alias names from OpenSSL 3.5,
+providers/common/capabilities.c.
+
+Copyright 2016-2025 The OpenSSL Project Authors
+Licensed under the Apache License, Version 2.0. See LICENSE.

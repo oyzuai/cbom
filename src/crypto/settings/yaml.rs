@@ -40,6 +40,7 @@ struct CheckedList {
     field: bool,
     line: u32,
     sequence: bool,
+    malformed: bool,
     items: usize,
     texts: usize,
     saved: Option<Vec<String>>,
@@ -52,6 +53,7 @@ impl CheckedList {
             field,
             line,
             sequence: false,
+            malformed: false,
             items: 0,
             texts: 0,
             saved: anchored.then(Vec::new),
@@ -129,10 +131,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     };
     for (level, list) in yaml.lists {
         if list.field
-            && (!list.sequence || list.items != list.texts)
+            && (list.malformed || !list.sequence || list.items != list.texts)
             && yaml.tree.envoy_field(level, &types, document)
         {
-            if !list.sequence {
+            if list.malformed || !list.sequence {
                 yaml.tree.skip_level(level);
             }
             reader.missed_at(
@@ -743,6 +745,7 @@ impl<'t> Yaml<'t> {
         {
             if let Some(words) = &found.saved {
                 self.full(self.budget.spend(found.cost))?;
+                list.malformed = found.malformed;
                 list.items = found.items;
                 list.texts = found.texts;
                 for word in words {
@@ -791,15 +794,25 @@ impl<'t> Yaml<'t> {
             list.sequence = is_list;
         }
         self.at += 1;
+        let mut after_item = false;
         loop {
             self.gap();
             match self.peek() {
                 None => return self.broken(),
-                Some(b',') => self.at += 1,
+                Some(b',') => {
+                    if is_list && !after_item {
+                        if let Some(list) = self.lists.get_mut(&inner) {
+                            list.malformed = true;
+                        }
+                    }
+                    after_item = false;
+                    self.at += 1;
+                }
                 Some(b']') if is_list => break,
                 Some(b'}') if !is_list => break,
                 Some(b']' | b'}') => return self.broken(),
                 _ if is_list => {
+                    after_item = true;
                     if let Some(list) = self.lists.get_mut(&inner) {
                         list.items += 1;
                     }
