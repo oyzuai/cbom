@@ -3134,6 +3134,12 @@
         "kind": "digest"
       }
     ],
+    "rust-library-tls": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "machines": [
       {
         "name": "AES-CBC-256",
@@ -6396,6 +6402,22 @@
         "rust",
         "rust-off"
       ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-planted.zip",
+      "stack": "Rust",
+      "shape": "Source using TLS libraries",
+      "planted": ["rust-library-tls"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-clean.zip",
+      "stack": "Rust",
+      "shape": "Source using plain connections and local types",
+      "planted": [],
       "coverage": "covered",
       "source": true
     },

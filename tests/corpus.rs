@@ -364,6 +364,36 @@ fn every_artifact_has_a_case() {
     }
 }
 
+#[test]
+fn rust_library_tls_at_its_calls() {
+    let answer = scan("rust-library-tls-planted.zip", true);
+    let places: BTreeSet<_> = findings(&answer)
+        .iter()
+        .filter(|finding| finding["name"] == "TLS")
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| {
+            (
+                place["line"].as_u64().unwrap(),
+                place["certificate_check"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        places,
+        BTreeSet::from([
+            (9, None),
+            (10, None),
+            (11, None),
+            (12, None),
+            (13, Some("off")),
+            (14, None),
+            (16, Some("hostname-off")),
+            (18, Some("off")),
+            (20, None),
+        ])
+    );
+}
+
 /// The answers for a checkout and what was built from it, joined.
 fn join(joined: &Joined) -> (Value, Value) {
     let read = |path: PathBuf, name: &str, detector: Cryptography| {
@@ -1737,7 +1767,8 @@ the lists under the table say what is known to go wrong.
          \n\
          - C and C++ source that connects with a library that brings TLS itself is only listed\n\
          \x20 as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for\n\
-         \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).\n\
+         \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS\n\
+         \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).\n\
          - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,\n\
          \x20 mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written\n\
          \x20 (#46). A client with OpenSSL that never asks for the check has none either, and that\n\

@@ -698,6 +698,30 @@ feature turns off. What another file hands on is not followed: the line that han
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
 
+![A Rust library call is resolved through imports and checked against its address or TLS setting](rust-tls.svg)
+
+Hyper's HTTPS connectors are known by their types. For Tonic, Tokio Tungstenite, SQLx,
+Lettre, Redis and rumqttc, `crypto/rust/source/tls.rs` recognizes client calls and TLS
+settings by their library paths. The reader uses types from parameters, local
+bindings, fields and function signatures in the same file. A method of the
+file's own type counts when the receiver has that type. The reader recognizes
+library-specific builder methods and generated Tonic clients. Direct calls,
+named imports, associated functions and generic arguments give the reader
+the library and the type. A literal URL supplies its scheme and options,
+including when a recognized Rust conversion turns it into a typed address.
+SQLx can negotiate TLS even in modes that allow plaintext. The certificate
+check shown for those modes applies when TLS is negotiated.
+
+Runtime addresses, TLS options, and custom verifiers are reported as unread where
+the call depends on them. Function items passed around, qualified trait calls, type
+aliases, wildcard imports, macro-selected names and cross-file re-exports are
+reported where the reader can identify the library.
+
+**Known limits.** Type information comes from the file being read. A builder
+supplied by another file has an unknown type here. The reader reports uncertainty
+when it recognizes a library client call or setting whose address or value depends
+on another file.
+
 ### BEAM modules
 
 ![A release or package goes through the archive walker. Each BEAM module goes from its tables and code to findings and unread calls.](beam.svg)
