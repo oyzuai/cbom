@@ -10609,3 +10609,26 @@ func Tag(x any) {{ tag(sha256.New, x) }}
         );
     }
 }
+
+/// A text is a `java.lang.String` in the code of a library as well, and a class of the
+/// platform is what a whole package that is imported has.
+#[test]
+fn the_code_of_a_library_uses_the_types_of_the_platform() {
+    for package in ["com.google.common.hash", "com.auth0.jwt.algorithms"] {
+        let answer = java_source(&format!(
+            "package {package}; import javax.crypto.*;\n\
+             class A {{ static Mac made(String name) throws Exception {{\n\
+               return Mac.getInstance(name); }}\n\
+             Mac used() throws Exception {{ return made(\"HmacSHA256\"); }} }}"
+        ));
+        let found = &answer["findings"]["cryptography"];
+        let found = found.as_array().unwrap().iter();
+        let calls = found.filter(|finding| {
+            finding["name"] == "HMAC-SHA-256"
+                && finding["occurrences"]
+                    .to_string()
+                    .contains("Mac.getInstance")
+        });
+        assert_eq!(calls.count(), 1, "{package}: {answer}");
+    }
+}

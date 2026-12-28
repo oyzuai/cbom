@@ -1115,7 +1115,10 @@ impl<'a> Follower<'a> {
         }
         let mut external =
             (!unit.package.is_empty() && external_type(&local)).then(|| local.clone());
-        let mut outside = (!unit.package.is_empty() && library_type(&local)).then_some(local);
+        // Some libraries are listed by package, so any name can seem to be theirs. What the
+        // platform has comes first.
+        let mut library = (!unit.package.is_empty() && library_type(&local)).then_some(local);
+        let mut outside = None;
         for import in unit.imports.iter().filter(|import| import.is_all) {
             let path = program.name(import.path).to_owned();
             self.budget.spend(path.len() + first.len() + 64)?;
@@ -1131,10 +1134,11 @@ impl<'a> Follower<'a> {
                 && (PLATFORM.contains(&&*package)
                     || package.starts_with(KEY_STORE)
                     || is_to_connect(&package)
-                    || library_type(&package)
                     || commands::STARTERS.contains(&&*package))
             {
                 outside = Some(package);
+            } else if library.is_none() && library_type(&package) {
+                library = Some(package);
             } else if external.is_none() && external_type(&package) {
                 external = Some(package);
             }
@@ -1162,7 +1166,7 @@ impl<'a> Follower<'a> {
             return Some(name);
         }
         if !is_whole {
-            if let Some(path) = external {
+            if let Some(path) = library.or(external) {
                 let found = program.number(&path);
                 return Some(below(program, found));
             }
