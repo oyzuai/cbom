@@ -14,7 +14,7 @@ use object::{
     Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable, RelocationTarget,
     SectionKind, SymbolKind,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// How far before a call its arguments are looked for.
 const REACH: usize = 160;
@@ -213,6 +213,78 @@ impl<'a> Code<'a> {
             });
         }
         Some(calls)
+    }
+
+    /// Whether the code takes the address of one of these functions, to call it later
+    /// from a register or from elsewhere. Such calls aren't among [`Self::calls`].
+    /// `None` if it takes too much work.
+    pub(super) fn keeps(&self, slots: &HashSet<u64>, budget: &Budget) -> Option<bool> {
+        let mut starts = HashSet::new();
+        for part in &self.code {
+            budget.spend(part.bytes.len())?;
+            self.jumps(part, |from, slot| {
+                if slots.contains(&slot) {
+                    starts.insert(from);
+                }
+            });
+        }
+        // A table of functions, as SQLite has one, holds where the jump is.
+        for part in &self.segments {
+            budget.spend(part.bytes.len())?;
+            let mut all = part.bytes.as_chunks::<8>().0.iter();
+            if all.any(|bytes| starts.contains(&u64::from_le_bytes(*bytes))) {
+                return Some(true);
+            }
+        }
+        for part in &self.code {
+            budget.spend(part.bytes.len())?;
+            let is_kept = match self.machine {
+                Machine::Amd64 => part.bytes.windows(6).enumerate().any(|(at, code)| {
+                    let to = |far| (part.address + at as u64 + 6).wrapping_add_signed(far);
+                    let far = distance(code, 2).filter(|_| code[1] & 0xc7 == 0x05);
+                    far.is_some_and(|far| match code[0] {
+                        // mov register, [rip + distance], and push
+                        0x8b => slots.contains(&to(far)),
+                        0xff => code[1] == 0x35 && slots.contains(&to(far)),
+                        // lea register, [rip + distance]
+                        0x8d => slots.contains(&to(far)) || starts.contains(&to(far)),
+                        _ => false,
+                    })
+                }),
+                Machine::Arm64 => self.arm64_keeps(part, slots, &starts),
+            };
+            if is_kept {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+
+    /// A page can be set long before it is used, such as ahead of a loop. One that
+    /// was changed since then only leads to names being read from the texts.
+    fn arm64_keeps(&self, part: &Segment, slots: &HashSet<u64>, starts: &HashSet<u64>) -> bool {
+        let mut pages = [None; 32];
+        for at in (0..part.bytes.len().saturating_sub(3)).step_by(4) {
+            let word = u32_at(part.bytes, at).unwrap_or(0);
+            let (into, from) = ((word & 31) as usize, (word >> 5 & 31) as usize);
+            let rest = u64::from(word >> 10 & 0xfff);
+            if word & 0x9f00_0000 == 0x9000_0000 {
+                pages[into] = Some(arm_page(word, part.address + at as u64));
+            } else if word & 0xffc0_0000 == 0xf940_0000 {
+                // ldr register, [page, rest]. The linker's own jumps use x16.
+                let slot = pages[from].map(|page: u64| page.wrapping_add(rest * 8));
+                if from != 16 && slot.is_some_and(|slot| slots.contains(&slot)) {
+                    return true;
+                }
+            } else if word & 0xffc0_0000 == 0x9100_0000 {
+                // add register, page, rest
+                let to = pages[from].map(|page| page.wrapping_add(rest));
+                if to.is_some_and(|to| slots.contains(&to) || starts.contains(&to)) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Jumps through a slot, with where the code that does so begins.
@@ -668,6 +740,15 @@ fn apple_slots(
     Some(())
 }
 
+pub(super) fn windows_loader_library(library: &[u8]) -> bool {
+    const API_SET: &[u8] = b"api-ms-win-core-libraryloader-";
+    library.eq_ignore_ascii_case(b"kernel32.dll")
+        || library.eq_ignore_ascii_case(b"kernelbase.dll")
+        || library
+            .get(..API_SET.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(API_SET))
+}
+
 fn windows_slots<Pe: ImageNtHeaders>(
     file: &PeFile<Pe>,
     wanted: &HashMap<String, usize>,
@@ -683,6 +764,8 @@ fn windows_slots<Pe: ImageNtHeaders>(
     let look = 32 + 2 * file.section_table().len();
     while let Ok(Some(descriptor)) = descriptors.next() {
         budget.spend(32)?;
+        let is_loader = text_of_windows(file, descriptor.name.get(object::LittleEndian))
+            .is_some_and(windows_loader_library);
         let first = descriptor.first_thunk.get(object::LittleEndian);
         let named = descriptor.original_first_thunk.get(object::LittleEndian);
         let names = if named == 0 { first } else { named };
@@ -697,7 +780,10 @@ fn windows_slots<Pe: ImageNtHeaders>(
                 if let Some(name) = name.and_then(|name| text_of_windows(file, name)) {
                     budget.spend(name.len())?;
                     let name = std::str::from_utf8(name).unwrap_or_default();
-                    if let Some(wanted) = wanted.get(name) {
+                    let is_lookup = super::WINDOWS_LOADS
+                        .iter()
+                        .any(|(loader, ..)| *loader == name);
+                    if let Some(wanted) = wanted.get(name).filter(|_| !is_lookup || is_loader) {
                         let base = file.relative_address_base();
                         let at = u64::from(first).wrapping_add(index.wrapping_mul(8));
                         slots.insert(base.wrapping_add(at), *wanted);
