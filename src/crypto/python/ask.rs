@@ -1259,10 +1259,16 @@ impl Asker<'_, '_> {
                     self.missed(CHOSEN);
                 }
             }
-            Means::SignatureHash(arg) => {
-                self.found_named("RSASSA-PKCS1", function, path);
-                for digest in self.hashes(call, arg, None) {
-                    self.found(digest.for_signature(), None, path, own);
+            Means::SignatureHash(scheme, arg) => {
+                if let Some(algorithm) = named(scheme) {
+                    self.found(algorithm.for_signature(), function, path, own);
+                }
+                if let Some(arg) = arg {
+                    for digest in self.hashes(call, arg, None) {
+                        self.found(digest.for_signature(), None, path, own);
+                    }
+                } else {
+                    self.missed(CHOSEN);
                 }
             }
             Means::Jose(arg, default) => self.jose(path, call, arg, default),

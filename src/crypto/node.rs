@@ -2545,7 +2545,13 @@ fn web(
         _ if upper.starts_with("ML-") => one(&upper, None),
         _ => hash(name),
     };
-    // The digest of a key for signatures.
+    if known.is_some_and(|algorithm| algorithm.primitive == Some("signature")) {
+        return known
+            .into_iter()
+            .chain(hashes())
+            .map(Algorithm::for_signature)
+            .collect();
+    }
     known.into_iter().chain(hashes()).collect()
 }
 
