@@ -10617,3 +10617,27 @@ func Tag(x any) {{ tag(sha256.New, x) }}
         );
     }
 }
+
+/// `clang --target=x86_64-pc-windows-msvc -O2`, or aarch64, and lld-link without a
+/// library. One asks `GetProcAddress` for `Beep` alone and has `MD5_Init` as a text. The
+/// others also keep the address of `GetProcAddress` in a register and ask it for that.
+#[test]
+fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
+    let told = |bytes: &[u8]| {
+        let answer = scan("a.exe", bytes, Limits::default());
+        unread(&answer).contains("MD5_Init")
+            || answer["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["name"] == "MD5")
+    };
+    assert!(!told(include_bytes!("made/lookup-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-arm64.exe")));
+    // `GP keep = GetProcAddress;` outside of a function, as in SQLite's table.
+    assert!(told(include_bytes!("made/lookups-table-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
+    // `ask(&__imp_GetProcAddress)`, which calls it from there.
+    assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
+}
