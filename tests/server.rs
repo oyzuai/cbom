@@ -249,3 +249,106 @@ fn two_absolute_timeouts_stop_the_remaining_offers() {
     assert!(arrivals[1] - arrivals[0] >= Duration::from_millis(360));
     assert!(text.contains("2 consecutive timeouts"), "{text}");
 }
+
+#[test]
+fn server_report_keeps_refusal_separate_from_unknown_and_escapes_output() {
+    use std::{
+        io::{Read, Write},
+        time::Duration,
+    };
+    let listener = peer();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    let peer = std::thread::spawn(move || {
+        for reply in [
+            [21, 3, 3, 0, 2, 2, 70],
+            [21, 3, 3, 0, 2, 2, 40],
+            [21, 3, 3, 0, 2, 27, 7],
+            [21, 3, 3, 0, 2, 2, 112],
+        ] {
+            let until = std::time::Instant::now() + Duration::from_secs(4);
+            let mut client = loop {
+                match listener.accept() {
+                    Ok((client, _)) => break client,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(error) => panic!("no TLS connection: {error}"),
+                }
+            };
+            client
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut header = [0; 5];
+            client.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..3], &[22, 3, 1]);
+            let size = u16::from_be_bytes([header[3], header[4]]);
+            let mut hello = vec![0; usize::from(size)];
+            client.read_exact(&mut hello).unwrap();
+            assert_eq!(hello[0], 1);
+            client.write_all(&reply).unwrap();
+            // A reply, including a control character or a partial record, cannot trigger
+            // a second handshake, any application data, or evidence copied verbatim.
+            let mut extra = [0];
+            assert!(matches!(client.read(&mut extra), Ok(0)));
+        }
+    });
+    let result = server(&["--allow-private", "--no-legacy", &endpoint]);
+    assert!(result.status.success(), "{:?}", result.stderr);
+    peer.join().unwrap();
+    for output in [&result.stdout, &result.stderr] {
+        let text = std::str::from_utf8(output).unwrap();
+        assert!(text.chars().all(|c| !c.is_control() || c == '\n'));
+        assert!(!text.contains("\\u001b"));
+    }
+    let doc: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(doc["specVersion"], "1.7");
+    assert_eq!(
+        doc["services"][0]["endpoints"][0],
+        format!("tls://{endpoint}")
+    );
+    let properties = &doc["services"][0]["properties"];
+    for (property, phrase) in [
+        ("offers-sent", "1, 2, 3, 4"),
+        ("offer-1", "refused"),
+        ("offer-2", "couldn't tell"),
+        ("offer-3", "couldn't tell"),
+        ("offer-4", "server name not accepted"),
+        ("coverage", "unknown"),
+    ] {
+        assert!(
+            properties.as_array().unwrap().iter().any(|entry| {
+                entry["name"] == format!("oyzu-cbom:{property}")
+                    && entry["value"]
+                        .as_str()
+                        .is_some_and(|value| value.contains(phrase))
+            }),
+            "{properties}"
+        );
+    }
+    assert!(!result
+        .stdout
+        .windows(b"oyzu-cbom:location".len())
+        .any(|w| w == b"oyzu-cbom:location"));
+}
+
+#[test]
+fn a_failed_report_write_has_its_own_exit_status() {
+    let listener = peer();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let result = server(&[
+        "--allow-private",
+        "--max-offers",
+        "1",
+        "--attempt-ms",
+        "75",
+        "--output",
+        ".",
+        &endpoint,
+    ]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+}
