@@ -80,7 +80,8 @@ a size or a port.
 
 Names of packages can be those of algorithms. They are passed over only in the places
 where `pyproject.toml`, `setup.cfg`, `tox.ini`, `Pipfile` and Gradle's `*.versions.toml`
-list them. Every other setting in these files is read as anywhere else.
+list them. In `pyproject.toml`, the warnings that tests and checks are told to ignore
+are passed over too. Every other setting in these files is read as anywhere else.
 
 Credential sections can contain ordinary algorithm settings. A scalar whose own
 name is a credential counts only if its complete value names an algorithm.
