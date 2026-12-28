@@ -10420,4 +10420,9 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     assert!(!told(include_bytes!("made/lookup-amd64.exe")));
     assert!(told(include_bytes!("made/lookups-amd64.exe")));
     assert!(told(include_bytes!("made/lookups-arm64.exe")));
+    // `GP keep = GetProcAddress;` outside of a function, as in SQLite's table.
+    assert!(told(include_bytes!("made/lookups-table-amd64.exe")));
+    assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
+    // `ask(&__imp_GetProcAddress)`, which calls it from there.
+    assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
 }
