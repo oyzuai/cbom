@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="268" viewBox="0 0 820 268" role="img" aria-labelledby="title desc">
+  <title id="title">Newer JVM algorithm findings</title>
+  <desc id="desc">The resolved JCA name and the resolved library member both go to the algorithm table. A known choice yields a finding and an unknown choice marks the file as partial.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#3a536a"/>
+    </marker>
+  </defs>
+  <rect width="820" height="268" rx="14" fill="#f3f7fa"/>
+  <g fill="#fff" stroke="#92a8ba">
+    <rect x="24" y="34" width="246" height="70" rx="8"/>
+    <rect x="24" y="164" width="246" height="70" rx="8"/>
+    <rect x="328" y="98" width="162" height="72" rx="8"/>
+    <rect x="550" y="34" width="246" height="70" rx="8"/>
+    <rect x="550" y="164" width="246" height="70" rx="8"/>
+  </g>
+  <g fill="none" stroke="#3a536a" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M270 69H298V120H328"/>
+    <path d="M270 199H298V148H328"/>
+    <path d="M490 120H520V69H550"/>
+    <path d="M490 148H520V199H550"/>
+  </g>
+  <g fill="#1b3349" font-family="system-ui, sans-serif" font-size="15" text-anchor="middle">
+    <text x="147" y="63">JCA factory or TLS group</text>
+    <text x="147" y="86">Resolved name</text>
+    <text x="147" y="193">Bouncy Castle or AndroidX</text>
+    <text x="147" y="216">Resolved type and member</text>
+    <text x="409" y="140">Algorithm table</text>
+    <text x="673" y="63">Known choice</text>
+    <text x="673" y="86">One finding per hybrid pair</text>
+    <text x="673" y="193">Unresolved choice</text>
+    <text x="673" y="216">File reported as partial</text>
+  </g>
+</svg>

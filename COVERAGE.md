@@ -49,7 +49,7 @@ the lists under the table say what is known to go wrong.
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
 | Go | Program for macOS on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
 | Go | Program for Windows on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
-| Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Go | TLS server with Go 1.27.5 build information | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – | – |
@@ -58,6 +58,9 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Java factories and Bouncy Castle parameter constants | Yes | – | – | 3 of 3 | 2 of 2 | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Aliased factory and Bouncy Castle and AndroidX parameter constants | Yes | 1 of 1 | – | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Unrelated local factories and constants | Yes | – | – | – | – | – | – | – | – | – |
 | Java | Source with password, SSH and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
 | Kotlin | Source with password, sodium and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
 | Java | Calls of password and SSH libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
@@ -245,7 +248,7 @@ the lists under the table say what is known to go wrong.
 | Rust | Program for Linux on ARM, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 2 in part | – | – | – | – |
 | Rust | Program for Windows, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 1 in part | – | – | – | – |
 | Rust | Program made as small as it can be, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 3 in part | – | – | – | – |
-| Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
+| Rust | Program that supplies the ring provider to rustls 0.23.49 | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
 | Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | Java settings | Spring, java.security and Tomcat | Yes | 5 of 5 | 6 of 6 | 4 of 4 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | IIS settings | applicationHost.config | Yes | 2 of 2 | – | – | – | – | 1 of 1 | – | – | – |
@@ -254,6 +257,8 @@ the lists under the table say what is known to go wrong.
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | Rust | Crate, which is source | Yes | 3 of 3 | 7 of 7 | 4 of 4 | 2 of 2 | 3 of 3 | – | – | – | – |
+| Rust | Source using TLS libraries | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Rust | Source using plain connections and local types | Yes | – | – | – | – | – | – | – | – | – |
 | iOS | App in Swift with a framework in Objective-C (ipa) | In part, and it says so | 4 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
@@ -409,7 +414,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs, source ZIPs | **Started** | **Started** |
+| Go | Programs, source ZIPs, TLS defaults from build information | **Started** | **Started** |
 | Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala | Jars with JVM classes | **Started** | Not yet |
@@ -422,7 +427,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
 | JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
-| Rust | Programs, libraries, crates | **Started** | **Started** |
+| Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
@@ -440,6 +445,13 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Shell | – | – | **Started** |
 | PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
 | SQL | – | – | **Started** |
+
+### Newer cryptography
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Post-quantum and stateful algorithms in Java and Kotlin | Classes and jars | Not yet | **Started** |
+| Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | See Languages | Not yet | Not yet |
 
 ### Packages and apps
 
@@ -495,7 +507,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 - C and C++ source that connects with a library that brings TLS itself is only listed
   as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
-  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
+  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
+  connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).
 - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
   mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
   (#46). A client with OpenSSL that never asks for the check has none either, and that

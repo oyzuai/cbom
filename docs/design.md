@@ -225,6 +225,13 @@ algorithm evidence.
 
 The fallback examines wildcard and alias imports as well as the resolved types
 of source expressions, including fully qualified receivers and constructors.
+For parameter fields it checks the declaring type and field regardless of
+capitalization. It reads qualified references, including fully qualified names,
+and names brought in by single or wildcard member imports. It also follows field
+access through values with a resolved type. This works whether the value is
+passed directly or saved in a variable. A field on a resolved type
+with an explicit field table is named as unread if the table omits it. A bare
+unlisted name needs a single wildcard member import that can supply the field.
 An explicit import belongs to the checkout when its type, alias or member is
 declared there. Simple type names can resolve through the current package or a
 wildcard import. Supertypes, type arguments, bounds, and class values in
@@ -239,6 +246,46 @@ recognized word and types that require external classpath resolution remain
 outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
 only uses the names and arguments that remain.
+
+#### Newer Java and Kotlin algorithms
+
+![JCA names and resolved library members both reach the common algorithm table. Unknown parameter choices make the file partial.](java-newer-algorithms.svg)
+
+JCA factories use names written in calls, including through a changed import
+name. The JDK's `NamedParameterSpec` constants and Bouncy Castle's parameter
+constants use the declaring type and field. `SSLParameters.setNamedGroups` and
+the key factories use one finding for each hybrid, whose name lists both
+algorithms. Finding one hybrid does not add separate findings for its parts.
+
+Bouncy Castle's lightweight signer, key pair generator and encapsulation methods
+name the algorithm those classes implement. The parameter fields name the
+selected set. A stateful specification constructor whose arguments have not
+been interpreted gives the family and an unread reason. Unknown parameter names,
+unresolved values, and unlisted members of the tracked types give unread
+reasons. Reflective calls and provider lookups whose algorithm cannot be resolved
+also use the existing unread reporting. The scanner does not read JCA provider
+registration as a use, or infer which TLS group will be negotiated.
+
+The AndroidKeyStore provider uses the same key factories and parameter builder as
+other Android code. Looking up the keystore alone has no key algorithm.
+AndroidX Security Crypto 1.1.0 has one `EncryptedFile` scheme and one `MasterKey`
+key scheme. Their constants and corresponding builder calls give AES-GCM with
+a 256-bit key. Supplying a custom `KeyGenParameterSpec` leaves the master key
+choice open at that call. The two Kotlin extensions have named JVM facades.
+
+The registry keeps submission names such as `Kyber768` separate from their later
+standards. A finding gives the later name in `standardized_as` when there is a
+successor. The source-to-artifact join can match a bare submission name with
+one of its own parameter sets. The relationship describes the submission and
+standard. For example,
+Bouncy Castle 1.77's `KyberParameterSpec.kyber768` selected Kyber, while 1.82
+retains the deprecated field and backs it with ML-KEM parameters.
+
+The rows cite FIPS 203, 204 and 205 (August 2024), RFC 8391 (May 2018),
+RFC 8554 (April 2019), RFC 10024 (August 2026), the Falcon submission, and the
+Bouncy Castle 1.77 and 1.82 parameter APIs. The JDK service names were checked
+against the SUN and SunJCE provider classes in OpenJDK 26+35. A family is supplied
+only where CycloneDX 1.7 has a value for it.
 
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
@@ -725,6 +772,30 @@ feature turns off. What another file hands on is not followed: the line that han
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
 
+![A Rust library call is resolved through imports and checked against its address or TLS setting](rust-tls.svg)
+
+Hyper's HTTPS connectors are known by their types. For Tonic, Tokio Tungstenite, SQLx,
+Lettre, Redis and rumqttc, `crypto/rust/source/tls.rs` recognizes client calls and TLS
+settings by their library paths. The reader uses types from parameters, local
+bindings, fields and function signatures in the same file. A method of the
+file's own type counts when the receiver has that type. The reader recognizes
+library-specific builder methods and generated Tonic clients. Direct calls,
+named imports, associated functions and generic arguments give the reader
+the library and the type. A literal URL supplies its scheme and options,
+including when a recognized Rust conversion turns it into a typed address.
+SQLx can negotiate TLS even in modes that allow plaintext. The certificate
+check shown for those modes applies when TLS is negotiated.
+
+Runtime addresses, TLS options, and custom verifiers are reported as unread where
+the call depends on them. Function items passed around, qualified trait calls, type
+aliases, wildcard imports, macro-selected names and cross-file re-exports are
+reported where the reader can identify the library.
+
+**Known limits.** Type information comes from the file being read. A builder
+supplied by another file has an unknown type here. The reader reports uncertainty
+when it recognizes a library client call or setting whose address or value depends
+on another file.
+
 ### BEAM modules
 
 ![A release or package goes through the archive walker. Each BEAM module goes from its tables and code to findings and unread calls.](beam.svg)
@@ -788,6 +859,77 @@ and upgrade metadata still leave an unread reason.
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Key exchanges a library offers
+
+![An artifact identifies a library and version. The finding names the upstream offer and choices the reader can see.](library-defaults.svg)
+
+The [defaults table](../knowledge/key-exchange-defaults.json) records what the
+makers ship. A range lists every checked tag, with its first and last tag
+included. The listed files have the same Git blob IDs at every tag in that
+range. The source links point to the tag read for the row. For an unchecked
+release, the reader looks backward in the same release line and names the
+checked release it used. A new line or a release before its first checked
+version has no list. SunJSSE lines are major versions. Other lines use the
+major and minor versions.
+Distribution patches, policies on the machine, and choices made at runtime can
+change what a program offers. A library offers groups to its peer, which also
+has to agree on a group.
+
+The Go reader follows build information with either inline text or the string
+pointers used by older linkers. If the named section is missing it looks for
+the header in mapped program data. A Go TLS program with no readable version
+gets the earlier Go groups with that qualification. The module version
+identifies `x/crypto/ssh`, and the Go toolchain version controls the hybrid
+group in the releases that gate it at build time. Replaced modules have no
+upstream list. The SSH finding qualifies the list because it cannot follow the
+program's `Config.KeyExchanges`.
+
+Recognized GODEBUG settings filter the Go TLS list. In amd64 and arm64 code
+the reader looks for individual stores or paired stores to the three words
+of `CurvePreferences`. It checks the type in the function or a direct caller,
+and skips a slice whose length it can see is zero. It names group assignments
+and partial stores separately alongside the default and in the unread-parts
+report. Unread functions and unsupported processors leave the choice
+uncertain without a function name. The reader cannot trace the object across
+indirect calls, reflection, or arbitrary runtime code.
+
+For ELF programs that name `libssl.so.3`, the native reader looks for the
+library in the same directory. The version text can come from the library
+itself or from one sibling `libcrypto.so.3`. A Debian package's control
+record is another source for the version.
+When no `libssl.so.3` was read, the program uses that of the machine it runs
+on. The reader recognizes the group setter macros when the control code is
+known. It leaves the default out if a program passes an unread group choice.
+
+Java classes identify the Java API they use. Every bundled JDK's `release`
+file identifies its own SunJSSE list. With several JDKs, the finding says
+that it cannot tell which one runs the classes. A class that calls
+`SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
+property takes precedence. The reader also recognizes that property in
+`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
+reader or reports that the program's choice was not followed.
+
+For rustls, a crate path in the program gives the crate version, and linked
+crate evidence can identify ring or AWS-LC. The reader follows an implicit
+builder or a named built-in provider constructor passed to a builder in the
+same function. When names are missing, or a provider mutation or install
+leaves the choice open, a single identifiable provider still gets its
+upstream list with that qualification. The AWS-LC entries whose order depends
+on `prefer-post-quantum` describe both orders. An unknown version or an
+ambiguous provider gives no list.
+
+The OpenSSH reader uses the portable release banner in `ssh`, `sshd` or
+`sshd-session`. It uses the client or server list from that release and
+leaves it out when the corresponding settings name `KexAlgorithms`.
+The 8.0 and 8.1 rows describe builds with the full OpenSSL group set.
+OpenSSH 9.0 puts the NTRU Prime and X25519 hybrid first. The ML-KEM and
+X25519 hybrid joins the list in 9.9 and comes first in 10.0.
+
+The TLS or SSH finding names the version and the file that supplied it. For a
+verified release, the record also has the upstream group list and protocol
+versions. Go's hybrid TLS groups in the table are available with TLS 1.3.
+The SSH name `mlkem768x25519-sha256` is reported as spelled by SSH.
 
 ## Key identity
 

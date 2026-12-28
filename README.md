@@ -52,8 +52,8 @@ your app actually supports.
 On Linux or macOS, download it and put it on your path:
 
 ```sh
-name=oyzu-cbom-0.1.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
-curl -fL https://github.com/oyzuai/cbom/releases/download/v0.1.0/$name.tar.gz | tar -xz
+name=oyzu-cbom-0.2.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
+curl -fL https://github.com/oyzuai/cbom/releases/download/v0.2.0/$name.tar.gz | tar -xz
 sudo mkdir -p /usr/local/bin && sudo install $name/oyzu-cbom /usr/local/bin/
 ```
 
@@ -64,7 +64,7 @@ nothing else to install. Every release is signed, and
 With [Rust](https://rustup.rs) 1.99 or later you can build it yourself instead:
 
 ```sh
-cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.1.0 oyzu-cbom
+cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.2.0 oyzu-cbom
 ```
 
 Then scan something. This is JSch, an SSH library for Java, as it is on Maven Central:
@@ -128,7 +128,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v6
-  - uses: oyzuai/cbom@v0.1.0
+  - uses: oyzuai/cbom@v0.2.0
     with:
       code-scanning: true
 ```

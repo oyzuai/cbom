@@ -8,7 +8,7 @@ leaves no cache behind for others.
 | --- | --- | --- |
 | Rust, scripts | A test, a lint or the format fails | `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check` |
 | Fuzzing | A file that was made to break a reader breaks it, holds it up or fills the memory ([how to run it](fuzzing.md)) | `fuzz/run.py build` and `fuzz/run.py quick` |
-| Dependencies and licences | Any known vulnerability, a licence not in [deny.toml](../deny.toml), a source other than crates.io | `cargo deny check` |
+| Dependencies and licences | Any known vulnerability, a licence not in [deny.toml](../deny.toml), a source other than crates.io, a library in a release without the text of its licence | `cargo deny check` and `release/notices.py` |
 | Secrets | A key or password anywhere in the history | `gitleaks git .` |
 | Code | CodeQL finds something critical or high in Rust, Python or the workflows | It is under Security once it ran |
 | Workflows | Anything that actionlint or zizmor finds, such as an action that isn't pinned to a commit | `actionlint` and `zizmor .` |
