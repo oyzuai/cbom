@@ -3179,7 +3179,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         if let Some(known) = all.known(of) {
             if let [options] = types {
-                let is_identity = options.known().is_some_and(|option| {
+                let is_identity = all.known(options).is_some_and(|option| {
                     super::identity_type(
                         API.types[option].space,
                         API.types[option].name,

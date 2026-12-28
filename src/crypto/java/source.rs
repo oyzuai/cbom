@@ -2901,13 +2901,13 @@ impl<'a> Follower<'a> {
         let mut does = libraries::by_call(path, called).unwrap_or_default();
         does.extend(by_class(path).map(|(algorithm, _)| algorithm));
         let place = self.seen(program, &libraries::symbol(path, called), spot);
+        let is_password_reference = password::encoder(path)
+            .is_some_and(|encoder| encoder.configures(called))
+            || password::bouncy(path).is_some_and(|generator| generator.parameters(called));
         for algorithm in does {
             into.found(algorithm, None, place.clone());
         }
-        if password::encoder(path).is_some_and(|encoder| encoder.configures(called)) {
-            self.not_told(into, class, Some(name), spot.file);
-        }
-        if password::bouncy(path).is_some_and(|generator| generator.parameters(called)) {
+        if is_password_reference {
             self.not_told(into, class, Some(name), spot.file);
         }
         self.leaves(into, class, name, spot.file);
