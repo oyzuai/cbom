@@ -1,22 +1,23 @@
 //! Put together detector states before running any artifact-wide analysis.
 
 use super::{
+    material::{Key, KeyId, MAX_KEYS},
     Cryptography, Finding, Places, Reasons, MAX_CERTIFICATES, MAX_KEPT, MAX_REASONS, MAX_SEEN,
 };
 use crate::wire::{Label, Path, Relative};
 use serde::{Deserialize, Deserializer, Serializer};
 use std::collections::BTreeMap;
 
-type Keys = BTreeMap<(String, &'static str, bool), Places>;
+type Keys = BTreeMap<(&'static str, KeyId), Key>;
 type Needed = BTreeMap<(String, &'static str), String>;
-type SavedKeys = Vec<((String, Label, bool), Places)>;
+type SavedKeys = Vec<((Label, KeyId), Key)>;
 type SavedNeeded = Vec<((String, Label), Path)>;
 type SavedReasons = Vec<(String, (usize, Path))>;
 
 pub(super) fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keys, D::Error> {
     Ok(SavedKeys::deserialize(deserializer)?
         .into_iter()
-        .map(|((name, kind, encrypted), places)| ((name, kind.0, encrypted), places))
+        .map(|((kind, id), key)| ((kind.0, id), key))
         .collect())
 }
 
@@ -115,6 +116,7 @@ impl Cryptography {
             || self.packages != packages
             || self.kept.checked_add(kept)? > MAX_KEPT
             || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
+            || self.keys.len() + keys.len() > MAX_KEYS
             || self.unread.len() + unread.len() >= MAX_REASONS
             || self.notes.len() + notes.len() >= MAX_REASONS
             || self.runtimes.len() + runtimes.len() >= super::java::runtime::MOST
@@ -141,8 +143,15 @@ impl Cryptography {
                 .or_insert_with(|| (certificate, Places::default()));
             duplicate += known.1.absorb(places)?;
         }
-        for (key, places) in keys {
-            duplicate += self.keys.entry(key).or_default().absorb(places)?;
+        for (id, key) in keys {
+            match self.keys.entry(id) {
+                std::collections::btree_map::Entry::Occupied(mut known) => {
+                    duplicate += known.key().1.kept() + known.get_mut().absorb(key)?;
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(key);
+                }
+            }
         }
         first(&mut self.runtimes, runtimes);
         first(&mut self.nodes, nodes);
@@ -186,7 +195,7 @@ fn reasons(into: &mut Reasons, other: Reasons) {
 }
 
 impl Places {
-    fn absorb(&mut self, other: Self) -> Option<usize> {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
         let Self { all, checks } = other;
         if self.all.len() + all.len() >= MAX_SEEN {
             return None;

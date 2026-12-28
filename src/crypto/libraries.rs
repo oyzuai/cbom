@@ -772,6 +772,8 @@ impl Inventory {
                 };
                 let reference = crate::cyclonedx::reference_of(
                     &json!({"kind": kind, "name": algorithm.full_name()}),
+                    // Only keys are told apart by their artifact.
+                    0,
                 );
                 for place in finding.places.all.keys().filter(|place| {
                     !matches!(place.evidence, Evidence::Config | Evidence::Certificate)
