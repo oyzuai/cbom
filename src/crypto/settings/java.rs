@@ -143,8 +143,7 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         return;
     }
     let signature_list = super::meaning::signature_list(name);
-    if super::meaning::ignored_signature_path(name)
-        && (signature_list || super::signature_names::mentions(value, || name.to_owned()))
+    if super::meaning::ignored_signature_path(name) && !super::super::checks::is_setting(&low(name))
     {
         return;
     }

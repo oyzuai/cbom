@@ -133,6 +133,8 @@ fn in_signature_context(shown: &str) -> bool {
             | "kty"
             | "publickey"
             | "privatekey"
+            | "publickeytype"
+            | "privatekeytype"
             | "publickeyalgorithm"
             | "privatekeyalgorithm"
     ) {

@@ -5,6 +5,7 @@ use super::{
     super::{algorithms::hash, material::base64},
     meaning::{is_open, Reader, BROKEN, CHOSEN, OPEN, TOO_MUCH, UNKNOWN},
 };
+use std::collections::HashSet;
 
 pub(super) enum Event<'a> {
     Open {
@@ -26,14 +27,12 @@ enum AndroidElement {
     Root,
     Config {
         line: u32,
-        first_pin: usize,
         has_domain: bool,
         has_set: bool,
-        valid: bool,
     },
     Domain {
         line: u32,
-        has_text: bool,
+        text: String,
         valid: bool,
     },
     PinSet,
@@ -76,6 +75,8 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     let mut xml = Xml::new(text);
     let mut parents = Vec::new();
     let mut pins = Vec::new();
+    let mut domains = HashSet::new();
+    let mut rejected = false;
     let mut seen_root = false;
     while let Some(event) = xml.next() {
         if let Some(line) = xml.unresolved.take() {
@@ -110,19 +111,17 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                     }
                     Some(Root | Config { .. }) if name == config => Config {
                         line,
-                        first_pin: pins.len(),
                         has_domain: false,
                         has_set: false,
-                        valid: true,
                     },
                     Some(Config { .. }) if name == domain => Domain {
                         line,
-                        has_text: false,
+                        text: String::new(),
                         valid: true,
                     },
-                    Some(Config { has_set, valid, .. }) if name == pin_set => {
+                    Some(Config { has_set, .. }) if name == pin_set => {
                         if *has_set {
-                            *valid = false;
+                            rejected = true;
                             reader.missed("pin-set", line, BROKEN);
                             Other
                         } else {
@@ -166,7 +165,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                         Pin {
                             line: digest_line,
                             body: Vec::new(),
-                            valid: true,
+                            valid: digest_line.is_some(),
                         }
                     }
                     _ => {
@@ -204,49 +203,40 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                 parents.push(element);
             }
             Ok(Event::Close) => match parents.pop() {
-                Some(Pin {
-                    line: Some(line),
-                    body,
-                    valid,
-                }) => {
+                Some(Pin { line, body, valid }) => {
                     if valid && pin_body(&body) {
-                        pins.push(line);
+                        pins.extend(line);
                     } else {
-                        reader.missed("pin", line, "pin does not contain a 32-byte SHA-256 digest");
+                        rejected = true;
+                        if let Some(line) = line {
+                            reader.missed(
+                                "pin",
+                                line,
+                                "pin does not contain a 32-byte SHA-256 digest",
+                            );
+                        }
                     }
                 }
-                Some(Domain {
-                    line,
-                    has_text,
-                    valid,
-                }) => {
-                    if let Some(Config {
-                        has_domain,
-                        valid: valid_config,
-                        ..
-                    }) = parents.last_mut()
-                    {
-                        if valid && has_text {
-                            *has_domain = true;
-                        } else {
-                            *valid_config = false;
+                Some(Domain { line, text, valid }) => {
+                    if let Some(Config { has_domain, .. }) = parents.last_mut() {
+                        *has_domain = true;
+                        let domain = text.trim();
+                        if !valid || domain.is_empty() || domain.starts_with('.') {
+                            rejected = true;
                             reader.missed("domain", line, BROKEN);
+                        } else if !domains.insert(domain.to_lowercase()) {
+                            rejected = true;
+                            reader.missed("domain", line, "domain is declared more than once");
                         }
                     }
                 }
                 Some(Config {
                     line,
-                    first_pin,
-                    has_domain,
-                    valid,
+                    has_domain: false,
                     ..
                 }) => {
-                    if !has_domain {
-                        reader.missed("domain-config", line, "domain configuration has no domain");
-                    }
-                    if !has_domain || !valid {
-                        pins.truncate(first_pin);
-                    }
+                    rejected = true;
+                    reader.missed("domain-config", line, "domain configuration has no domain");
                 }
                 _ => {}
             },
@@ -254,25 +244,28 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                 if parents.is_empty() {
                     return reader.missed("", line, BROKEN);
                 }
-                if is_open(&text) {
+                let open = is_open(&text);
+                if open {
                     reader.missed("", line, CHOSEN);
                 }
                 match parents.last_mut() {
-                    Some(Pin { body, .. }) => {
+                    Some(Pin { body, valid, .. }) => {
+                        *valid &= !open;
                         body.extend(
                             text.bytes()
-                                .filter(|byte| !byte.is_ascii_whitespace())
+                                .filter(|byte| {
+                                    byte.is_ascii_alphanumeric() || b"+/=".contains(byte)
+                                })
                                 .take(45 - body.len()),
                         );
                     }
                     Some(Domain {
-                        has_text, valid, ..
+                        text: domain,
+                        valid,
+                        ..
                     }) => {
-                        let text = text.trim();
-                        if !text.is_empty() {
-                            *has_text = true;
-                            *valid &= !is_open(text) && !text.starts_with('.');
-                        }
+                        *valid &= !open;
+                        domain.push_str(&text);
                     }
                     _ => {}
                 }
@@ -282,6 +275,9 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     }
     if !seen_root {
         return reader.missed("", 1, BROKEN);
+    }
+    if rejected {
+        return;
     }
     for line in pins {
         reader.tls("pin.digest", line);

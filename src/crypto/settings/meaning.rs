@@ -486,6 +486,9 @@ impl Reader<'_, '_> {
                 });
         let shown = super::super::name(original);
         let leaf = low(name);
+        if (path.ignored || ignored_signature_path(original)) && !checks::is_setting(&leaf) {
+            return;
+        }
         let is_secret = is_secret(&leaf);
         // In a list of ciphers the others are told first.
         let is_listed = leaf.contains("cipher")
@@ -571,6 +574,8 @@ impl Reader<'_, '_> {
             || is_crypto(name)
             || chooses(name)
             || signature_list(name)
+            || matches!(leaf.as_str(), "algorithms" | "schemes")
+                && signature_list(&path.shown(name))
             || checks::is_setting(&leaf)
             || path.tls
                 && matches!(
@@ -709,6 +714,9 @@ impl Reader<'_, '_> {
             value
         };
         let low = low(setting.name);
+        if ignored_signature_path(setting.shown) && !checks::is_setting(&low) {
+            return;
+        }
         if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
             return;
         }
@@ -772,7 +780,7 @@ impl Reader<'_, '_> {
         };
         let ignored_signature =
             ignored_signature_path(setting.shown) || ignored(setting.name, &low);
-        if signature_list(setting.name) && !ignored_signature {
+        if !ignored_signature && (signature_list(setting.name) || signature_list(setting.shown)) {
             return self.schemes(&one);
         }
         if !ignored_signature && !is_name(&low) {
@@ -1403,14 +1411,19 @@ impl Reader<'_, '_> {
 }
 
 pub(super) fn signature_list(name: &str) -> bool {
-    let leaf = name.rsplit(['.', '/', ':']).next().unwrap_or(name);
+    let mut parts = name.rsplit(['.', '/', ':']);
+    let leaf = parts.next().unwrap_or(name);
     let leaf = leaf.split_once('[').map_or(leaf, |(name, _)| name);
     let (before, last) =
         super::signature_names::words(leaf).fold(("", ""), |(_, last), next| (last, next));
     ["signaturealgorithms", "signatureschemes", "sigalgs"]
         .iter()
         .any(|known| last.eq_ignore_ascii_case(known))
-        || before.eq_ignore_ascii_case("signature")
+        || (before.eq_ignore_ascii_case("signature")
+            || before.is_empty()
+                && parts
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case("signature")))
             && ["algorithms", "schemes"]
                 .iter()
                 .any(|known| last.eq_ignore_ascii_case(known))

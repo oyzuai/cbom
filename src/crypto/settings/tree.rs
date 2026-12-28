@@ -284,8 +284,7 @@ impl Tree {
         names.join(".").replace([OPEN, OPEN_NAMED], "?")
     }
 
-    /// Whether each group is in one like `tls: {enabled: false}`, where nothing
-    /// that is set counts.
+    /// Whether each group is disabled or contains non-settings such as examples.
     fn off(&self) -> Vec<bool> {
         let mut off = vec![false; self.levels.len()];
         for leaf in &self.leaves {
@@ -296,7 +295,8 @@ impl Tree {
             }
         }
         for at in 1..off.len() {
-            off[at] |= off[self.levels[at].up];
+            let level = &self.levels[at];
+            off[at] |= off[level.up] || meaning::ignored_signature_path(&level.name);
         }
         off
     }

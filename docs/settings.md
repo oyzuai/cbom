@@ -107,17 +107,22 @@ YAML, JSON and Java properties share the signature names in
 with case, hyphens and underscores normalized. The reader recognizes named
 prehash forms and the older SPHINCS+ simple and robust variants as separate
 choices. It also reads named XMSS, XMSSMT, LMS, HSS, Falcon and FN-DSA choices.
-Bare `LMS`, `HSS` and `Falcon` need a setting for a signature or a key's type. An identifiable
-family with an unsupported parameter gives a reason at the setting without
-quoting its value.
+Bare `LMS`, `HSS` and `Falcon` need a setting for a signature or a key's type.
+Signature lists are read entry by entry. An unsupported choice gives a reason
+without quoting its value. Groups of examples or excluded choices do not supply
+signature findings.
 
-An Android text `network_security_config.xml` with a `pin` inside its `pin-set`
-reports SHA-256 over the public key and a TLS finding at the attribute. Reports
-omit the pin value. The digest name uses Android's case-insensitive comparison.
+An Android text `network_security_config.xml` reports a SHA-256 public-key digest
+and TLS for a `pin` in a `pin-set` directly under a `domain-config`. Domain
+configurations can nest and each needs a domain. Pin text must decode to 32 bytes
+under Android's Base64 rules. The digest name is case-insensitive and the report
+omits the pin value. The reader reports configuration errors it detects without
+reporting pins from a rejected configuration.
 The report records a pin set's stated expiration date without evaluating it.
 Trust in user certificates and a certificate source that can override pins each
 produce a reason. Cleartext and debug overrides are outside the pin report.
-An unknown pin digest, a resource reference or malformed XML gives a reason.
+An unknown pin digest, an unresolved resource reference in a pin or a parse
+error in the Android XML reader gives a reason.
 The text reader allows 1 MiB and 64 levels. Compiled Android XML still gives an
 unread reason for the network security resource. The binary reader reads its
 string pool and root but does not resolve element attributes.
