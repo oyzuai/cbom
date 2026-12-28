@@ -115,8 +115,18 @@ fn read(
                         let file = header.file(index)?;
                         let folder = file.directory(header).and_then(text);
                         let name = text(file.path_name())?;
+                        let on_windows = object.format() == object::BinaryFormat::Pe;
+                        let (folder, name) = match on_windows {
+                            true => (
+                                folder.map(|folder| crate::windows_path_text(&folder)),
+                                crate::windows_path_text(&name),
+                            ),
+                            false => (folder, name),
+                        };
+                        let absolute = name.starts_with('/')
+                            || on_windows && name.as_bytes().get(1..3) == Some(b":/");
                         Some(match folder {
-                            Some(folder) if !name.starts_with('/') && !folder.is_empty() => {
+                            Some(folder) if !absolute && !folder.is_empty() => {
                                 format!("{}/{name}", folder.trim_end_matches('/'))
                             }
                             _ => name,
