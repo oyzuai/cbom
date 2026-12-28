@@ -66,7 +66,7 @@ fn compares_rebuilt_artifacts_by_identity_and_place() {
     );
     let markdown = String::from_utf8(run(&["diff", &old, &new, "--format", "markdown"])).unwrap();
     assert!(markdown.starts_with("## Scan comparison\n\n"));
-    assert!(markdown.contains("Gone, or its file is"));
+    assert!(markdown.contains("Gone&#44; or its file is"));
 }
 
 fn compare_fixtures(name: &str, old: &[&str], new: &[&str]) -> Value {
@@ -345,6 +345,23 @@ fn legacy_baseline_and_limited_inventory_never_invent_a_removal() {
         output["warnings"].to_string().contains("reached its limit"),
         "{output}"
     );
+}
+
+#[test]
+fn unread_path_inventory_reports_when_it_fills() {
+    use oyzu_cbom::{crypto::Cryptography, Detector};
+
+    let mut detector = Cryptography::new([]).tracking_paths();
+    detector.unread("tree!/first", "could not be read");
+    assert_eq!(detector.unread_paths(), json!(["tree!/first"]));
+
+    let name = "a".repeat(900);
+    for index in 0..4_096 {
+        detector.unread(&format!("tree!/{index}/{name}"), "could not be read");
+    }
+    let outcome = detector.finish();
+    assert_eq!(outcome.parts.len(), 1);
+    assert!(detector.unread_paths().is_null());
 }
 
 #[test]

@@ -62,8 +62,9 @@ def image(layers, oci):
     config_digest = sha256(config).hexdigest()
     if not oci:
         layers = {digest + "/layer.tar": layer for digest, layer in blobs.items()}
-        manifest = json.dumps([{"Config": "config.json", "Layers": list(layers)}]).encode()
-        return tar({"manifest.json": manifest, "config.json": config, **layers})
+        config_name = config_digest + ".json"
+        manifest = json.dumps([{"Config": config_name, "Layers": list(layers)}]).encode()
+        return tar({"manifest.json": manifest, config_name: config, **layers})
 
     def descriptor(kind, digest, data):
         return {"mediaType": "application/vnd.oci.image." + kind,

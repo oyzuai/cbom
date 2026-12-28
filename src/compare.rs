@@ -856,7 +856,11 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
                     !old.counts.contains_key(&root.key)
                         && !unpaired_kinds.contains(&root.key.source)
                 },
-                |old| old.covered || old.coverage(&place.path) == Coverage::Clear,
+                |old| match old.coverage(&place.path) {
+                    Coverage::Clear => true,
+                    Coverage::Unread => false,
+                    Coverage::Unknown => old.covered && !old.limited,
+                },
             );
             match (proved, known_group) {
                 (true, true) => ("new-place", None),
