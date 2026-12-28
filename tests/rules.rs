@@ -675,7 +675,13 @@ class Password {
 #[test]
 fn pkcs8_names_3des_and_sha1_without_claiming_a_signature() {
     let files = Files::new("pbes1-pkcs8");
-    let input = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/made/rules/p8v1.der");
+    // pbeWithSHAAnd3-KeyTripleDES-CBC (RFC 7292, C), and zeros where a key would be.
+    let mut key = vec![0x30, 0x40, 0x30, 0x1c, 0x06, 0x0a];
+    key.extend(b"\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x01\x03");
+    key.extend(b"\x30\x0e\x04\x08saltsalt\x02\x02\x08\x00\x04\x20");
+    key.extend([0; 32]);
+    let input = files.0.join("key.der");
+    fs::write(&input, key).unwrap();
     let (saved, live) = round_trip(&files, &[input.as_os_str()]);
     for report in [saved, live] {
         assert_eq!(rule(&report, "3des")["broken"], 1, "{report}");
