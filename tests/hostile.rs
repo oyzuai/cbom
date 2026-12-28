@@ -3213,6 +3213,41 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
     }
 }
 
+#[test]
+fn a_country_is_not_a_kind_of_key() {
+    // Asks for a kind of key that is only known when it runs, so that the names in
+    // the same archive are told as what it can be.
+    let mut open = made::Class::default();
+    let kind = "(Ljava/lang/String;)V";
+    let mut code = vec![0x2a];
+    code.extend(open.call("java/security/KeyPairGenerator", "getInstance", kind));
+    code.push(0xb1);
+    let open = open.build_with("a/Open", kind, 4, &[], &[code]);
+    let names = |texts: &str| {
+        let mut class = made::Class::default();
+        let mut code = Vec::new();
+        for text in texts.split(' ') {
+            code.extend(class.load(text));
+            code.push(0x57);
+        }
+        code.push(0xb1);
+        class.build("a/Names", &[code])
+    };
+    let countries = "US FR BG SI HR BA DE JP RU TW EE LV AZ LT UZ LK PH BY UA MD PE BO CL PY";
+    for (texts, expected) in [
+        (format!("{countries} EC"), false),
+        (format!("{countries} RSA"), true),
+        ("RSA DSA DH EC".to_owned(), true),
+    ] {
+        let jar = zip(&[("a/Open.class", &open), ("a/Names.class", &names(&texts))]);
+        let answer = scan("a.jar", &jar, Limits::default());
+        let name = texts.rsplit(' ').next().unwrap();
+        assert_eq!(finds(&answer, name), expected, "{texts}: {answer}");
+        // What it chooses isn't known either way.
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+    }
+}
+
 /// The answer for one file of Java in a checkout.
 fn java_source(text: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
@@ -8198,6 +8233,18 @@ fn libraries_that_a_program_loads_itself_are_named() {
         unread(&answer).contains("can load libcrypto.so.3 when it runs"),
         "{answer}"
     );
+    // Rust and Go write texts without an end between them.
+    for (text, found) in [
+        (&b"crypto_sign_open\0"[..], true),
+        (&b"crypto_sign_openis_used_elsewhere\0"[..], false),
+    ] {
+        let answer = scan(
+            "tool",
+            &with_names(&["dlopen", "dlsym"], &[], text),
+            Limits::default(),
+        );
+        assert_eq!(finds(&answer, "Ed25519"), found, "{answer}");
+    }
     // The same texts in one that can't load anything say nothing.
     let answer = scan(
         "tool",
@@ -10111,6 +10158,46 @@ fn quotes_that_start_elsewhere_hide_nothing() {
         };
         assert_eq!(said, expected, "{name}: {source}: {answer}");
     }
+}
+
+#[test]
+fn password_parameters_do_not_expand_repeated_calls() {
+    let mut source = String::from("from hashlib import pbkdf2_hmac as derive\n");
+    source.push_str(&"derive('sha256', b'a', b'b', 1 << 2000000000)\n".repeat(20_000));
+    let answer = scan(
+        "work.py",
+        source.as_bytes(),
+        Limits {
+            work: 80_000,
+            ..Limits::default()
+        },
+    );
+    // The input exhausts the budget before the first file can be parsed.
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains(oyzu_cbom::SPENT));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn password_work_follows_a_resolved_call_and_reports_open_dispatch() {
+    let source = br#"import hashlib
+derive = getattr(hashlib, 'pbkdf2_' + 'hmac')
+derive("sha256", b"word", b"material", 0x2710)
+def pick(name):
+    return getattr(hashlib, name)("sha256", b"word", b"material", 10000)
+"#;
+    let answer = scan("dispatch.py", source, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("chosen when it runs"));
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.iter().any(|finding| {
+        finding["name"] == "PBKDF2"
+            && finding["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|place| place["password_stretching"]["iterations"] == 10000)
+    }));
 }
 
 #[test]

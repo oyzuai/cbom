@@ -1,5 +1,64 @@
 {
   "planted": {
+    "stretch-node": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "stretch-java-source": [
+      {"name": "PBKDF2", "kind": "password", "evidence": "source"},
+      {"name": "HMAC-SHA-256", "kind": "digest", "evidence": "source"}
+    ],
+    "stretch-java-classes": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-256", "kind": "digest"}
+    ],
+    "stretch-dotnet-assembly": [
+      {"name": "PBKDF2-SHA-1", "kind": "password"}
+    ],
+    "stretch-csharp-source": [
+      {"name": "PBKDF2-SHA-1", "kind": "password", "evidence": "source"}
+    ],
+    "stretch-go-source": [
+      {"name": "PBKDF2-SHA-256", "kind": "password", "evidence": "source"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "source"},
+      {"name": "scrypt", "kind": "password", "evidence": "source"},
+      {"name": "Argon2", "kind": "password", "evidence": "source"},
+      {"name": "bcrypt", "kind": "password", "evidence": "source"}
+    ],
+    "stretch-c-source": [
+      {"name": "PBKDF2", "kind": "password", "evidence": "source"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "source"}
+    ],
+    "stretch-settings": [
+      {"name": "bcrypt", "kind": "password", "evidence": "config"},
+      {"name": "Argon2", "kind": "password", "evidence": "config"},
+      {"name": "SHA-512", "kind": "digest", "evidence": "config"}
+    ],
+    "stretch-php": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
+    "stretch-ruby": [
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-1", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "bcrypt", "kind": "password"}
+    ],
+    "stretch-rust-source": [
+      {"name": "bcrypt", "kind": "password", "evidence": "source"},
+      {"name": "PBKDF2", "kind": "password", "evidence": "source"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "source"},
+      {"name": "scrypt", "kind": "password", "evidence": "source"},
+      {"name": "Argon2", "kind": "password", "evidence": "source"}
+    ],
+    "stretch-python": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"}
+    ],
     "secret-generator-mt": [{"name": "MT19937", "kind": "generator"}],
     "secret-generator-math": [{"name": "Math.random", "kind": "generator"}],
     "extension-script": [
@@ -3519,6 +3578,170 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "stretch-rust-source.zip",
+      "stack": "Rust",
+      "shape": "Source with password stretching calls and parameter constructors",
+      "planted": ["stretch-rust-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-rust-clean-source.zip",
+      "stack": "Rust",
+      "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-ruby.zip",
+      "stack": "Ruby",
+      "shape": "Source with OpenSSL KDF arguments and bcrypt cost",
+      "planted": ["stretch-ruby"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-ruby-clean.zip",
+      "stack": "Ruby",
+      "shape": "Source with an unrelated function",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-php.zip",
+      "stack": "PHP",
+      "shape": "Source with bcrypt and Argon2 work options",
+      "planted": ["stretch-php"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-php-clean.zip",
+      "stack": "PHP",
+      "shape": "Source with an unrelated function",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-settings.zip",
+      "stack": "Server settings",
+      "shape": "Stored password schemes with synthetic fields made from made-up words",
+      "planted": ["stretch-settings"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-settings-clean.zip",
+      "stack": "Server settings",
+      "shape": "Password file with a locked account",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-c-source.zip",
+      "stack": "C and C++",
+      "shape": "Source calling OpenSSL PBKDF2",
+      "planted": ["stretch-c-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-c-clean-source.zip",
+      "stack": "C and C++",
+      "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-go-source.zip",
+      "stack": "Go",
+      "shape": "Source with PBKDF2, scrypt, Argon2 and bcrypt arguments",
+      "planted": ["stretch-go-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-go-clean-source.zip",
+      "stack": "Go",
+      "shape": "Source with an unrelated number",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-csharp-source.zip",
+      "stack": "C#",
+      "shape": "Source with PBKDF2 constructors",
+      "planted": ["stretch-csharp-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-csharp-clean-source.zip",
+      "stack": "C#",
+      "shape": "Source with an unrelated numeric return",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-java-source.zip",
+      "stack": "Java",
+      "shape": "Source with PBKDF2 key specifications",
+      "planted": ["stretch-java-source"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-java-classes.zip",
+      "stack": "Java",
+      "shape": "Classes with PBKDF2 key specifications",
+      "planted": ["stretch-java-classes"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-dotnet-assembly.zip",
+      "stack": ".NET",
+      "shape": "Assembly with PBKDF2 constructors",
+      "planted": ["stretch-dotnet-assembly"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-java-clean-source.zip",
+      "stack": "Java",
+      "shape": "Source with unrelated calls taking numbers",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "stretch-node.zip",
+      "stack": "Node.js",
+      "shape": "Source with PBKDF2 iterations and scrypt and Argon2 options",
+      "planted": ["stretch-node"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-node-clean.zip",
+      "stack": "Node.js",
+      "shape": "Source with unrelated calls taking numbers",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-python.zip",
+      "stack": "Python",
+      "shape": "Source with PBKDF2 iterations and scrypt parameters",
+      "planted": ["stretch-python"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stretch-python-clean.zip",
+      "stack": "Python",
+      "shape": "Source with unrelated calls taking numbers",
+      "planted": [],
+      "coverage": "covered"
+    },
     {
       "artifact": "extension-v2.crx",
       "stack": "Browser and editor extensions",
