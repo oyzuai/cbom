@@ -408,6 +408,18 @@ const MODES: &[(&str, &str)] = &[
     ("AES-OFB", "ofb"),
 ];
 
+/// The catalog used to validate the selectors in a rules file.
+pub(crate) fn rule_catalog() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
+    ALGORITHMS
+        .iter()
+        .map(|&(name, _, family, _)| (name, family))
+        .chain(["TLS", "SSH", MT19937.name, MATH_RANDOM.name].map(|name| (name, None)))
+}
+
+pub(crate) fn rule_curve(name: &str) -> bool {
+    curve(name) == Some(name) || matches!(name, "X25519" | "X448" | "Ed25519" | "Ed448")
+}
+
 pub(super) fn tls() -> Algorithm {
     protocol("TLS")
 }

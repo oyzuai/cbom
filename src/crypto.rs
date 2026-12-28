@@ -15,6 +15,7 @@ mod absorb;
 mod address;
 mod algorithms;
 pub(crate) use algorithms::security_levels;
+pub(crate) use algorithms::{rule_catalog, rule_curve};
 mod android;
 mod beam;
 mod checks;
@@ -61,7 +62,7 @@ const MAX_NAME: usize = 1 << 10;
 
 /// The name of a function, class or file, to be kept with a place. Shortened
 /// before it is copied, since a program can use one long name everywhere.
-fn name(text: &str) -> String {
+pub(crate) fn name(text: &str) -> String {
     shortened(text, MAX_NAME).into_owned()
 }
 

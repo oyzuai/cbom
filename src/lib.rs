@@ -23,6 +23,7 @@ pub mod join;
 mod links;
 mod packed;
 mod phar;
+pub mod rules;
 pub mod sarif;
 pub mod text;
 mod unpack;

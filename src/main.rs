@@ -1,7 +1,9 @@
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, path_text, printable, sarif, terminal_name, text,
+    join, path_text, printable,
+    rules::Rules,
+    sarif, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -15,6 +17,9 @@ use std::{
 };
 
 struct Options {
+    check: bool,
+    rules: Option<PathBuf>,
+    strict: bool,
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
     kept: Option<PathBuf>,
@@ -27,13 +32,16 @@ enum Format {
     CycloneDx,
     Sarif,
     Text,
+    Json,
 }
 
 fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--format cyclonedx|sarif|text] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--rules RULES [--strict]]
+                    [--format cyclonedx|sarif|text|json] [--output FILE] [ARTIFACT...]
+       {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
@@ -41,7 +49,11 @@ the checkout that the artifact was built from, and what is in the source and
 doesn't ship. Without an artifact, the source is read by itself. With no format
 or output file specified, a terminal gets text and redirected output gets
 CycloneDX. With a document format, unread parts also go to standard error.
-Having read nothing is an answer too, so the program ends with 0 then as well.
+Without rules, a completed scan exits with 0 even when nothing could be read.
+
+--rules takes broken-today or a rules file. Exit 3 means a rule was broken.
+--strict also exits 4 for unknown answers or parts that weren't read.
+With rules, --format json writes the rules report.
 
 --kept FOLDER reuses results from image layers. Share the folder only with
 people and jobs whose results you trust. The scanner treats damaged entries as
@@ -53,6 +65,9 @@ in your own profile because ownership isn't checked. Clean up entries yourself."
 /// `None` asks for the usage.
 fn options() -> Result<Option<Options>, String> {
     let mut options = Options {
+        check: false,
+        rules: None,
+        strict: false,
         paths: Vec::new(),
         source: None,
         kept: None,
@@ -62,6 +77,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut arguments = std::env::args_os().skip(1);
     match arguments.next() {
         Some(command) if command == "scan" => {}
+        Some(command) if command == "check" => options.check = true,
         Some(asks) if asks == "--help" || asks == "-h" => return Ok(None),
         Some(version) if version == "--version" => {
             println!("{TOOL} {}", env!("CARGO_PKG_VERSION"));
@@ -82,9 +98,18 @@ fn options() -> Result<Option<Options>, String> {
                     Some("cyclonedx") => Format::CycloneDx,
                     Some("sarif") => Format::Sarif,
                     Some("text") => Format::Text,
-                    _ => return Err("--format takes cyclonedx, sarif, or text".to_owned()),
+                    Some("json") => Format::Json,
+                    _ => return Err("--format takes cyclonedx, sarif, text, or json".to_owned()),
                 });
             }
+            Some("--rules") => {
+                if options.rules.is_some() {
+                    return Err("give --rules once".to_owned());
+                }
+                let rules = arguments.next().ok_or("--rules takes a set name or file")?;
+                options.rules = Some(rules.into());
+            }
+            Some("--strict") => options.strict = true,
             Some("--output" | "-o") => {
                 let file = arguments.next().ok_or("--output takes a file name")?;
                 options.output = Some(file.into());
@@ -103,8 +128,24 @@ fn options() -> Result<Option<Options>, String> {
             _ => options.paths.push(argument.into()),
         }
     }
-    if options.paths.is_empty() && options.source.is_none() {
+    if options.check {
+        if options.paths.len() != 1
+            || options.rules.is_none()
+            || options.source.is_some()
+            || options.kept.is_some()
+            || options.output.is_some()
+            || matches!(options.format, Some(Format::CycloneDx | Format::Sarif))
+        {
+            return Err(
+                "check takes one CBOM, --rules, and optionally --strict and --format text|json"
+                    .to_owned(),
+            );
+        }
+    } else if options.paths.is_empty() && options.source.is_none() {
         return Err("name at least one artifact, or --source with a folder".to_owned());
+    }
+    if options.rules.is_none() && (options.strict || options.format == Some(Format::Json)) {
+        return Err("--strict and --format json require --rules".to_owned());
     }
     Ok(Some(options))
 }
@@ -112,12 +153,13 @@ fn options() -> Result<Option<Options>, String> {
 fn main() -> ExitCode {
     match options() {
         Ok(None) => println!("{}", usage()),
-        Ok(Some(options)) => {
-            if let Err(error) = run(&options) {
+        Ok(Some(options)) => match run(&options) {
+            Ok(status) => return ExitCode::from(status),
+            Err(error) => {
                 eprintln!("{TOOL}: {}", printable(&error));
                 return ExitCode::FAILURE;
             }
-        }
+        },
         Err(error) => {
             eprintln!("{TOOL}: {}\n\n{}", printable(&error), usage());
             return ExitCode::from(2);
@@ -135,8 +177,22 @@ struct Scanned {
     reused: usize,
 }
 
-fn run(options: &Options) -> Result<(), String> {
+fn run(options: &Options) -> Result<u8, String> {
     let mut stdout = io::stdout();
+    let rules = options.rules.as_deref().map(Rules::load).transpose()?;
+    if options.check {
+        let rules = rules.as_ref().ok_or("check requires --rules")?;
+        let report = rules.check(&options.paths[0], options.strict)?;
+        let bytes = if options.format == Some(Format::Json) {
+            json_bytes(&report)?
+        } else {
+            report.text().into_bytes()
+        };
+        stdout
+            .write_all(&bytes)
+            .map_err(|error| error.to_string())?;
+        return Ok(report.status());
+    }
     let terminal = options.output.is_none() && stdout.is_terminal();
     let format = options.format.unwrap_or(if terminal {
         Format::Text
@@ -162,7 +218,16 @@ fn run(options: &Options) -> Result<(), String> {
     if reused != 0 {
         eprintln!("{TOOL}: reused {reused} image layers from --kept");
     }
+    let report = rules
+        .as_ref()
+        .map(|rules| rules.scan(&artifacts, options.strict))
+        .transpose()?;
+    let status = report.as_ref().map_or(0, |report| report.status());
+    if let Some(report) = report.as_ref().filter(|_| format != Format::Json) {
+        eprint!("{}", report.text());
+    }
     let bytes = match format {
+        Format::Json => json_bytes(report.as_ref().ok_or("--format json requires --rules")?)?,
         Format::Text => {
             // Windows consoles do not all interpret ANSI styling.
             let colour = terminal
@@ -171,10 +236,13 @@ fn run(options: &Options) -> Result<(), String> {
                 && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
             text::report(&artifacts, colour).into_bytes()
         }
-        _ => {
+        Format::CycloneDx | Format::Sarif => {
             let mut document = if format == Format::Sarif {
                 let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
-                sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
+                sarif::log_with_rules(
+                    &artifacts.iter().zip(paths).collect::<Vec<_>>(),
+                    rules.as_ref(),
+                )
             } else {
                 cyclonedx::bill(&artifacts)
             };
@@ -199,10 +267,7 @@ fn run(options: &Options) -> Result<(), String> {
                     document["properties"] = json!(properties);
                 }
             }
-            let mut bytes =
-                serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
-            bytes.push(b'\n');
-            bytes
+            json_bytes(&document)?
         }
     };
     match &options.output {
@@ -210,7 +275,14 @@ fn run(options: &Options) -> Result<(), String> {
             std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", path_text(file)))
         }
         None => stdout.write_all(&bytes).map_err(|error| error.to_string()),
-    }
+    }?;
+    Ok(status)
+}
+
+fn json_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
