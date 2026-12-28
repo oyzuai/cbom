@@ -1178,7 +1178,6 @@ fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     match extension {
         "pdb" => bytes.starts_with(b"BSJB") || bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n"),
         "kotlin_module" => bytes.starts_with(&[0, 0, 0, 3]),
-        "tasty" => bytes.starts_with(&[0x5c, 0xa1, 0xab, 0x1f]),
         "sjsir" => bytes.starts_with(&[0xca, 0xfe, 0x4a, 0x53]),
         _ => false,
     }
@@ -1296,13 +1295,18 @@ fn is_manual(bytes: &[u8]) -> bool {
 }
 
 /// Code in text, by its first line or the end of its name.
-fn script(bytes: &[u8], extension: &str) -> Option<&'static str> {
+fn script(bytes: &[u8], name: &str, extension: &str) -> Option<&'static str> {
+    if name == "jenkinsfile" {
+        return Some("source code is not read yet");
+    }
     Some(match extension {
         "pyx" | "pxd" | "pxi" => "Cython is not read yet",
         "go" | "java" | "kt" | "kts" | "scala" | "groovy" | "gradle" | "cs" | "csx" | "fs"
         | "fsx" | "vb" | "c" | "h" | "cc" | "cxx" | "cpp" | "hpp" | "m" | "mm" | "swift" | "r"
-        | "jl" | "ex" | "exs" | "erl" | "clj" | "dart" | "sql" | "jsp" | "cshtml" | "razor"
-        | "astro" => "source code is not read yet",
+        | "jl" | "ex" | "exs" | "erl" | "clj" | "cljc" | "dart" | "sql" | "jsp" | "cshtml"
+        | "razor" | "astro" | "sc" | "sbt" | "cljs" | "cljr" | "bb" | "gvy" | "gy" | "gsh" => {
+            "source code is not read yet"
+        }
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
         | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
@@ -1355,6 +1359,13 @@ fn kind(file: &File) -> Kind {
         .find_map(|end| name.strip_suffix(end))
         .unwrap_or(&name);
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    if extension == "tasty" && bytes.starts_with(&[0x5c, 0xa1, 0xab, 0x1f]) {
+        return match java::tasty(file) {
+            Ok(true) => Kind::Other("has Scala code whose calls are not read"),
+            Ok(false) => Kind::Inert,
+            Err(reason) => Kind::Other(reason),
+        };
+    }
     if extension == "beam" || beam::is_beam(bytes) {
         return Kind::Beam;
     }
@@ -1419,7 +1430,7 @@ fn kind(file: &File) -> Kind {
         if node::is_script(bytes, extension) {
             return Kind::Script;
         }
-        if let Some(what) = script(bytes, extension) {
+        if let Some(what) = script(bytes, name, extension) {
             return Kind::Other(what);
         }
     }

@@ -297,6 +297,27 @@ There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`
 of `Cipher`. One that means something to several of them, as `RSA` does, is listed
 with all its meanings, and the class is reported as one where it is chosen.
 
+  The class reader also follows Scala objects, fields and captured lambda
+  arguments. String builders and `StringConcatFactory` can join known pieces of
+  a name. Groovy's `IndyInterface` and runtime adapters supply names of methods,
+  constructors and properties. The reader follows the pieces of a Groovy
+  interpolated string in order. Clojure's `Reflector` supplies a receiver, a
+  member name and sometimes an argument array. Resolved targets go to the
+  ordinary JVM call reader. A constructor or a JCA factory can identify the
+  receiver of a later call. With an unknown receiver, a name such as
+  `setEnabledProtocols` is enough to report a gap. An ordinary name such as
+  `get` needs a clue in its arguments or a class that has the method.
+  For reflection and runtime code loading, the reader uses the receiver type
+  or namespace. When the receiver type is erased, it looks for supporting
+  names and types in the same class.
+  Legacy Groovy call-site arrays with recognizable names are reported as unread.
+  A name that depends on a `StringContext` library call
+  or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
+  reported as unread, including Clojure source shipped in a jar on its own.
+  Scala's `Source.fromURL` and process helpers, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are outside the address and command readers. A Scala
+  structural method lookup with a cryptographic name is reported as open.
+
 Java opens an address with TLS if it starts with `https:`, and names nothing of
 cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java
 itself and in well known libraries, and the address is followed to them like a name is,
