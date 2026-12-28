@@ -569,6 +569,10 @@ fn tls_versions_belong_to_the_setting_that_names_them() {
         .collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(
+        errors[0]["properties"]["tls_versions"],
+        json!({"min":"TLS 1.0","max":"TLS 1.2"}),
+    );
+    assert_eq!(
         errors[0]["locations"][0]["physicalLocation"]["region"]["startLine"],
         2
     );
