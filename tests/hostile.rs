@@ -145,13 +145,53 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
             .unwrap_or_else(|| panic!("{file}: {answer}"));
         assert_eq!(tls["groups_from"], "config", "{file}: {answer}");
         assert_eq!(tls["groups_usage"], "allowed", "{file}: {answer}");
+        let expected = if file == "postfix/main.cf" {
+            json!(["ffdhe6144", group])
+        } else {
+            json!([group])
+        };
+        assert_eq!(tls["groups"], expected, "{file}: {answer}");
+        let agreement = findings
+            .iter()
+            .find(|finding| finding["name"] == algorithm)
+            .unwrap_or_else(|| panic!("{file}: {answer}"));
+        let places = tls["occurrences"].as_array().unwrap();
         assert!(
-            tls["groups"].as_array().unwrap().contains(&json!(group)),
+            agreement["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|place| { place["evidence"] == "config" && places.contains(place) }),
             "{file}: {answer}"
         );
-        assert!(
-            findings.iter().any(|finding| finding["name"] == algorithm),
-            "{file}: {answer}"
+        let bill = cyclonedx::bill(&[Artifact {
+            name: file,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }]);
+        let component = bill["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "TLS")
+            .unwrap();
+        let allowed: BTreeSet<_> = component["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|property| property["name"] == "oyzu-cbom:group-allowed")
+            .map(|property| property["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            allowed,
+            expected
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|group| group.as_str().unwrap())
+                .collect(),
+            "{file}: {bill}"
         );
         if file == "jvm.options" {
             assert_eq!(tls["versions"], json!(["1.3"]));
@@ -199,6 +239,39 @@ fn a_caddyfile_tells_the_key_of_its_certificates_and_checks_that_are_off() {
 }
 
 #[test]
+fn caddy_validates_tls_arguments_in_context() {
+    for curves in ["29", "null", "\"x25519 secp256r1\"", "x25519,"] {
+        let text = format!("a.test {{\n tls {{\n  curves {curves}\n }}\n}}\n");
+        let answer = scan("Caddyfile", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains("Caddyfile:3 (curves)"), "{answer}");
+        for finding in answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            assert!(finding["groups"].is_null(), "{answer}");
+            assert_ne!(finding["name"], "X25519", "{answer}");
+        }
+    }
+    let answer = scan("Caddyfile", b"a.test\n tls\n", Limits::default());
+    assert!(unread(&answer).contains("Caddyfile:2 (tls)"), "{answer}");
+    assert!(
+        answer["findings"]["cryptography"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{answer}"
+    );
+
+    let text = b"a.test {\n reverse_proxy b.test {\n  transport http {\n   tls\n  }\n }\n}\n";
+    let answer = scan("Caddyfile", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["name"], "TLS",
+        "{answer}"
+    );
+}
+
+#[test]
 fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
     for count in [501, 4000] {
         let groups = "ffdhe2048:".repeat(count);
@@ -207,6 +280,18 @@ fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
         assert!(unread(&answer).contains("not known"));
         assert!(unread(&answer).contains("more settings than are read"));
         assert!(!unread(&answer).contains("future-group"));
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        let tls = findings
+            .iter()
+            .find(|finding| finding["name"] == "TLS")
+            .unwrap();
+        assert_eq!(tls["groups"], json!(["X25519MLKEM768"]), "{answer}");
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding["name"] != "DH-ffdhe2048"),
+            "{answer}"
+        );
     }
 
     let text = b"[service]\naccept = 443\n# curves = ffdhe8192\nconfig = Groups:ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";

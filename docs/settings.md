@@ -15,7 +15,7 @@ and the folder beside it.
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
-| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, and the `tls` block in a Caddyfile |
+| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, and the HTTP Caddyfile |
 | OpenSSL and MySQL | `.cnf` |
 | Plain lines | `.conf`, `.cfg`, `.ini`, `.env` when no program-specific reader applies |
 | TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
@@ -114,15 +114,12 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
 - nginx `ssl_ecdh_curve` and `ssl_conf_command`, Apache `SSLOpenSSLConfCmd`,
   OpenSSL `Groups` and `Curves`, and HAProxy `curves` and `ssl-default-*`
   settings use the same group and cipher-suite interpretation.
-- Envoy's `ecdh_curves` and `cipher_suites` are typed lists. Caddy's `tls` block
-  has `curves`, `ciphers` and `protocols`. `key_type` is read there and in the options
-  of the whole server, and `tls_curves` and `tls_insecure_skip_verify` where Caddy
-  reaches another server. The accounts of `basic_auth` tell how their passwords are
-  kept. Other cryptography in a Caddyfile is reported when its setting names it. The reader does not expand Caddyfile imports.
+- Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists.
 - stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
   commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
-  there gets a reason. Postfix reads its explicit group lists, cipher lists and
-  plain protocol lists. Cipher grades and protocol expressions get a reason.
+  there gets a reason. Postfix uses the final assignment of each parameter and
+  reads explicit group lists, cipher lists and plain protocol lists. Cipher grades
+  and protocol expressions get a reason.
 - Java reads `jdk.tls.namedGroups`, `jdk.tls.client.protocols` and TLS cipher-suite
   properties in supported command lines, `JAVA_TOOL_OPTIONS`, `jvm.options`,
   `jvm.options.d/*.options` and `*.vmoptions`. Version prefixes in options files
@@ -131,6 +128,30 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
 
 Unknown names get a reason at the directive. A removed group does not count as an
 offer. A default group list is left to the software that supplies it.
+On a line with several nginx settings, each group selector has its own byte
+column in the occurrence context. The TLS finding and the individual group
+findings share that context.
+
+### Caddyfile
+
+The HTTP Caddyfile reader follows words, double quotes, backticks, heredocs,
+escapes, comments, continued lines and named blocks. It understands global
+options, braced sites, a single unbraced site and ordinary handler nesting.
+It reads `curves`, `ciphers` and `protocols` in site `tls` blocks. `key_type`
+is read there and in the global options. For outbound HTTP transports it
+reads `tls`, `tls_curves` and `tls_insecure_skip_verify`.
+`basic_auth` accounts report their password hash schemes.
+
+Imports leave an unread reason at each site of use, including file and glob
+imports, snippet arguments and import blocks. Snippet definitions supply
+settings only through an import. Named route invocations, environment
+substitutions in directive positions or TLS settings, client certificate
+policies, unmodeled TLS options and custom directives also get a reason.
+Invalid TLS arguments and unclosed blocks have line-specific reasons.
+Caddy supplies its runtime defaults.
+
+The reported real-file sample counts and resource measurements were taken at
+`8dbcfeef`. The settings branch underneath this change was at `4053911c`.
 
 ## What isn't known
 

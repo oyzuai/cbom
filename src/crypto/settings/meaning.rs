@@ -454,6 +454,14 @@ impl Reader<'_, '_> {
 
     /// `name` is that of a setting or a command, never a value.
     pub(super) fn missed(&mut self, name: &str, line: u32, reason: &str) {
+        self.missed_in(name, line, reason, false);
+    }
+
+    pub(super) fn missed_at(&mut self, name: &str, line: u32, reason: &str) {
+        self.missed_in(name, line, reason, true);
+    }
+
+    fn missed_in(&mut self, name: &str, line: u32, reason: &str, distinct: bool) {
         self.said += 1;
         let line = self.at(line);
         let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
@@ -463,7 +471,11 @@ impl Reader<'_, '_> {
             "" => format!("{}:{line}", self.file.path),
             name => format!("{}:{line} ({name})", self.file.path),
         };
-        self.into.missed(&place, reason);
+        if distinct {
+            self.into.missed_at(&place, reason);
+        } else {
+            self.into.missed(&place, reason);
+        }
     }
 
     /// What a setting asks for. Whatever it is, it was read after this.

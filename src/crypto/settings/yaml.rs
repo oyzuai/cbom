@@ -565,10 +565,8 @@ impl<'t> Yaml<'t> {
         let is_list = self.peek() == Some(b'[');
         if is_list && key.is_none() {
             self.envoy_lists.remove(&level);
-        } else if !is_list {
-            if let Some(name) = self.tree.envoy_list(level, key) {
-                self.envoy_scalars.push((name, self.line));
-            }
+        } else if let Some(name) = self.tree.envoy_list(level, key).filter(|_| !is_list) {
+            self.envoy_scalars.push((name, self.line));
         }
         self.deep += 1;
         if self.deep > MAX_DEEP {

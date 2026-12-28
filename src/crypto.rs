@@ -772,30 +772,38 @@ impl Cryptography {
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
         self.libraries.partial_source(path);
-        add(&mut self.unread, path, reason.as_ref());
+        add(&mut self.unread, path, reason.as_ref(), false);
+    }
+
+    fn missed_at(&mut self, path: &str, reason: &str) {
+        self.libraries.partial_source(path);
+        add(&mut self.unread, path, reason, true);
     }
 
     fn note(&mut self, path: &str, note: impl AsRef<str>) {
         if self.notes.len() < MAX_REASONS {
-            add(&mut self.notes, path, note.as_ref());
+            add(&mut self.notes, path, note.as_ref(), false);
         }
     }
 }
 
 /// Something about files, how many there are, and the first one.
-type Reasons = BTreeMap<String, (usize, String)>;
+type Reasons = BTreeMap<(String, Option<String>), (usize, String)>;
 
-fn add(reasons: &mut Reasons, path: &str, reason: &str) {
-    let mut reason = shortened(reason, MAX_NAME);
-    if !reasons.contains_key(&*reason) && reasons.len() >= MAX_REASONS {
-        reason = "could not be read for yet other reasons".into();
+fn add(reasons: &mut Reasons, path: &str, reason: &str, distinct: bool) {
+    let mut key = (
+        shortened(reason, MAX_NAME).into_owned(),
+        distinct.then(|| path.to_owned()),
+    );
+    if reasons.len() >= MAX_REASONS && !reasons.contains_key(&key) {
+        key = ("could not be read for yet other reasons".into(), None);
     }
-    let entry = reasons.entry(reason.into_owned());
+    let entry = reasons.entry(key);
     entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
 }
 
 fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
-    let lines = reasons.iter().map(|(reason, (count, first))| {
+    let lines = reasons.iter().map(|((reason, _), (count, first))| {
         let prefix = if *count == 1 {
             String::new()
         } else {

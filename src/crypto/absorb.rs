@@ -12,7 +12,7 @@ type Keys = BTreeMap<(&'static str, KeyId), Key>;
 type Needed = BTreeMap<(String, &'static str), String>;
 type SavedKeys = Vec<((Label, KeyId), Key)>;
 type SavedNeeded = Vec<((String, Label), Path)>;
-type SavedReasons = Vec<(String, (usize, Path))>;
+type SavedReasons = Vec<((String, bool), (usize, Path))>;
 
 pub(super) fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Keys, D::Error> {
     Ok(SavedKeys::deserialize(deserializer)?
@@ -35,11 +35,9 @@ pub(super) mod path_reasons {
         reasons: &Reasons,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(
-            reasons
-                .iter()
-                .map(|(reason, (count, path))| (reason, (*count, Relative(path)))),
-        )
+        serializer.collect_seq(reasons.iter().map(|((reason, at), (count, path))| {
+            ((reason, at.is_some()), (*count, Relative(path)))
+        }))
     }
 
     pub(in crate::crypto) fn deserialize<'de, D: Deserializer<'de>>(
@@ -47,7 +45,9 @@ pub(super) mod path_reasons {
     ) -> Result<Reasons, D::Error> {
         Ok(SavedReasons::deserialize(deserializer)?
             .into_iter()
-            .map(|(reason, (count, path))| (reason, (count, path.0)))
+            .map(|((reason, distinct), (count, path))| {
+                ((reason, distinct.then(|| path.0.clone())), (count, path.0))
+            })
             .collect())
     }
 }
