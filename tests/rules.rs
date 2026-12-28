@@ -431,14 +431,8 @@ fn check_reports_partial_coverage_and_errors() {
 
 #[test]
 fn rules_leave_scan_bytes_and_default_exit_alone() {
-    use oyzu_cbom::{
-        crypto::Cryptography,
-        cyclonedx::{self, Artifact},
-        walk,
-    };
-
     let files = Files::new("scan");
-    let artifact = files.write(
+    files.write(
         "weak.py",
         "import hashlib\nfrom Crypto.Cipher import ARC4\nhashlib.md5(b'x')\nARC4.new(b'key')\n",
     );
@@ -458,35 +452,26 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     };
     let plain = scan(&[]);
     assert!(plain.status.success(), "{plain:?}");
-    let answer = walk::artifact(
-        &artifact,
-        "weak.py",
-        &mut [&mut Cryptography::new([])],
-        walk::Limits::default(),
-    );
-    use sha2::{Digest, Sha256};
-    let digest: String = Sha256::digest(fs::read(&artifact).unwrap())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let bill = cyclonedx::bill(&[Artifact {
-        name: "weak.py",
-        sha256: Some(&digest),
-        answer: &answer,
-        is_source: false,
-    }]);
-    for expected in ["MD5", "RC4"] {
-        assert!(bill["components"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|asset| asset["name"] == expected));
+    let expected = include_str!("made/rules/weak-v0.2.0.cdx.json").replace("\r\n", "\n");
+    let old: Value = serde_json::from_str(&expected).unwrap();
+    let mut normalized: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    // v0.2.0 did not record occurrence use. Adding it also changes the serial.
+    assert_ne!(normalized["serialNumber"], old["serialNumber"]);
+    normalized["serialNumber"] = old["serialNumber"].clone();
+    let mut use_facts = 0;
+    for asset in normalized["components"].as_array_mut().unwrap() {
+        if let Some(properties) = asset["properties"].as_array_mut() {
+            properties.retain(|property| {
+                let use_fact = property["name"] == "oyzu-cbom:occurrence-use";
+                use_facts += usize::from(use_fact);
+                !use_fact
+            });
+        }
     }
-    let mut expected = serde_json::to_vec_pretty(&bill).unwrap();
-    expected.push(b'\n');
-    assert!(
-        plain.stdout == expected,
-        "scan bytes differ from the baseline writer"
+    assert!(use_facts > 0);
+    assert_eq!(
+        serde_json::to_string_pretty(&normalized).unwrap() + "\n",
+        expected
     );
     let ruled = scan(&["--rules", "broken-today"]);
     assert_eq!(ruled.status.code(), Some(3), "{ruled:?}");
