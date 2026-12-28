@@ -14,6 +14,20 @@
     "bind-tsig": [
       {"name": "HMAC-MD5", "kind": "digest", "evidence": "config"}
     ],
+    "java-library-calls": [
+      {"name": "bcrypt", "kind": "password"},
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "SSH", "kind": "protocol"}
+    ],
+    "kotlin-library-calls": [
+      {"name": "Argon2", "kind": "password"},
+      {"name": "SHA-512", "kind": "digest"}
+    ],
+    "java-library-parameters": [
+      {"name": "AES-EAX-256", "kind": "cipher"},
+      {"name": "AES-CTR-128", "kind": "cipher"},
+      {"name": "HMAC-SHA-256", "kind": "digest"}
+    ],
     "stretch-node": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "HMAC-SHA-256", "kind": "digest"},
@@ -3506,6 +3520,16 @@
         "kind": "digest"
       }
     ],
+    "system-tomcrypt": [{"name": "SHA-256", "kind": "digest"}],
+    "system-cryptopp": [{"name": "SHA-512", "kind": "digest"}],
+    "system-botan": [{"name": "SHA-384", "kind": "digest"}],
+    "system-nss": [{"name": "AES-CBC", "kind": "cipher"}],
+    "system-crypto-source": [
+      {"name": "SHA-256", "kind": "digest", "in": "tomcrypt.c"},
+      {"name": "SHA-512", "kind": "digest", "in": "cryptopp.cpp"},
+      {"name": "SHA-384", "kind": "digest", "in": "botan.cpp"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "nss.c"}
+    ],
     "c-source": [
       {
         "name": "AES-GCM-256",
@@ -4066,6 +4090,63 @@
         "names cryptography, and a variable or template chooses which when it is used",
         "runs a command that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "java-library-calls.zip",
+      "stack": "Java",
+      "shape": "Source with password, SSH and unlisted library imports",
+      "planted": ["java-library-calls"],
+      "coverage": "partial",
+      "source": true,
+      "unread": ["uses an unknown cryptography library: example.vendor.crypto.Tool"]
+    },
+    {
+      "artifact": "kotlin-library-calls.zip",
+      "stack": "Kotlin",
+      "shape": "Source with password, sodium and unlisted library imports",
+      "planted": ["kotlin-library-calls"],
+      "coverage": "partial",
+      "source": true,
+      "unread": ["uses an unknown cryptography library: example.vendor.JsonJwtVerifier"]
+    },
+    {
+      "artifact": "java-library-calls.jar",
+      "stack": "Java",
+      "shape": "Calls of password and SSH libraries that are elsewhere",
+      "planted": ["java-library-calls"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "kotlin-library-calls.jar",
+      "stack": "Kotlin",
+      "shape": "Calls of password and sodium libraries that are elsewhere",
+      "planted": ["kotlin-library-calls"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "java-library-parameters.zip",
+      "stack": "Java",
+      "shape": "Source with Tink parameters and a Bouncy Castle parser",
+      "planted": ["java-library-parameters"],
+      "coverage": "partial",
+      "source": true,
+      "unread": ["uses org.bouncycastle"]
+    },
+    {
+      "artifact": "java-library-parameters.jar",
+      "stack": "Java",
+      "shape": "Tink parameters and a Bouncy Castle parser that are elsewhere",
+      "planted": ["java-library-parameters"],
+      "coverage": "partial",
+      "unread": ["uses org.bouncycastle"]
+    },
+    {
+      "artifact": "java-library-clean.zip",
+      "stack": "Java",
+      "shape": "Java and Kotlin source with a class from the same project",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "known.jar",
@@ -5361,6 +5442,71 @@
       "coverage": "covered"
     },
     {
+      "artifact": "system-tomcrypt.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with LibTomCrypt",
+      "planted": ["system-tomcrypt"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "system-tomcrypt-copy.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Program for Linux with LibTomCrypt, whose descriptor is copied into it",
+      "planted": ["system-tomcrypt"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "system-cryptopp.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with Crypto++",
+      "planted": ["system-cryptopp"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "uses Crypto++, with types or calls that are not read"]
+    },
+    {
+      "artifact": "system-botan.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with Botan",
+      "planted": ["system-botan"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "chooses an algorithm when it runs"],
+      "misses": {"SHA-384": "The name is given to Botan as a text of C++, which is not followed"}
+    },
+    {
+      "artifact": "system-nss.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with NSS",
+      "planted": ["system-nss"],
+      "coverage": "partial",
+      "unread": ["has code of its own"]
+    },
+    {
+      "artifact": "system-clean.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with a find_hash of its own",
+      "planted": [],
+      "coverage": "partial",
+      "unread": ["has code of its own"]
+    },
+    {
+      "artifact": "system-crypto.tar",
+      "stack": "System cryptography libraries",
+      "shape": "C and C++ source calling LibTomCrypt, Crypto++, Botan and NSS",
+      "planted": ["system-crypto-source"],
+      "source": true,
+      "coverage": "covered"
+    },
+    {
+      "artifact": "system-crypto-clean.tar",
+      "stack": "System cryptography libraries",
+      "shape": "C source with a project-local find_hash",
+      "planted": [],
+      "source": true,
+      "coverage": "covered"
+    },
+    {
       "artifact": "chart.tgz",
       "stack": "Helm and Kubernetes",
       "shape": "Chart made by `helm package`",
@@ -5880,7 +6026,10 @@
       "unread": [
         "is a cryptography library",
         "an algorithm is chosen when it runs",
-        "looks up a method by a name that is chosen when it runs"
+        "looks up a method by a name that is chosen when it runs",
+        "uses org.bouncycastle.crypto.CryptoServicesRegistrar",
+        "uses org.bouncycastle.crypto.digests.GeneralDigest",
+        "uses org.bouncycastle.crypto.params.KeyParameter"
       ],
       "misses": {
         "RC2-ECB": "The call is looked up by its name, which is reported"
@@ -6427,7 +6576,9 @@
       },
       "unread": [
         "an algorithm is chosen when it runs",
-        "connects to an address that is only known when it runs"
+        "connects to an address that is only known when it runs",
+        "uses org.bouncycastle.jsse.BCSSLParameters",
+        "uses org.bouncycastle.jsse.BCSSLSocket"
       ]
     },
     {

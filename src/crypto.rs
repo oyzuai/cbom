@@ -26,6 +26,7 @@ mod go;
 mod java;
 mod knowledge;
 mod libraries;
+mod library_meanings;
 mod licence;
 mod marks;
 mod material;
