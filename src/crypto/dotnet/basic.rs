@@ -686,7 +686,7 @@ fn end_if(line: &[Part<'_>]) -> bool {
     directive(line, "end") && line.get(2).is_some_and(|part| part.is("if"))
 }
 
-fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
+pub(in crate::crypto) fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
     use crate::crypto::settings::xml::{Event, Xml};
     let mut xml = Xml::new(text);
     let mut open = 0_usize;
@@ -2194,14 +2194,16 @@ impl<'a> Lower<'a> {
                         if let Some(open) = last_group(target).filter(|&open| open > 0) {
                             let sizes = &target[open + 1..target.len() - 1];
                             if preserve {
-                                keeps = retained_length(sizes);
+                                keeps = preserved_bound(sizes);
                             }
-                            self.sign(b'(', line);
-                            if !self.bounds(sizes, line)? {
-                                self.gap.get_or_insert(OTHER);
+                            if keeps.is_none() {
+                                self.sign(b'(', line);
+                                if !self.bounds(sizes, line)? {
+                                    self.gap.get_or_insert(OTHER);
+                                }
+                                self.sign(b')', line);
+                                self.sign(b';', line);
                             }
-                            self.sign(b')', line);
-                            self.sign(b';', line);
                             place = &target[..open];
                         } else {
                             self.gap.get_or_insert(OTHER);
@@ -2212,9 +2214,9 @@ impl<'a> Lower<'a> {
                         continue;
                     }
                     self.expression(place, true)?;
-                    self.sign(RESIZES, line);
+                    self.sign(if preserve { PRESERVES } else { RESIZES }, line);
                     match keeps {
-                        Some(length) => self.push(What::Number(length), line),
+                        Some(bound) => self.expression(bound, true)?,
                         None => self.word(NULL, line),
                     }
                     self.sign(b';', line);
@@ -2886,19 +2888,26 @@ fn last_group(parts: &[Part<'_>]) -> Option<usize> {
     })
 }
 
-fn retained_length(parts: &[Part<'_>]) -> Option<i64> {
-    let upper = match parts {
-        [upper] => upper,
-        [lower, to, upper] if to.is("to") && number(lower.text) == Ok(What::Number(0)) => upper,
-        _ => return None,
-    };
-    if upper.kind != Kind::Number {
+fn preserved_bound<'a, 'b>(parts: &'a [Part<'b>]) -> Option<&'a [Part<'b>]> {
+    let mut dimensions = split(parts, ",");
+    let dimension = dimensions.next()?;
+    if dimensions.next().is_some() {
         return None;
     }
-    let What::Number(value) = number(upper.text).ok()? else {
-        return None;
+    let mut limits = split(dimension, "to");
+    let first = limits.next()?;
+    let bound = match limits.next() {
+        None => first,
+        Some(upper)
+            if matches!(first, [zero] if zero.kind == Kind::Number
+                && number(zero.text) == Ok(What::Number(0)))
+                && limits.next().is_none() =>
+        {
+            upper
+        }
+        Some(_) => return None,
     };
-    value.checked_add(1).filter(|&length| length > 0)
+    (!bound.is_empty()).then_some(bound)
 }
 
 fn expression_tail(parts: &[Part<'_>]) -> usize {

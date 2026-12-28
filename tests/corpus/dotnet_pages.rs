@@ -268,7 +268,7 @@ Class Sample
         SHA512.Create()
     End Sub
 End Class"#,
-        "covered",
+        "partial",
         &[6, 7, 8, 10],
     );
     read_basic(

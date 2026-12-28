@@ -878,6 +878,8 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         (!all.basic_variants.is_empty()).then_some(&constant_readers),
     );
     let constant_readers = constant_readers.into_inner();
+    let mut changing = BTreeSet::new();
+    let mut alternate_reads = BTreeMap::new();
     for (at, variants) in &all.basic_variants {
         let primary = sources[*at];
         let bindings_change = variants
@@ -915,7 +917,9 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 }
                 index += 1;
             }
+            changing.extend(selected.iter().copied());
         }
+        let readers = RefCell::new(BTreeMap::new());
         for variant in variants {
             if budget.is_over() {
                 into.missed(&primary.path, SPENT);
@@ -929,9 +933,15 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 &imports,
                 &selected,
                 budget,
-                None,
+                Some(&readers),
             );
         }
+        alternate_reads.extend(
+            readers
+                .into_inner()
+                .into_iter()
+                .filter(|&((_, caller), _)| caller == *at),
+        );
         if budget.is_over() {
             for (caller, line) in callers {
                 into.missed(
@@ -941,6 +951,14 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             }
         }
         sources[*at] = primary;
+    }
+    for ((provider, caller), line) in alternate_reads {
+        if changing.contains(&provider) {
+            into.missed(
+                &sources[caller].path,
+                format!("conditional value not resolved at line {line}"),
+            );
+        }
     }
 }
 
@@ -2779,7 +2797,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 _ => break,
             };
             let strength = match sign {
-                b'=' | ADDS | CHANGES | RESIZES => 1,
+                b'=' | ADDS | CHANGES | RESIZES | PRESERVES => 1,
                 b'?' => 2,
                 OTHERWISE => 3,
                 EITHER => 4,
@@ -2800,7 +2818,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             self.at += 1;
             match sign {
-                b'=' | ADDS | CHANGES | RESIZES => {
+                b'=' | ADDS | CHANGES | RESIZES | PRESERVES => {
                     let of = left.of.clone();
                     let right = self.binary(1, Some(&of));
                     self.set(&left, &right, sign);
@@ -2896,10 +2914,21 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// Something gets another value.
     fn set(&mut self, left: &Value, right: &Value, sign: u8) {
-        if sign == RESIZES {
+        if matches!(sign, RESIZES | PRESERVES) {
             let mut replacement = Value::of(left.of.clone());
-            if let Some(length) = right.number {
-                replacement.from = replacement.from.told(left.from.text.prefix(length));
+            if sign == PRESERVES {
+                let length = right.number.and_then(|upper| upper.checked_add(1));
+                if let Some(length) = length.filter(|&length| length >= 0) {
+                    replacement.from = replacement.from.told(left.from.text.prefix(length));
+                } else if let Some(reader) = &mut self.reader {
+                    let line = self.code.line(self.at.saturating_sub(1));
+                    reader.into.missed(
+                        &reader.place.location,
+                        format!(
+                            "has a Visual Basic array resize with an open bound at line {line}"
+                        ),
+                    );
+                }
             }
             if let Some(name) = left.local {
                 if self.scoped {
@@ -3923,7 +3952,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// Whether the value here is only put somewhere.
     fn is_set(&self) -> bool {
-        self.is(b'=') || self.is(RESIZES)
+        self.is(b'=') || self.is(RESIZES) || self.is(PRESERVES)
     }
 
     /// `<RSA, string>` where that can be nothing else.

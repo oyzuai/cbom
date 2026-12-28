@@ -210,7 +210,8 @@ filters. It reads jagged arrays, nullable declarations, and attribute lists with
 repeated assembly or module targets. Array declarations, `ReDim`, `ReDim Preserve`
 and `Erase` are read. An array
 resize replaces the previous value. `Preserve` carries over a prefix of a tracked
-one-dimensional array when the new bound is known. Resizes through members
+one-dimensional array when the new bound resolves, including through a named
+constant. A bound that remains open is reported. Resizes through members
 whose value cannot be tracked leave a gap if that value affects the scan. A
 resize in a block whose runtime path is open leaves the resulting value open.
 The reader also reads `Else If` as `ElseIf` and carries a `With` receiver into

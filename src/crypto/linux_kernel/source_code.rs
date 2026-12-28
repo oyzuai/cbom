@@ -1,10 +1,13 @@
 //! Source evidence for Linux socket addresses.
 
 use super::{checksum, class, CHOSEN, FAMILY};
-use crate::crypto::{name, Cryptography, File, MORE_PLACES};
+use crate::crypto::{dotnet::xml_literal, name, Cryptography, File, MORE_PLACES};
 use crate::{Budget, SPENT};
 use aho_corasick::AhoCorasick;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::LazyLock,
+};
 
 /// As many as any of the readers of source takes.
 const MAX_TOKENS: usize = 12_000_000;
@@ -107,20 +110,26 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     }
     let text = String::from_utf8_lossy(file.bytes);
     file.budget.spend(text.len()).ok_or(SPENT)?;
-    let mut uncertain = false;
-    let result = scan_raw(into, file, &text, extension, false, &mut uncertain);
-    if uncertain {
+    let mut readings = TextReadings::default();
+    let result = (|| {
+        loop {
+            scan_raw(into, file, &text, extension, &mut readings)?;
+            if readings.pending.is_empty() || into.kernel_sources.contains(&name(file.path)) {
+                break;
+            }
+            readings.path = readings.pending.pop_front().unwrap_or_default();
+            readings.at = 0;
+            file.budget.spend(text.len()).ok_or(SPENT)?;
+        }
+        Ok(())
+    })();
+    if readings.uncertain {
         into.missed(
             file.path,
             "has conditional C# text that could not be read completely",
         );
     }
-    result?;
-    if uncertain && !into.kernel_sources.contains(&name(file.path)) {
-        file.budget.spend(text.len()).ok_or(SPENT)?;
-        scan_raw(into, file, &text, extension, true, &mut uncertain)?;
-    }
-    Ok(())
+    result
 }
 
 fn scan_raw(
@@ -128,8 +137,7 @@ fn scan_raw(
     file: &File,
     text: &str,
     extension: &str,
-    follow_text: bool,
-    uncertain: &mut bool,
+    readings: &mut TextReadings,
 ) -> Result<(), &'static str> {
     let rust = extension == "rs";
     let csharp = extension == "cs";
@@ -181,6 +189,7 @@ fn scan_raw(
         rest = &rest[lines.offset(rest.as_bytes())..];
     }
     let mut line_start = true;
+    let mut starts_value = false;
     let mut conditional: Vec<Conditional> = Vec::new();
     let tokens = std::iter::from_fn(|| loop {
         let bytes = rest.as_bytes();
@@ -215,21 +224,20 @@ fn scan_raw(
                 let after = lines.offset(tail.as_bytes());
                 match directive {
                     "if" => {
-                        let parent = conditional.last().is_none_or(|arm| arm.active());
+                        let parent = conditional.last().map_or(Some(true), |arm| arm.active);
                         let mut arm = Conditional {
-                            parent,
-                            possible: false,
-                            taken: false,
+                            active: None,
+                            remaining: parent,
                         };
-                        arm.choose(&tail[..after]);
+                        arm.choose(csharp_condition(&tail[..after]));
                         conditional.push(arm);
                     }
                     "else" | "elif" => {
                         if let Some(arm) = conditional.last_mut() {
                             arm.choose(if directive == "else" {
-                                "true"
+                                Some(true)
                             } else {
-                                &tail[..after]
+                                csharp_condition(&tail[..after])
                             });
                         }
                     }
@@ -239,6 +247,13 @@ fn scan_raw(
                     _ => {}
                 }
                 rest = &tail[after..];
+                continue;
+            }
+            if conditional
+                .last()
+                .is_some_and(|arm| arm.active == Some(false))
+            {
+                rest = &rest[lines.offset(bytes)..];
                 continue;
             }
         }
@@ -255,12 +270,31 @@ fn scan_raw(
             rest = after_comment(&rest[2..], rust);
             continue;
         }
+        if std::mem::take(&mut starts_value)
+            && byte == b'<'
+            && extension == "vb"
+            && rest[1..].starts_with(|c: char| c == '_' || c.is_alphabetic())
+        {
+            let head = &rest[..rest.floor_char_boundary(64 << 10)];
+            match xml_literal(head, file.budget) {
+                Ok(Some(length)) => {
+                    rest = &rest[length..];
+                    return Some(Other);
+                }
+                Ok(None) => spent = file.budget.spend(head.len()).is_none(),
+                Err(_) => spent = true,
+            }
+            if spent {
+                return None;
+            }
+        }
         if let Some(after) = raw_text(rest, rust) {
             rest = after;
             return Some(Other);
         }
         if csharp {
-            match csharp_text(rest, conditional.last(), follow_text, uncertain) {
+            let may_vary = conditional.last().is_some_and(|arm| arm.active.is_none());
+            match csharp_text(rest, may_vary.then_some(&mut *readings)) {
                 Ok(Some((body, after))) => {
                     rest = after;
                     return Some(Text(body));
@@ -327,6 +361,7 @@ fn scan_raw(
                 continue;
             }
             rest = after;
+            starts_value = extension == "vb" && known.eq_ignore_ascii_case("return");
             return Some(if byte.is_ascii_digit() {
                 number(known)
             } else {
@@ -339,6 +374,7 @@ fn scan_raw(
         };
         let (known, after) = rest.split_at(end);
         rest = after;
+        starts_value = extension == "vb" && matches!(known, "=" | "(" | ",");
         return Some(Sign(known));
     });
     look(into, file, tokens, 0)?;
@@ -402,31 +438,73 @@ fn csharp_directive(line: &str) -> Option<(&str, &str)> {
 }
 
 struct Conditional {
-    parent: bool,
-    possible: bool,
-    taken: bool,
+    active: Option<bool>,
+    remaining: Option<bool>,
 }
 
 impl Conditional {
-    fn choose(&mut self, tail: &str) {
-        let condition = tail
-            .split_once("//")
-            .map_or(tail, |(condition, _)| condition)
-            .trim();
-        self.possible = !self.taken && condition != "false";
-        self.taken |= condition == "true";
+    fn choose(&mut self, condition: Option<bool>) {
+        fn both(left: Option<bool>, right: Option<bool>) -> Option<bool> {
+            match (left, right) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), other) | (other, Some(true)) => other,
+                _ => None,
+            }
+        }
+        self.active = both(self.remaining, condition);
+        self.remaining = both(self.remaining, condition.map(|value| !value));
     }
+}
 
-    fn active(&self) -> bool {
-        self.parent && self.possible
+fn csharp_condition(tail: &str) -> Option<bool> {
+    let mut condition = tail
+        .split_once("//")
+        .map_or(tail, |(condition, _)| condition)
+        .trim();
+    while let Some(inner) = condition
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        condition = inner.trim();
+    }
+    match condition {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct TextReadings {
+    path: Vec<bool>,
+    pending: VecDeque<Vec<bool>>,
+    at: usize,
+    alternatives: usize,
+    uncertain: bool,
+}
+
+impl TextReadings {
+    fn as_text(&mut self) -> bool {
+        self.uncertain = true;
+        let at = self.at;
+        self.at += 1;
+        if let Some(&choice) = self.path.get(at) {
+            return choice;
+        }
+        if self.alternatives < 3 {
+            let mut other = self.path.clone();
+            other.resize(at, true);
+            other.push(false);
+            self.pending.push_back(other);
+            self.alternatives += 1;
+        }
+        true
     }
 }
 
 fn csharp_text<'a>(
     rest: &'a str,
-    conditional: Option<&Conditional>,
-    follow_text: bool,
-    uncertain: &mut bool,
+    mut readings: Option<&mut TextReadings>,
 ) -> Result<Option<(&'a str, &'a str)>, (usize, usize)> {
     let verbatim = rest.starts_with("@\"");
     let opening = if verbatim {
@@ -444,16 +522,14 @@ fn csharp_text<'a>(
         let line = LineEnds::Csharp.width(&text.as_bytes()[at..]);
         if line != 0 {
             at += line;
-            if let Some(arm) = conditional {
-                if matches!(
+            if readings.is_some()
+                && matches!(
                     csharp_directive(&text[at..]),
                     Some(("else" | "elif" | "endif", _))
-                ) {
-                    *uncertain |= arm.active();
-                    if !follow_text || !arm.active() {
-                        return Err((opening, at));
-                    }
-                }
+                )
+                && readings.take().is_some_and(|choices| !choices.as_text())
+            {
+                return Err((opening, at));
             }
         } else if byte != b'"' {
             at += 1;
