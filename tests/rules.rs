@@ -825,16 +825,16 @@ fn the_tls_occurrence_limit_keeps_an_example_for_each_version() {
 #[test]
 fn shared_tls_lists_keep_each_named_version() {
     let files = Files::new("tls-list-allowances");
-    for (name, source) in [
-        ("nginx.conf", "server { ssl_protocols TLSv1.2; ssl_protocols TLSv1; }\n"),
-        ("Lists.java", "import javax.net.ssl.SSLSocket;\nclass Lists { void configure(SSLSocket s) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(new String[]{\"TLSv1\"}); } }\n"),
-        ("lists.py", "import ssl\ndef configure(b):\n    return ssl.SSLContext(ssl.PROTOCOL_TLSv1_2) if b else ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n"),
+    for (name, source, kept) in [
+        ("nginx.conf", "server { ssl_protocols TLSv1.2; ssl_protocols TLSv1; }\n", 1),
+        ("Lists.java", "import javax.net.ssl.SSLSocket;\nclass Lists { void configure(SSLSocket s) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(new String[]{\"TLSv1\"}); } }\n", 0),
+        ("lists.py", "import ssl\ndef configure(b):\n    return ssl.SSLContext(ssl.PROTOCOL_TLSv1_2) if b else ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n", 0),
     ] {
         let input = files.write(name, source);
         let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
         assert_eq!(saved, live, "{name}");
         assert_eq!(rule(&live, "tls10")["broken"], 1, "{name}: {live}");
-        assert_eq!(rule(&live, "tls11")["kept"], 0, "{name}: {live}");
+        assert_eq!(rule(&live, "tls11")["kept"], kept, "{name}: {live}");
     }
 }
 
@@ -847,7 +847,16 @@ fn a_templated_haproxy_option_leaves_other_tls_versions_open() {
     );
     let (saved, live) = round_trip(&files, &[input.as_os_str()]);
     assert_eq!(saved, live);
-    assert_eq!(rule(&live, "tls10")["kept"], 0, "{live}");
+    let tls10 = rule(&live, "tls10");
+    assert_eq!(tls10["kept"], 0, "{live}");
+    assert_eq!(tls10["unknown"], 1, "{live}");
+    assert!(
+        tls10["unknown_at"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("haproxy.cfg:2"),
+        "{live}"
+    );
 }
 
 #[test]
@@ -962,7 +971,7 @@ fn saved_tls_lists_keep_allowances_and_conflicting_bounds_stay_open() {
         (None, 1),
         (Some(json!({"max":"TLS 1.3"})), 1),
         (Some(json!({"list":["TLS 1.2"]})), 1),
-        (Some(json!({"min":"TLS 1.2"})), 0),
+        (Some(json!({"min":"TLS 1.2"})), 1),
     ] {
         let mut input = bill(protocol(None, None));
         let properties: Vec<_> = std::iter::once(allowed.clone())

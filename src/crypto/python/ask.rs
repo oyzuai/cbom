@@ -9,8 +9,8 @@ use super::{
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
         settings::{self, Place, Start},
-        shortened, Cryptography, Evidence, Occurrence, TlsVersions, WorkParameters, WorkValue,
-        MAX_NAME,
+        shortened, Cryptography, Evidence, Occurrence, TlsBounds, TlsVersions, WorkParameters,
+        WorkValue, MAX_NAME,
     },
     checks::{is_client, is_unchecked, Told},
     commands::{self, Settings, Takes},
@@ -174,6 +174,7 @@ impl Asker<'_, '_> {
                 self.set(&settings);
             }
         }
+        let mut bounds = BTreeMap::new();
         for set in &module.sets {
             let Told { checks, maybe } = self.program.sets_checks(self.module, set);
             (self.line, self.scope) = (set.line, set.scope);
@@ -185,7 +186,10 @@ impl Asker<'_, '_> {
                 let symbol = name.to_owned();
                 self.checked(checks, &symbol, Evidence::Config);
             }
-            self.set_tls_version(set);
+            self.set_tls_version(set, &mut bounds);
+        }
+        for pair in bounds.into_values() {
+            pair.tell(self.into);
         }
         let mut paddings = Vec::new();
         for (number, call) in module.calls.iter().enumerate() {
@@ -243,7 +247,7 @@ impl Asker<'_, '_> {
         }
     }
 
-    fn set_tls_version(&mut self, set: &Set) {
+    fn set_tls_version(&mut self, set: &Set, bounds: &mut BTreeMap<(u32, u32, u32), TlsBounds>) {
         let Some(name) = set.name.map(|name| self.program.names.text(name)) else {
             return;
         };
@@ -253,35 +257,50 @@ impl Asker<'_, '_> {
             _ => return,
         };
         let objects = self.program.terms(self.module, set.object);
-        let known = matches!(objects.as_slice(), [Term::Library { path, .. }] if matches!(
-            self.program.names.text(*path),
-            "ssl.SSLContext()" | "ssl.create_default_context()" | "ssl._create_unverified_context()"
-        ));
-        let values = self.program.terms(self.module, set.value);
-        if let [Term::Library { path, .. }] = values.as_slice() {
-            let path = self.program.names.text(*path);
-            if path.starts_with("ssl.TLSVersion.") {
-                if known {
-                    if let Some((Means::Tls(Some(version)), length)) = libraries::look_up(path) {
-                        if length == path.len() {
-                            let place = self.occurrence(symbol, Evidence::OwnCall);
-                            self.into
-                                .found_versions(place, TlsVersions::bound(version, minimum))
-                                .versions
-                                .insert(version);
-                            return;
-                        }
-                    }
-                }
-                if !known {
-                    self.missed("sets a TLS version on a context that could not be read");
-                    return;
-                }
+        let context = match objects.as_slice() {
+            [Term::Library { path, from }]
+                if matches!(
+                    self.program.names.text(*path),
+                    "ssl.SSLContext()"
+                        | "ssl.create_default_context()"
+                        | "ssl._create_unverified_context()"
+                ) =>
+            {
+                Some(*from)
             }
+            _ => None,
+        };
+        let values = self.program.terms(self.module, set.value);
+        let path = match values.as_slice() {
+            [Term::Library { path, .. }] => self.program.names.text(*path),
+            _ => "",
+        };
+        let Some(origin) = context else {
+            if path.starts_with("ssl.TLSVersion.") {
+                self.missed("sets a TLS version on a context that could not be read");
+            }
+            return;
+        };
+        let version = match libraries::look_up(path) {
+            Some((Means::Tls(Some(version)), length))
+                if path.starts_with("ssl.TLSVersion.") && path.len() == length =>
+            {
+                Some(version)
+            }
+            _ => None,
+        };
+        let place = self.occurrence(symbol, Evidence::OwnCall);
+        if let Some((module, call)) = origin {
+            bounds
+                .entry((set.scope, module, call))
+                .or_default()
+                .add(minimum, version, place);
+        } else {
+            let mut pair = TlsBounds::default();
+            pair.add(minimum, version, place);
+            pair.tell(self.into);
         }
-        if known {
-            let place = self.occurrence(symbol, Evidence::OwnCall);
-            self.into.found_versions(place, TlsVersions::Open(0));
+        if version.is_none() {
             self.missed("sets a TLS version that could not be read");
         }
     }

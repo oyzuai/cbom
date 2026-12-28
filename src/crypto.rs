@@ -237,6 +237,10 @@ pub(crate) enum TlsVersions {
     List(u16),
     Named(u16),
     Open(u16),
+    Restricted {
+        named: u16,
+        excluded: u16,
+    },
     Bounds {
         min: Option<u8>,
         max: Option<u8>,
@@ -254,6 +258,7 @@ impl TlsVersions {
     fn explicit(self) -> u16 {
         match self {
             Self::List(bits) | Self::Named(bits) | Self::Open(bits) => bits,
+            Self::Restricted { named, .. } => named,
             Self::Bounds { min, max, named } => min
                 .into_iter()
                 .chain(max)
@@ -309,52 +314,34 @@ impl TlsVersions {
     }
 
     pub(crate) fn bounds(min: Option<u8>, max: Option<u8>) -> Self {
+        let bounds = Self::Bounds { min, max, named: 0 };
         if matches!((min, max), (Some(min), Some(max)) if min > max || (min < 6) != (max < 6)) {
-            Self::Conflict
+            bounds.open()
         } else {
-            Self::Bounds { min, max, named: 0 }
+            bounds
+        }
+    }
+
+    fn with_exclusions(self, excluded: u16) -> Self {
+        if excluded == 0 {
+            return self;
+        }
+        let excluded = (0..TLS_VERSIONS.len() as u8)
+            .filter(|&version| self.answer(version) == Some(false))
+            .fold(excluded, |bits, version| bits | (1 << version));
+        Self::Restricted {
+            named: self.explicit() & !excluded,
+            excluded,
         }
     }
 
     pub(crate) fn merge(self, other: Self) -> Self {
-        // An unread call removes exclusions and inferred allowances from a shared place.
+        // Different settings at one occurrence retain their explicit allowances.
         match (self, other) {
             (Self::Unseen, facts) | (facts, Self::Unseen) => facts,
-            (Self::Conflict, _) | (_, Self::Conflict) => Self::Conflict,
-            (Self::Open(bits), other) | (other, Self::Open(bits)) => {
-                Self::Open(bits | other.explicit())
-            }
             (first, second) if first == second => first,
             (Self::Named(a), Self::Named(b)) => Self::Named(a | b),
-            (Self::List(a), Self::List(b)) => Self::Named(a | b),
-            (Self::Named(a), Self::List(b)) | (Self::List(b), Self::Named(a)) => Self::Named(a | b),
-            (Self::Named(bits), bounds @ Self::Bounds { min, max, named })
-            | (bounds @ Self::Bounds { min, max, named }, Self::Named(bits)) => {
-                if (0..TLS_VERSIONS.len() as u8)
-                    .any(|v| bits & (1 << v) != 0 && bounds.answer(v) == Some(false))
-                {
-                    Self::Conflict
-                } else {
-                    Self::Bounds {
-                        min,
-                        max,
-                        named: named | bits,
-                    }
-                }
-            }
-            (
-                Self::Bounds { min, max, named: a },
-                Self::Bounds {
-                    min: other_min,
-                    max: other_max,
-                    named: b,
-                },
-            ) if min == other_min && max == other_max => Self::Bounds {
-                min,
-                max,
-                named: a | b,
-            },
-            _ => Self::Conflict,
+            (first, second) => Self::Open(first.explicit() | second.explicit()),
         }
     }
 
@@ -363,7 +350,12 @@ impl TlsVersions {
         match self {
             Self::List(bits) if bits < (1 << TLS_VERSIONS.len()) => Some(bits & (1 << wanted) != 0),
             Self::Named(bits) | Self::Open(bits) if bits & (1 << wanted) != 0 => Some(true),
-            Self::Bounds { named, .. } if named & (1 << wanted) != 0 => Some(true),
+            Self::Restricted { excluded, .. } if excluded & (1 << wanted) != 0 => Some(false),
+            Self::Restricted { named, .. } | Self::Bounds { named, .. }
+                if named & (1 << wanted) != 0 =>
+            {
+                Some(true)
+            }
             Self::Bounds { min, max, .. }
                 if min
                     .into_iter()
@@ -373,7 +365,7 @@ impl TlsVersions {
             {
                 if min.is_some_and(|min| wanted < min) || max.is_some_and(|max| wanted > max) {
                     Some(false)
-                } else if min.is_some() || max == Some(wanted) {
+                } else if min == Some(wanted) || max == Some(wanted) {
                     Some(true)
                 } else {
                     None
@@ -399,6 +391,9 @@ impl TlsVersions {
             Self::Named(bits) => Some(json!({"named": names(bits)})),
             Self::Open(0) => Some(json!({"open": true})),
             Self::Open(bits) => Some(json!({"open": true, "named": names(bits)})),
+            Self::Restricted { named, excluded } => {
+                Some(json!({"named": names(named), "excluded": names(excluded)}))
+            }
             Self::Bounds { min, max, named } => {
                 let mut out = serde_json::Map::new();
                 for (key, version) in [("min", min), ("max", max)] {
@@ -414,6 +409,47 @@ impl TlsVersions {
             Self::Conflict => Some(json!({"conflict": true})),
             _ => None,
         }
+    }
+}
+
+/// Bounds belonging to one context or one configuration section.
+#[derive(Default)]
+struct TlsBounds {
+    min: Option<TlsVersions>,
+    max: Option<TlsVersions>,
+    place: Option<Occurrence>,
+    names: BTreeSet<&'static str>,
+    excluded: u16,
+}
+
+impl TlsBounds {
+    fn add(&mut self, minimum: bool, version: Option<&'static str>, place: Occurrence) {
+        let slot = if minimum {
+            &mut self.min
+        } else {
+            &mut self.max
+        };
+        let fact = version.map_or(TlsVersions::Open(0), |word| {
+            TlsVersions::bound(word, minimum)
+        });
+        *slot = Some(slot.map_or(fact, |earlier| earlier.merge(fact)));
+        self.place.get_or_insert(place);
+        self.names.extend(version);
+    }
+
+    fn tell(self, into: &mut Cryptography) {
+        let Some(place) = self.place else { return };
+        let fact = match (self.min, self.max) {
+            (Some(TlsVersions::Bounds { min, .. }), Some(TlsVersions::Bounds { max, .. })) => {
+                TlsVersions::bounds(min, max)
+            }
+            (Some(min), Some(max)) => min.merge(max),
+            (Some(one), None) | (None, Some(one)) => one,
+            (None, None) => TlsVersions::Open(0),
+        };
+        into.found_versions(place, fact.with_exclusions(self.excluded))
+            .versions
+            .extend(self.names);
     }
 }
 

@@ -2,7 +2,7 @@
 //! own, and values that go through functions such as `,sha2(256)`.
 
 use super::{
-    super::TlsVersions,
+    super::{tls_version, TlsVersions},
     meaning::{alone, is_open, names_any, Reader, Setting, BROKEN, CHOSEN, KEYED, OPEN, UNKNOWN},
     names,
 };
@@ -46,6 +46,7 @@ const WITH_VALUE: &[&str] = &[
     "addr",
     "alpn",
     "ca-file",
+    "ca-ignore-err",
     "ca-sign-file",
     "ca-sign-pass",
     "ca-verify-file",
@@ -54,13 +55,16 @@ const WITH_VALUE: &[&str] = &[
     "cookie",
     "crl-file",
     "crt",
+    "crt-ignore-err",
     "crt-list",
+    "default-crt",
     "id",
     "name",
     "npn",
     "port",
     "proto",
     "sni",
+    "tls-ticket-keys",
     "user",
     "verify",
     "verifyhost",
@@ -293,23 +297,23 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
 
 /// What `bind` and `server` have behind their address.
 fn options(reader: &mut Reader, words: &[String], line: u32) {
-    let open = words.iter().any(|word| is_open(word));
-    let has_other_restrictions = words.iter().any(|word| {
-        word.starts_with("no-tls")
-            || word.starts_with("no-ssl")
-            || matches!(word.as_str(), "ssl-min-ver" | "ssl-max-ver")
-    });
-    let one_forced = words
-        .iter()
-        .filter(|word| word.starts_with("force-"))
-        .take(2)
-        .count()
-        == 1;
+    let (mut min, mut max, mut forced) = (None, None, None);
+    let (mut min_open, mut max_open, mut open) = (false, false, false);
+    let (mut excluded, mut tls) = (0, None);
+    let mut symbol = None;
+    let option_version = |word| match word {
+        "sslv3" => Some("SSL 3.0"),
+        "tlsv10" => Some("1.0"),
+        "tlsv11" => Some("1.1"),
+        "tlsv12" => Some("1.2"),
+        "tlsv13" => Some("1.3"),
+        _ => None,
+    };
     let mut words = words.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
             "ssl" | "check-ssl" => {
-                reader.tls(word, line);
+                tls = Some(word);
             }
             "ciphers" | "ciphersuites" | "curves" | "sigalgs" | "client-sigalgs" => {
                 setting(reader, word, word, words.next().unwrap_or_default(), line);
@@ -320,35 +324,65 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
             }
             "ssl-min-ver" | "ssl-max-ver" => {
                 let value = words.next().unwrap_or_default();
-                let bound = if word == "ssl-min-ver" {
-                    "MinProtocol"
-                } else {
-                    "MaxProtocol"
+                let version = match value {
+                    "SSLv3" => Some("SSL 3.0"),
+                    "TLSv1.0" => Some("1.0"),
+                    "TLSv1.1" => Some("1.1"),
+                    "TLSv1.2" => Some("1.2"),
+                    "TLSv1.3" => Some("1.3"),
+                    _ => None,
                 };
-                setting(reader, bound, word, value, line);
+                if word == "ssl-min-ver" {
+                    (min, min_open) = (version.or(min), version.is_none());
+                } else {
+                    (max, max_open) = (version.or(max), version.is_none());
+                }
+                forced = None;
+                symbol.get_or_insert(word);
             }
             _ if WITH_VALUE.contains(&word) => {
                 words.next();
             }
+            _ if is_open(word) => open = true,
             _ => {
-                let version = word.strip_prefix("force-");
-                if let Some(version) = version.and_then(|name| names::version(name, false)) {
-                    let facts = if one_forced && !has_other_restrictions {
-                        if open {
-                            TlsVersions::named([version]).open()
-                        } else {
-                            TlsVersions::list([version])
-                        }
-                    } else {
-                        TlsVersions::Open(0)
-                    };
-                    reader
-                        .tls_versions(word, line, facts)
-                        .versions
-                        .insert(version);
+                if let Some(version) = word.strip_prefix("force-").and_then(option_version) {
+                    (min, max, forced) = (Some(version), Some(version), Some(version));
+                    (min_open, max_open) = (false, false);
+                    symbol.get_or_insert(word);
+                } else if let Some(version) = word
+                    .strip_prefix("no-")
+                    .and_then(option_version)
+                    .and_then(tls_version)
+                {
+                    excluded |= 1 << version;
+                    symbol.get_or_insert(word);
                 }
             }
         }
+    }
+    let Some(symbol) = symbol.or(tls) else { return };
+    if min_open || max_open || open {
+        reader.missed(symbol, line, CHOSEN);
+        reader
+            .tls_versions(
+                symbol,
+                line,
+                TlsVersions::named(min.into_iter().chain(max)).open(),
+            )
+            .versions
+            .extend(min.into_iter().chain(max));
+    } else if min.is_some() || max.is_some() || excluded != 0 {
+        let limits = if let Some(version) = forced {
+            TlsVersions::list([version])
+        } else {
+            TlsVersions::bounds(min.and_then(tls_version), max.and_then(tls_version))
+        };
+        reader
+            .tls_versions(symbol, line, limits.with_exclusions(excluded))
+            .versions
+            .extend(min.into_iter().chain(max));
+    } else {
+        reader.tls(symbol, line);
     }
 }
 

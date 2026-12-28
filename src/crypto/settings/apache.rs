@@ -4,7 +4,7 @@
 use super::{
     super::{
         checks::{Checks, MAYBE},
-        Evidence, TlsVersions,
+        tls_version, Evidence, TlsVersions,
     },
     lines::{joined, variables},
     meaning::{
@@ -111,6 +111,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     // A session's passphrase, and whether a cipher is named for it.
     let (mut secret, mut has_cipher) = (None, false);
     let (mut domain, mut has_keys) = (None, false);
+    let mut scopes = vec![ProtocolScope::default()];
     for (line, row) in joined(text) {
         let row = row.trim();
         if row.is_empty() || row.starts_with('#') {
@@ -122,6 +123,13 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             if ["mdomain", "mdomainset"].contains(&&*name.to_ascii_lowercase()) {
                 domain.get_or_insert(line);
             }
+            if group.starts_with('/') {
+                if scopes.len() > 1 {
+                    scopes.pop().unwrap().tell(reader);
+                }
+            } else {
+                scopes.push(ProtocolScope::default());
+            }
             continue;
         }
         let words = words(row);
@@ -129,6 +137,15 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             continue;
         };
         let known = low(name);
+        if matches!(&*known, "sslprotocol" | "sslproxyprotocol") {
+            let (fact, versions) = protocols(reader, name, values, line);
+            let pending =
+                &mut scopes.last_mut().unwrap().0[usize::from(known == "sslproxyprotocol")];
+            let mut seen = pending.take().map_or_else(Default::default, |old| old.3);
+            seen.extend(versions);
+            *pending = Some((name.clone(), line, fact, seen));
+            continue;
+        }
         match &*known {
             "sessioncryptopassphrase" | "sessioncryptopassphrasefile" => {
                 secret.get_or_insert(line);
@@ -142,12 +159,36 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
         directive(reader, name, &known, values, line);
     }
+    for scope in scopes {
+        scope.tell(reader);
+    }
     // Another file can have the rest, so the defaults aren't taken for it.
     if let Some(line) = secret.filter(|_| !has_cipher) {
         reader.missed("SessionCryptoPassphrase", line, KEYED);
     }
     if let Some(line) = domain.filter(|_| !has_keys) {
         reader.missed("MDomain", line, KEYED);
+    }
+}
+
+type ProtocolDirective = (
+    String,
+    u32,
+    TlsVersions,
+    std::collections::BTreeSet<&'static str>,
+);
+
+#[derive(Default)]
+struct ProtocolScope([Option<ProtocolDirective>; 2]);
+
+impl ProtocolScope {
+    fn tell(self, reader: &mut Reader) {
+        for (name, line, fact, versions) in self.0.into_iter().flatten() {
+            reader
+                .tls_versions(&name, line, fact)
+                .versions
+                .extend(versions);
+        }
     }
 }
 
@@ -235,9 +276,6 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
         | "tlsengine" => {
             reader.tls(name, line);
         }
-        "sslprotocol" | "sslproxyprotocol" => {
-            protocols(reader, name, values, line);
-        }
         "tlsprotocol" | "tlsproxyprotocol" | "nssprotocol" => {
             setting(name, &value, true);
         }
@@ -313,10 +351,16 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
     }
 }
 
-fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
+fn protocols(
+    reader: &mut Reader,
+    name: &str,
+    words: &[String],
+    line: u32,
+) -> (TlsVersions, std::collections::BTreeSet<&'static str>) {
     let mut allowed = std::collections::BTreeSet::new();
     let mut mentioned = std::collections::BTreeSet::new();
     let mut complete = !words.is_empty();
+    let mut excluded = 0;
     for word in words {
         let (action, protocol) = if let Some(rest) = word.strip_prefix(['+', '-']) {
             (word.as_bytes().first().copied(), rest)
@@ -325,6 +369,7 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
         };
         if protocol.eq_ignore_ascii_case("all") {
             complete = action == Some(b'-');
+            excluded = 0;
             if action != Some(b'+') {
                 allowed.clear();
             }
@@ -341,25 +386,33 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
         };
         let Some(version) = version else {
             reader.missed(name, line, if is_open(protocol) { CHOSEN } else { UNKNOWN });
-            reader
-                .tls_versions(name, line, TlsVersions::Open(0))
-                .versions
-                .extend(mentioned);
-            return;
+            return (TlsVersions::Open(0), mentioned);
         };
+        if version == "SSL 2.0" && action != Some(b'-') {
+            reader.missed(name, line, UNKNOWN);
+            mentioned.insert(version);
+            return (TlsVersions::named(allowed).open(), mentioned);
+        }
         // mod_ssl replaces the mask at every bare name and edits it for +/-.
         // https://github.com/apache/httpd/blob/2.4.66/modules/ssl/ssl_engine_config.c#L1346
         match action {
             Some(b'-') => {
                 allowed.remove(version);
                 mentioned.remove(version);
+                if let Some(version) = tls_version(version) {
+                    excluded |= 1 << version;
+                }
             }
             Some(b'+') => {
                 allowed.insert(version);
                 mentioned.insert(version);
+                if let Some(version) = tls_version(version) {
+                    excluded &= !(1 << version);
+                }
             }
             _ => {
                 complete = true;
+                excluded = 0;
                 allowed.clear();
                 allowed.insert(version);
                 mentioned.insert(version);
@@ -374,17 +427,9 @@ fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
         }
     } else {
         reader.missed(name, line, LEFT);
-        let named = TlsVersions::named(allowed.iter().copied());
-        if allowed.is_empty() {
-            named.open()
-        } else {
-            named
-        }
+        TlsVersions::named(allowed).open().with_exclusions(excluded)
     };
-    reader
-        .tls_versions(name, line, facts)
-        .versions
-        .extend(mentioned);
+    (facts, mentioned)
 }
 
 fn algorithm(reader: &mut Reader, name: &str, value: &str, line: u32) {

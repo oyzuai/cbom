@@ -71,7 +71,8 @@ const OTHERS: &[&str] = &[
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut words: Vec<String> = Vec::new();
     let (mut line, mut start) = (1, 1);
-    let mut deep = 0_usize;
+    let mut scopes = vec![Protocols::default()];
+    let mut block = 0_usize;
     let mut letters = text.char_indices().peekable();
     while let Some((at, letter)) = letters.next() {
         match letter {
@@ -88,12 +89,30 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                         "has Lua in it, which is not read yet, and neither is what follows",
                     );
                 }
-                directive(reader, &words, start);
-                words.clear();
+                if letter == ';' && name == "ssl_protocols" {
+                    let protocols = scopes.last_mut().unwrap();
+                    protocols.seen.extend(
+                        words[1..]
+                            .iter()
+                            .filter_map(|word| names::version(word, true)),
+                    );
+                    protocols.last = Some((std::mem::take(&mut words), start));
+                } else {
+                    directive(reader, &words, start);
+                    words.clear();
+                }
                 match letter {
-                    '{' => deep += 1,
-                    '}' if deep == 0 => return reader.missed("", line, BROKEN),
-                    '}' => deep -= 1,
+                    '{' => {
+                        block += 1;
+                        scopes.push(Protocols {
+                            block,
+                            ..Protocols::default()
+                        });
+                    }
+                    '}' if scopes.len() == 1 => {
+                        return reader.missed("", line, BROKEN);
+                    }
+                    '}' => scopes.pop().unwrap().tell(reader),
                     _ => {}
                 }
             }
@@ -139,9 +158,35 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
         }
     }
-    if !words.is_empty() || deep > 0 {
+    if !words.is_empty() || scopes.len() > 1 {
         directive(reader, &words, start);
         reader.missed("", line, BROKEN);
+    }
+    for protocols in scopes {
+        protocols.tell(reader);
+    }
+}
+
+#[derive(Default)]
+struct Protocols {
+    block: usize,
+    last: Option<(Vec<String>, u32)>,
+    seen: std::collections::BTreeSet<&'static str>,
+}
+
+impl Protocols {
+    fn tell(self, reader: &mut Reader) {
+        let Some((words, line)) = self.last else {
+            return;
+        };
+        let caller = reader.caller.take();
+        reader.caller = Some(match caller.as_deref() {
+            Some(outer) => format!("{outer}, nginx block {}", self.block),
+            None => format!("nginx block {}", self.block),
+        });
+        directive(reader, &words, line);
+        reader.tls(&words[0], line).versions.extend(self.seen);
+        reader.caller = caller;
     }
 }
 

@@ -1875,7 +1875,9 @@ impl Reader<'_> {
             Err(())
         };
         match (bound(b"minVersion"), bound(b"maxVersion")) {
-            (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Open(0),
+            (Err(_), Ok(max)) => TlsVersions::bounds(None, max).open(),
+            (Ok(min), Err(_)) => TlsVersions::bounds(min, None).open(),
+            (Ok(None), Ok(None)) | (Err(_), Err(_)) => TlsVersions::Open(0),
             (Ok(min), Ok(max)) => TlsVersions::bounds(min, max),
         }
     }

@@ -1297,7 +1297,48 @@ struct Given {
     /// Some say which argument they are, and can come in another order.
     is_named: bool,
     iterations: Option<usize>,
-    enabled_protocols: Option<usize>,
+    named: Vec<(usize, Word)>,
+}
+
+impl Given {
+    fn ssl_protocols(&self, words: &Words, method: &str, overload: &Overload) -> Option<i32> {
+        if overload.takes.get(2) != Some(&"System.Security.Authentication.SslProtocols")
+            || self.values.len() != 4
+        {
+            return None;
+        }
+        let mut parameter_names = [
+            "targetHost",
+            "clientCertificates",
+            "enabledSslProtocols",
+            "checkCertificateRevocation",
+        ];
+        if method.starts_with("AuthenticateAsServer") {
+            parameter_names[0] = "serverCertificate";
+            parameter_names[1] = "clientCertificateRequired";
+        }
+        let mut named = self.named.iter().peekable();
+        let mut bound = [None; 4];
+        let mut in_order = true;
+        for (index, value) in self.values.iter().enumerate() {
+            let position = if let Some((_, name)) = named.next_if(|(at, _)| *at == index) {
+                let position = parameter_names
+                    .iter()
+                    .position(|name_at| *name_at == words.text(*name))?;
+                in_order &= position == index;
+                position
+            } else if in_order {
+                index
+            } else {
+                return None;
+            };
+            if bound[position].replace(value).is_some() {
+                return None;
+            }
+        }
+        let value = bound[2].filter(|value| value.constant_number)?;
+        i32::try_from(value.number?).ok()
+    }
 }
 
 /// Goes through some code in the order that it runs.
@@ -2731,20 +2772,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         while self.at < close {
             let before = self.at;
             // `size: 2048`
-            if self.code.name(self.at).is_some() && self.ahead(1) == What::Sign(b':') {
-                if self
-                    .code
-                    .name(self.at)
-                    .is_some_and(|word| self.all.words.text(word) == "iterations")
-                {
+            if let Some(name) = self
+                .code
+                .name(self.at)
+                .filter(|_| self.ahead(1) == What::Sign(b':'))
+            {
+                if self.all.words.text(name) == "iterations" {
                     given.iterations = Some(given.values.len());
                 }
-                if self
-                    .code
-                    .name(self.at)
-                    .is_some_and(|word| self.all.words.text(word) == "enabledSslProtocols")
-                {
-                    given.enabled_protocols = Some(given.values.len());
+                if given.values.len() < 256 {
+                    given.named.push((given.values.len(), name));
                 }
                 self.at += 2;
                 given.is_named = true;
@@ -3614,22 +3651,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 place.symbol = format!("{}.{name}", of.name);
                 let flags = if super::is_tls_protocol_setting(&member) {
                     last.filter(|value| value.constant_number).and(number)
-                } else if let Some(index) = given.enabled_protocols.or_else(|| {
-                    (!given.is_named && resolved)
-                        .then(|| {
-                            overload.takes.iter().position(|&kind| {
-                                kind == "System.Security.Authentication.SslProtocols"
-                            })
-                        })
-                        .flatten()
-                }) {
-                    given
-                        .values
-                        .get(index)
-                        .filter(|value| value.constant_number)
-                        .and_then(|value| i32::try_from(value.number?).ok())
-                } else if resolved && count < 4 {
+                } else if resolved && count < 4 && !given.is_named {
                     Some(0)
+                } else if resolved {
+                    given.ssl_protocols(&self.all.words, name, overload)
                 } else {
                     None
                 };

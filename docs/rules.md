@@ -65,23 +65,33 @@ when several places share the asset. An algorithm name outside the catalog leave
 algorithm rules open unless the spelling has an unambiguous mapping. A bare
 password-encryption scheme may also leave its constituent algorithms open.
 
-A complete TLS version list answers for every version at its occurrence. A named
-allowance breaks the matching rule and leaves other versions open. When several
-calls share an occurrence, an unread setting or different lists leave only the
-explicit allowances. If the report limits the number of occurrences, it keeps
-an example of each version it knows is allowed. A minimum
-excludes versions below it and allows versions from that endpoint through an
-explicit maximum. A maximum alone leaves earlier versions open. Incompatible
-bounds leave the occurrence open. Defaults and combined version summaries from
-older scans leave unspecified support open. Places omitted by the occurrence
-limit and absent coverage are reported alongside the gate.
+A TLS version rule judges each setting the scanner finds. The answer describes
+the setting before the library, runtime policy, and listener selection determine
+what a server can negotiate. Each version at that setting has one of three answers.
+
+- **Allowed** when the setting names it in a list, forces it, or names it as
+  the lower or upper end of a bound. Both `MinProtocol = TLSv1` and
+  `MaxProtocol = TLSv1` break a rule against TLS 1.0.
+- **Excluded** when it is outside a complete list, removed from a list, below
+  a minimum, or above a maximum. Only an exclusion gives a kept result.
+- **Open** when the setting establishes neither answer. A minimum alone
+  leaves higher versions open, and a maximum alone leaves lower versions open.
+  Versions between two named bounds also stay open.
+
+Bounds can be paired when they belong to the same object or section. If
+different settings share a report location, explicit allowances survive and
+the other versions stay open. Defaults and aggregate version summaries from
+older scans also leave unspecified versions open. If the report limits how many
+locations it prints, it keeps an example of each allowed version and reports
+omitted locations and absent coverage alongside the gate.
 
 Python's version-specific `ssl` protocol arguments and OpenSSL's version-specific
 TLS methods select a single version. A complete array passed to Java's
 `setEnabledProtocols` or `SSLParameters.setProtocols` gives the whole list.
 In Apache, `SSLProtocol` and `SSLProxyProtocol` start with an empty list. A bare
 name replaces it. A `+` adds a version and a `-` removes one. Positive `all` adds
-the library's set, leaving the list open until it is replaced or cleared.
+the library's set, so versions it might contain stay open. Apache and nginx
+use the last directive of each kind in a known scope.
 A .NET setter or `SslStream` authentication overload with a known protocol mask
 gives the whole list. A zero mask leaves the choice to the operating system.
 [Python ssl](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLSv1),
@@ -92,6 +102,8 @@ gives the whole list. A zero mask leaves the choice to the operating system.
 [Java SSLParameters](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLParameters.html#setProtocols(java.lang.String%5B%5D)),
 [Apache directive](https://httpd.apache.org/docs/2.4/mod/mod_ssl.html#sslprotocol),
 [Apache parser](https://github.com/apache/httpd/blob/2.4.66/modules/ssl/ssl_engine_config.c#L1346-L1418),
+[nginx TLS directives](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_protocols),
+[HAProxy option parser](https://github.com/haproxy/haproxy/blob/v3.0.0/src/cfgparse-ssl.c#L920-L975),
 [.NET protocol flags](https://learn.microsoft.com/en-us/dotnet/api/system.security.authentication.sslprotocols),
 [`SslStream` protocol overloads](https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslstream).
 

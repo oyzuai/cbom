@@ -1,12 +1,16 @@
 //! Settings with one to a line: those of OpenSSL, and those of SSH.
 
 use super::{
-    super::{algorithms::ssh, Evidence},
+    super::{algorithms::ssh, tls_version, Evidence, TlsBounds},
     meaning::{
-        alone, is_crypto, low, names_any, ssh_list, Reader, Setting, OPEN, OPEN_NAMED, UNKNOWN,
+        alone, is_crypto, is_open, low, names_any, ssh_list, Reader, Setting, CHOSEN, OPEN,
+        OPEN_NAMED, UNKNOWN,
     },
 };
-use std::{borrow::Cow, collections::HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+};
 
 /// The names that OpenSSL's own commands have in its settings.
 const COMMANDS: &[&str] = &[
@@ -30,8 +34,14 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         .filter_map(|(_, row)| row.trim().strip_prefix('[')?.split(']').next())
         .map(str::trim)
         .collect();
+    let mut section = "";
+    let mut bounds: BTreeMap<&str, TlsBounds> = BTreeMap::new();
     for (line, row) in &rows {
         let row = row.trim();
+        if let Some((name, _)) = row.strip_prefix('[').and_then(|tail| tail.split_once(']')) {
+            section = name.trim();
+            continue;
+        }
         // OpenSSL has the first, with or without `=`, and MySQL the others.
         let include = [".include", "!includedir", "!include"]
             .iter()
@@ -65,7 +75,33 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             continue;
         }
         let value = variables(value);
-        let is_command = COMMANDS.contains(&&*low(name));
+        let key = low(name);
+        if matches!(&*key, "minprotocol" | "maxprotocol") {
+            let version = super::names::version(&value, true);
+            if version.is_none() {
+                reader.missed(name, *line, if is_open(&value) { CHOSEN } else { UNKNOWN });
+            }
+            bounds.entry(section).or_default().add(
+                key == "minprotocol",
+                version,
+                reader.place(name, *line, Evidence::Config),
+            );
+            continue;
+        }
+        if key == "protocol" && !sections.is_empty() {
+            if let Some(excluded) = protocol_exclusions(&value) {
+                if excluded != 0 || bounds.contains_key(section) {
+                    let pair = bounds.entry(section).or_default();
+                    pair.excluded = excluded;
+                    if excluded != 0 && pair.place.is_none() {
+                        pair.place = Some(reader.place(name, *line, Evidence::Config));
+                    }
+                }
+            } else if let Some(pair) = bounds.get_mut(section) {
+                pair.excluded = 0;
+            }
+        }
+        let is_command = COMMANDS.contains(&&*key);
         reader.setting(&Setting {
             name,
             shown: name,
@@ -77,6 +113,27 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             beside: &alone,
         });
     }
+    for pair in bounds.into_values() {
+        pair.tell(reader.into);
+    }
+}
+
+fn protocol_exclusions(value: &str) -> Option<u16> {
+    let mut excluded = 0;
+    for word in value.split(',').map(str::trim) {
+        let version = word.trim_start_matches(['+', '-']);
+        if version.eq_ignore_ascii_case("all") {
+            excluded = 0;
+            continue;
+        }
+        let bit = 1 << tls_version(super::names::version(version, false)?)?;
+        if word.starts_with('-') {
+            excluded |= bit;
+        } else {
+            excluded &= !bit;
+        }
+    }
+    Some(excluded)
 }
 
 /// The value without what is said about it behind a `#`.

@@ -450,8 +450,14 @@ pub(crate) fn place_versions(value: &Value) -> Option<TlsVersions> {
         }
         return Some(TlsVersions::List(bits(list)?));
     }
+    if let Some(excluded) = fields.get("excluded") {
+        let excluded = bits(excluded)?;
+        let named = bits(fields.get("named")?)?;
+        return (fields.len() == 2 && excluded != 0 && named & excluded == 0)
+            .then_some(TlsVersions::Restricted { named, excluded });
+    }
     let (mut min, mut max) = (None, None);
-    let mut named = TlsVersions::Unseen;
+    let mut named = 0;
     let mut open = false;
     for (key, word) in fields {
         match key.as_str() {
@@ -462,7 +468,7 @@ pub(crate) fn place_versions(value: &Value) -> Option<TlsVersions> {
                 if mask == 0 {
                     return None;
                 }
-                named = TlsVersions::Named(mask);
+                named = mask;
             }
             "conflict" if fields.len() == 1 && word == true => return Some(TlsVersions::Conflict),
             "open" if word == true => open = true,
@@ -470,12 +476,16 @@ pub(crate) fn place_versions(value: &Value) -> Option<TlsVersions> {
         }
     }
     if open {
-        return (min.is_none() && max.is_none()).then(|| TlsVersions::Open(0).merge(named));
+        return (min.is_none() && max.is_none()).then_some(TlsVersions::Open(named));
     }
     if min.is_some() || max.is_some() {
-        return Some(TlsVersions::bounds(min, max).merge(named));
+        return Some(match TlsVersions::bounds(min, max) {
+            TlsVersions::Bounds { .. } => TlsVersions::Bounds { min, max, named },
+            TlsVersions::Open(bits) => TlsVersions::Open(bits | named),
+            bounds => bounds,
+        });
     }
-    (named != TlsVersions::Unseen).then_some(named)
+    (named != 0).then_some(TlsVersions::Named(named))
 }
 
 fn property_values<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a Value> {
@@ -1289,10 +1299,11 @@ impl Evaluation<'_> {
                         place.uses = uses;
                     }
                     "oyzu-cbom:occurrence-versions" => {
-                        let versions =
-                            place_versions(&value["versions"]).unwrap_or(TlsVersions::Conflict);
-                        place.versions = place.versions.merge(versions);
-                        place.invalid |= place.versions == TlsVersions::Conflict;
+                        let versions = place_versions(&value["versions"]);
+                        place.invalid |= versions.is_none();
+                        place.versions = place
+                            .versions
+                            .merge(versions.unwrap_or(TlsVersions::Open(0)));
                     }
                     "oyzu-cbom:occurrence-ships" => {
                         let ships = ["yes", "dependency", "not-found", "unknown"]
