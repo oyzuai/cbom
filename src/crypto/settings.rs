@@ -12,6 +12,7 @@ mod docker;
 mod dotnet;
 mod haproxy;
 mod iis;
+mod ipsec;
 mod java;
 mod jetty;
 mod liberty;

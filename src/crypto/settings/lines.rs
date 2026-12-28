@@ -68,6 +68,7 @@ fn assignments<'t>(
     let mut under = "";
     let mut section_lists = false;
     let compatible = matches!(format, Format::Ini | Format::Env);
+    let ipsec = super::ipsec::is_config(reader.file.name());
     for (line, row) in input {
         // More lines of a list are indented.
         let is_more = row.starts_with([' ', '\t']);
@@ -86,7 +87,9 @@ fn assignments<'t>(
         }
         if !valid {
             unsupported = true;
-            if unread.is_none() && relevant(row) {
+            if unread.is_none()
+                && (relevant(row) || ipsec && super::ipsec::recognizes(assignment(row).0))
+            {
                 unread = Some(line);
             }
             continue;
@@ -125,6 +128,7 @@ fn assignments<'t>(
         let value = with_sign.unwrap_or(rest).trim();
         if !plain_name(name)
             || with_sign.is_none() && !one_value(value)
+            || ipsec && super::ipsec::recognizes(name) && !rest.starts_with('=')
             || matches!(
                 name.to_ascii_lowercase().as_str(),
                 "include" | "includedir" | "include_dir" | "include_if_exists" | "include-toplevel"
@@ -132,7 +136,7 @@ fn assignments<'t>(
             || value.starts_with('[')
         {
             unsupported = true;
-            if unread.is_none() && relevant(row) {
+            if unread.is_none() && (relevant(row) || ipsec && super::ipsec::recognizes(name)) {
                 unread = Some(line);
             }
             continue;
@@ -176,6 +180,9 @@ fn assignments<'t>(
             .line_scope(section, original);
         let literal = enclosed(value, '\'');
         let value = literal.or_else(|| enclosed(value, '"')).unwrap_or(value);
+        if ipsec && super::ipsec::setting(reader, original, value, line) {
+            continue;
+        }
         if compatible && with_sign {
             let command = COMMANDS.contains(&&*low(name));
             reader.compatible_line(path, original, value, line, command, literal.is_some());

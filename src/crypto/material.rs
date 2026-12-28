@@ -289,6 +289,28 @@ fn public_key(mut key: Der) -> Option<KeyInfo> {
     })
 }
 
+/// A DER public key in SubjectPublicKeyInfo or two-integer PKCS#1 form.
+pub(super) fn der_public_algorithm(bytes: &[u8]) -> Option<Algorithm> {
+    let mut key = Der(Der(bytes).only(SEQUENCE)?);
+    if key.0.first() == Some(&INTEGER) {
+        let n = key.of(INTEGER)?;
+        let e = key.of(INTEGER)?;
+        if !key.0.is_empty()
+            || [n, e].iter().any(|int| {
+                int.first().is_none_or(|byte| byte & 0x80 != 0)
+                    || int.last().is_none_or(|byte| byte & 1 == 0)
+            })
+            || e == [1]
+        {
+            return None;
+        }
+        return Some(named("RSA")?.with(bits(n)));
+    }
+    let key = public_key(key)?;
+    key.fingerprint?;
+    key.algorithm.ok()
+}
+
 fn certificate_key(mut spki: Der) -> Option<KeyInfo> {
     let mut key = public_key(spki)?;
     if let Some(algorithm) = key
@@ -1479,6 +1501,10 @@ fn ssh_public(mut key: &[u8], expected: Option<&[u8]>) -> Option<(Algorithm, Fin
         _ => return None,
     };
     key.is_empty().then_some((algorithm, fingerprint))
+}
+
+pub(super) fn ssh_public_algorithm(bytes: &[u8]) -> Option<Algorithm> {
+    ssh_public(bytes, None).map(|(algorithm, _)| algorithm)
 }
 
 fn ssh_private(

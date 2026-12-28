@@ -283,16 +283,32 @@ fn specific_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:+@".contains(&byte))
-        && !is_short(value)
-        && !matches!(names::plain(value).as_str(), "EC" | "DH")
+        && !matches!(
+            names::plain(value).as_str(),
+            "AES" | "DES" | "RSA" | "EC" | "DH" | "DSA" | "SHA"
+        )
 }
 
 /// A name that is an algorithm, and an ordinary word or a short form as well.
 fn is_short(value: &str) -> bool {
-    matches!(
-        names::plain(value).as_str(),
-        "AES" | "DES" | "RSA" | "DSA" | "SHA"
-    )
+    ["AES", "DES", "RSA", "DSA", "SHA"]
+        .iter()
+        .any(|name| value.eq_ignore_ascii_case(name))
+}
+
+fn looks_like_algorithm_choice(leaf: &str, value: &str) -> bool {
+    match leaf {
+        "type" | "method" => is_short(value),
+        "alg" | "algo" | "enc" | "kex" | "mac" | "sign" => {
+            is_short(value)
+                || matches!(leaf, "alg" | "algo" | "kex" | "sign")
+                    && ["EC", "DH"]
+                        .iter()
+                        .any(|name| value.eq_ignore_ascii_case(name))
+                || specific_name(value) && names_any(value)
+        }
+        _ => false,
+    }
 }
 
 /// Whether a value can be algorithms that are joined, as in IPsec's
@@ -419,7 +435,7 @@ impl Reader<'_, '_> {
         self.into.found(algorithm, function, place)
     }
 
-    fn place(&mut self, symbol: &str, line: u32, evidence: Evidence) -> Occurrence {
+    pub(super) fn place(&mut self, symbol: &str, line: u32, evidence: Evidence) -> Occurrence {
         self.said += 1;
         let evidence = match evidence {
             Evidence::OwnCall if self.installed => Evidence::DependencyCall,
@@ -725,13 +741,9 @@ impl Reader<'_, '_> {
         let is_java = value.to_ascii_lowercase().ends_with("padding")
             && value.split('/').count() == 3
             && value.split('/').next().is_some_and(names_any);
-        // `alg = "DES"` means the algorithm, and `title = "DES"` can be a word.
-        let is_choice = matches!(leaf, "alg" | "algo" | "enc" | "kex" | "mac" | "sign")
-            && names_any(value)
-            || CHOICES.contains(&leaf) && is_short(value);
         if names_one(value)
             || is_java
-            || is_choice
+            || looks_like_algorithm_choice(leaf, value)
             || names_any(value) && (is_command || is_joined(value) || is_mixed(value))
         {
             let reason = if is_open(value) { CHOSEN } else { UNKNOWN };
@@ -863,6 +875,9 @@ impl Reader<'_, '_> {
             if let Some(algorithms) = names::algorithms(value) {
                 return self.keyed(&one, algorithms);
             }
+        }
+        if mode == SettingMode::CompatibleLine && looks_like_algorithm_choice(&low, value) {
+            return self.missed(setting.shown, setting.line, reason(value));
         }
         if mode != SettingMode::CompatibleLine || !is_name(&low) || one.tls && is_certificate(&low)
         {

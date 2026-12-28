@@ -20,6 +20,7 @@ and the folder beside it.
 | TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
 | Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
 | Android network settings | Text `network_security_config.xml` |
+| IPsec | `ipsec.conf` public keys and authentication settings |
 | Jetty, WildFly, Liberty | Jetty's XML and `start.d/*.ini`; `standalone.xml`, `domain.xml`, `wildfly-config.xml` and scripts for `jboss-cli`, also of JBoss EAP; `server.xml` of Liberty |
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
 | SSH | `sshd_config`, `ssh_config` |
@@ -126,6 +127,15 @@ error in the Android XML reader gives a reason.
 The text reader allows 1 MiB and 64 levels. Compiled Android XML still gives an
 unread reason for the network security resource. The binary reader reads its
 string pool and root but does not resolve element attributes.
+
+## IPsec public keys
+
+The `ipsec.conf` reader identifies inline RSA keys from their exponent and
+modulus. It also reads supported DER and SSH public-key encodings. Reports
+include the key algorithm and any established size, and omit the key bytes.
+References to certificates, DNS, key identifiers and separate key files give
+an unread reason. Authentication settings can identify a signature algorithm
+independently of the key.
 
 ## What isn't known
 

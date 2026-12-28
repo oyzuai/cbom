@@ -1,0 +1,203 @@
+//! Public key and authentication settings shared by the IPsec readers.
+
+use super::{
+    super::{
+        algorithms::{named, size, Algorithm},
+        material, Evidence,
+    },
+    meaning::{is_open, Reader, CHOSEN, TOO_MUCH, UNKNOWN},
+};
+use crate::{mark, turned};
+
+const MAX_KEY_TEXT: usize = 32 << 10;
+static CONFIG: [u8; 10] = turned(b"ipsec.conf");
+static AUTH: [u8; 6] = turned(b"authby");
+static RSA: [u8; 9] = turned(b"rsasigkey");
+static SIG: [u8; 6] = turned(b"sigkey");
+static PUBLIC: [u8; 6] = turned(b"pubkey");
+static IDENTIFIER: [u8; 5] = turned(b"ckaid");
+
+pub(super) fn is_config(name: &str) -> bool {
+    name.as_bytes().eq_ignore_ascii_case(mark(&CONFIG))
+}
+
+enum Field {
+    Rsa,
+    Signature,
+    Public,
+    Identifier,
+    Auth,
+}
+
+fn field(name: &str) -> Option<Field> {
+    let name = name.as_bytes();
+    if name.eq_ignore_ascii_case(mark(&AUTH)) {
+        return Some(Field::Auth);
+    }
+    let suffix = [b"left".as_slice(), b"right"]
+        .into_iter()
+        .find_map(|side| {
+            let (prefix, rest) = name.split_at_checked(side.len())?;
+            prefix.eq_ignore_ascii_case(side).then_some(rest)
+        })?;
+    [
+        (mark(&RSA).as_slice(), Field::Rsa),
+        (mark(&SIG).as_slice(), Field::Signature),
+        (mark(&PUBLIC).as_slice(), Field::Public),
+        (mark(&IDENTIFIER).as_slice(), Field::Identifier),
+    ]
+    .into_iter()
+    .find_map(|(name, field)| suffix.eq_ignore_ascii_case(name).then_some(field))
+}
+
+pub(super) fn recognizes(name: &str) -> bool {
+    field(name).is_some()
+}
+
+pub(super) fn setting(reader: &mut Reader, name: &str, value: &str, line: u32) -> bool {
+    let Some(field) = field(name) else {
+        return false;
+    };
+    if value.len() > MAX_KEY_TEXT || reader.file.budget.spend(8 * value.len()).is_none() {
+        reader.missed(name, line, TOO_MUCH);
+    } else if is_open(value) {
+        reader.missed(name, line, CHOSEN);
+    } else {
+        match field {
+            Field::Auth => authentication(reader, name, value, line),
+            Field::Identifier => reader.missed(name, line, "refers to a key by its identifier"),
+            _ => key(reader, field, name, value, line),
+        }
+    }
+    true
+}
+
+fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
+    for method in value.split(',').map(str::trim) {
+        let algorithm = match method {
+            "rsa" | "rsasig" | "xauthrsasig" => "RSA",
+            "ecdsa" | "ecdsasig" | "ecdsa-sha2" => "ECDSA",
+            "eddsa" => "EdDSA",
+            "rsa-sha1" => {
+                reader.set(&[named("SHA-1").expect("known hash")], name, line);
+                "RSASSA-PKCS1"
+            }
+            "rsa-sha2" | "rsa-sha2_256" | "rsa-sha2_384" | "rsa-sha2_512" => "RSASSA-PSS",
+            "never" | "null" | "psk" | "secret" | "xauthpsk" => continue,
+            _ => {
+                reader.missed(name, line, UNKNOWN);
+                continue;
+            }
+        };
+        if let Some(algorithm) = named(algorithm) {
+            reader.set(
+                &[Algorithm {
+                    primitive: Some("signature"),
+                    ..algorithm
+                }],
+                name,
+                line,
+            );
+        } else {
+            reader.missed(name, line, UNKNOWN);
+        }
+    }
+}
+
+fn key(reader: &mut Reader, field: Field, name: &str, value: &str, line: u32) {
+    match value {
+        "%none" => return,
+        "%cert" => return reader.missed(name, line, "takes the public key from a certificate"),
+        "%dns" | "%dnsonload" | "%dnsondemand" => {
+            return reader.missed(name, line, "takes the public key from DNS");
+        }
+        _ => {}
+    }
+    let Some((algorithm, exact_bits)) = public_key(field, value) else {
+        return reader.missed(
+            name,
+            line,
+            "has a public key or reference whose value could not be read",
+        );
+    };
+    let label = exact_bits.map_or_else(|| algorithm.full_name(), |bits| format!("RSA-{bits}"));
+    reader.set(&[algorithm], name, line);
+    let at = reader.place(name, line, Evidence::Config);
+    material::key_at(reader.into, &label, "public-key", false, at);
+}
+
+fn public_key(field: Field, value: &str) -> Option<(Algorithm, Option<i32>)> {
+    let (format, text) = value.split_once(':').unwrap_or(("", value));
+    let bytes = decode(text)?;
+    let rsa = matches!(field, Field::Rsa);
+    let parsed = match format {
+        "dns" => dns_rsa(&bytes, false),
+        "ssh" => material::ssh_public_algorithm(&bytes).map(|algorithm| (algorithm, None)),
+        "" => material::der_public_algorithm(&bytes)
+            .map(|algorithm| (algorithm, None))
+            .or_else(|| {
+                (!matches!(field, Field::Signature))
+                    .then(|| dns_rsa(&bytes, !rsa))
+                    .flatten()
+            }),
+        _ => None,
+    }?;
+    (!rsa || parsed.0.name == "RSA" || parsed.0.name == "RSASSA-PSS").then_some(parsed)
+}
+
+fn decode(text: &str) -> Option<Vec<u8>> {
+    if let Some(text) = text.strip_prefix("0s") {
+        let digits = text.trim_end_matches('=');
+        let padding = text.len() - digits.len();
+        if digits.is_empty()
+            || digits.len() % 4 == 1
+            || padding > 2
+            || padding != 0 && !text.len().is_multiple_of(4)
+            || !digits
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
+        {
+            return None;
+        }
+        material::base64(text.as_bytes())
+    } else {
+        let hex = text.strip_prefix("0x")?;
+        if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        hex.as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+            .collect()
+    }
+}
+
+/// RFC 3110's exponent length, exponent and modulus.
+fn dns_rsa(bytes: &[u8], generic: bool) -> Option<(Algorithm, Option<i32>)> {
+    let (first, rest) = bytes.split_first()?;
+    let (length, key) = if *first == 0 {
+        let (length, key) = rest.split_first_chunk::<2>()?;
+        let length = usize::from(u16::from_be_bytes(*length));
+        (length > 255).then_some((length, key))?
+    } else {
+        (usize::from(*first), rest)
+    };
+    let (exponent, modulus) = key.split_at_checked(length)?;
+    let first = *modulus.first()?;
+    if first == 0
+        || exponent[0] == 0
+        || exponent == [1]
+        || exponent.last()? & 1 == 0
+        || modulus.last()? & 1 == 0
+        || exponent.len() > modulus.len()
+        || exponent.len() == modulus.len() && exponent >= modulus
+    {
+        return None;
+    }
+    // An untagged generic field can also hold a raw key of another type.
+    if generic && !matches!(exponent, [3] | [17] | [1, 0, 1]) {
+        return None;
+    }
+    let bits = i32::try_from(8 * modulus.len() - first.leading_zeros() as usize).ok()?;
+    (bits >= 512).then_some((named("RSA")?.with(size(bits)), Some(bits)))
+}
