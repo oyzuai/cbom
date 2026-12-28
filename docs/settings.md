@@ -15,7 +15,7 @@ and the folder beside it.
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
-| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, and the HTTP Caddyfile |
+| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, `master.cf`, and the HTTP Caddyfile |
 | OpenSSL and MySQL | `.cnf` |
 | Plain lines | `.conf`, `.cfg`, `.ini`, `.env` when no program-specific reader applies |
 | TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
@@ -117,9 +117,7 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
 - Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists.
 - stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
   commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
-  there gets a reason. Postfix uses the final assignment of each parameter and
-  reads explicit group lists, cipher lists and plain protocol lists. Cipher grades
-  and protocol expressions get a reason.
+  there gets a reason.
 - Java reads `jdk.tls.namedGroups`, `jdk.tls.client.protocols` and TLS cipher-suite
   properties in supported command lines, `JAVA_TOOL_OPTIONS`, `jvm.options`,
   `jvm.options.d/*.options` and `*.vmoptions`. Version prefixes in options files
@@ -131,6 +129,30 @@ offer. A default group list is left to the software that supplies it.
 On a line with several nginx settings, each group selector has its own byte
 column in the occurrence context. The TLS finding and the individual group
 findings share that context.
+
+### Postfix
+
+The reader recognizes `main.cf`, `main.cf.proto`, `main.cf.tls`, `master.cf`,
+and `master.cf.proto`. It reads TLS security levels, legacy enable and enforce
+switches, wrapper mode, fingerprint digests, and explicit groups and OpenSSL
+cipher lists. A cipher grade gives the reader only a group of ciphers.
+Certificate and key file parameters name inputs. Session caches, logging and
+the obsolete ECDH grade add no algorithms.
+
+Protocol settings accept named versions, exclusions and inclusive bounds.
+Bounds can use hexadecimal versions. A lower bound without an upper bound
+reports the known versions in range and leaves later versions open. An
+empty protocol list allows all available versions. An exclusion-only list
+names disabled versions. Neither list adds explicitly allowed versions.
+
+The last assignment wins in `main.cf` and in each `master.cf` service. Both
+forms of `-o` use the same settings table. Leading whitespace continues
+a line, even across comments. The reader follows one whole-value `$name` or
+`${name}` reference to a literal in the same settings scope. Other references
+leave a reason. Defaults from other files and TLS policy maps are outside
+this reading. Postfix's `may` and `encrypt` levels do not check the peer
+certificate. The report treats them as mail TLS levels.
+[Postfix 3.11.7 parameter source](https://github.com/vdukhovni/postfix/blob/v3.11.7/postfix/proto/postconf.proto)
 
 ### Caddyfile
 

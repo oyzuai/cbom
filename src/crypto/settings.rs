@@ -20,6 +20,7 @@ mod lines;
 mod meaning;
 pub(super) mod names;
 mod nginx;
+mod postfix;
 mod powershell;
 mod puppet;
 mod recipe;
@@ -56,6 +57,7 @@ pub(super) enum Format {
     Haproxy,
     Stunnel,
     Postfix,
+    PostfixMaster,
     Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
@@ -181,8 +183,11 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with("stunnel") && name.ends_with(".conf") {
         return Some(Format::Stunnel);
     }
-    if name == "main.cf" {
+    if matches!(name, "main.cf" | "main.cf.proto" | "main.cf.tls") {
         return Some(Format::Postfix);
+    }
+    if matches!(name, "master.cf" | "master.cf.proto") {
+        return Some(Format::PostfixMaster);
     }
     if name == "caddyfile" || name.ends_with(".caddyfile") {
         return Some(Format::Caddy);
@@ -554,7 +559,9 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
         Format::Stunnel => lines::stunnel(reader, &text),
-        Format::Postfix => lines::postfix(reader, &text),
+        Format::Postfix | Format::PostfixMaster => {
+            postfix::read(reader, &text, format == Format::PostfixMaster);
+        }
         Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
         Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),

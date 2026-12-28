@@ -1347,6 +1347,13 @@
         "evidence": "config"
       }
     ],
+    "postfix-main": [
+      {"name": "TLS", "kind": "protocol", "evidence": "config"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"}
+    ],
+    "postfix-master": [
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
+    ],
     "stunnel": [
       {
         "name": "TLS",
@@ -6253,6 +6260,13 @@
       "unread": [
         "only as a group"
       ]
+    },
+    {
+      "artifact": "postfix.tar.gz",
+      "stack": "Postfix settings",
+      "shape": "main.cf and master.cf",
+      "planted": ["postfix-main@main.cf", "postfix-master@master.cf"],
+      "coverage": "covered"
     },
     {
       "artifact": "stunnel.conf",

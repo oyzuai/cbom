@@ -199,6 +199,11 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  Postfix reads logical `main.cf` assignments and `master.cf` service overrides
+  with a shared table for TLS settings. Unbraced and braced overrides use the
+  final value in their own service. Whole parameter references resolve once
+  within that scope. Missing, nested and conditional references, unknown TLS
+  parameters and values, and malformed override syntax leave unread reasons.
   The Caddyfile reader walks logical lines and directive blocks with a bounded
   stack. It reads site TLS settings, the global key type, HTTP transport TLS
   settings and password hashes. Imports and named route invocations, dynamic
