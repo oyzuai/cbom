@@ -84,6 +84,10 @@ impl Names {
 
 static NAMES: LazyLock<Names> = LazyLock::new(|| Names::new(Vec::new()));
 
+pub(super) fn is_crypto_crate(name: &str) -> bool {
+    NAMES.crates.contains(name) || IN_C.contains(&name)
+}
+
 /// Everything that a name says, each thing once.
 fn says(names: &Names, name: &str) -> BTreeSet<Says> {
     let is_word = |letter: u8| letter.is_ascii_alphanumeric() || letter == b'_';
@@ -447,10 +451,22 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn new(into: &Cryptography, file: &'a File<'a>, bytes: &'a [u8]) -> Self {
+    fn new(into: &mut Cryptography, file: &'a File<'a>, bytes: &'a [u8]) -> Self {
         let sources = sources(bytes, file.budget);
         let plain = |name: &str| name.replace('-', "_");
         let listed = packages::listed(bytes, file.budget);
+        for package in listed.iter().flatten().filter(|package| !package.local) {
+            use super::libraries::{add, Kind, Origin};
+            add(
+                into,
+                file,
+                Kind::Cargo,
+                &package.name,
+                &package.version,
+                file.path,
+                Origin::Auditable,
+            );
+        }
         let mut others: BTreeSet<_> = into.packages.iter().map(|name| plain(name)).collect();
         let versions = sources.iter().filter(|(_, version, _)| version.is_some());
         others.extend(versions.map(|(name, ..)| plain(name)));

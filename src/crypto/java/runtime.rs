@@ -151,7 +151,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let Some(finding) = into.findings.get(&tls()) else {
         return;
     };
-    let mut paths = finding.places.all.keys().map(|place| &place.location);
+    let mut paths = finding.places.all.keys().map(|(place, _)| &place.location);
     let Some(path) = paths.find(|path| path.ends_with(".class")) else {
         return;
     };

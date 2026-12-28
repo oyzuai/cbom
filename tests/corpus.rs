@@ -78,9 +78,10 @@ enum Kind {
     Certificate,
     #[serde(rename = "private key")]
     PrivateKey,
+    Generator,
 }
 
-const KINDS: [(Kind, &str); 8] = [
+const KINDS: [(Kind, &str); 9] = [
     (Kind::Cipher, "Encryption"),
     (Kind::Digest, "Hashes and MACs"),
     (Kind::Signature, "Signatures and their keys"),
@@ -89,6 +90,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
     (Kind::PrivateKey, "Private and secret keys"),
+    (Kind::Generator, "Generators used for secrets"),
 ];
 
 #[derive(Deserialize)]

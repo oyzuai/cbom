@@ -20,7 +20,8 @@ names. Ties are ordered by name. The evidence describes the first listed place,
 and the count includes every place the detector recorded.
 
 Protocols show the versions the artifact names. Certificates show their end dates
-and locations. Keys show their kinds and locations. A scan with `--source` also
+and locations. Keys show their kinds, how many different ones there are of each,
+and the location of one. Private keys come first. A scan with `--source` also
 lists findings with source places that the comparison could not find in what ships.
 
 The report gives details for up to five findings per kind and lists up to 100 more
@@ -83,6 +84,78 @@ there. It never says whether an algorithm is good or bad: that is for the reader
 Each find also says what it is inside of. An image's layers, and the jars and programs
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
+
+## Keys and certificates
+
+A key entry with a known public half has a `bom-ref` of
+`crypto:key:<type>:<digest>`. The digest is SHA-256 of its public
+SubjectPublicKeyInfo in DER. Private and public entries have different types.
+Copies of a key of the same type share one entry, including when they are in
+different image layers. CycloneDX 1.7 writes the digest in
+`relatedCryptoMaterialProperties.fingerprint`. A certificate and a private
+key each link to the corresponding public key in `relatedCryptographicAssets`.
+A public key may be present only through one of those links. The certificate
+still has its own `bom-ref` and certificate fingerprint.
+
+Keys without a readable public half have a `bom-ref` scoped to their artifact
+and place. For private keys the `oyzu-cbom:public-half` property says `not in
+the file`. An artifact with a private key and its matching certificate has an
+`oyzu-cbom:key-and-certificate` property with the public digest. An artifact that
+is one file has its SHA-256, unless it holds a private or symmetric key, or may
+hold one that could not be read. Archives, programs and image layers always
+have theirs, since it is what bills are joined by.
+
+SARIF records the public digest as `fingerprints.spkiSha256` and uses it in the
+key's `primaryLocationLineHash`, so moving the key keeps its identity. A
+private key result with a matching certificate in the artifact has the
+`matching_certificate_in_artifact` property.
+
+## Libraries that supply algorithms
+
+When the scanner can identify a cryptography library, CycloneDX gives it a
+`library` component. The artifact's `dependsOn` includes that library and the
+library's `provides` points to the reported algorithms. The existing artifact
+edges and occurrence evidence still tell whether the program uses an
+algorithm or only carries it.
+
+```json
+{
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "library:1:1",
+      "name": "crypto-js",
+      "version": "4.2.0",
+      "purl": "pkg:npm/crypto-js@4.2.0",
+      "properties": [
+        {"name": "oyzu-cbom:version-from", "value": "app.zip!/node_modules/crypto-js/package.json"}
+      ]
+    }
+  ],
+  "dependencies": [
+    {"ref": "artifact:1:app.zip", "dependsOn": ["crypto:algorithm:sha-256", "library:1:1"]},
+    {"ref": "library:1:1", "provides": ["crypto:algorithm:sha-256"]}
+  ]
+}
+```
+
+Package metadata is a claim made by the artifact. The
+`oyzu-cbom:version-from` property names the manifest, executable, or other
+file that supplies it. Separate installed versions can supply separate
+findings. Package URLs identify a concrete version in a known package
+ecosystem. An assembly version, an OpenSSL version text, and a dependency
+requirement by themselves leave the package URL absent.
+
+A known crypto dependency declared by the project or a workspace member can
+also appear as a library. The `oyzu-cbom:declared-as` property preserves the
+requirement, including ranges and tags. When the source reader completed its
+read and saw no import of the library, the component can carry
+`oyzu-cbom:usage` set to `declared-no-use-seen`. An import counts even when it
+produces no algorithm finding. A declaration alone has a dependency edge
+and supplies no algorithm.
+When assembly metadata supplies the only .NET version, look for
+`oyzu-cbom:assembly-version`.
+Use an SBOM for the full package inventory.
 
 ## Chrome's P-256 plan
 
@@ -199,6 +272,25 @@ The `oyzu-cbom:key-exchange-default` property covers other cases, including
 unknown releases, feature-dependent orders and libraries supplied by the
 machine. These properties describe a library's offer. The peer and any
 distribution or runtime policy determine what gets used.
+
+## Password stretching
+
+Each `oyzu-cbom:password-stretching` property is a JSON string with an
+`occurrence` index into the asset's zero-based `evidence.occurrences` array
+and a `parameters` object. SARIF puts that object in the result's
+`password_stretching` property. The numbers describe that occurrence.
+`memory-kib` is in KiB. A parameter chosen by the program at runtime is
+`chosen when it runs`. An omitted argument with a library default is
+`default applies` when the library version is unknown. A documented numeric default has
+`default` and `source` members.
+
+Stored password settings can also carry a scheme and the numbers written in
+its header. BCrypt's `cost` is the written logarithmic cost. Argon2 records
+its version, KiB, passes and lanes. SHA-crypt records `iterations`.
+
+When every recorded occurrence has the same explicit parameter set, it also
+appears in `algorithmProperties.parameterSetIdentifier`, unless the
+algorithm already has a parameter set identifier.
 
 ## What wasn't read
 

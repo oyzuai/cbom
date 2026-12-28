@@ -166,6 +166,745 @@ fn built(name: &str) -> Vec<u8> {
     out
 }
 
+fn identity_fixture(name: &str) -> Vec<u8> {
+    let mut archive = ::zip::ZipArchive::new(Cursor::new(built("key-identity.zip"))).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn a_key_is_known_across_its_public_encodings_and_places() {
+    let bytes = built("key-identity.zip");
+    let answer = scan("keys.zip", &bytes, Limits::default());
+    let artifact = Artifact {
+        name: "keys.zip",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    };
+    let bill = cyclonedx::bill(&[artifact]);
+    let components = bill["components"].as_array().unwrap();
+    let keys = |name: &str| {
+        let name = name.to_owned();
+        components.iter().filter(move |one| one["name"] == name)
+    };
+    let rsa: Vec<_> = keys("RSA-2048 private key").collect();
+    assert_eq!(rsa.len(), 2, "{rsa:?}");
+    let material = |key: &Value| key["cryptoProperties"]["relatedCryptoMaterialProperties"].clone();
+    for (name, file) in [
+        ("RSA-2048", "a"),
+        ("EC-P-256", "ec"),
+        ("DSA-2048", "dsa"),
+        ("DH-2048", "dh"),
+    ] {
+        let digest: String = Sha256::digest(identity_fixture(&format!("{file}.spki.der")))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let public = keys(&format!("{name} public key"))
+            .find(|one| material(one)["fingerprint"]["content"] == digest)
+            .unwrap();
+        let private = keys(&format!("{name} private key"))
+            .find(|one| material(one)["fingerprint"]["content"] == digest)
+            .unwrap();
+        let related = material(private)["relatedCryptographicAssets"].clone();
+        assert!(related
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|asset| asset["ref"] == public["bom-ref"]));
+        if file == "a" {
+            assert_eq!(
+                private["evidence"]["occurrences"].as_array().unwrap().len(),
+                3
+            );
+            let locations: Vec<_> = public["evidence"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|one| one["location"].as_str())
+                .collect();
+            assert!(
+                locations.iter().any(|one| one.ends_with("a.pub")),
+                "{locations:?}"
+            );
+            assert!(
+                locations.iter().any(|one| one.ends_with("a.spki.der")),
+                "{locations:?}"
+            );
+            let cert = keys("CN=Key identity fixture").next().unwrap();
+            let related =
+                &cert["cryptoProperties"]["certificateProperties"]["relatedCryptographicAssets"];
+            assert!(related
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|asset| asset["ref"] == public["bom-ref"]));
+            assert!(bill
+                .to_string()
+                .contains("private key and matching certificate"));
+        }
+    }
+    let ed: Vec<_> = keys("Ed25519 private key").collect();
+    assert_eq!(ed.len(), 3);
+    assert_eq!(
+        ed.iter()
+            .filter(|one| material(one)["fingerprint"].is_null())
+            .count(),
+        2
+    );
+    let ssh = ed
+        .iter()
+        .find(|one| !material(one)["fingerprint"].is_null())
+        .unwrap();
+    let public = keys("Ed25519 public key").next().unwrap();
+    assert_eq!(
+        material(ssh)["fingerprint"],
+        material(public)["fingerprint"]
+    );
+    assert_ne!(ed[0]["bom-ref"], ed[1]["bom-ref"]);
+    let clean = scan(
+        "keys-clean.zip",
+        &built("key-identity-clean.zip"),
+        Limits::default(),
+    );
+    assert_eq!(state(&clean), "covered");
+    assert_eq!(clean["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn key_fingerprints_survive_a_move() {
+    let bytes = identity_fixture("a.key");
+    let scan_at = |name| {
+        let answer = scan(name, &bytes, Limits::default());
+        assert!(answer["artifact_sha256"].is_null());
+        let log = sarif::log(&[Artifact {
+            name,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }]);
+        let result = log["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["ruleId"] == "key/RSA-2048 private key")
+            .unwrap();
+        (
+            result["fingerprints"].clone(),
+            result["partialFingerprints"].clone(),
+        )
+    };
+    let first = scan_at("first.pem");
+    let full = first.0["spkiSha256"].as_str().unwrap();
+    assert_eq!(full.len(), 64);
+    assert_eq!(
+        first.1["primaryLocationLineHash"],
+        format!("{}:1", &full[..16])
+    );
+    assert_eq!(first, scan_at("moved.pem"));
+
+    let compressed = scan("only-a-key.pem.gz", &gzip(&bytes), Limits::default());
+    assert!(compressed["artifact_sha256"].is_null());
+    assert!(compressed["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|one| one["kind"] == "key"));
+}
+
+/// OpenSSL reads a certificate in PEM and passes over what is behind it.
+#[test]
+fn a_certificate_with_more_behind_it_is_read_and_the_rest_is_reported() {
+    // One more byte, where the last group of its base64 has none.
+    let text = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let text = text.replace("=\r\n-----END", "A\r\n-----END");
+    let answer = scan("a.pem", text.as_bytes(), Limits::default());
+    assert!(answer.to_string().contains(r#""kind":"certificate""#));
+    assert!(unread(&answer).contains("behind a certificate"), "{answer}");
+}
+
+/// A PuTTY key with another key written into it isn't read completely.
+#[test]
+fn what_else_is_in_a_putty_file_is_found() {
+    let mac = "Private-MAC: 00\n";
+    let public = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+    let (first, last) = public.split_at(64);
+    let start = format!(
+        "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: a\n\
+         Public-Lines: 2\n{first}\n{last}\n"
+    );
+    let private = "Private-Lines: 1\nAAAAIAAA\n";
+    let key = String::from_utf8(identity_fixture("a.key")).unwrap();
+    let whole = scan(
+        "a.ppk",
+        (start.clone() + private + mac).as_bytes(),
+        Limits::default(),
+    );
+    assert_eq!(state(&whole), "covered", "{whole}");
+    assert!(whole.to_string().contains("Ed25519 private key"));
+    for text in [
+        format!("{start}{key}{private}{mac}"),
+        format!("{start}{private}{key}{mac}"),
+        format!("{start}{private}{mac}{key}"),
+    ] {
+        let answer = scan("a.ppk", text.as_bytes(), Limits::default());
+        assert!(
+            answer.to_string().contains("RSA-2048 private key"),
+            "{answer}"
+        );
+        assert_ne!(state(&answer), "covered");
+    }
+}
+
+/// What only looks like the start of a huge key doesn't hide the one behind it.
+#[test]
+fn a_key_behind_a_block_that_is_too_large_is_found() {
+    let edge = |word: &str| format!("-----{word} PRIVATE KEY-----\n");
+    let mut bytes = edge("BEGIN").into_bytes();
+    bytes.resize(17 << 20, b'A');
+    bytes.push(b'\n');
+    bytes.extend(edge("END").bytes());
+    bytes.extend(identity_fixture("a.key"));
+    let answer = scan("a.pem", &bytes, Limits::default());
+    assert!(answer.to_string().contains("RSA-2048 private key"));
+    assert!(unread(&answer).contains("too large"), "{answer}");
+}
+
+#[test]
+fn a_file_has_its_digest_unless_it_holds_a_secret_key() {
+    let folder = folder("digest-of-a-file");
+    let mut cut = identity_fixture("a.key");
+    cut.truncate(200);
+    cut.extend(b"\n-----END RSA PRIVATE KEY-----\n");
+    for (name, bytes, is_given) in [
+        ("a.py", b"import hashlib\nhashlib.md5(b'')\n".to_vec(), true),
+        ("a.pub", identity_fixture("a.pub"), true),
+        ("a.key", identity_fixture("a.key"), false),
+        ("a.key.gz", gzip(&identity_fixture("a.key")), false),
+        ("cut.key", cut, false),
+    ] {
+        let path = folder.join(name);
+        fs::write(&path, &bytes).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        let ran = command.arg("scan").arg(&path).output().unwrap();
+        let said = String::from_utf8(ran.stdout).unwrap();
+        assert_eq!(said.contains(&digest(&bytes)), is_given, "{name}: {said}");
+    }
+}
+
+#[test]
+fn published_key_files_have_the_public_spki_openssl_reports() {
+    let answer = scan(
+        "key-identity-published.zip",
+        &built("key-identity-published.zip"),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "covered");
+    let all = answer["findings"]["cryptography"].as_array().unwrap();
+    for (name, public) in [
+        (
+            "EC-P-384 public key",
+            "e7ca91bbfbb18788057b3a8070446ea5291160194102f7dcc3b9848c63cb9cd5",
+        ),
+        (
+            "Ed25519 private key",
+            "086da12c74d0868aa156dbe588ea9e7c7408c26d70a257f4c5cb3ac66eb0b2d5",
+        ),
+    ] {
+        assert!(all
+            .iter()
+            .any(|one| one["name"] == name && one["public_fingerprint"] == public));
+    }
+    let certificate = all
+        .iter()
+        .filter(|one| one["kind"] == "certificate")
+        .count();
+    let private = all
+        .iter()
+        .filter(|one| one["type"] == "private-key" && one["encrypted"] == true)
+        .count();
+    assert_eq!((certificate, private), (1, 1));
+}
+
+#[test]
+fn missing_putty_public_lines_are_reported() {
+    let bytes = b"PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: test\nPublic-Lines: 5000\n";
+    let answer = scan("short.ppk", bytes, Limits::default());
+    assert!(unread(&answer).contains("PuTTY key whose public part could not be read"));
+}
+
+#[test]
+fn a_key_matches_a_certificate_in_another_layer() {
+    let key = tar(&[("a.key", b'0', &identity_fixture("a.key"))]);
+    let public = tar(&[
+        ("a.pub", b'0', &identity_fixture("a.pub")),
+        ("a.crt", b'0', &identity_fixture("a.crt")),
+    ]);
+    let bytes = image(
+        &[("key.tar", &key), ("public.tar", &public)],
+        &["key.tar", "public.tar"],
+    );
+    let answer = scan("image.tar", &bytes, Limits::default());
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "image.tar",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let public: Vec<_> = bill["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["name"] == "RSA-2048 public key")
+        .collect();
+    assert_eq!(public.len(), 1);
+    assert!(bill
+        .to_string()
+        .contains("private key and matching certificate"));
+    let dependencies = bill["dependencies"].as_array().unwrap();
+    assert!(dependencies.iter().any(|one| one["dependsOn"]
+        .as_array()
+        .is_some_and(|assets| assets.contains(&public[0]["bom-ref"]))));
+}
+
+#[test]
+fn keys_in_kept_image_layers_give_the_same_report() {
+    let files: Vec<_> = [
+        "a.crt",
+        "a.key",
+        "a.pub",
+        "ec-no-point.key",
+        "ec.key",
+        "ed.key",
+        "a-copy.key",
+        "a.spki.der",
+        "b.key",
+        "ec.spki.der",
+        "ssh.key",
+        "ssh.key.pub",
+    ]
+    .into_iter()
+    .map(|name| (name, identity_fixture(name)))
+    .collect();
+    let setting = format!(
+        "<configuration><system.web><machineKey validationKey=\"{0}\" decryptionKey=\"{0}\" \
+         validation=\"HMACSHA256\" decryption=\"AES\" /></system.web></configuration>",
+        "AB".repeat(32),
+    );
+    let layer = |files: &[(&str, Vec<u8>)]| {
+        let mut entries: Vec<_> = files
+            .iter()
+            .map(|(name, bytes)| (*name, b'0', bytes.as_slice()))
+            .collect();
+        entries.push(("web.config", b'0', setting.as_bytes()));
+        tar(&entries)
+    };
+    let (one, other) = (layer(&files[..6]), layer(&files[6..]));
+    let folder = std::env::temp_dir().join(format!("cbom-kept-keys-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    // Only a layer that is named after its digest is kept.
+    let blob = |layer: &[u8]| {
+        let digest = Sha256::digest(layer);
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("blobs/sha256/{digest}")
+    };
+    let (first, second) = (blob(&one), blob(&other));
+    for order in [[&*first, &*second], [&*second, &*first]] {
+        let bytes = image(&[(&first, &one), (&second, &other)], &order);
+        let old = scan("image.tar", &bytes, Limits::default());
+        let mut detector = Cryptography::new([]);
+        let layers = walk::bytes_layers(&bytes, "image.tar", &mut detector, Limits::default());
+        assert_eq!(layers, old);
+
+        let path = folder.join("image.tar");
+        std::fs::write(&path, &bytes).unwrap();
+        let report = |kept: bool| {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+            command.arg("scan").arg(&path);
+            if kept {
+                command.arg("--kept").arg(folder.join("kept"));
+            }
+            let output = command.output().unwrap();
+            assert!(output.status.success());
+            let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let reused = report.as_object_mut().unwrap().remove("properties");
+            (report, reused.is_some())
+        };
+        let (fresh, _) = report(false);
+        assert!(fresh.to_string().contains("crypto:key:secret-key"));
+        assert_eq!(report(true).0, fresh);
+        assert_eq!(report(true), (fresh, true));
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn many_copies_in_one_file_have_one_key_entry() {
+    let bytes = identity_fixture("a.key").repeat(10_000);
+    let answer = scan("bundle.pem", &bytes, Limits::default());
+    let keys = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["type"] == "private-key")
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0]["public_fingerprint"].is_string());
+    assert_eq!(state(&answer), "covered");
+}
+
+#[test]
+fn two_entries_without_a_public_half_in_one_bundle_have_two_places() {
+    let bytes = identity_fixture("ed.key").repeat(2);
+    let answer = scan("bundle.pem", &bytes, Limits::default());
+    let keys = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|one| one["type"] == "private-key")
+        .collect::<Vec<_>>();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().all(|one| one["public_fingerprint"].is_null()));
+}
+
+#[test]
+fn secret_generator_in_a_literal_subscript_is_reported() {
+    let bytes = br#"const resetToken = Math["ran" + "dom"]();"#;
+    let answer = scan("ticket.js", bytes, Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let found = findings
+        .iter()
+        .find(|one| one["name"] == "Math.random")
+        .unwrap();
+    assert!(found.get("primitive").is_none(), "{found}");
+    assert_eq!(found["generator_for_secrets"], false);
+
+    let answer = scan(
+        "ticket.js",
+        br#"const resetToken = Math[choose()]();"#,
+        Limits::default(),
+    );
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(findings.iter().all(|one| one["name"] != "Math.random"));
+    assert_eq!(state(&answer), "covered");
+}
+
+#[test]
+fn unresolved_generators_leave_coverage_alone() {
+    let cases = [
+        (
+            "ticket.js",
+            "const value = 0;",
+            "const token = Math[choose()](); Math.random.call(null); Math.random.apply(null, []); Math.random.bind(null);",
+            "covered",
+        ),
+        (
+            "ticket.py",
+            "import hashlib\ngetattr(hashlib, choose())()\n",
+            "import random\ntoken = getattr(random, choose())()\n",
+            "partial",
+        ),
+        (
+            "ticket.php",
+            "<?php function choose_cipher() { return getenv('CIPHER'); }\nopenssl_encrypt('text', choose_cipher(), 'example');",
+            "$token = call_user_func('mt_rand');",
+            "partial",
+        ),
+        (
+            "ticket.rb",
+            "value = 0",
+            "password = ::Kernel.send(choose); token = ::Random.send(choose)",
+            "covered",
+        ),
+    ];
+    for (path, before, extra, expected) in cases {
+        let plain = scan(path, before.as_bytes(), Limits::default());
+        let with = scan(
+            path,
+            format!("{before}\n{extra}\n").as_bytes(),
+            Limits::default(),
+        );
+        assert_eq!(state(&plain), expected, "{path}: {plain}");
+        assert_eq!(state(&with), state(&plain), "{path}: {with}");
+        assert_eq!(unread(&with), unread(&plain), "{path}: {with}");
+        assert_eq!(with["findings"], plain["findings"], "{path}: {with}");
+    }
+}
+
+#[test]
+fn repeated_secret_generator_calls_respect_the_file_budget() {
+    let bytes = b"let resetToken;\n"
+        .iter()
+        .copied()
+        .chain(b"resetToken = Math.random();\n".repeat(75_000))
+        .collect::<Vec<_>>();
+    let limits = Limits {
+        work: 20_000,
+        ..Limits::default()
+    };
+    let answer = scan("many-tickets.js", &bytes, limits);
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
+fn secret_generator_reaches_a_resolved_mac_key_argument() {
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("ticket.py", b"import random\nimport hmac\nvalue = str(random.randint(1, 10)).encode()\nhmac.digest(value, b'data', 'sha256')\n", "MT19937"),
+        ("ticket.js", br#"import {createHmac} from 'node:crypto'; createHmac('sha256', Math.random().toString());"#, "Math.random"),
+        ("ticket.php", br#"<?php hash_hmac('sha256', 'data', (string) \rand(1, 10));"#, "MT19937"),
+        ("ticket.rb", br#"require 'openssl'
+OpenSSL::HMAC.hexdigest('SHA256', ::Kernel.rand(1..10).to_s, 'data')
+"#, "MT19937"),
+    ];
+    for (path, bytes, name) in cases {
+        let answer = scan(path, bytes, Limits::default());
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(
+            findings.iter().any(|one| one["name"] == name),
+            "{path}: {answer}"
+        );
+        assert_eq!(state(&answer), "covered", "{path}: {answer}");
+    }
+}
+
+fn generator_examples(path: &str, setup: &str, cases: &[(&str, bool)]) {
+    for &(code, expected) in cases {
+        let source = format!("{setup}\n{code}\n");
+        let answer = scan(path, source.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["generator_for_secrets"] == false);
+        assert_eq!(found, expected, "{path}: {code}: {answer}");
+        assert_eq!(state(&answer), "covered", "{path}: {code}: {answer}");
+    }
+}
+
+#[test]
+fn python_follows_generator_values_through_formatting_and_join() {
+    let setup = "import random as draws\nimport secrets\nfrom random import SystemRandom as Random\nletters = 'abcdef'\nn = 6\nengine = draws.Random()\nstrong = Random()";
+    let expressions = [
+        "draws.random()",
+        "draws.randrange(100, 999)",
+        "engine.getrandbits(32)",
+        "draws.randbytes(12)",
+        "''.join(engine.sample(letters, n))",
+        "''.join(draws.choice(letters) for _ in range(n))",
+        "''.join(draws.choices(letters, k=n))",
+        "str(draws.randint(0, 9))",
+        "f'{draws.randrange(100, 999)}'",
+        "'P%s' % engine.choice(letters)",
+        "'P{}'.format(engine.choice(letters))",
+    ];
+    for expression in expressions {
+        let planted = format!("temporary_password = {expression}");
+        let clean = format!("page_token = {expression}");
+        generator_examples("ticket.py", setup, &[(&planted, true), (&clean, false)]);
+    }
+    generator_examples(
+        "ticket.py",
+        setup,
+        &[
+            ("api_key = strong.getrandbits(32)", false),
+            ("new_password = draws.SystemRandom().choice(letters)", false),
+            (
+                "csrf_token = f'{draws.randrange(100, 999)}{secrets.token_hex(8)}'",
+                false,
+            ),
+            (
+                "otp_code = '{}{}'.format(draws.randrange(100, 999), strong.getrandbits(24))",
+                false,
+            ),
+            (
+                "token = parser.next_word()\nretry_delay = draws.random()",
+                false,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn python_generators_count_without_any_other_cryptography() {
+    generator_examples(
+        "ticket.py",
+        "import random",
+        &[
+            ("def make():\n    password = random.randbytes(12)", true),
+            (
+                "def make_pin():\n    return random.randint(1000, 9999)",
+                true,
+            ),
+            (
+                "def make(letters):\n    token = ''.join(random.choice(letters) for _ in range(9))",
+                true,
+            ),
+            ("def make():\n    password = make_it()", false),
+        ],
+    );
+}
+
+#[test]
+fn python_draws_out_of_few_are_not_secrets() {
+    generator_examples(
+        "game.py",
+        "import random\nWORDS = ['one', 'two']",
+        &[
+            ("def f(vocab):\n    token = random.choice(vocab)", false),
+            ("def f():\n    token = random.choice(WORDS)", false),
+            ("def f(words):\n    token = random.sample(words, 3)", false),
+            (
+                "def new_token(self):\n    return random.choice(self.tokens)",
+                false,
+            ),
+            (
+                "def draw(all):\n    return random.choice(all)\ntoken = draw(WORDS)",
+                false,
+            ),
+            ("def f():\n    pin = random.randint(1, 40)", false),
+            ("def f():\n    pin = random.randrange(40)", false),
+            ("def f():\n    secret = random.randint(1, 100)", false),
+            ("def f():\n    pin = random.randint(0, 999999)", true),
+            ("def f():\n    pin = random.randrange(10**6)", true),
+        ],
+    );
+}
+
+#[test]
+fn rounding_numbers_leaves_the_budget_to_the_rest() {
+    let depth = 3000;
+    let source = format!(
+        "x = {}1{};\nrequire('crypto').createHash('sha256').update(x).digest();",
+        "Math.floor(function () { return ".repeat(depth),
+        "})".repeat(depth)
+    );
+    let answer = scan("page.js", source.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(answer["findings"]["cryptography"][0]["name"], "SHA-256");
+}
+
+#[test]
+fn javascript_follows_generator_values_through_text_and_numeric_operations() {
+    let setup = "const letters = 'abcdef';";
+    let expressions = [
+        "Math.random().toString(36).slice(2)",
+        "Math.random().toString(36).substring(2)",
+        "Math.random().toString(36).substr(2)",
+        "Math.random().toString(36).padStart(12, '0')",
+        "Math.random().toString(36).padEnd(12, '0')",
+        "Math.random().toString(36).toUpperCase()",
+        "Math.random().toString(36).toLowerCase()",
+        "Math.random().toString(36).replace(/^0\\./, '')",
+        "String(Math.random())",
+        "Number(Math.random())",
+        "parseInt(Math.random().toString(36).slice(2), 36)",
+        "`P${Math.random()}`",
+        "'P' + Math.random()",
+        "Math.floor(100000 + Math.random() * 900000)",
+        "Math.trunc(100000 + Math.random() * 900000)",
+        "letters[Math.floor(Math.random() * letters.length)]",
+        "letters.charAt(Math.floor(Math.random() * letters.length))",
+    ];
+    for expression in expressions {
+        let planted = format!("const verificationToken = {expression};");
+        let clean = format!("const cacheToken = {expression};");
+        generator_examples("ticket.ts", setup, &[(&planted, true), (&clean, false)]);
+    }
+    generator_examples("ticket.js", setup, &[
+        ("let inviteToken = ''; for (let i = 0; i < 12; i++) { inviteToken += letters[Math.floor(Math.random() * letters.length)]; }", true),
+        ("let cancelToken = ''; for (let i = 0; i < 12; i++) { cancelToken += letters.charAt(Math.floor(Math.random() * letters.length)); }", false),
+        ("const csrftoken = `${Math.random()}${crypto.getRandomValues(new Uint32Array(1))[0]}`;", false),
+        ("let apiToken = ''; apiToken += Math.random(); apiToken += crypto.randomUUID();", false),
+        ("const nonce = Math.floor(1e6 * Math.random());", true),
+        ("const round = Math.floor; const nonce = round(Math.random() * 1e6);", true),
+        ("const maths = Math; const nonce = maths.floor(maths.random() * 1e6);", true),
+        ("function generateSessionId() { return Math.random().toString().slice(2, 22); } const sessionId = Math.random();", false),
+        ("const colour = Math.random().toString(16).slice(2); const requestId = String(Math.random()); const nextToken = parser.next();", false),
+    ]);
+}
+
+#[test]
+fn php_follows_generator_values_through_text_operations() {
+    let setup = "<?php $letters = 'abcdef'; $n = 5;";
+    let expressions = [
+        "md5((string) mt_rand())",
+        "sha1((string) mt_rand())",
+        "hash('sha256', (string) rand())",
+        "substr((string) rand(), 2)",
+        "str_pad((string) mt_rand(), 12, '0')",
+        "strval(mt_rand())",
+        "dechex(mt_rand())",
+        "base64_encode((string) mt_rand())",
+        "uniqid((string) rand())",
+        "'p' . mt_rand()",
+    ];
+    for expression in expressions {
+        let planted = format!("$temporaryPassword = {expression};");
+        let clean = format!("$requestId = {expression};");
+        generator_examples("ticket.php", setup, &[(&planted, true), (&clean, false)]);
+    }
+    let answer = scan(
+        "ticket.php",
+        b"<?php $otp = md5((string) mt_rand());",
+        Limits::default(),
+    );
+    assert!(
+        answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|one| one["name"] == "MD5"),
+        "{answer}"
+    );
+    generator_examples("ticket.php", setup, &[
+        ("$inviteToken = ''; for ($i = 0; $i < 12; $i++) { $inviteToken .= $letters[mt_rand(0, $n)]; }", true),
+        ("$nextToken = ''; for ($i = 0; $i < 12; $i++) { $nextToken .= $letters[mt_rand(0, $n)]; }", false),
+        ("$api_key = base64_encode(mt_rand() . random_bytes(16));", false),
+        ("$jwtSecret = ''; $jwtSecret .= rand(); $jwtSecret .= random_bytes(16);", false),
+    ]);
+}
+
+#[test]
+fn ruby_follows_generator_values_through_text_operations() {
+    let setup = "require 'securerandom'\nletters = ['a', 'b', 'c']";
+    for expression in [
+        "rand(1000).to_s",
+        "rand(1000).to_s(36)",
+        "rand(1000).to_s(36).rjust(10, '0')",
+        "\"P#{rand(1000)}\"",
+    ] {
+        let planted = format!("temp_password = {expression}");
+        let clean = format!("cache_token = {expression}");
+        generator_examples("ticket.rb", setup, &[(&planted, true), (&clean, false)]);
+    }
+    generator_examples(
+        "ticket.rb",
+        setup,
+        &[
+            ("api_token = letters.sample(random: SecureRandom)", false),
+            (
+                "new_password = letters.shuffle(random: SecureRandom).join",
+                false,
+            ),
+            (
+                "password_salt = \"#{rand(1000)}#{SecureRandom.hex(4)}\"",
+                false,
+            ),
+            (
+                "rows = letters.sample\ndeck = letters.shuffle\ntoken = parser.next_word",
+                false,
+            ),
+        ],
+    );
+}
+
 fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut artifact = b"Cr24\x03\0\0\0".to_vec();
     artifact.extend((header.len() as u32).to_le_bytes());
@@ -224,7 +963,7 @@ fn pem_at_extension_signature_paths_is_read_once() {
         let artifact = zip(&[(entry, pem.as_bytes())]);
         let answer = scan(package, &artifact, Limits::default());
         let findings = answer["findings"]["cryptography"].as_array().unwrap();
-        assert_eq!(findings.len(), 4, "{package}: {answer}");
+        assert_eq!(findings.len(), 5, "{package}: {answer}");
         for name in [
             "CN=Extension fixture",
             "RSA-2048",
@@ -236,6 +975,19 @@ fn pem_at_extension_signature_paths_is_read_once() {
             assert_eq!(places.len(), 1, "{package}: {finding}");
             assert_eq!(places[0]["location"], format!("{package}!/{entry}"));
         }
+        let certificate = findings
+            .iter()
+            .find(|one| one["kind"] == "certificate")
+            .unwrap();
+        let public = findings
+            .iter()
+            .find(|one| one["name"] == "RSA-2048 public key")
+            .unwrap();
+        assert!(public["public_fingerprint"].is_string());
+        assert_eq!(
+            certificate["public_fingerprint"],
+            public["public_fingerprint"]
+        );
         assert_eq!(state(&answer), "covered", "{package}: {answer}");
     }
 }
@@ -2481,6 +3233,41 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
         let found = answer["findings"].to_string();
         assert!(found.contains(r#""evidence":"source""#), "{found}");
         assert!(!found.contains("own-call"), "{found}");
+    }
+}
+
+#[test]
+fn a_country_is_not_a_kind_of_key() {
+    // Asks for a kind of key that is only known when it runs, so that the names in
+    // the same archive are told as what it can be.
+    let mut open = made::Class::default();
+    let kind = "(Ljava/lang/String;)V";
+    let mut code = vec![0x2a];
+    code.extend(open.call("java/security/KeyPairGenerator", "getInstance", kind));
+    code.push(0xb1);
+    let open = open.build_with("a/Open", kind, 4, &[], &[code]);
+    let names = |texts: &str| {
+        let mut class = made::Class::default();
+        let mut code = Vec::new();
+        for text in texts.split(' ') {
+            code.extend(class.load(text));
+            code.push(0x57);
+        }
+        code.push(0xb1);
+        class.build("a/Names", &[code])
+    };
+    let countries = "US FR BG SI HR BA DE JP RU TW EE LV AZ LT UZ LK PH BY UA MD PE BO CL PY";
+    for (texts, expected) in [
+        (format!("{countries} EC"), false),
+        (format!("{countries} RSA"), true),
+        ("RSA DSA DH EC".to_owned(), true),
+    ] {
+        let jar = zip(&[("a/Open.class", &open), ("a/Names.class", &names(&texts))]);
+        let answer = scan("a.jar", &jar, Limits::default());
+        let name = texts.rsplit(' ').next().unwrap();
+        assert_eq!(finds(&answer, name), expected, "{texts}: {answer}");
+        // What it chooses isn't known either way.
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
     }
 }
 
@@ -7469,6 +8256,18 @@ fn libraries_that_a_program_loads_itself_are_named() {
         unread(&answer).contains("can load libcrypto.so.3 when it runs"),
         "{answer}"
     );
+    // Rust and Go write texts without an end between them.
+    for (text, found) in [
+        (&b"crypto_sign_open\0"[..], true),
+        (&b"crypto_sign_openis_used_elsewhere\0"[..], false),
+    ] {
+        let answer = scan(
+            "tool",
+            &with_names(&["dlopen", "dlsym"], &[], text),
+            Limits::default(),
+        );
+        assert_eq!(finds(&answer, "Ed25519"), found, "{answer}");
+    }
     // The same texts in one that can't load anything say nothing.
     let answer = scan(
         "tool",
@@ -9381,5 +10180,335 @@ fn quotes_that_start_elsewhere_hide_nothing() {
             "all"
         };
         assert_eq!(said, expected, "{name}: {source}: {answer}");
+    }
+}
+
+#[test]
+fn password_parameters_do_not_expand_repeated_calls() {
+    let mut source = String::from("from hashlib import pbkdf2_hmac as derive\n");
+    source.push_str(&"derive('sha256', b'a', b'b', 1 << 2000000000)\n".repeat(20_000));
+    let answer = scan(
+        "work.py",
+        source.as_bytes(),
+        Limits {
+            work: 80_000,
+            ..Limits::default()
+        },
+    );
+    // The input exhausts the budget before the first file can be parsed.
+    assert_eq!(state(&answer), "not-covered");
+    assert!(unread(&answer).contains(oyzu_cbom::SPENT));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn password_work_follows_a_resolved_call_and_reports_open_dispatch() {
+    let source = br#"import hashlib
+derive = getattr(hashlib, 'pbkdf2_' + 'hmac')
+derive("sha256", b"word", b"material", 0x2710)
+def pick(name):
+    return getattr(hashlib, name)("sha256", b"word", b"material", 10000)
+"#;
+    let answer = scan("dispatch.py", source, Limits::default());
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("chosen when it runs"));
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.iter().any(|finding| {
+        finding["name"] == "PBKDF2"
+            && finding["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|place| place["password_stretching"]["iterations"] == 10000)
+    }));
+}
+
+#[test]
+fn go_declaration_lifetimes_in_expressions() {
+    for expression in [
+        "keep(1, hmac.New(sha256.New, nil))",
+        "keep(\n 1,\n hmac.New(sha256.New, nil),\n )",
+    ] {
+        let answer = go_source(&format!(
+            r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+type local struct{{}}
+func (local) New(func() hash.Hash, []byte) int {{ return 0 }}
+func keep(int, hash.Hash) local {{ return local{{}} }}
+func tag() {{ hmac := {expression}; _ = hmac.New(nil, nil) }}
+"#
+        ));
+        assert!(
+            names(&answer).contains(&"HMAC-SHA-256".to_owned()),
+            "{answer}"
+        );
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn go_block_declaration_lifetimes() {
+    for body in [
+        "{ hmac := local{}; _ = hmac.New(nil, nil) }; _ = hmac.New(sha256.New, nil)",
+        "_, hmac := 1, local{}; _ = hmac.New(nil, nil)",
+        "var ( hmac = local{} ); _ = hmac.New(nil, nil)",
+        "func(hmac local) { _ = hmac.New(nil, nil) }(local{}); _ = hmac.New(sha256.New, nil)",
+        "func() (hmac, other local) { _ = hmac.New(nil, nil); return }(); _ = hmac.New(sha256.New, nil)",
+        "if hmac := (local{}); true { _ = hmac.New(nil, nil) } else { _ = hmac.New(nil, nil) }; _ = hmac.New(sha256.New, nil)",
+        "for _, hmac := range []local{{}} { _ = hmac.New(nil, nil) }; _ = hmac.New(sha256.New, nil)",
+        "switch hmac := (local{}); 0 { default: _ = hmac.New(nil, nil) }; _ = hmac.New(sha256.New, nil)",
+        "switch hmac := any(local{}).(type) { case local: _ = hmac.New(nil, nil) }; _ = hmac.New(sha256.New, nil)",
+        "select { case hmac := <-ch: _ = hmac.New(nil, nil); default: _ = hmac.New(sha256.New, nil) }",
+        "goto useLocal; useLocal: { hmac := local{}; _ = hmac.New(nil, nil) }; _ = hmac.New(sha256.New, nil)",
+    ] {
+        let answer = go_source(&format!(r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+var _ = hmac.Equal
+var _ = sha256.Size
+var ch chan local
+type local struct{{}}
+func (local) New(func() hash.Hash, []byte) int {{ return 0 }}
+func tag() {{ {body} }}
+"#));
+        let expected: &[&str] = if body.starts_with("_, hmac") || body.starts_with("var") {
+            &[]
+        } else {
+            &["HMAC-SHA-256", "SHA-256"]
+        };
+        assert_eq!(names(&answer), expected, "{body}: {answer}");
+        assert_eq!(state(&answer), "covered", "{body}: {answer}");
+    }
+    let answer = go_source(
+        r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "hash")
+type local struct{}
+func (local) New(func() hash.Hash, []byte) int { return 0 }
+func keep(hash.Hash) local { return local{} }
+func tag() { a, hmac := 1, keep(hmac.New(sha256.New, nil)); _ = a; _ = hmac.New(nil, nil) }
+"#,
+    );
+    assert_eq!(names(&answer), ["HMAC-SHA-256", "SHA-256"], "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn go_digest_variables_can_change() {
+    for statement in [
+        "h, t.h = sha512.New, nil",
+        "h, v[0] = sha512.New, nil",
+        "h, *p = sha512.New, nil",
+        "for _, h = range []func() hash.Hash{sha512.New} {}",
+        "func() { h = sha512.New }()",
+        "change(&h)",
+    ] {
+        let source = format!(
+            r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "crypto/sha512"; "hash")
+var _ = hmac.Equal
+var t struct{{h func() hash.Hash}}
+var v [1]func() hash.Hash
+var p = &v[0]
+func change(p *func() hash.Hash) {{ *p = sha512.New }}
+func tag(h func() hash.Hash) hash.Hash {{ {statement}; return hmac.New(h, nil) }}
+func Tag() hash.Hash {{ return tag(sha256.New) }}
+"#
+        );
+        let answer = go_source(&source);
+        assert!(
+            !names(&answer).contains(&"HMAC-SHA-256".to_owned()),
+            "{statement}: {answer}"
+        );
+        assert!(
+            names(&answer).contains(&"HMAC".to_owned()),
+            "{statement}: {answer}"
+        );
+        assert!(
+            unread(&answer).contains("chosen when it runs"),
+            "{statement}: {answer}"
+        );
+        let twin = go_source(&source.replace("return hmac.New(h, nil)", "return h()"));
+        assert!(!names(&twin).contains(&"HMAC".to_owned()), "{twin}");
+        assert_eq!(state(&twin), "covered", "{twin}");
+    }
+}
+
+#[test]
+fn go_closure_bindings_are_local() {
+    for body in [
+        "g := func(h, i func() hash.Hash) { _ = hmac.New(h, nil) }; g(sha512.New, nil)",
+        "g := func() (h, i func() hash.Hash) { h = sha512.New; _ = hmac.New(h, nil); return }; g()",
+    ] {
+        let answer = go_source(&format!(
+            r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "crypto/sha512"; "hash")
+func tag(h func() hash.Hash) {{ {body} }}
+func Tag() {{ tag(sha256.New) }}
+"#
+        ));
+        assert!(names(&answer).contains(&"HMAC".to_owned()), "{answer}");
+        assert!(
+            !names(&answer).contains(&"HMAC-SHA-256".to_owned()),
+            "{answer}"
+        );
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+    }
+    let answer = go_source(
+        r#"package p
+import ("crypto"; _ "crypto/sha512"; "hash")
+func tag(id crypto.Hash) { func(id, j crypto.Hash) { _ = id.New() }(crypto.SHA512, 0) }
+func Tag() { tag(crypto.SHA256) }
+type fake struct{}
+func (fake) New() hash.Hash { return nil }
+func plain() { func(id, j fake) { _ = id.New() }(fake{}, fake{}) }
+"#,
+    );
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+    let algorithm = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "SHA-256")
+        .unwrap();
+    assert!(
+        !algorithm["occurrences"]
+            .to_string()
+            .contains("crypto.Hash.New"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn go_type_switch_receivers_are_typed_in_their_case() {
+    let answer = go_source(
+        r#"package p
+import ("crypto"; "hash")
+type local struct{}
+func (local) New() hash.Hash { return nil }
+func tag(x any) {
+    switch id := x.(type) {
+    case crypto.Hash: _ = id.New()
+    case local: _ = id.New()
+    }
+}
+"#,
+    );
+    assert!(names(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+
+    let twin = go_source(
+        r#"package p
+import ("crypto"; "hash")
+var _ = crypto.Hash(0)
+type local struct{}
+func (local) New() hash.Hash { return nil }
+func tag(x any) {
+    switch id := x.(type) {
+    case local: _ = id.New()
+    }
+}
+"#,
+    );
+    assert!(names(&twin).is_empty(), "{twin}");
+    assert_eq!(state(&twin), "covered", "{twin}");
+}
+
+#[test]
+fn go_statement_body_ranges() {
+    for loop_text in [
+        "for _, hmac := range values { hmac.Reset() }; _ = hmac.New(sha256.New, nil)",
+        "for _, hmac := range values {\n    hmac.Reset()\n}\n_ = hmac.New(sha256.New, nil)",
+        "for _, hmac := range (List[local]{{}}) { hmac.Reset() }; _ = hmac.New(sha256.New, nil)",
+        "for _, hmac := range (List[local]{{}}) {\n    hmac.Reset()\n}\n_ = hmac.New(sha256.New, nil)",
+        "for _, hmac := range map[string][]struct{a int}{\"x\": {{1}}}[\"x\"] { _ = hmac.a }; _ = hmac.New(sha256.New, nil)",
+        "for _, hmac := range map[string][]struct{\n    a int\n}{\"x\": {{1}}}[\"x\"] {\n    _ = hmac.a\n}\n_ = hmac.New(sha256.New, nil)",
+        "if flags[0] { _ = hmac.New(sha256.New, nil) }; _ = hmac.New(sha256.New, nil)",
+        "if flags[0] {\n    _ = hmac.New(sha256.New, nil)\n}\n_ = hmac.New(sha256.New, nil)",
+    ] {
+        let answer = go_source(&format!(r#"package p
+import ("crypto/hmac"; "crypto/sha256")
+type local struct{{}}
+type List[T any] []T
+func (local) Reset() {{}}
+var values = []local{{{{}}}}
+var flags = [1]bool{{true}}
+func tag() {{ {loop_text} }}
+"#));
+        assert_eq!(names(&answer), ["HMAC-SHA-256", "SHA-256"], "{loop_text}: {answer}");
+        assert_eq!(state(&answer), "covered", "{loop_text}: {answer}");
+    }
+}
+
+#[test]
+fn go_values_in_statement_headers() {
+    for (head, expected) in [
+        ("if h := sha512.New; [1]bool{true}[0]", "HMAC-SHA-512"),
+        ("if h := sha512.New\n[1]bool{true}[0]", "HMAC-SHA-512"),
+        ("if h, ok := map[int]func() hash.Hash{1: sha512.New}[1]; ok", "HMAC"),
+        ("if h, ok := map[int]func() hash.Hash{\n    1: sha512.New,\n}[1]; ok", "HMAC"),
+        ("if h := []func() hash.Hash{sha512.New}[0]; true", "HMAC"),
+        ("if h := []func() hash.Hash{\n    sha512.New,\n}[0]; true", "HMAC"),
+        ("if h := func() func() hash.Hash { return sha512.New }(); true", "HMAC"),
+        ("if h := func() func() hash.Hash {\n    return sha512.New\n}(); true", "HMAC"),
+        ("for h, i := func() hash.Hash { return sha512.New() }, 0; i < 1; i++", "HMAC-SHA-512"),
+        ("for h, i := func() hash.Hash {\n    return sha512.New()\n}, 0; i < 1; i++", "HMAC-SHA-512"),
+        ("if h := map[string][]struct{f func() hash.Hash}{\"x\": {{sha512.New}}}[\"x\"][0].f; true", "HMAC"),
+        ("if h := map[string][]struct{\n    f func() hash.Hash\n}{\"x\": {{sha512.New}}}[\"x\"][0].f; true", "HMAC"),
+    ] {
+        let answer = go_source(&format!(r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "crypto/sha512"; "hash")
+func tag(h func() hash.Hash) {{
+    _ = h
+    {head} {{
+        _ = hmac.New(h, nil)
+    }}
+}}
+func Tag() {{ tag(sha256.New) }}
+"#));
+        let found = names(&answer);
+        assert!(found.iter().any(|name| name == expected), "{head}: {answer}");
+        assert!(!found.iter().any(|name| name == "HMAC-SHA-256"), "{head}: {answer}");
+        if expected == "HMAC" {
+            assert!(unread(&answer).contains("chosen when it runs"), "{head}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn go_type_switch_statement_bodies() {
+    for subject in [
+        "interface{}(x)",
+        "interface{\n}(x)",
+        "any(Factory(func() hash.Hash { return sha512.New() }))",
+        "any(Factory(func() hash.Hash {\n    return sha512.New()\n}))",
+    ] {
+        let answer = go_source(&format!(
+            r#"package p
+import ("crypto/hmac"; "crypto/sha256"; "crypto/sha512"; "hash")
+type Factory = func() hash.Hash
+var _ = sha512.Size
+func tag(h func() hash.Hash, x any) {{
+    _ = h
+    _ = x
+    switch h := {subject}.(type) {{
+    case func() hash.Hash:
+        _ = hmac.New(h, nil)
+    }}
+}}
+func Tag(x any) {{ tag(sha256.New, x) }}
+"#
+        ));
+        let found = names(&answer);
+        assert!(
+            found.iter().any(|name| name == "HMAC"),
+            "{subject}: {answer}"
+        );
+        assert!(
+            !found.iter().any(|name| name == "HMAC-SHA-256"),
+            "{subject}: {answer}"
+        );
+        assert!(
+            unread(&answer).contains("chosen when it runs"),
+            "{subject}: {answer}"
+        );
     }
 }

@@ -29,7 +29,8 @@ use super::{
     marks::Table,
     name,
     rust::algorithm,
-    settings, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT, MORE_PLACES,
+    settings, shortened, Cryptography, Evidence, File, Occurrence, WorkValue, LIBRARY, MAX_KEPT,
+    MORE_PLACES,
 };
 use crate::{Budget, SPENT};
 use class::{Class, Code, Constant, Member};
@@ -318,6 +319,10 @@ impl<'de> serde::Deserialize<'de> for Ask {
         })
     }
 }
+
+/// So many other texts of two capitals make a list of countries. No list of kinds
+/// of keys has as many.
+const COUNTRIES: usize = 20;
 
 const MAX_CHOICES: usize = 10_000;
 /// How much work the commands of all files may be.
@@ -836,6 +841,29 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
         argument: arguments - types(kind)?.0.len(),
         symbol,
     })
+}
+
+const SECRET_FACTORY: &str = "javax/crypto/SecretKeyFactory";
+
+fn pbe_spec(owner: &str) -> bool {
+    static SPEC: [u8; 28] = crate::turned(b"javax/crypto/spec/PBEKeySpec");
+    owner.as_bytes() == crate::mark(&SPEC)
+}
+
+fn password_derivation(name: &str) -> Option<Algorithm> {
+    meaning("SecretKeyFactory", name)
+        .into_iter()
+        .find(|algorithm| algorithm.name == "PBKDF2")
+}
+
+fn password_use(
+    into: &mut Cryptography,
+    algorithm: Algorithm,
+    place: Occurrence,
+    rounds: Option<i32>,
+) {
+    let rounds = WorkValue::number(rounds.map(i64::from));
+    into.found_with_work(algorithm, None, place, Box::new([("iterations", rounds)]));
 }
 
 /// A call that uses TLS as the platform has it, without a name for it.
@@ -2087,6 +2115,22 @@ impl<'a, 'b> Reading<'a, 'b> {
         self.arrays(into, &mut method)?;
         let method = method;
         let parameters = parameters_of(flow);
+        let mut password_specs = BTreeMap::new();
+        for call in flow.calls.values() {
+            budget.spend(1)?;
+            if call.name == "<init>" && pbe_spec(call.owner) {
+                if let Some(Value::One(Source::Made(object))) = call.arguments.first() {
+                    let rounds = match call.arguments.get(3) {
+                        Some(Value::One(Source::Number(number))) => Some(*number),
+                        _ => None,
+                    };
+                    password_specs
+                        .entry(*object)
+                        .and_modify(|rounds| *rounds = None)
+                        .or_insert(rounds);
+                }
+            }
+        }
         let line = |at: u32| line(code, at);
         for (at, call) in &flow.calls {
             if into.java.program.is_full() {
@@ -2114,6 +2158,28 @@ impl<'a, 'b> Reading<'a, 'b> {
                 None => {}
             }
             let called = known.unwrap_or(call.name);
+            if owner == SECRET_FACTORY && called == "generateSecret" {
+                if let [Value::One(Source::Made(factory)), spec] = call.arguments.as_slice() {
+                    let from = flow
+                        .calls
+                        .get(factory)
+                        .filter(|call| call.owner == SECRET_FACTORY && call.name == "getInstance");
+                    if let Some(Value::One(Source::Text(name))) =
+                        from.and_then(|call| call.arguments.first())
+                    {
+                        if let Some(algorithm) = password_derivation(name) {
+                            let rounds = match spec {
+                                Value::One(Source::Made(object)) => {
+                                    password_specs.get(object).copied().flatten()
+                                }
+                                _ => None,
+                            };
+                            let place = self.seen("SecretKeyFactory.generateSecret", line(*at));
+                            password_use(into, algorithm, place, rounds);
+                        }
+                    }
+                }
+            }
             if called == "getInstance" && gives_factory(call.kind) {
                 let class = into.java.program.number(&owner);
                 if asks(&owner, called, call.kind, call.arguments.len()).is_none()
@@ -2766,7 +2832,14 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// Texts that something else in the archive can take for a name.
     fn choices(&mut self, into: &mut Cryptography) {
         self.method = "";
-        for text in self.class.texts().filter(|text| text.len() < 64) {
+        // `EC` is Ecuador in a list of countries, as readers of barcodes have.
+        let countries = self.class.texts().filter(|text| {
+            let is_code = text.len() == 2 && text.bytes().all(|byte| byte.is_ascii_uppercase());
+            is_code && *text != "EC"
+        });
+        let has_countries = countries.collect::<BTreeSet<_>>().len() >= COUNTRIES;
+        let texts = self.class.texts();
+        for text in texts.filter(|text| text.len() < 64 && !(has_countries && *text == "EC")) {
             if !self.choice(into, text) {
                 return;
             }

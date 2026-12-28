@@ -349,6 +349,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         return Err("the names of its Go functions were taken out");
     }
     let build = Build::read(file);
+    super::libraries::go_build(into, file, build.modules);
     match build.release.map(|release| (release, release.unchecked())) {
         None => into.missed(
             file.path,
