@@ -27,7 +27,7 @@ use super::{
     archives,
     checks::{Checks, MAYBE},
     derivations,
-    marks::Table,
+    marks::{self, Rotations, Table},
     name,
     rust::algorithm,
     settings, shortened, Cryptography, Evidence, File, Occurrence, WorkValue, LIBRARY, MAX_KEPT,
@@ -790,6 +790,12 @@ const OTHERS: &[(&str, &str, &str, &str)] = &[
         "SSLParameters.setProtocols",
     ),
     (
+        "javax/net/ssl/SSLParameters",
+        "setNamedGroups",
+        "NamedGroup",
+        "SSLParameters.setNamedGroups",
+    ),
+    (
         "com/google/crypto/tink/KeyTemplates",
         "get",
         "Tink",
@@ -979,6 +985,15 @@ fn uses(
         sizes.push(None);
     }
     for algorithm in meaning(on, name) {
+        if algorithm.uses_named_parameters() && !parameters.is_empty() {
+            into.missed(&at.location, CHOSEN_SIZE);
+            into.found(
+                algorithm,
+                on.ends_with("Generator").then_some("keygen"),
+                at.clone(),
+            );
+            continue;
+        }
         for size in &sizes {
             let function = on.ends_with("Generator").then_some("keygen");
             let finding = into.found(algorithm.with(*size), function, at.clone());
@@ -2246,8 +2261,30 @@ impl<'a, 'b> Reading<'a, 'b> {
         flow: &Flow<'a>,
     ) -> Option<()> {
         let budget = self.file.budget;
+        budget.spend(flow.calls.len())?;
+        into.java_sets_groups |= flow.calls.values().any(|call| {
+            match (call.owner, call.name, call.arguments.as_slice()) {
+                ("java/lang/System", "setProperty", [Value::One(Source::Text(name)), _]) => {
+                    runtime::groups(name)
+                }
+                ("javax/net/ssl/SSLParameters", "setNamedGroups", _) => true,
+                _ => false,
+            }
+        });
         budget.spend(of.kind.len())?;
         let (parameters, back) = types(of.kind)?;
+        if libraries::scrypt_parameters(&parameters, back) {
+            if let Some(scrypt) = named("scrypt") {
+                into.found(
+                    scrypt,
+                    None,
+                    Occurrence {
+                        evidence: Evidence::Linked,
+                        ..self.seen("scrypt parameter type", line(code, 0))
+                    },
+                );
+            }
+        }
         let own = (!of.is_static()).then_some("L;");
         let mut method = Followed {
             of,
@@ -2276,11 +2313,15 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
         }
         let line = |at: u32| line(code, at);
+        let mut rotations = Rotations::default();
         for (at, call) in &flow.calls {
             if into.java.program.is_full() {
                 break;
             }
             budget.spend(self.cost())?;
+            if let Some(rotation) = numbers::rotation(call) {
+                rotations.push(rotation, *at);
+            }
             if call.owner.is_empty() {
                 self.binds(into, &method, call, Spot::of(line(*at)))?;
                 // It makes an object for an interface, with one method.
@@ -2301,6 +2342,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 Some(LookedUp::Anything) => into.missed(self.file.path, LOOKED_UP),
                 None => {}
             }
+            self.field_queries(into, flow, call)?;
             let called = known.unwrap_or(call.name);
             if owner == SECRET_FACTORY && called == "generateSecret" {
                 if let [Value::One(Source::Made(factory)), spec] = call.arguments.as_slice() {
@@ -2332,6 +2374,21 @@ impl<'a, 'b> Reading<'a, 'b> {
                     let path = self.file.path.to_owned();
                     into.java.inherited.insert((class, path));
                 }
+            }
+            if let Some(algorithm) = libraries::lightweight(&owner, called, call.kind) {
+                let symbol = libraries::symbol(&owner, called);
+                let mut place = self.seen(&symbol, line(*at));
+                if libraries::is_same(self.class.name, &owner) {
+                    place.evidence = Evidence::Linked;
+                }
+                into.found(algorithm, None, place);
+            } else if libraries::lightweight_owner(&owner).is_some()
+                && matches!(
+                    called,
+                    "generate" | "salsaCore" | "processBytes" | "returnByte"
+                )
+            {
+                self.not_told(into, &libraries::symbol(&owner, called));
             }
             let does = match libraries::is_same(self.class.name, &owner) {
                 true => None,
@@ -2422,6 +2479,20 @@ impl<'a, 'b> Reading<'a, 'b> {
             for (index, to, is_array) in given {
                 let value = &call.arguments[index];
                 self.flows(into, &method, value, (to, is_array), spot);
+            }
+        }
+        // Salsa20/8 in scrypt starts with caller-provided words. Eight
+        // quarter rounds in one method show its core without sigma.
+        if rotations.salsa_rounds >= 8 {
+            if let Some((at, salsa)) = rotations.salsa.zip(named("Salsa20")) {
+                into.found(
+                    salsa,
+                    None,
+                    Occurrence {
+                        evidence: Evidence::Linked,
+                        ..self.seen("Salsa quarter rounds", line(at))
+                    },
+                );
             }
         }
         for ((class, name, kind), value) in &flow.fields {
@@ -3028,7 +3099,11 @@ impl<'a, 'b> Reading<'a, 'b> {
         let names: BTreeSet<_> = table.marks().into_iter().map(|(name, _)| name).collect();
         for name in names {
             let place = Occurrence {
-                evidence: Evidence::LibraryName,
+                evidence: if marks::presence_only(name) {
+                    Evidence::Linked
+                } else {
+                    Evidence::LibraryName
+                },
                 ..self.seen(&numbers::symbol(name), None)
             };
             let algorithm = algorithm(name).expect("marks have known names");
@@ -3100,6 +3175,60 @@ impl<'a, 'b> Reading<'a, 'b> {
         );
     }
 
+    fn field_queries(&self, into: &mut Cryptography, flow: &Flow, call: &Call) -> Option<()> {
+        if !libraries::bytecode_field_query(call.owner, call.name) {
+            return Some(());
+        }
+        let budget = self.file.budget;
+        let mut waiting = vec![call.arguments.first()?];
+        let mut seen = BTreeSet::new();
+        while let Some(value) = waiting.pop() {
+            for source in value.sources() {
+                budget.spend(1)?;
+                if !seen.insert(source) {
+                    continue;
+                }
+                match source {
+                    Source::Class(class) => {
+                        budget.spend(class.len())?;
+                        self.unread_fields(into, class, call.name);
+                    }
+                    Source::Field(owner, member, kind) => {
+                        budget.spend(owner.len() + member.len() + kind.len())?;
+                        waiting.extend(flow.fields.get(&(owner, member, kind)));
+                    }
+                    Source::Made(at) => {
+                        let Some(made) = flow.calls.get(&at) else {
+                            continue;
+                        };
+                        if libraries::class_object_conversion(made.owner, made.name) {
+                            waiting.extend(made.arguments.first());
+                        } else if (made.owner, made.name) == ("java/lang/Class", "forName") {
+                            for source in
+                                made.arguments.first().into_iter().flat_map(Value::sources)
+                            {
+                                budget.spend(1)?;
+                                if let Source::Text(class) = source {
+                                    budget.spend(class.len())?;
+                                    self.unread_fields(into, &class.replace('.', "/"), call.name);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn unread_fields(&self, into: &mut Cryptography, class: &str, member: &str) {
+        let owner = self.original(class);
+        if libraries::has_constants(&owner) && !libraries::is_same(self.class.name, &owner) {
+            self.not_told(into, &libraries::symbol(&owner, member));
+        }
+    }
+
     /// What is used of a known library without a call: a method that is handed on, as
     /// `DigestUtils::md5Hex`, and a class that is made from one of it.
     fn hands_on(&self, into: &mut Cryptography) {
@@ -3123,13 +3252,25 @@ impl<'a, 'b> Reading<'a, 'b> {
             if commands::starts(&owner, name).is_some() {
                 self.runs(into, None);
             }
-            if libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner) {
+            let lightweight = libraries::lightweight(&owner, name, kind);
+            if lightweight.is_none()
+                && (libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner))
+            {
                 continue;
             }
             let mut place = self.seen(&libraries::symbol(&owner, name), None);
             // Those of an Android file are in one list, and not in the class.
             if !self.class.named.handles.is_empty() {
                 (place.caller, place.source) = (None, None);
+            }
+            if let Some(algorithm) = lightweight {
+                place.evidence = Evidence::Linked;
+                into.found(algorithm, None, place);
+                into.missed(
+                    self.file.path,
+                    "has a lightweight cryptography method reference whose invocation is not known",
+                );
+                continue;
             }
             for algorithm in libraries::by_call(&owner, name).unwrap_or_default() {
                 into.found(algorithm, None, place.clone());
@@ -3177,7 +3318,11 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
             let last = name.rsplit('/').next().unwrap_or(&name);
             if let Some((algorithm, function)) = by_class(&name) {
-                into.found(algorithm, function, self.seen(last, None));
+                let mut place = self.seen(last, None);
+                if libraries::lightweight_owner(&name).is_some() {
+                    place.evidence = Evidence::Linked;
+                }
+                into.found(algorithm, function, place);
             }
         }
         // Which key is to be made is a field, in Tink and in what uses it.

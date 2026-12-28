@@ -1426,7 +1426,12 @@ fn candidates(method: &str) -> (bool, bool, bool) {
 pub(super) fn intrinsic(method: &str) -> bool {
     matches!(
         method,
-        "getInstance" | "getDigest" | "getInitializedMac" | "setEnabledProtocols" | "setProtocols"
+        "getInstance"
+            | "getDigest"
+            | "getInitializedMac"
+            | "setEnabledProtocols"
+            | "setProtocols"
+            | "setNamedGroups"
     ) || KEYS.iter().any(|(name, ..)| *name == method)
         || (method.len() < 64 && libraries::has_call_name(method))
 }

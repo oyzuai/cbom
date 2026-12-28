@@ -1,5 +1,31 @@
 //! Artifacts that are broken, or made to break what reads them.
 
+#[test]
+fn compare_rejects_oversized_and_deep_documents() {
+    use std::process::Command;
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(folder).unwrap();
+    let path = folder.join("compare-input-limits.cdx.json");
+    let input = std::fs::File::create(&path).unwrap();
+    input.set_len(1 << 30).unwrap();
+    drop(input);
+    let compare = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("diff")
+            .arg(&path)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(compare().contains("byte limit"));
+    std::fs::write(&path, "[".repeat(100_000)).unwrap();
+    assert!(compare().contains("recursion limit"));
+    std::fs::remove_file(path).unwrap();
+}
+
 mod limit;
 mod made;
 
@@ -40,6 +66,18 @@ fn scan(name: &str, bytes: &[u8], limits: Limits) -> Value {
 
 fn state(answer: &Value) -> &str {
     answer["detectors"][0]["state"].as_str().unwrap()
+}
+
+#[test]
+fn linux_kernel_algorithm_names_have_a_limit() {
+    let name = "a".repeat(64 * 1024);
+    let source = format!(
+        "#include <linux/if_alg.h>\nstruct sockaddr_alg addr = {{ .salg_name = \"{name}\" }};"
+    );
+    let answer = scan("kernel.c", source.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("names a Linux kernel algorithm that could not be read"));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
 }
 
 fn unread(answer: &Value) -> String {
@@ -2753,6 +2791,71 @@ fn a_small_file_cannot_ask_for_as_much_as_a_large_one() {
     assert!(unread(&answer).contains("past the limit"), "{answer}");
 }
 
+/// A program for Windows whose list of resources names the last of many sections each time.
+#[test]
+fn many_resources_in_many_sections_end_somewhere() {
+    const SECTIONS: u16 = 65_535;
+    const RESOURCES: u16 = 65_530;
+    let section = |address: u32, size: u32, at: u32| {
+        let mut section = [0; 40];
+        section[12..16].copy_from_slice(&address.to_le_bytes());
+        section[16..20].copy_from_slice(&size.to_le_bytes());
+        section[20..24].copy_from_slice(&at.to_le_bytes());
+        section
+    };
+    let end = 312 + 40 * u32::from(SECTIONS);
+    let about = 16 + 8 * u32::from(RESOURCES);
+    let mut program = vec![0; 312];
+    program[..2].copy_from_slice(b"MZ");
+    program[60] = 64;
+    program[64..68].copy_from_slice(b"PE\0\0");
+    program[70..72].copy_from_slice(&SECTIONS.to_le_bytes());
+    program[84] = 224;
+    program[88..90].copy_from_slice(&0x10b_u16.to_le_bytes());
+    program[200..204].copy_from_slice(&0x1000_u32.to_le_bytes());
+    for _ in 1..SECTIONS {
+        program.extend(section(0x7000_0000, 1, 0));
+    }
+    program.extend(section(0x1000, about + 8, end));
+    program.extend([0; 14]);
+    program.extend(RESOURCES.to_le_bytes());
+    for name in 0..u32::from(RESOURCES) {
+        program.extend(name.to_le_bytes());
+        program.extend(about.to_le_bytes());
+    }
+    program.extend([0x1000_u32, 4].map(u32::to_le_bytes).concat());
+    let names: Vec<_> = (0..6).map(|name| format!("{name}.exe")).collect();
+    let files: Vec<_> = names.iter().map(|name| (&name[..], &program[..])).collect();
+    let said = is_cheap("a.zip", &zip(&files));
+    assert!(said.contains("asks for too much work"), "{said}");
+}
+
+/// An installer for macOS whose long list says very often that it has the sum of itself.
+#[test]
+fn many_sums_of_a_long_list_end_somewhere() {
+    const SUM: &str = "<checksum style=\"sha512\"><offset>0</offset><size>99</size></checksum>";
+    let mut list = String::from("<xar><toc><!--");
+    // Nothing that packs well, so that the list is long in the file too.
+    for number in 0..16_384_u32 {
+        for byte in Sha256::digest(number.to_le_bytes()) {
+            list.push_str(&format!("{byte:02x}"));
+        }
+    }
+    list.push_str("-->");
+    list.push_str(&SUM.repeat(80_000));
+    list.push_str("</toc></xar>");
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    zlib.write_all(list.as_bytes()).unwrap();
+    let packed = zlib.finish().unwrap();
+    let mut installer = b"xar!\0\x1c\0\x01".to_vec();
+    installer.extend((packed.len() as u64).to_be_bytes());
+    installer.extend((list.len() as u64).to_be_bytes());
+    installer.extend([0; 4]);
+    installer.extend(packed);
+    installer.extend([0; 200]);
+    is_cheap("a.pkg", &installer);
+}
+
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
@@ -3504,6 +3607,29 @@ fn a_rust_program_with_one_of_go_in_it_is_read() {
         unread(&answer).contains("has a Go program in it"),
         "{answer}"
     );
+}
+
+#[test]
+fn incidental_openssh_text_in_a_native_program_is_not_a_release() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0OpenSSH_10.0p2\0");
+    let answer = scan("ssh", &bytes, Limits::default());
+    assert!(
+        !answer.to_string().contains("offers by default"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn many_ssh_release_markers_do_not_take_long() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0SSH-%d.%d-%s%s%s\r\n\0");
+    bytes.extend_from_slice(&b"\0OpenSSH_10.0p2xxxxxxxxxxxxxxxxxxxxxxxxxxxx".repeat(250_000));
+    is_cheap("ssh", &bytes);
 }
 
 #[test]
@@ -4669,6 +4795,34 @@ fn repeated_unlisted_crypto_imports_take_bounded_work() {
     source.push_str("class A {}\n");
     let answer = is_cheap_source("A.java", source.as_bytes());
     assert!(answer.contains("not read"), "{answer}");
+}
+
+#[test]
+fn java_newer_algorithms_report_unresolved_parameters_and_bound_repeated_calls() {
+    let source = "import javax.crypto.KEM;
+        class A { Object f(String name) { return KEM.getInstance(name); }
+                  Object g() { return KEM.getInstance(\"ML-KEM-999\"); } }";
+    let answer = java_source(source);
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(used(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("ML-KEM-999"), "{answer}");
+
+    let answer = java_source(
+        "import org.bouncycastle.pqc.jcajce.spec.XMSSParameterSpec;
+         class A { Object f(int height) { return new XMSSParameterSpec(height, \"SHA256\"); } }",
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert_eq!(used(&answer), ["XMSS"], "{answer}");
+    assert!(unread(&answer).contains("XMSSParameterSpec"), "{answer}");
+
+    let mut source =
+        "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec;\nclass A {\n".to_owned();
+    for at in 0..32_768 {
+        use std::fmt::Write as _;
+        writeln!(source, "Object f{at} = FalconParameterSpec.falcon_512;").unwrap();
+    }
+    source.push('}');
+    is_cheap_source("A.java", source.as_bytes());
 }
 
 #[test]
@@ -6295,6 +6449,516 @@ fn rust_source_that_cannot_be_read_says_so() {
 }
 
 #[test]
+fn rust_library_tls_reports_dynamic_addresses_and_calls() {
+    for source in [
+        "async fn f(url: String) { tokio_tungstenite::connect_async(url).await; }",
+        "fn f() { let connect = redis::Client::open; }",
+        "fn f() { redis::Client::open::<String>(address()); }",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "only known when it runs");
+    }
+    is_reported(
+        "lib.rs",
+        b"use lettre::transport::smtp::client::TlsParameters; fn f(flag: bool) { TlsParameters::builder(String::new()).dangerous_accept_invalid_certs(flag); }",
+        "may turn the check of certificates off",
+    );
+}
+
+const LETTRE: &str = "use lettre::transport::smtp::client::TlsParametersBuilder;
+struct Own { b: u8 }
+impl Own {
+    fn dangerous_accept_invalid_certs(self, _: bool) -> Self { self }
+    fn conv(self) -> TlsParametersBuilder { todo!() }
+    fn n() -> Self { todo!() }
+}
+struct H { o: TlsParametersBuilder }
+struct P { c: TlsParametersBuilder }
+";
+
+/// Whether a file says that the check of certificates is off.
+fn turns_off(source: &str) -> bool {
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    answer["findings"].to_string().contains("\"off\"")
+}
+
+#[test]
+fn a_rust_variable_hides_one_of_the_same_name() {
+    for body in [
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { if let Some(c) = o { c.CALL; } }",
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { match o { Some(c) => { c.CALL; } None => {} } }",
+        "fn f(c: Own, o: TlsParametersBuilder) { match o { P { .. } => {} c @ _ => c.CALL, } }",
+        "fn f(c: Own, o: P) { match o { P { c } => c.CALL, } }",
+        "fn f(c: Own, o: Vec<TlsParametersBuilder>) { for c in o { c.CALL; } }",
+        "fn f(c: Own, o: (TlsParametersBuilder, u8)) { let (c, d) = o; c.CALL; }",
+        "fn f(c: Own, p: P) { let P { c } = p; c.CALL; }",
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { let Some(c) = o else { return }; c.CALL; }",
+        "fn f(c: Own, mut o: Vec<TlsParametersBuilder>) { while let Some(c) = o.pop() { c.CALL; } }",
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { o.map(|c| c.CALL); }",
+        "fn g() { let c = Own::n(); fn h((c, _): (TlsParametersBuilder, u8)) { c.CALL; } }",
+    ] {
+        let body = body.replace("CALL", "dangerous_accept_invalid_certs(true)");
+        assert!(turns_off(&format!("{LETTRE}{body}")), "{body}");
+    }
+    // After the block it's the type of its own again.
+    for body in [
+        "fn f(c: Own, o: Option<u8>) { if let Some(c) = o { g(c); } c.CALL; }",
+        "fn f(c: Own, o: Option<u8>) { match o { Some(c) => g(c), None => {} } c.CALL; }",
+        "fn f(c: Own, o: Vec<u8>) { for c in o { g(c); } c.CALL; }",
+        "fn f(c: Own, o: Option<u8>) { o.map(|c| g(c)); c.CALL; }",
+        "fn f() { let c = Own { b: 1 }; c.CALL; }",
+        "fn f() { let c = Own::n(); c.CALL; }",
+        "fn f(o: Own) { let c = o; c.CALL; }",
+        "impl Own { fn g(self) { self.CALL; } }",
+    ] {
+        let body = body.replace("CALL", "dangerous_accept_invalid_certs(true)");
+        let answer = scan(
+            "lib.rs",
+            format!("{LETTRE}{body}").as_bytes(),
+            Limits::default(),
+        );
+        assert_eq!(names(&answer), [""; 0], "{body}");
+        assert_eq!(state(&answer), "covered", "{body}: {answer}");
+    }
+}
+
+#[test]
+fn what_follows_a_rust_value_decides_its_type() {
+    for body in [
+        "fn f(c: Own) { let d = c.conv(); d.CALL; }",
+        "fn f() { let d = Own::n().conv(); d.CALL; }",
+        "fn f() { let d = Own { b: 1 }.conv(); d.CALL; }",
+        "fn f(h: H) { let d = h.o; d.CALL; }",
+        "fn f(b: TlsParametersBuilder) { let d = H { o: b }.o; d.CALL; }",
+        "impl Own { fn a(self) { trait E { fn i(self); } impl E for TlsParametersBuilder { fn i(self) { self.CALL; } } } }",
+        "struct A; fn f<A: std::ops::Deref<Target = TlsParametersBuilder>>(c: A) { c.CALL; }",
+        "fn conv() -> Own { todo!() } fn f() { use other::conv; let d = conv(); d.CALL; }",
+    ] {
+        let body = body.replace("CALL", "dangerous_accept_invalid_certs(true)");
+        assert!(turns_off(&format!("{LETTRE}{body}")), "{body}");
+    }
+}
+
+#[test]
+fn addresses_that_rust_libraries_take_in_other_ways() {
+    for (source, is_off) in [
+        ("async fn f() { sqlx::MySqlPool::connect(\"mysql://h/d?sslmode=VERIFY_IDENTITY\").await; }", false),
+        ("async fn f() { sqlx::MySqlPool::connect(\"mysql://h/d?ssl-mode=verify_identity&sslmode=required\").await; }", true),
+        ("fn f() { let o: sqlx::postgres::PgConnectOptions = \"postgres://a/b\".parse().unwrap(); }", true),
+        ("fn f() { let i: redis::ConnectionInfo = \"rediss://a/#insecure\".parse().unwrap(); }", true),
+        ("fn f() { let i: redis::ConnectionInfo = \"rediss://a\".parse().unwrap(); }", false),
+    ] {
+        let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+        let is_told = names(&answer) == ["TLS"] || unread(&answer).contains("only known when it runs");
+        assert!(is_told, "{source}: {answer}");
+        assert!(is_off || !turns_off(source), "{source}: {answer}");
+    }
+    let disabled =
+        "async fn f() { sqlx::MySqlPool::connect(\"mysql://h/d?sslmode=DISABLED\").await; }";
+    let answer = scan("lib.rs", disabled.as_bytes(), Limits::default());
+    assert_eq!(names(&answer), [""; 0], "{answer}");
+    for source in [
+        "fn f() -> redis::ConnectionAddr { redis::ConnectionAddr::TcpTls { host: h(), port: 1, insecure: true, tls_params: None } }",
+        "fn f() { redis::Client::build_with_tls(address(), c()); }",
+        "fn f() { redis::sentinel::SentinelClient::build(vec![\"rediss://a\"], n(), None, t()); }",
+        "async fn f(connect_async: u8) { use tokio_tungstenite::connect_async; connect_async(address()).await; }",
+        "struct GreeterClient; mod m { use crate::pb::greeter_client::GreeterClient; async fn f() { GreeterClient::connect(address()).await; } }",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "only known when it runs");
+    }
+}
+
+#[test]
+fn what_rust_tls_costs_loses_no_other_finding() {
+    let calls = "Some(TlsParameters::builder(a)).map(|b|b.x());".repeat(18_000);
+    let source = format!(
+        "use lettre::transport::smtp::client::TlsParameters;\nfn f() {{ {calls} }}\nfn g() {{ openssl::hash::MessageDigest::md5(); }}\n"
+    );
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    assert!(names(&answer).contains(&"MD5".to_owned()), "{answer}");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
+fn repeated_rust_library_tls_calls_are_bounded() {
+    let bytes = b"redis::Client::open::<String>(address());\n".repeat(300_000);
+    let said = is_cheap_source("lib.rs", &bytes);
+    assert!(
+        said.contains("only known when it runs") || said.contains("could not be"),
+        "{said}"
+    );
+}
+
+fn rust_tls_case(source: &str, checks: Option<&str>, reason: Option<&str>, tls: bool) {
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let protocols: Vec<_> = findings.iter().filter(|row| row["name"] == "TLS").collect();
+    assert_eq!(protocols.len(), usize::from(tls), "{source}\n{answer}");
+    if let Some(protocol) = protocols.first() {
+        assert_eq!(
+            protocol["certificate_check"].as_str(),
+            checks,
+            "{source}\n{answer}"
+        );
+    }
+    if let Some(reason) = reason {
+        assert!(unread(&answer).contains(reason), "{source}\n{answer}");
+        assert_ne!(state(&answer), "covered", "{source}\n{answer}");
+    } else {
+        assert_eq!(state(&answer), "covered", "{source}\n{answer}");
+    }
+    if !tls {
+        assert!(findings.is_empty(), "{source}\n{answer}");
+    }
+}
+
+#[test]
+fn rust_tls_builder_types_and_settings() {
+    let mail = "use lettre::transport::smtp::client::{TlsParameters, TlsParametersBuilder};";
+    let decoy = "struct Other; impl Other { fn dangerous_accept_invalid_certs(self, _: bool) {} }";
+    for code in [
+        "fn f(b: TlsParametersBuilder) -> TlsParametersBuilder { b.dangerous_accept_invalid_certs(true) }",
+        "fn f() { let b: TlsParametersBuilder = make(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b = make(); b.dangerous_accept_invalid_certs(true); } fn make() -> TlsParametersBuilder { todo!() }",
+        "fn f() { let b; b = TlsParameters::builder(String::new()); b.dangerous_accept_invalid_certs(true); }",
+    ] {
+        rust_tls_case(&format!("{mail} {decoy} {code}"), Some("off"), None, true);
+    }
+    rust_tls_case(
+        &format!("{mail} fn f() {{ Some(TlsParameters::builder(String::new())).map(|b| b.dangerous_accept_invalid_certs(true)); }}"),
+        Some("off"), None, true,
+    );
+    rust_tls_case(
+        &format!("{mail} fn f(b: TlsParametersBuilder, flag: bool) {{ b.dangerous_accept_invalid_certs(flag); }}"),
+        None, Some("may turn the check"), false,
+    );
+    let own_in_module = "mod project {
+        struct TlsParametersBuilder;
+        impl TlsParametersBuilder { fn dangerous_accept_invalid_certs(self, _: bool) {} }
+        fn configure(b: TlsParametersBuilder) { b.dangerous_accept_invalid_certs(true); }
+    }";
+    rust_tls_case(&format!("{mail} {own_in_module}"), None, None, false);
+    rust_tls_case(
+        &format!("{mail} {own_in_module} fn configure(b: TlsParametersBuilder) {{ b.dangerous_accept_invalid_certs(true); }}"),
+        Some("off"), None, true,
+    );
+    for code in [
+        "fn f(b: Builder) { b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b: Builder = make(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b = make(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b; b = Builder::new(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { Some(Builder::new()).map(|b| b.dangerous_accept_invalid_certs(true)); }",
+    ] {
+        let own = "struct Builder; impl Builder { fn new() -> Self { Self } fn dangerous_accept_invalid_certs(self, _: bool) {} } fn make() -> Builder { Builder }";
+        rust_tls_case(&format!("{mail} {own} {code}"), None, None, false);
+    }
+    for (source, check) in [
+        ("use lettre::SmtpTransport; fn f(b: Builder) { b.dangerous_accept_invalid_hostnames(true); }", Some("hostname-off")),
+        ("use redis::Client; fn f(b: Builder) { b.danger_accept_invalid_hostnames(true); }", Some("hostname-off")),
+        ("use sqlx::postgres::{PgConnectOptions, PgSslMode}; struct App { options: PgConnectOptions } impl App { fn f(self) { self.options.ssl_mode(PgSslMode::Prefer); } }", Some("off")),
+        ("use sqlx::postgres::{PgConnectOptions, PgSslMode}; fn f() { let g = |b: PgConnectOptions| b.ssl_mode(PgSslMode::VerifyCa); }", Some("hostname-off")),
+        ("use rumqttc::{MqttOptions, Transport}; fn f(b: MqttOptions) { b.set_transport(Transport::tls_with_default_config()); }", None),
+    ] {
+        rust_tls_case(source, check, None, true);
+    }
+    rust_tls_case(
+        "use tonic::transport::Endpoint; fn f(b: Builder) { b.tls_config_with_verifier(config(), verifier()); }",
+        None, Some("may turn the check"), true,
+    );
+    rust_tls_case(
+        "use rumqttc::{MqttOptions, Transport}; fn f(mut b: MqttOptions, t: Transport) { b.set_transport(t); }",
+        None, Some("may turn the check"), false,
+    );
+    for (library, method, args) in [
+        (
+            "lettre::SmtpTransport",
+            "dangerous_accept_invalid_hostnames",
+            "true",
+        ),
+        ("sqlx::PgPool", "ssl_mode", "()"),
+        (
+            "tonic::transport::Endpoint",
+            "tls_config_with_verifier",
+            "()",
+        ),
+        ("rumqttc::MqttOptions", "set_transport", "()"),
+    ] {
+        rust_tls_case(
+            &format!("use {library}; struct Builder; impl Builder {{ fn {method}<T>(self, _: T) {{}} }} struct App {{ options: Builder }} impl App {{ fn f(self) {{ self.options.{method}({args}); }} }}"),
+            None, None, false,
+        );
+    }
+}
+
+#[test]
+fn rust_tls_calls_inside_named_wrappers() {
+    rust_tls_case(
+        "use sqlx::PgPool;
+        pub struct Db { url: String }
+        impl Db { pub async fn connect(&self) { crate::options().connect(&self.url).await; } }
+        struct Other;
+        impl Other { fn connect(&self) {} }",
+        None,
+        Some("only known when it runs"),
+        false,
+    );
+    rust_tls_case(
+        "use sqlx::PgPool;
+        struct Builder;
+        impl Builder { fn connect(&self, _: &str) {} }
+        struct Db { url: String }
+        impl Db {
+            fn connect(&self) {}
+            fn open(&self, b: Builder) { self.connect(); b.connect(&self.url); }
+        }",
+        None,
+        None,
+        false,
+    );
+    rust_tls_case(
+        "use sqlx::postgres::PgSslMode;
+        struct Db;
+        impl Db { fn ssl_mode(&self) { crate::options().ssl_mode(PgSslMode::Prefer); } }",
+        Some("off"),
+        None,
+        true,
+    );
+    rust_tls_case(
+        "use sqlx::postgres::PgSslMode;
+        struct Builder;
+        impl Builder { fn ssl_mode(self, _: PgSslMode) {} }
+        struct Db { builder: Builder }
+        impl Db { fn ssl_mode(self) { self.builder.ssl_mode(PgSslMode::Prefer); } }",
+        None,
+        None,
+        false,
+    );
+    rust_tls_case(
+        "use lettre::transport::smtp::client::TlsParametersBuilder;
+        struct Mail;
+        impl Mail {
+            fn dangerous_accept_invalid_certs(&self) {
+                crate::builder().dangerous_accept_invalid_certs(true);
+            }
+        }",
+        Some("off"),
+        None,
+        true,
+    );
+    rust_tls_case(
+        "use lettre::transport::smtp::client::TlsParametersBuilder;
+        struct Builder;
+        impl Builder { fn dangerous_accept_invalid_certs(self, _: bool) {} }
+        fn builder() -> Builder { Builder }
+        struct Mail;
+        impl Mail {
+            fn dangerous_accept_invalid_certs(&self) {
+                builder().dangerous_accept_invalid_certs(true);
+            }
+        }",
+        None,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn rust_tls_typed_addresses() {
+    for code in [
+        r#"Endpoint::from(Uri::from_static("https://example.org"))"#,
+        r#"Endpoint::try_from("https://example.org")"#,
+        r#""https://example.org".parse::<Endpoint>()"#,
+    ] {
+        rust_tls_case(
+            &format!("use tonic::transport::Endpoint; use http::Uri; fn f() {{ {code}; }}"),
+            None,
+            None,
+            true,
+        );
+    }
+    rust_tls_case(
+        "use tonic::transport::Endpoint; fn f(uri: Uri) { let e: Endpoint = uri.into(); }",
+        None,
+        Some("only known when it runs"),
+        false,
+    );
+    rust_tls_case(
+        r#"use tonic::transport::{Endpoint, Uri}; fn f() { let uri = Uri::from_static("https://example.org"); let endpoint: Endpoint = uri.into(); }"#,
+        None,
+        None,
+        true,
+    );
+    for (source, checks) in [
+        (
+            r#"use sqlx::postgres::PgPoolOptions; async fn f(o: PgPoolOptions) -> Result<(), sqlx::Error> { o.connect_with("postgres://example.org/db?sslmode=require".parse()?).await?; Ok(()) }"#,
+            Some("off"),
+        ),
+        (
+            r#"use sqlx::postgres::PgPoolOptions; async fn f(o: PgPoolOptions) { o.connect("postgres://example.org/db?sslmode=verify-ca").await; }"#,
+            Some("hostname-off"),
+        ),
+        (
+            r#"use redis::Client as Store; fn f() { let client: Store = Store::open("rediss://example.org").unwrap(); }"#,
+            None,
+        ),
+    ] {
+        rust_tls_case(source, checks, None, true);
+    }
+    for code in [
+        "fn f(x: Builder) { x.connect(url()); }",
+        "fn f(x: Builder) { x.connect_with(options()); }",
+        "fn f(x: Builder) { x.connect_lazy(url()); }",
+    ] {
+        rust_tls_case(
+            &format!("use sqlx::PgPool; {code}"),
+            None,
+            Some("only known when it runs"),
+            false,
+        );
+    }
+    for method in ["connect", "connect_with", "connect_lazy", "open"] {
+        rust_tls_case(
+            &format!("use sqlx::PgPool; struct Builder; impl Builder {{ fn {method}(self, _: &str) {{}} }} fn f(b: Builder) {{ b.{method}(\"https://example.org\"); }}"),
+            None, None, false,
+        );
+    }
+    for code in [
+        r#"Local::from(Uri::from_static("https://example.org"));"#,
+        r#"Local::try_from("https://example.org");"#,
+        r#""https://example.org".parse::<Local>();"#,
+        "let e: Local = uri.into();",
+    ] {
+        let own = "struct Local;
+            impl Local { fn from(_: Uri) -> Self { Self } fn try_from(_: &str) -> Self { Self } }
+            impl From<Uri> for Local { fn from(_: Uri) -> Self { Self } }
+            impl std::str::FromStr for Local {
+                type Err = ();
+                fn from_str(_: &str) -> Result<Self, Self::Err> { Ok(Self) }
+            }";
+        rust_tls_case(
+            &format!("use tonic::transport::{{Endpoint, Uri}}; {own} fn f(uri: Uri) {{ {code} }}"),
+            None,
+            None,
+            false,
+        );
+    }
+    rust_tls_case(
+        r#"use tonic::transport::Endpoint; fn f() { Endpoint::from_static("https:example.org"); }"#,
+        None,
+        Some("only known when it runs"),
+        false,
+    );
+    rust_tls_case(
+        r#"use sqlx::PgPool; fn f() { PgPool::connect("postgres://example.org/db?sslmode=disable"); }"#,
+        None,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn rust_tls_generated_client_paths() {
+    for source in [
+        r#"mod proto { tonic::include_proto!("hello"); } use proto::greeter_client::GreeterClient; async fn f() { GreeterClient::connect("https://example.org").await; }"#,
+        r#"mod proto { tonic::include_proto!("hello"); } async fn f() { proto::greeter_client::GreeterClient::connect("https://example.org").await; }"#,
+        r#"use crate::proto::greeter_client::GreeterClient as Client; async fn f() { Client::connect("https://example.org").await; }"#,
+    ] {
+        rust_tls_case(source, None, None, true);
+    }
+    rust_tls_case(
+        r#"mod local_client { pub struct LocalClient; impl LocalClient { pub fn connect(_: &str) {} } } fn f() { local_client::LocalClient::connect("https://example.org"); }"#,
+        None,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn rust_tls_builders_in_another_file() {
+    for (source, dynamic) in [
+        (
+            &b"mod options; use sqlx::PgPool; fn f() { options::builder().connect(\"postgres://example.org/db\"); }"[..],
+            true,
+        ),
+        (
+            &b"mod options; use sqlx::PgPool; struct Builder; impl Builder { fn connect(self, _: &str) {} } fn f(b: Builder) { b.connect(\"postgres://example.org/db\"); }"[..],
+            false,
+        ),
+    ] {
+        let package = zip(&[
+            ("src/lib.rs", source),
+            (
+                "src/options.rs",
+                b"pub fn builder() -> sqlx::postgres::PgPoolOptions { sqlx::postgres::PgPoolOptions::new() }",
+            ),
+        ]);
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(&package, "source.zip", &mut [&mut detector], Limits::default());
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(findings.is_empty(), "{answer}");
+        assert_eq!(unread(&answer).contains("only known when it runs"), dynamic, "{answer}");
+        assert_eq!(state(&answer) == "covered", !dynamic, "{answer}");
+    }
+}
+
+#[test]
+fn rust_tls_in_other_forms() {
+    let mail = "use lettre::transport::smtp::client::TlsParametersBuilder; struct Own;";
+    let off = "b.dangerous_accept_invalid_certs(true)";
+    for body in [
+        "g(&|b| CALL);",
+        "let c = async |b| CALL;",
+        "let c = { |b| CALL };",
+        "let c = S { h: |b| CALL };",
+        "x(); |b| CALL",
+        "if let X { b } = (g(S { a: 1 })) { CALL; }",
+        "if let Some(b) = v.iter().find(|x| { x.y }) { CALL; }",
+        "if let Some(b) = match q { A => 1 } { CALL; }",
+        "for b in { g() } { CALL; }",
+        "match g() { Some(b) if { let z = 1; z > 0 } => CALL, _ => x };",
+    ] {
+        let source = format!("{mail} fn f(b: Own) {{ {} }}", body.replace("CALL", off));
+        assert!(turns_off(&source), "{source}");
+    }
+    // Lettre's builder comes from another file, and only its method says so.
+    let source = format!("use super::*; fn f(b: TlsParametersBuilder) {{ {off}; }}");
+    assert!(turns_off(&source), "{source}");
+
+    let runs = Some("only known when it runs");
+    for (source, checks, reason, tls) in [
+        ("#[cfg(not(test))] use sqlx::PgPool; #[cfg(test)] struct PgPool; fn f(u: &str) { PgPool::connect(u); }", None, runs, false),
+        ("#[cfg(not(test))] use redis::Client; #[cfg(test)] struct Client; fn f() { Client::open(\"rediss://h/\"); }", None, None, true),
+        ("use tonic::transport::{Server, ServerTlsConfig}; fn f() { Server::builder().tls_config(ServerTlsConfig::new()); }", None, None, true),
+        ("use tonic::transport::Server; fn f() { let mut b = Server::builder(); b = b.tls_config(c); }", None, None, true),
+        ("use tonic::transport::Server; fn f() { Server::builder().add_service(s).serve(a); }", None, None, false),
+        ("use sqlx::postgres::PgListener; fn f() { PgListener::connect(\"postgres://h/db\"); }", Some("off"), None, true),
+        ("use tonic::Request; use crate::pb::GreeterClient; fn f() { GreeterClient::connect(\"https://h\"); }", None, None, true),
+        ("use tonic::Request; use crate::pb::GreeterClient; fn f(u: String) { GreeterClient::connect(u); }", None, runs, false),
+        ("use tonic::Request; struct OwnClient; impl OwnClient { fn connect(u: &str) {} } fn f() { OwnClient::connect(\"https://h\"); }", None, None, false),
+        ("use tonic::codegen::*; fn f() {}", None, None, false),
+        ("use sqlx::PgPool; fn f(p: PgPool, a: u8, b: u8) -> u8 { a | b | 1 }", None, None, false),
+    ] {
+        rust_tls_case(source, checks, reason, tls);
+    }
+}
+
+#[test]
+fn rust_types_of_one_name_in_many_modules_are_paid_for() {
+    let modules: String = (0..30_000)
+        .map(|at| format!("mod a{at}{{struct C;}}\n"))
+        .collect();
+    let source = format!(
+        "use sqlx::PgPool;\n{modules}fn f(){{{}}}",
+        "y::C::q;".repeat(30_000)
+    );
+    let limits = Limits {
+        work: 8 << 20,
+        ..Limits::default()
+    };
+    let answer = scan("lib.rs", source.as_bytes(), limits);
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
 fn many_segments_of_the_same_bytes_end_somewhere() {
     let bytes = [made::GO, &vec![0; 8 << 20]].concat();
     let said = is_cheap("same.gz", &gzip(&made::elf(&vec![0x1000; 60_000], &bytes)));
@@ -7908,6 +8572,87 @@ fn numbers_show_an_algorithm_without_its_name() {
 }
 
 #[test]
+fn cipher_marks_stay_linked_when_code_uses_indirect_calls() {
+    let source = "let t=[1634760805,857760878,2036477234,1797285236];(function(f){f()})(()=>t);";
+    let answer = scan("indirect.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "ChaCha20 or Salsa20");
+    assert_eq!(found[0]["occurrences"][0]["evidence"], "linked");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("which is not told"), "{answer}");
+}
+
+#[test]
+fn cipher_marks_in_rust_source_are_told_from_the_source() {
+    let source = "pub const A: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574];
+pub const B: [u64; 4] = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1];
+pub const C: [u8; 16] = [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3];";
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    for name in ["BLAKE2b", "ChaCha20 or Salsa20"] {
+        let one = found.iter().find(|one| one["name"] == name);
+        let one = one.unwrap_or_else(|| panic!("{name}: {answer}"));
+        assert_eq!(one["occurrences"][0]["evidence"], "source", "{answer}");
+    }
+}
+
+#[test]
+fn a_rotate_helper_is_followed_only_to_its_own_binding() {
+    let read = |code: &str, expected| {
+        let code = format!("let t=[0x65787061,0x6e642033,0x322d6279,0x7465206b];{code}");
+        let answer = scan("rotates.js", code.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], expected);
+        assert_eq!(found[0]["occurrences"][0]["evidence"], "linked");
+    };
+    read(
+        "function f(x){return r(x,16)^r(x,12)^r(x,8)^r(x,7)}function r(x,n){return x<<n|x>>>32-n}",
+        "ChaCha20",
+    );
+    read(
+        "function f(x,r){return r(x,16)^r(x,12)^r(x,8)^r(x,7)}function r(x,n){return x<<n|x>>>32-n}",
+        "ChaCha20 or Salsa20",
+    );
+}
+
+#[test]
+fn javascript_cipher_marks_read_parenthesized_distances() {
+    for source in [
+        "let t='expand 32-byte k';function f(u){u=u<<7|u>>>(32-7);u=u<<9|u>>>(32-9);u=u<<13|u>>>(32-13);return u<<18|u>>>(32-18)}",
+        "let t='expand 32-byte k';function f(u){return r(u,7)^r(u,9)^r(u,13)^r(u,18)}function r(v,c){return v<<c|v>>>(32-c)}",
+    ] {
+        let answer = scan("rotates.js", source.as_bytes(), Limits::default());
+        let found = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], "Salsa20", "{answer}");
+        assert_eq!(found[0]["occurrences"][0]["evidence"], "linked", "{answer}");
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+}
+
+#[test]
+fn javascript_blake_marks_read_both_halves_of_initial_words() {
+    let source = "let v=[0xf3bcc908,0x6a09e667,0x84caa73b,0xbb67ae85,0xfe94f82b,0x3c6ef372,0x5f1d36f1,0xa54ff53a];let s=[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3];";
+    let answer = scan("permutations.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "BLAKE2b", "{answer}");
+    assert_eq!(found[0]["occurrences"][0]["evidence"], "linked", "{answer}");
+}
+
+#[test]
+fn repeated_cipher_marks_take_bounded_work() {
+    let source = "x=[1634760805,857760878,2036477234,1797285236];".repeat(15_000);
+    let started = Instant::now();
+    let answer = scan("constants.js", source.as_bytes(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(found.len() <= 1, "{answer}");
+    assert!(started.elapsed() < limit::seconds(20));
+}
+
+#[test]
 fn scripts_that_ask_for_much_work_end_soon() {
     let twice = |n: usize| {
         let names = (1..n).map(|i| format!("let a{i}=a{0}+a{0};", i - 1));
@@ -8239,6 +8984,15 @@ fn asked(name: &str, source: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[test]
+fn cipher_constants_in_c_and_cpp_are_source_evidence() {
+    let source =
+        "const unsigned long long iv[] = { 0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL };";
+    for name in ["hash.c", "hash.cpp"] {
+        assert_eq!(asked(name, source), ["BLAKE2b - 1"]);
+    }
 }
 
 #[test]
@@ -8771,6 +9525,61 @@ fn libraries_that_a_program_loads_itself_are_named() {
         Limits::default(),
     );
     assert!(!finds(&answer, "MD5"), "{answer}");
+    // In Rust, texts of 16 bytes can be next to each other, and are not a function.
+    for (text, is_there) in [
+        ("crypto_shorthashHashAlgorithmNamurce", false),
+        ("crypto_sign_opengnutls_hmac_fast", false),
+        ("crypto_secretbox", false),
+        ("crypto_secretbox_easy", true),
+        ("crypto_auth_hmacsha256", true),
+        ("a\0crypto_sign_open", true),
+    ] {
+        // Where such a text can be, which is every 16 bytes.
+        let bytes = (0..16)
+            .map(|more| {
+                let start = "a".repeat(more);
+                let texts = format!("rustc version 1.99.1 (000000000)\0{start}\0{text}\0");
+                with_names(&["dlsym"], &[], texts.as_bytes())
+            })
+            .find(|bytes| {
+                let at = bytes
+                    .windows(text.len())
+                    .position(|part| part == text.as_bytes());
+                at.unwrap() % 16 == 0
+            })
+            .unwrap();
+        let answer = scan("tool", &bytes, Limits::default());
+        let names = ["SipHash", "Ed25519", "XSalsa20-Poly1305", "HMAC-SHA-256"];
+        let found = names.iter().any(|name| finds(&answer, name));
+        assert_eq!(found, is_there, "{text}: {answer}");
+    }
+    for (text, name) in [
+        ("s2n_negotiate", "TLS"),
+        ("SECKEY_CreateECPrivateKey", "EC"),
+        ("SECKEY_CreateDHPrivateKey", "DH"),
+    ] {
+        for alignment in [16, 8, 32] {
+            let bytes = (0..64)
+                .map(|more| {
+                    let start = "a".repeat(more);
+                    let texts = format!("rustc version 1.99.1 (000000000)\0{start}\0{text}\0");
+                    with_names(&["dlsym"], &[], texts.as_bytes())
+                })
+                .find(|bytes| {
+                    bytes
+                        .windows(text.len())
+                        .position(|part| part == text.as_bytes())
+                        .is_some_and(|at| at % 64 == alignment)
+                })
+                .unwrap();
+            let answer = scan("tool", &bytes, Limits::default());
+            let found = answer["findings"]["cryptography"].as_array().unwrap();
+            assert!(
+                found.iter().any(|one| one["name"] == name),
+                "{text} at {alignment}: {answer}"
+            );
+        }
+    }
     // And one that loads something else is like any other.
     let answer = scan(
         "tool",
@@ -10284,6 +11093,50 @@ fn source_that_is_all_numbers_is_cheap() {
     }
 }
 
+#[test]
+fn dotnet_source_stops_at_its_limits() {
+    for (name, source) in [
+        (
+            "large.vb",
+            "Module M\nSub F()\n".to_owned() + &"F(".repeat(300_000),
+        ),
+        (
+            "large.aspx",
+            "<%@ Page Language=\"VB\" %>\n".to_owned() + &"<%= x %>".repeat(300_000),
+        ),
+        ("large.razor", "@(".to_owned() + &"F(".repeat(300_000)),
+    ] {
+        is_cheap_source(name, source.as_bytes());
+    }
+}
+
+#[test]
+fn dotnet_source_reports_unread_expressions() {
+    for (name, code) in [
+        (
+            "broken.aspx",
+            "<%@ Page Language=\"VB\" %><span title='<%= F('></span>",
+        ),
+        (
+            "broken.razor",
+            "<button @onclick=\"@(() => F(\">Go</button>",
+        ),
+        (
+            "broken.vb",
+            "Module M\nSub F()\nWith g\n.Run(\nEnd With\nEnd Sub\nEnd Module",
+        ),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            code.as_bytes(),
+            name,
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+    }
+}
+
 /// A program that Dart compiled, with these texts in it.
 fn dart(texts: &[u8]) -> Vec<u8> {
     dart_with(&[], texts)
@@ -11066,4 +11919,539 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
     // `ask(&__imp_GetProcAddress)`, which calls it from there.
     assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
+}
+
+#[test]
+fn visual_basic_attributes_go_on_with_what_they_are_about() {
+    let read = |head: &str| {
+        let source = format!(
+            "Imports System.Security.Cryptography\n{head}\nPartial Class A\n<Obsolete()> _\n\
+             Public Sub New()\nDim h = MD5.Create()\nEnd Sub\nEnd Class\n"
+        );
+        let mut detector = Cryptography::of_source([]);
+        let detectors: &mut [&mut dyn oyzu_cbom::Detector] = &mut [&mut detector];
+        walk::bytes(source.as_bytes(), "A.vb", detectors, Limits::default())
+    };
+    for head in [
+        "<Serializable()> _",
+        "<Serializable(), _\nObsolete(\"x\")>  _",
+        "<Serializable> _\n<Obsolete> _",
+        "<Serializable()>",
+    ] {
+        let answer = read(head);
+        assert!(finds(&answer, "MD5"), "{head}: {answer}");
+        assert_eq!(state(&answer), "covered", "{head}: {answer}");
+    }
+    // Something else before it is still told.
+    for head in ["<Serializable() _", "<Serializable> Dim x _", "x = _"] {
+        assert_eq!(state(&read(head)), "partial", "{head}");
+    }
+}
+
+/// What a hash gives goes through many functions that ask it for names of their own.
+#[test]
+fn what_a_hash_gives_does_not_hide_what_comes_after() {
+    let mut files = vec![("app/__init__.py".to_owned(), String::new())];
+    for module in 0..1500 {
+        let next = (module + 1) % 1500;
+        let mut code = format!("import hashlib\nfrom . import m{next:04}\n\ndef walk(x):\n");
+        for part in 0..12 {
+            code += &format!("    m{next:04}.walk(x.part_number_{module}_{part:02}())\n");
+        }
+        code += "\nwalk(hashlib.md5(b\"a\"))\n";
+        files.push((format!("app/m{module:04}.py"), code));
+    }
+    files.push((
+        "app/z_last.py".into(),
+        "import hashlib\nhashlib.new(\"sha512\")\n".into(),
+    ));
+    let files: Vec<_> = files
+        .iter()
+        .map(|(name, code)| (name.as_str(), b'0', code.as_bytes()))
+        .collect();
+    let answer = scan("a.tar", &tar(&files), Limits::default());
+    assert!(answer.to_string().contains("SHA-512"));
+    assert!(!answer.to_string().contains("how much Python"));
+}
+
+#[test]
+fn many_commands_in_one_line_of_powershell_end_somewhere() {
+    let start = "[Security.Cryptography.MD5]::Create()\n";
+    let text = format!("{start}{}", "type A=".repeat(limit::size(100_000)));
+    let began = Instant::now();
+    let answer = scan("a.ps1", text.as_bytes(), Limits::default());
+    assert!(began.elapsed() < limit::seconds(5), "{:?}", began.elapsed());
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+type Files<T> = &'static [(&'static str, T)];
+
+/// Code of one's own beside a library, or below its types: another file of the same
+/// package, a class that extends one of the library, one that is only named in full.
+#[rustfmt::skip]
+const LIBRARY_SOURCES: &[(&str, Files<&str>)] = &[
+    ("split-pkg-kotlin", &[("com/jcraft/jsch/H.kt", r#"package com.jcraft.jsch
+fun f(s: Session) = s.connect()"#)]),
+    ("split-pkg-same-package-no-import", &[("com/jcraft/jsch/Helper.java", r#"package com.jcraft.jsch;
+class Helper { void f(Session s) throws Exception { s.connect(); } }"#)]),
+    ("split-pkg-sodium-same-package", &[("com/goterl/lazysodium/interfaces/H.java", r#"package com.goterl.lazysodium.interfaces;
+class H { boolean f(SecretBox.Native n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("wild-lib-pkg-shared", &[("app/Main.java", r#"package app;
+import com.goterl.lazysodium.interfaces.*;
+class Main { boolean f(SecretBox.Native n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#), ("patch/Empty.java", r#"package com.goterl.lazysodium.interfaces;
+class Empty {}"#)]),
+    ("qualified-generic", &[("app/A.java", r#"package app;
+class A { Object f(java.util.List<org.bouncycastle.openssl.PEMParser> l) throws Exception { return l.get(0).readObject(); } }"#)]),
+    ("extends-bc-import", &[("app/A.java", r#"package app;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+class A extends SHA256Digest { }
+class B { int f(byte[] b) { return new A().doFinal(b, 0); } }"#)]),
+    ("extends-bc-qualified", &[("app/A.java", r#"package app;
+class A extends org.bouncycastle.crypto.digests.SHA256Digest { }
+class B { int f(byte[] b) { return new A().doFinal(b, 0); } }"#)]),
+    ("extends-sodium-other-file", &[("app/A.java", r#"package app;
+abstract class A implements com.goterl.lazysodium.interfaces.SecretBox.Native { }"#), ("app/B.java", r#"package app;
+class B { boolean f(A n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("implements-qualified", &[("app/A.java", r#"package app;
+abstract class A implements com.goterl.lazysodium.interfaces.SecretBox.Native {}
+class B { boolean f(A n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("extends-jsch-qualified", &[("app/A.java", r#"package app;
+abstract class A extends com.jcraft.jsch.ChannelSftp {}
+class B { void f(A a) throws Exception { a.connect(); } }"#)]),
+    ("kotlin-supertype", &[("app/A.kt", r#"package app
+abstract class A : com.goterl.lazysodium.interfaces.SecretBox.Native
+fun f(n: A, c: ByteArray, m: ByteArray, iv: ByteArray, k: ByteArray) = n.cryptoSecretBoxEasy(c, m, m.size.toLong(), iv, k)"#)]),
+    ("bound", &[("app/A.java", r#"package app;
+class A<T extends com.goterl.lazysodium.interfaces.SecretBox.Native> { boolean f(T n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("method-bound", &[("app/A.java", r#"package app;
+class A { <T extends com.goterl.lazysodium.interfaces.SecretBox.Native> boolean f(T n, byte[] c, byte[] m, byte[] iv, byte[] k) { return n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("lambda-argument", &[("app/A.java", r#"package app;
+import java.util.function.Function;
+class A { Function<com.goterl.lazysodium.interfaces.SecretBox.Native, Boolean> f(byte[] c, byte[] m, byte[] iv, byte[] k) { return n -> n.cryptoSecretBoxEasy(c, m, m.length, iv, k); } }"#)]),
+    ("array-argument", &[("app/A.java", r#"package app;
+import java.util.*;
+class A { Object f(Map<String, org.bouncycastle.openssl.PEMParser[]> l) throws Exception { return l.get("a")[0].readObject(); } }"#)]),
+    ("kotlin-bound", &[("app/A.kt", r#"package app
+fun <T> f(n: T, c: ByteArray, m: ByteArray, iv: ByteArray, k: ByteArray) where T : com.goterl.lazysodium.interfaces.SecretBox.Native = n.cryptoSecretBoxEasy(c, m, m.size.toLong(), iv, k)"#)]),
+];
+
+const SODIUM: &[u8] = include_bytes!("made/libraries/Sodium.class");
+const SODIUM_STUB: &[u8] = include_bytes!("made/libraries/SodiumStub.class");
+const SFTP: &[u8] = include_bytes!("made/libraries/Sftp.class");
+const JSCH_STUB: &[u8] = include_bytes!("made/libraries/JschStub.class");
+const INSIDE: &[u8] = include_bytes!("made/libraries/Inside.class");
+
+/// The same in classes: `app` calls the library, and a class in the library's package that
+/// isn't the library's is in the same jar, in another one or in another app.
+#[rustfmt::skip]
+const LIBRARY_CLASSES: &[(&str, Files<Files<&[u8]>>)] = &[
+    ("sodium-same-jar", &[("app.jar", &[("app/Sodium.class", SODIUM), ("com/goterl/lazysodium/Stub.class", SODIUM_STUB)])]),
+    ("sodium-other-jar", &[("app.jar", &[("app/Sodium.class", SODIUM)]), ("lib.jar", &[("com/goterl/lazysodium/Stub.class", SODIUM_STUB)])]),
+    ("jsch-same-jar", &[("app.jar", &[("app/Sftp.class", SFTP), ("com/jcraft/jsch/Stub.class", JSCH_STUB)])]),
+    ("jsch-same-package", &[("app.jar", &[("com/jcraft/jsch/Inside.class", INSIDE)])]),
+    ("sodium-other-app", &[("a/app.jar", &[("app/Sodium.class", SODIUM)]), ("b/other.jar", &[("com/goterl/lazysodium/Stub.class", SODIUM_STUB)])]),
+];
+
+/// Each of them names what it uses of the library, or says that it is unread.
+#[test]
+fn libraries_beside_own_code_are_never_passed_over() {
+    let sources = LIBRARY_SOURCES.iter().map(|(name, files)| {
+        let files = files.iter();
+        let files = files.map(|(path, text)| (*path, text.as_bytes().to_vec()));
+        (true, *name, files.collect::<Vec<_>>())
+    });
+    let classes = LIBRARY_CLASSES.iter().map(|(name, jars)| {
+        let jars = jars.iter().map(|(path, files)| (*path, zip(files)));
+        (false, *name, jars.collect::<Vec<_>>())
+    });
+    let mut silent = Vec::new();
+    for (is_source, name, files) in sources.chain(classes) {
+        let root = folder(&format!("library-{name}"));
+        for (path, bytes) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let mut detector = match is_source {
+            true => Cryptography::of_source([]),
+            false => Cryptography::new([]),
+        };
+        let answer = walk::artifact(&root, "app", &mut [&mut detector], Limits::default());
+        if state(&answer) == "covered" && answer["findings"]["cryptography"] == json!([]) {
+            silent.push(name);
+        }
+    }
+    assert!(
+        silent.is_empty(),
+        "read completely without a word: {silent:?}"
+    );
+}
+
+#[test]
+fn basic_platform_calls_keep_their_source_sites() {
+    let read = |name: &str, source: &str| {
+        let mut detector = Cryptography::of_source([]);
+        walk::bytes(
+            source.as_bytes(),
+            name,
+            &mut [&mut detector],
+            Limits::default(),
+        )
+    };
+    for (imports, declaration, body) in [
+        ("Imports System", "", "Security.Cryptography.MD5.Create()"),
+        ("Imports System.Security", "", "Cryptography.MD5.Create()"),
+        (
+            "Imports System",
+            "",
+            "Dim h As New Security.Cryptography.MD5CryptoServiceProvider()",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Shared ReadOnly Property H As New MD5CryptoServiceProvider",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Property H As New MD5CryptoServiceProvider",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Property H() As MD5 = MD5.Create()",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "ReadOnly Property H() As MD5 = MD5.Create()",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Property H() As New MD5CryptoServiceProvider()",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "",
+            "If False Then\nElse If MD5.Create() Is Nothing Then\nEnd If",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "",
+            "Dim s = \"x\u{201d} : MD5.Create() : Dim t = \u{201c}y\"",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "",
+            "If False Then\nElse MD5.Create()\nEnd If",
+        ),
+    ] {
+        let source =
+            format!("{imports}\nClass Sample\n{declaration}\nSub F()\n{body}\nEnd Sub\nEnd Class");
+        let answer = read("Sample.vb", &source);
+        assert!(finds(&answer, "MD5"), "{answer}");
+    }
+    let answer = read(
+        "Sample.aspx",
+        r#"<%@ Page Language="VB" %><%@ Import Namespace="System" %><%= Security.Cryptography.MD5.Create() %>"#,
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+    let files = zip(&[
+        ("App.vbproj", br#"<Project Sdk="Microsoft.NET.Sdk"/>"#),
+        (
+            "App.vb",
+            b"Module App\nSub F()\nSecurity.Cryptography.MD5.Create()\nEnd Sub\nEnd Module",
+        ),
+    ]);
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(&files, "app.zip", &mut [&mut detector], Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
+fn dotnet_runtime_and_page_forms_have_coverage() {
+    for (name, code, finding) in [
+        ("Sample.razor", r#"<Comp Make="MD5.Create" N="HashAlgorithmName.MD5" />"#, None),
+        ("Sample.master", r#"<%@ Master Language="C#" %><%= System.Security.Cryptography.MD5.Create() %>"#, Some("MD5")),
+        ("Sample.asax", r#"<%@ Application Language="C#" %><script runat="server">void F() { System.Security.Cryptography.MD5.Create(); }</script>"#, Some("MD5")),
+        ("Sample.asmx", "<%@ WebService %>", None),
+        ("Sample.svc", "ordinary service markup", None),
+        ("Sample.vbhtml", "<p>Page</p>", None),
+        ("Sample.aspx", r#"<object runat="server" class="System.Security.Cryptography.MD5CryptoServiceProvider"/>"#, None),
+        ("Sample.vbproj", r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" /></ItemGroup></Project>"#, None),
+        ("Sample.vb", "Module M\nSub F()\nDim cmd = \"openssl enc -aes-256-cbc\"\nShell(cmd)\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Module M\nSub F()\nShell(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Module M\nSub F()\nInteraction.Shell(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Imports Microsoft.VisualBasic\nModule M\nSub F()\nInteraction.Shell(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Module M\nSub F()\nCreateObject(\"CAPICOM.HashedData\")\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Module M\nSub F()\nCreateObject(\"WScript.Shell\").Run(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Imports System\nModule M\nSub F()\nSecurity.Cryptography.Unavailable.Create()\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Module M\nSub F()\nMy.Computer.Network.DownloadFile(\"https://example.test/data\", \"data\")\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Class MD5\nFunction ComputeHash() As Integer\nReturn Transform()\nEnd Function\nFunction Transform() As Integer\nReturn 0\nEnd Function\nEnd Class", Some("MD5")),
+        ("Sample.razor", "@code { class MD5 { int ComputeHash() => Transform(); int Transform() => 0; } }", Some("MD5")),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(code.as_bytes(), name, &mut [&mut detector], Limits::default());
+        if let Some(finding) = finding {
+            assert!(finds(&answer, finding), "{name}: {answer}");
+        } else {
+            assert_ne!(state(&answer), "covered", "{name}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn basic_shell_reads_download_options() {
+    for call in [
+        "Shell",
+        "Interaction.Shell",
+        "Microsoft.VisualBasic.Interaction.Shell",
+    ] {
+        let source = format!(
+            "Module M\nSub F()\n{call}(\"wget --no-check-certificate https://a.test\")\nEnd Sub\nEnd Module"
+        );
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            source.as_bytes(),
+            "Sample.vb",
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert!(
+            answer.to_string().contains(r#""certificate_check":"off""#),
+            "{call}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn basic_local_and_type_members_are_distinct() {
+    for (body, class) in [
+        ("Dim f = Function(md5 As Integer) md5 + 1", "MD5"),
+        ("If d.Length > 1 Then\nDim md5 = 3\nEnd If", "MD5"),
+        ("For md5 = 1 To 2\nNext", "MD5"),
+        ("For Each md5 In d\nNext", "MD5"),
+        ("Try\nCatch md5 As Exception\nEnd Try", "MD5"),
+        (
+            "If d.Length > 1 Then\nDim aes As String = \"x\"\nEnd If",
+            "Aes",
+        ),
+    ] {
+        let source = format!(
+            "Imports System.Security.Cryptography\nClass K\nSub F(d As Byte())\n{body}\nDim h = {class}.Create()\nEnd Sub\nEnd Class"
+        );
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            source.as_bytes(),
+            "Sample.vb",
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert!(
+            finds(&answer, &class.to_ascii_uppercase()),
+            "{body}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn basic_names_end_with_their_blocks() {
+    let mut failed = Vec::new();
+    for (name, body, expected) in [
+        ("ownblk", "If d.Length > 1 Then\nDim aes As New Own\naes.Create()\nEnd If\nDim h = Aes.Create()", &["AES"][..]),
+        ("ownfor", "For Each md5 As Own In {New Own}\nmd5.Create()\nNext\nDim h = MD5.Create()", &["MD5"][..]),
+        ("ownonly", "Dim md5 As New Own\nmd5.Create()", &[][..]),
+        ("lam", "Dim f = Function(md5 As Own) md5.Create()\nDim h = MD5.Create()", &["MD5"][..]),
+        ("lam2", "Dim f = Sub(md5 As Own)\nmd5.Create()\nEnd Sub\nDim h = MD5.Create()", &["MD5"][..]),
+        ("using", "Using sha1 = System.Security.Cryptography.SHA256.Create()\nEnd Using\nDim h = SHA1.Create()", &["SHA-1", "SHA-256"][..]),
+        ("whil", "Dim i = 0\nWhile i < 2\nDim md5 = New Own\ni += md5.Create()\nEnd While\nDim h = MD5.Create()", &["MD5"][..]),
+        ("trys", "Try\nDim md5 = New Own\nmd5.Create()\nFinally\nDim h = MD5.Create()\nEnd Try", &["MD5"][..]),
+        ("catch", "Try\nThrow New Own()\nCatch md5 As Own When md5.Create() > 0\nmd5.Create()\nEnd Try\nDim h = MD5.Create()", &["MD5"][..]),
+        ("sel", "Select Case d.Length\nCase 1\nDim md5 = New Own\nmd5.Create()\nCase Else\nDim h = MD5.Create()\nEnd Select", &["MD5"][..]),
+        ("ifelse", "If d.Length = 1 Then\nDim md5 = New Own\nmd5.Create()\nElse\nDim h = MD5.Create()\nEnd If", &["MD5"][..]),
+        ("elseif", "If d.Length = 1 Then\nDim md5 = New Own\nElseIf d.Length = 2 Then\nDim h = MD5.Create()\nEnd If", &["MD5"][..]),
+        ("for", "For md5 As Integer = 0 To 2\nNext\nDim h = MD5.Create()", &["MD5"][..]),
+        ("after", "Dim md5 As New Own\nIf d.Length = 1 Then\nDim aes As New Own\naes.Create()\nEnd If\nmd5.Create()", &[][..]),
+        ("twice", "Dim f = Function(md5 As Own) md5.Create()\nIf d.Length = 1 Then\nDim md5 As New Own\nmd5.Create()\nEnd If\nDim h = MD5.Create()", &["MD5"][..]),
+    ] {
+        let src = format!("Imports System\nImports System.Security.Cryptography\nPublic Class Own\nInherits Exception\nPublic Function Create() As Integer\nReturn 1\nEnd Function\nEnd Class\nPublic Class K\nPublic Shared Sub Go(d As Byte())\n{body}\nEnd Sub\nEnd Class");
+        let mut reader = Cryptography::of_source([]);
+        let answer = walk::bytes(src.as_bytes(), "A.vb", &mut [&mut reader], Limits::default());
+        for algorithm in ["AES", "MD5", "SHA-1", "SHA-256"] {
+            if finds(&answer, algorithm) != expected.contains(&algorithm) {
+                failed.push(format!("{name} {algorithm}: {answer}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn an_open_basic_block_ends_with_its_method() {
+    let source = "Imports System.Security.Cryptography\nClass K\nSub Broken()\nIf True Then\nDim md5 As Object\nEnd Sub\nSub NextOne()\nMD5.Create()\nEnd Sub\nEnd Class";
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        source.as_bytes(),
+        "A.vb",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn basic_initializers_and_callbacks_use_dotnet_semantics() {
+    let read = |body: &str| {
+        let source = format!("Imports System.Net\nImports System.Security.Cryptography\nModule Sample\nSub F()\n{body}\nEnd Sub\nEnd Module");
+        let mut detector = Cryptography::of_source([]);
+        walk::bytes(
+            source.as_bytes(),
+            "Sample.vb",
+            &mut [&mut detector],
+            Limits::default(),
+        )
+    };
+    let answer = read("Dim a = New AesManaged() With {.Mode = CipherMode.ECB, .KeySize = 128}");
+    assert!(finds(&answer, "AES-ECB"), "{answer}");
+    for owner in ["ServicePointManager", "System.Net.ServicePointManager"] {
+        let answer = read(&format!(
+            "{owner}.ServerCertificateValidationCallback = Function(a, b, c, d) True"
+        ));
+        assert!(
+            answer.to_string().contains(r#""certificate_check":"off""#),
+            "{answer}"
+        );
+    }
+}
+
+/// Many branches on one line are reported as not read.
+#[test]
+fn basic_branches_on_one_line_are_bounded() {
+    for (first, again) in [
+        ("If b Then\n", "Else "),
+        ("If b Then\n", "ElseIf b Then "),
+        ("If b Then\n", "Else If b Then "),
+        ("", "If b Then "),
+    ] {
+        let body = format!("{first}{}x()\n", again.repeat(40_000));
+        let class =
+            format!("Public Class K\nPublic Sub Go(b As Boolean)\n{body}End Sub\nEnd Class\n");
+        let page = format!("<%@ Page Language=\"VB\" %>\n<% {body} %>\n");
+        for (file, source) in [("A.vb", class), ("A.aspx", page)] {
+            let mut detector = Cryptography::of_source([]);
+            let answer = walk::bytes(
+                source.as_bytes(),
+                file,
+                &mut [&mut detector],
+                Limits::default(),
+            );
+            assert_ne!(state(&answer), "covered", "{file}, {again}: {answer}");
+        }
+    }
+    // A few of them are ordinary code.
+    let source = "Imports System.Security.Cryptography\nPublic Class K\nPublic Sub Go(b As Boolean)\nIf b Then\nx()\nElse Dim h = MD5.Create()\nEnd If\nEnd Sub\nEnd Class\n";
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        source.as_bytes(),
+        "A.vb",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+}
+
+/// What Razor's own compiler takes for code, for text, or for neither.
+#[test]
+fn razor_forms_are_read_or_reported() {
+    const CALL: &str = "MD5.HashData(b)";
+    let imports = "@using System.Security.Cryptography\n";
+    let state_of = |body: &str| {
+        let source = format!("{imports}{}", body.replace("CALL", CALL));
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            source.as_bytes(),
+            "Sample.cshtml",
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        (finds(&answer, "MD5"), state(&answer) == "covered")
+    };
+    for body in [
+        "@Model!.F(CALL)",
+        "@Model!(CALL)",
+        "@Model![CALL]",
+        "@Model?[CALL]",
+        "@Model!?[CALL]",
+        "@Model!?.F(CALL)",
+        "@await\tF(CALL)",
+        "@await\u{a0}F(CALL)",
+        "@if (a) { } @* c *@ else { CALL; }",
+        "@if (a) { }\n@* c *@ @* d *@\nelse if (a) { CALL; }",
+        "@if (a) { } /* c */ else { CALL; }",
+        "@if (a) { } // c\n else { CALL; }",
+        "_@CALL",
+        "@section S { // @CALL\n }",
+        "@section S { /* @CALL */ }",
+        "@section S { it's \"x } @CALL",
+        "@section S { a { b } @CALL c }",
+    ] {
+        assert_eq!(state_of(body), (true, true), "{body}");
+    }
+    for body in [
+        "\u{b2}@CALL",
+        "\u{2160}@CALL",
+        "<my-tag size=\"CALL.Length\"></my-tag>",
+        "<p size='MD5 . HashSizeInBytes'></p>",
+        "<p size=MD5/**/.HashSizeInBytes></p>",
+        "<p size=\"@(1) + CALL.Length\"></p>",
+        "<p class=\"@F(\">\")\" size=\"MD5.HashSizeInBytes\"></p>",
+        "@using Q = System.Security.Cryptography.MD5\n<p size=\"Q.HashSizeInBytes\"></p>",
+        "@using static System.Security.Cryptography.MD5\n<p size=\"HashSizeInBytes\"></p>",
+        "@functions { void F() { <p>\"</p> CALL; <p>\"</p> } }",
+        "@functions { void F() { <!-- \" --> CALL; <!-- \" --> } }",
+        "@functions { void F() { switch (1) { case 1: <p>\"</p> CALL; <p>\"</p> break; } } }",
+    ] {
+        assert!(!state_of(body).1, "{body}");
+    }
+    for body in [
+        "a@CALL",
+        "<p>We use MD5. The rest is SHA-1.</p>",
+        "Hi @name! See MD5 (CALLED so).",
+        "me@example.com",
+    ] {
+        let body = body.replace("CALLED", "called");
+        assert_eq!(state_of(&body), (false, true), "{body}");
+    }
+}
+
+#[test]
+fn web_pages_report_what_other_files_and_controls_bring() {
+    for body in [
+        "<!-- #include file=\"other.inc\" -->",
+        "<!--#INCLUDE virtual=\"/other.inc\"-->",
+        "<asp:ObjectDataSource runat=\"server\" TypeName=\"System.Security.Cryptography.MD5\" SelectMethod=\"Create\"/>",
+    ] {
+        let source = format!("<%@ Page Language=\"C#\" %>{body}");
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(source.as_bytes(), "Sample.aspx", &mut [&mut detector], Limits::default());
+        assert_ne!(state(&answer), "covered", "{body}: {answer}");
+    }
+}
+
+#[test]
+fn basic_texts_end_at_every_quote_the_compiler_knows() {
+    let source = "Imports System.Security.Cryptography\nModule M\nSub F(d As Byte())\nDim a = \"x\u{ff02} : MD5.HashData(d) : Dim b = \u{ff02}y\"\nDim c = 1 \u{ff07} \"\nSHA1.HashData(d)\nEnd Sub\nEnd Module";
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        source.as_bytes(),
+        "Sample.vb",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    for name in ["MD5", "SHA-1"] {
+        assert!(finds(&answer, name), "{name}: {answer}");
+    }
 }

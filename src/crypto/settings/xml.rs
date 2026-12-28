@@ -3,7 +3,7 @@
 
 use super::meaning::OPEN;
 
-pub(super) enum Event<'a> {
+pub(in crate::crypto) enum Event<'a> {
     Open {
         name: &'a str,
         attributes: Vec<Attribute<'a>>,
@@ -13,14 +13,14 @@ pub(super) enum Event<'a> {
     Close,
 }
 
-pub(super) struct Attribute<'a> {
+pub(in crate::crypto) struct Attribute<'a> {
     pub name: &'a str,
     pub value: String,
     pub line: u32,
 }
 
 /// It ends at the end of the text, or with an error where it isn't XML.
-pub(super) struct Xml<'a> {
+pub(in crate::crypto) struct Xml<'a> {
     rest: &'a str,
     line: u32,
     /// The elements that are open.
@@ -31,7 +31,7 @@ pub(super) struct Xml<'a> {
 }
 
 impl<'a> Xml<'a> {
-    pub(super) fn new(text: &'a str) -> Self {
+    pub(in crate::crypto) fn new(text: &'a str) -> Self {
         Self {
             rest: text.trim_start_matches('\u{feff}'),
             line: 1,
@@ -43,6 +43,10 @@ impl<'a> Xml<'a> {
 
     pub(super) fn line(&self) -> u32 {
         self.line
+    }
+
+    pub(in crate::crypto) fn remaining(&self) -> usize {
+        self.rest.len()
     }
 
     /// The next bytes, which are then behind.
