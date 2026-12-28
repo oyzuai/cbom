@@ -11,7 +11,9 @@ use crate::{mark, turned};
 
 const MAX_KEY_TEXT: usize = 32 << 10;
 static CONFIG: [u8; 10] = turned(b"ipsec.conf");
+static CONNECTION: [u8; 4] = turned(b"conn");
 static AUTH: [u8; 6] = turned(b"authby");
+static OWN_AUTH: [u8; 4] = turned(b"auth");
 static RSA: [u8; 9] = turned(b"rsasigkey");
 static SIG: [u8; 6] = turned(b"sigkey");
 static PUBLIC: [u8; 6] = turned(b"pubkey");
@@ -19,6 +21,16 @@ static IDENTIFIER: [u8; 5] = turned(b"ckaid");
 
 pub(super) fn is_config(name: &str) -> bool {
     name.as_bytes().eq_ignore_ascii_case(&mark(&CONFIG))
+}
+
+/// `conn NAME`, which starts the settings of a connection.
+pub(super) fn is_connection(row: &str) -> bool {
+    let mut words = row.split_whitespace();
+    words
+        .next()
+        .is_some_and(|word| word.as_bytes() == mark(&CONNECTION))
+        && words.next().is_some_and(|name| !name.starts_with('='))
+        && words.next().is_none_or(|word| word.starts_with('#'))
 }
 
 enum Field {
@@ -41,6 +53,7 @@ fn field(name: &str) -> Option<Field> {
             prefix.eq_ignore_ascii_case(side).then_some(rest)
         })?;
     [
+        (mark(&OWN_AUTH).as_slice(), Field::Auth),
         (mark(&RSA).as_slice(), Field::Rsa),
         (mark(&SIG).as_slice(), Field::Signature),
         (mark(&PUBLIC).as_slice(), Field::Public),

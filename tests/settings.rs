@@ -65,20 +65,22 @@ fn ipsec_reports_configured_public_keys() {
         "YL9DTViPZHOVcKw1ibLCnNRiwF9WX60b5d1Jk2r1I4Lt1OfV8VXyLaImpjZTL5T7mSJcR8xtgDCIljgM9fLt",
         "N9AJ1QePae+pmc5NGneeOcQ488VRUUjv\n",
     );
-    let answer = scan("ipsec.conf", config);
-    let findings = answer["findings"]["cryptography"].as_array().unwrap();
-    let mut lines: Vec<u64> = findings
-        .iter()
-        .filter(|finding| finding["type"] == "public-key" && finding["algorithm"] == "RSA-2192")
-        .map(|finding| finding["occurrences"][0]["line"].as_u64().unwrap())
-        .collect();
-    lines.sort_unstable();
-    assert_eq!(lines, [4, 5]);
-    assert!(findings
-        .iter()
-        .any(|finding| finding["name"] == "RSA" && finding["primitive"] == "signature"));
-    assert_eq!(state(&answer), "covered", "{answer}");
-    assert!(answer["detectors"][0]["parts"].is_null(), "{answer}");
+    for file in ["ipsec.conf", "home.conf"] {
+        let answer = scan(file, config);
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        let mut lines: Vec<u64> = findings
+            .iter()
+            .filter(|finding| finding["type"] == "public-key" && finding["algorithm"] == "RSA-2192")
+            .map(|finding| finding["occurrences"][0]["line"].as_u64().unwrap())
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [4, 5]);
+        assert!(findings
+            .iter()
+            .any(|finding| finding["name"] == "RSA" && finding["primitive"] == "signature"));
+        assert_eq!(state(&answer), "covered", "{answer}");
+        assert!(answer["detectors"][0]["parts"].is_null(), "{answer}");
+    }
 }
 
 /// Everything that this tool can write about a file.

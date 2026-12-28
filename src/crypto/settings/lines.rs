@@ -68,11 +68,13 @@ fn assignments<'t>(
     let mut under = "";
     let mut section_lists = false;
     let compatible = matches!(format, Format::Ini | Format::Env);
-    let ipsec = super::ipsec::is_config(reader.file.name());
+    let mut ipsec = super::ipsec::is_config(reader.file.name());
     for (line, row) in input {
         // More lines of a list are indented.
         let is_more = row.starts_with([' ', '\t']);
         let (row, valid) = plain_text(row.trim(), &mut depth);
+        // Most are in files of any name, in `ipsec.d`.
+        ipsec |= super::ipsec::is_connection(row);
         if is_project && !row.is_empty() {
             in_packages = is_more && in_packages
                 || !row.starts_with('[')
