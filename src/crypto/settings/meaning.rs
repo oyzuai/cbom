@@ -104,6 +104,10 @@ impl<'a> SettingPath<'a> {
         }
     }
 
+    pub(super) fn selects_groups(self, name: &str) -> bool {
+        super::tls_groups::selector(&low(name), self.tls)
+    }
+
     pub(super) fn shown(self, name: &str) -> String {
         let shown = self
             .parents
