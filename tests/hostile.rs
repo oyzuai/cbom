@@ -588,8 +588,49 @@ fn toml_lists_need_a_setting_that_selects_algorithms() {
         "features = [\"rsa\", \"sha2\"]\nkeywords = [\"AES-256-GCM\"]\nexample = \"AES-256-GCM\"\n",
         "exclude = [\"AES-256-GCM\"]\nskip = [\"AES-256-GCM\"]\ndeny = [\"AES-256-GCM\"]\n",
         "disallow = [\"AES-256-GCM\"]\nbanned_algorithms = [\"AES-256-GCM\"]\ndisabled_ciphers = [\"AES-256-GCM\"]\n",
-        "one = \"DES\"\ntwo = \"RSA\"\nthree = \"AES\"\nordinary = [\"HMAC-SHA256\"]\n",
+        "one = \"DES\"\ntwo = \"RSA\"\nthree = \"AES\"\n",
     ), &[], &[]);
+    // A list says no less than one value does.
+    for (text, names, named) in [
+        ("ordinary = [\"HMAC-SHA256\"]\n", &["HMAC-SHA-256"][..], ""),
+        (
+            "[tls]\ncurvePreferences = [\"X25519\", \"CurveP256\"]\n",
+            &[],
+            "curvePreferences",
+        ),
+        (
+            "[server]\nkex = [\"X25519\"]\nsuites = [\"AES-256-GCM\"]\n",
+            &["AES-GCM-256", "X25519"],
+            "",
+        ),
+        (
+            "[ssh]\nkeys = [\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\"]\n",
+            &[],
+            "keys",
+        ),
+    ] {
+        let answer = scan("list.toml", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains(named), "{text}: {answer}");
+        assert_eq!(
+            named.is_empty(),
+            state(&answer) == "covered",
+            "{text}: {answer}"
+        );
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        for name in names {
+            assert!(
+                findings.iter().any(|finding| finding["name"] == *name),
+                "{text}: {answer}"
+            );
+        }
+    }
+    let project = concat!(
+        "[tool.pytest]\nfilterwarnings = [\"default:PROTOCOL_TLSv1 is old\"]\n",
+        "[tool.ruff.lint.per-file-ignores]\n\"crypto/aes.py\" = [\"E741\"]\n",
+        "[tool.hatch.metadata.hooks.custom.optional-dependencies]\ntls = [\"bcrypt >= 3.2.1\"]\n",
+        "[tool.deptry.per_rule_ignores]\nDEP001 = [\"scrypt\"]\n[tool.tox.test]\nextras = [\"bcrypt\"]\n[tool.tox.env.old]\ndeps = [\"bcrypt<5\"]\n",
+    );
+    setting_result("pyproject.toml", project, &[], &[]);
     setting_result(
         "choices.toml",
         "ciphers = [\"AES-256-GCM\"]\nvalue = \"HMAC-SHA256\"\n",
