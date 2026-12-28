@@ -48,7 +48,7 @@ use std::{
 };
 
 /// These contain every algorithm they offer, which says nothing about use.
-const LIBRARIES: &[&str] = &[
+pub(super) const LIBRARIES: &[&str] = &[
     "org/bouncycastle/",
     "org/spongycastle/",
     "com/google/crypto/tink/",

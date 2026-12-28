@@ -506,7 +506,8 @@ loads it reads. Where a program still has what a debugger needs,
 is a native executable. The assembly and class readers cannot follow its
 application calls. The reader keeps every ordinary finding and adds what the
 compiled runtime shows as `linked` evidence. It names the application calls it
-cannot read.
+cannot read. Linux and Windows programs can supply evidence from both runtimes.
+Mach-O programs of either kind get the general native-code note.
 
 These are observations from published x86-64 binaries, read as data. The counts
 refer to the named evidence in the table, rather than to application calls.
@@ -522,21 +523,23 @@ refer to the named evidence in the table, rather than to application calls.
 - .NET Native AOT is identified by its runtime module header and section table.
   Known OpenSSL shims say which algorithm they provide in their function symbols
   or length-prefixed metadata names. These include digest and cipher selectors,
-  RSA, DSA, EC, ECDSA, ECDH, HMAC and TLS. Other shims are reported as unread
+  RSA, DSA, EC, ECDSA, ECDH, HMAC, HKDF, SP800-108 counter-mode HMAC, KMAC,
+  ML-DSA, SLH-DSA, ML-KEM and TLS. Other shims are reported as unread
   unless they only handle data, diagnostics or resource lifetime.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
   On Windows, a CNG import can name an algorithm
   when the native reader recovers the argument, or when the image also retains
   a matching name in its frozen object region. Names in that region are candidates
   for the imported provider API. They do not say which call received them.
-- GraalVM can be recognised by Substrate VM properties in the loaded image,
-  even without the heap section name or symbol table. Known provider class names
-  in its heap can distinguish variants such as SHA-224 and SHA-256. The names
+- GraalVM can be recognised by Substrate VM properties in the loaded image or
+  by its heap section name. Provider class names in loaded segments can
+  distinguish variants such as SHA-224 and SHA-256. The names
   say what the heap retains, and the usual native reader still looks for fixed
   algorithm tables. A [GraalVM SBOM](https://github.com/oracle/graal/blob/master/docs/security/SBOM.md)
   can be a gzip member in a named section or at `sbom`, with its size at
-  `sbom_length`. A component entry can name a cryptography package without
-  identifying its algorithms. A missing optional SBOM is ordinary.
+  `sbom_length`. A component's group or Maven package URL can name a
+  cryptography package, including in nested components. The entry leaves the
+  package's algorithms unspecified. A missing optional SBOM is ordinary.
 - Application call ownership, inlined code, indirect calls, Native AOT import
   cells and dynamically resolved shims, Java provider selection and JNI targets,
   reflection and runtime-generated names are not followed. A recognised image

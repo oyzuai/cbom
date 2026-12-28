@@ -313,6 +313,7 @@ const ALGORITHMS: &[Row] = &[
     ("HMAC-SHA3-512", "mac", Some("HMAC"), Some("SHA3-512")),
     ("HPKE", "combiner", Some("HPKE"), None),
     ("IDEA", "block-cipher", Some("IDEA"), None),
+    ("KMAC", "mac", None, None),
     ("KMAC128", "mac", None, Some("128")),
     ("KMAC256", "mac", None, Some("256")),
     ("MD2", "hash", Some("MD2"), None),

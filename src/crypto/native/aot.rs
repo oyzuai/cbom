@@ -1,7 +1,7 @@
 //! Evidence that survives .NET Native AOT and GraalVM Native Image.
 
 use super::{
-    names::{spelled, windows},
+    names::{spelled, windows, WINDOWS_NAMES},
     Cryptography, Evidence, File, Names, Occurrence,
 };
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 use aho_corasick::AhoCorasick;
 use flate2::bufread::GzDecoder;
 use object::{BinaryFormat, Object, ObjectSection, ObjectSegment};
-use serde_json::Value;
+use serde::Deserialize;
 use std::{collections::BTreeSet, io::Read, ops::Range, sync::LazyLock};
 
 static RUNTIME: LazyLock<AhoCorasick> = LazyLock::new(|| {
@@ -321,7 +321,40 @@ fn shims(
 fn shim(suffix: &str) -> Option<Algorithm> {
     // System.Security.Cryptography.Native entrypoints in .NET 10.0.1.
     match suffix {
-        "Hkdf" => return named("HKDF"),
+        "HkdfDeriveKey" | "HkdfExpand" | "HkdfExtract" => return named("HKDF"),
+        "KbkdfHmacOneShot" => return named("SP800-108"),
+        "MLDsaExportPublicKey"
+        | "MLDsaExportSecretKey"
+        | "MLDsaExportSeed"
+        | "MLDsaGenerateKey"
+        | "MLDsaGetPalId"
+        | "MLDsaSignExternalMu"
+        | "MLDsaSignPreEncoded"
+        | "MLDsaSignPure"
+        | "MLDsaVerifyExternalMu"
+        | "MLDsaVerifyPreEncoded"
+        | "MLDsaVerifyPure" => return named("ML-DSA"),
+        "SlhDsaExportPublicKey"
+        | "SlhDsaExportSecretKey"
+        | "SlhDsaGenerateKey"
+        | "SlhDsaGetPalId"
+        | "SlhDsaSignPreEncoded"
+        | "SlhDsaSignPure"
+        | "SlhDsaVerifyPreEncoded"
+        | "SlhDsaVerifyPure" => return named("SLH-DSA"),
+        // EVP is generic. The managed interop selects ML-KEM and KMAC.
+        "EvpKemAvailable"
+        | "EvpKemDecapsulate"
+        | "EvpKemEncapsulate"
+        | "EvpKemExportDecapsulationKey"
+        | "EvpKemExportEncapsulationKey"
+        | "EvpKemExportPrivateSeed"
+        | "EvpKemGeneratePkey"
+        | "EvpKemGetPalId" => {
+            return named("ML-KEM");
+        }
+        "EvpMacCurrent" | "EvpMacFetch" | "EvpMacFinal" | "EvpMacInit" | "EvpMacOneShot"
+        | "EvpMacReset" | "EvpMacUpdate" => return named("KMAC"),
         "Pbkdf2" => return named("PBKDF2"),
         "EvpPKeyCreateRsa" | "RsaDecrypt" | "RsaEncrypt" | "RsaGenerateKey" | "RsaSignHash"
         | "RsaVerifyHash" => return named("RSA"),
@@ -430,22 +463,40 @@ fn shim(suffix: &str) -> Option<Algorithm> {
 
 /// Exports that handle data, diagnostics or resource lifetime.
 fn support_shim(suffix: &str) -> bool {
+    const FAMILIES: &[&str] = &[
+        "Asn1",
+        "BigNum",
+        "Bio",
+        "Err",
+        "EvpDigest",
+        "EvpCipher",
+        "GetX509",
+        "Ocsp",
+        "Pkcs7",
+        "X509",
+    ];
+    if FAMILIES.iter().any(|family| suffix.starts_with(family)) {
+        static EXPORTS: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
+            include_str!("dotnet-10.0.1-exports.txt")
+                .lines()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .collect()
+        });
+        return !matches!(suffix, "X509VerifyCert" | "X509ChainVerifyOcsp")
+            && EXPORTS.contains(suffix);
+    }
     matches!(
         suffix,
-        "Asn1ObjectFree"
-            | "Asn1OctetStringFree"
-            | "BigNumDestroy"
-            | "BigNumFromBinary"
-            | "BigNumToBinary"
-            | "BioCtrlPending"
-            | "BioDestroy"
-            | "BioGets"
-            | "BioNewFile"
-            | "BioRead"
-            | "BioSeek"
-            | "BioTell"
-            | "BioWrite"
+        "CheckX509Hostname"
+            | "CheckX509IpAddress"
             | "CreateMemoryBio"
+            | "D2IPkcs7Bio"
+            | "DecodeOcspResponse"
+            | "DecodePkcs7"
+            | "DecodePkcs8PrivateKey"
+            | "DecodeSubjectPublicKeyInfo"
+            | "DecodeX509"
+            | "DecodeX509Crl"
             | "DsaDestroy"
             | "DsaSizeP"
             | "DsaSizeQ"
@@ -455,27 +506,78 @@ fn support_shim(suffix: &str) -> bool {
             | "EcKeyGetCurveName2"
             | "EcKeyGetSize"
             | "EcKeyUpRef"
+            | "EnableMemoryTracking"
+            | "EncodeAsn1Integer"
+            | "EncodeOcspRequest"
+            | "EncodePkcs7"
+            | "EncodePkcs8PrivateKey"
+            | "EncodeSubjectPublicKeyInfo"
+            | "EncodeX509"
+            | "EncodeX509SubjectPublicKeyInfo"
+            | "EnsureLibSslInitialized"
             | "EnsureOpenSslInitialized"
-            | "ErrClearError"
-            | "ErrErrorStringN"
-            | "ErrGetExceptionError"
-            | "ErrPeekError"
-            | "ErrPeekLastError"
-            | "ErrReasonErrorString"
-            | "EvpCipherDestroy"
             | "EvpKdfFree"
             | "EvpMacCtxDup"
             | "EvpMacCtxFree"
             | "EvpMacCtxNew"
             | "EvpMacFree"
             | "EvpMdCtxCopyEx"
+            | "EvpMdCtxCreate"
             | "EvpMdCtxDestroy"
             | "EvpMdSize"
+            | "EvpPKeyBits"
+            | "EvpPKeyFamily"
+            | "EvpPKeyFromData"
+            | "EvpPKeyGetEcCurveParameters"
+            | "EvpPKeyGetEcGroupNid"
+            | "EvpPKeyGetEcKeyParameters"
+            | "EvpPKeyType"
+            | "EvpPkeyCreate"
             | "EvpPkeyDestroy"
+            | "EvpPkeyExtraHandleDestroy"
+            | "ForEachTrackedAllocation"
+            | "GetAsn1IntegerDerSize"
+            | "GetAsn1StringBytes"
+            | "GetBigNumBytes"
+            | "GetDefaultSignatureAlgorithms"
+            | "GetDsaParameters"
+            | "GetECCurveParameters"
+            | "GetECKeyParameters"
+            | "GetMaxMdSize"
+            | "GetMemoryBioSize"
+            | "GetMemoryUse"
+            | "GetObjectDefinitionByName"
+            | "GetOcspRequestDerSize"
+            | "GetOpenSslCipherSuiteName"
+            | "GetPkcs7Certificates"
+            | "GetPkcs7DerSize"
+            | "GetPkcs8PrivateKeySize"
+            | "GetRandomBytes"
+            | "GetSubjectPublicKeyInfoSize"
             | "HmacCopy"
             | "HmacDestroy"
+            | "IsSignatureAlgorithmAvailable"
+            | "IsSslRenegotiatePending"
+            | "IsSslStateOK"
+            | "LookupFriendlyNameByOid"
+            | "NewX509Stack"
+            | "ObjNid2Obj"
+            | "ObjObj2Txt"
+            | "ObjTxt2Nid"
+            | "ObjTxt2Obj"
             | "OpenSslAvailable"
+            | "OpenSslGetProtocolSupport"
             | "OpenSslVersionNumber"
+            | "PemReadBioPkcs7"
+            | "PemReadBioX509Crl"
+            | "PemReadX509FromBio"
+            | "PemReadX509FromBioAux"
+            | "PemWriteBioX509Crl"
+            | "PushX509StackField"
+            | "ReadX509AsDerFromBio"
+            | "RecursiveFreeX509Stack"
+            | "RegisterLegacyAlgorithms"
+            | "SetCiphers"
             | "SslCtxDestroy"
             | "SslCtxGetData"
             | "SslCtxRemoveSession"
@@ -487,39 +589,14 @@ fn support_shim(suffix: &str) -> bool {
             | "SslSessionGetData"
             | "SslSessionSetData"
             | "SslSetData"
+            | "Tls13Supported"
+            | "UpRefEvpPkey"
     )
 }
 
 pub(super) const CNG_OPEN: &str = "BCryptOpenAlgorithmProvider";
-const CNG_NAMES: &[&str] = &[
-    "3DES",
-    "AES",
-    "AES-CMAC",
-    "AES-GMAC",
-    "DES",
-    "DH",
-    "DSA",
-    "ECDH_P256",
-    "ECDH_P384",
-    "ECDH_P521",
-    "ECDSA_P256",
-    "ECDSA_P384",
-    "ECDSA_P521",
-    "MD5",
-    "PBKDF2",
-    "RC2",
-    "RC4",
-    "RSA",
-    "SHA1",
-    "SHA256",
-    "SHA384",
-    "SHA512",
-    "SHA3-256",
-    "SHA3-384",
-    "SHA3-512",
-];
 static CNG: LazyLock<AhoCorasick> = LazyLock::new(|| {
-    let strings = CNG_NAMES.iter().map(|name| {
+    let strings = WINDOWS_NAMES.iter().map(|(name, _)| {
         (name.len() as u32)
             .to_le_bytes()
             .into_iter()
@@ -552,7 +629,7 @@ fn runtime_exports_name_the_algorithms_they_provide() {
         );
     }
     assert!(shim("ErrClearError").is_none());
-    assert!(shim("EvpMacInit").is_none());
+    assert!(shim("EvpKdfFetch").is_none());
 }
 
 #[cfg(test)]
@@ -573,7 +650,9 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
         .keys()
         .any(|reason| reason.contains("shims whose algorithms")));
 
-    names.calls.insert("CryptoNative_EvpMacInit".to_owned());
+    names
+        .calls
+        .insert("CryptoNative_X509FutureExport".to_owned());
     read(&mut into, &file, &object, &names).unwrap();
     assert!(into
         .unread
@@ -587,12 +666,12 @@ fn cng(
     found: &mut BTreeSet<(Algorithm, String)>,
 ) -> Result<(), &'static str> {
     file.budget.spend(bytes.len()).ok_or(SPENT)?;
-    let mut seen = [false; CNG_NAMES.len()];
+    let mut seen = [false; WINDOWS_NAMES.len()];
     for hit in CNG.find_iter(bytes) {
         file.budget.spend(16).ok_or(SPENT)?;
         seen[hit.pattern().as_usize()] = true;
     }
-    for (name, seen) in CNG_NAMES.iter().zip(seen) {
+    for ((name, _), seen) in WINDOWS_NAMES.iter().zip(seen) {
         if seen {
             for (algorithm, _) in windows(name) {
                 found.insert((
@@ -640,6 +719,9 @@ fn dotnet_10_exports_are_accounted_for() {
         "EvpPKeySignPure",
         "EvpPKeyVerifyPreEncoded",
         "EvpPKeyVerifyPure",
+        "LoadKeyFromProvider",
+        "LoadPrivateKeyFromEngine",
+        "LoadPublicKeyFromEngine",
         "X509VerifyCert",
         "X509ChainVerifyOcsp",
     ];
@@ -833,25 +915,76 @@ impl Sbom {
     }
 }
 
-fn sbom_has_crypto(json: &[u8], budget: &crate::Budget) -> Result<bool, &'static str> {
-    const UNREAD: &str = "has a GraalVM SBOM that could not be read";
-    let bom: Value = serde_json::from_slice(json).map_err(|_| UNREAD)?;
-    if bom["bomFormat"] != "CycloneDX" {
-        return Err(UNREAD);
+#[derive(Deserialize)]
+struct Bill {
+    #[serde(rename = "bomFormat")]
+    format: String,
+    #[serde(default)]
+    components: Vec<Component>,
+    metadata: Option<Metadata>,
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    component: Option<Component>,
+}
+
+#[derive(Deserialize)]
+struct Component {
+    group: Option<String>,
+    purl: Option<String>,
+    #[serde(default)]
+    components: Vec<Component>,
+}
+
+impl Component {
+    fn has_crypto(&self, budget: &crate::Budget) -> Result<bool, &'static str> {
+        let group = self.group.as_deref();
+        let purl = self
+            .purl
+            .as_deref()
+            .and_then(|purl| purl.strip_prefix("pkg:maven/"))
+            .and_then(|path| path.split_once('/'))
+            .filter(|(_, name)| !name.is_empty());
+        for group in group.into_iter().chain(purl.map(|(group, _)| group)) {
+            budget.spend(group.len()).ok_or(SPENT)?;
+            if group == "org.openjsse"
+                || crate::crypto::java::LIBRARIES.iter().any(|known| {
+                    group.len() + 1 == known.len()
+                        && group
+                            .bytes()
+                            .zip(known.bytes())
+                            .all(|(a, b)| a == b || a == b'.' && b == b'/')
+                })
+            {
+                return Ok(true);
+            }
+        }
+        contains_crypto(&self.components, budget)
     }
-    let Some(components) = bom.get("components") else {
-        return Ok(false);
-    };
-    for component in components.as_array().ok_or(UNREAD)? {
+}
+
+fn contains_crypto(components: &[Component], budget: &crate::Budget) -> Result<bool, &'static str> {
+    for component in components {
         budget.spend(16).ok_or(SPENT)?;
-        if matches!(
-            component["group"].as_str(),
-            Some("org.bouncycastle" | "com.google.crypto.tink" | "org.conscrypt" | "org.openjsse")
-        ) {
+        if component.has_crypto(budget)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn sbom_has_crypto(json: &[u8], budget: &crate::Budget) -> Result<bool, &'static str> {
+    const UNREAD: &str = "has a GraalVM SBOM that could not be read";
+    let bom: Bill = serde_json::from_slice(json).map_err(|_| UNREAD)?;
+    if bom.format != "CycloneDX" {
+        return Err(UNREAD);
+    }
+    if contains_crypto(&bom.components, budget)? {
+        return Ok(true);
+    }
+    let main = bom.metadata.and_then(|metadata| metadata.component);
+    contains_crypto(main.as_slice(), budget)
 }
 
 #[cfg(test)]
