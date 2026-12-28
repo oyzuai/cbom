@@ -104,6 +104,7 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
     let rust = extension == "rs";
     let csharp = extension == "cs";
+    let basic = matches!(extension, "vb" | "vbs" | "bas");
     let shell = matches!(
         extension,
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
@@ -141,12 +142,15 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             | "lua"
     );
     let mut spent = false;
-    let mut rest = &*text;
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut line_start = true;
+    let mut conditional = 0_usize;
     let tokens = std::iter::from_fn(|| loop {
         let bytes = rest.as_bytes();
         let byte = *bytes.first()?;
         if matches!(byte, b'\n' | b'\r') {
             rest = &rest[1..];
+            line_start = true;
             return Some(End);
         }
         if byte.is_ascii_whitespace() {
@@ -158,13 +162,27 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             .or_else(|| rest.strip_prefix("\\\n"))
         {
             rest = after;
+            line_start = true;
             continue;
         }
+        if csharp && line_start {
+            if let Some(directive) = csharp_directive(rest) {
+                match directive {
+                    "if" => conditional += 1,
+                    "endif" => conditional = conditional.saturating_sub(1),
+                    _ => {}
+                }
+                rest = end_of_line(rest);
+                continue;
+            }
+        }
+        line_start = false;
         if rest.starts_with("//") && !shell
             || rest.starts_with("--") && sql
             || byte == b'#' && shell
+            || byte == b'\'' && basic
         {
-            rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
+            rest = end_of_line(rest);
             continue;
         }
         if rest.starts_with("/*") && !shell {
@@ -176,9 +194,17 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             return Some(Other);
         }
         if csharp {
-            if let Some((body, after)) = csharp_text(rest) {
-                rest = after;
-                return Some(Text(body));
+            match csharp_text(rest, conditional > 0) {
+                Ok(Some((body, after))) => {
+                    rest = after;
+                    return Some(Text(body));
+                }
+                Err((opening, looked)) => {
+                    spent = file.budget.spend(looked).is_none();
+                    rest = if spent { "" } else { &rest[opening..] };
+                    return Some(Other);
+                }
+                Ok(None) => {}
             }
         }
         if byte == b'\'' && rust && rust_lifetime(bytes) {
@@ -216,6 +242,16 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
                 end += bytes[end..].iter().take_while(|b| word(b)).count();
             }
             let (known, after) = rest.split_at(end);
+            if basic
+                && known.eq_ignore_ascii_case("rem")
+                && (after.is_empty() || after.starts_with(char::is_whitespace))
+                && !text[..text.len() - rest.len()]
+                    .trim_ascii_end()
+                    .ends_with('.')
+            {
+                rest = end_of_line(after);
+                continue;
+            }
             rest = after;
             return Some(if byte.is_ascii_digit() {
                 number(known)
@@ -238,34 +274,59 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     Ok(())
 }
 
-fn csharp_text(rest: &str) -> Option<(&str, &str)> {
-    if let Some(text) = rest.strip_prefix("@\"") {
-        let mut body = text;
-        while let Some((before, after)) = body.split_once('"') {
-            match after.strip_prefix('"') {
-                Some(after) => body = after,
-                None => return Some((&text[..text.len() - body.len() + before.len()], after)),
+fn end_of_line(text: &str) -> &str {
+    text.find(['\n', '\r']).map_or("", |end| &text[end..])
+}
+
+fn csharp_directive(line: &str) -> Option<&str> {
+    let gap = [' ', '\t', '\x0b', '\x0c'];
+    let text = line
+        .trim_start_matches(gap)
+        .strip_prefix('#')?
+        .trim_start_matches(gap);
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next()
+}
+
+fn csharp_text(rest: &str, in_conditional: bool) -> Result<Option<(&str, &str)>, (usize, usize)> {
+    let verbatim = rest.starts_with("@\"");
+    let opening = if verbatim {
+        2
+    } else {
+        let quotes = rest.bytes().take_while(|&byte| byte == b'"').count();
+        if quotes < 3 {
+            return Ok(None);
+        }
+        quotes
+    };
+    let text = &rest[opening..];
+    let mut at = 0;
+    while let Some(next) = text[at..].find(['"', '\n', '\r']) {
+        at += next;
+        if text.as_bytes()[at] != b'"' {
+            at += 1;
+            if in_conditional
+                && matches!(
+                    csharp_directive(&text[at..]),
+                    Some("else" | "elif" | "endif")
+                )
+            {
+                return Err((opening, at));
             }
+        } else if verbatim {
+            if text.as_bytes().get(at + 1) != Some(&b'"') {
+                return Ok(Some((&text[..at], &text[at + 1..])));
+            }
+            at += 2;
+        } else {
+            let quotes = text[at..].bytes().take_while(|&byte| byte == b'"').count();
+            if quotes >= opening {
+                return Ok(Some((text[..at].trim(), &text[at + quotes..])));
+            }
+            at += quotes;
         }
-        return Some(("", ""));
     }
-    let width = rest.bytes().take_while(|&byte| byte == b'"').count();
-    if width < 3 {
-        return None;
-    }
-    let text = &rest[width..];
-    let mut body = text;
-    while let Some(at) = body.find('"') {
-        let quotes = body[at..].bytes().take_while(|&byte| byte == b'"').count();
-        if quotes >= width {
-            return Some((
-                text[..text.len() - body.len() + at].trim(),
-                &body[at + quotes..],
-            ));
-        }
-        body = &body[at + quotes..];
-    }
-    Some(("", ""))
+    Err((opening, text.len()))
 }
 
 /// Where the text ends, or how far it was looked for.
