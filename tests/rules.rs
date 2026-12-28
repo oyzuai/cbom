@@ -837,6 +837,62 @@ fn custom_rule_fields_stay_open_without_observations() {
 }
 
 #[test]
+fn rules_require_objects_and_possible_sizes() {
+    use oyzu_cbom::rules::Rules;
+    for row in [
+        r#"["r","reason","MD5"]"#,
+        r#"{"id":"r","because":"reason","algorithm":"MD5","min_bits":128}"#,
+    ] {
+        let input = format!("\n{row}\n");
+        let error = Rules::parse(input.as_bytes()).err().expect("invalid rule");
+        assert!(error.starts_with("2:"), "{error}");
+    }
+}
+
+#[test]
+fn rule_paths_use_archive_boundaries() {
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"scope","because":"Limit the rule","algorithm":"MD5","path":"app"}"#,
+    )
+    .unwrap();
+    for (path, status) in [("app!/one", 3), ("app/one", 3), ("app!other/one", 0)] {
+        let mut asset = algorithm("MD5", json!({}));
+        asset["evidence"]["occurrences"][0]["location"] = json!(path);
+        assert_eq!(
+            rules
+                .check_bytes(bill(asset).to_string().as_bytes(), false)
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+}
+
+#[test]
+fn nginx_reports_explicit_certificate_verification() {
+    let files = Files::new("nginx-verification");
+    let input = files.write(
+        "nginx.conf",
+        "server {\n proxy_pass https://upstream;\n proxy_ssl_verify on;\n}\n",
+    );
+    let (saved, live) = round_trip(&files, &[input.as_os_str()]);
+    for report in [saved, live] {
+        assert_eq!(rule(&report, "certificate-check")["kept"], 1, "{report}");
+    }
+}
+
+#[test]
+fn check_rejects_a_directory() {
+    let files = Files::new("directory-report");
+    let rules = oyzu_cbom::rules::Rules::load("broken-today".as_ref()).unwrap();
+    let error = rules
+        .check(&files.0, false)
+        .err()
+        .expect("a directory is not a report");
+    assert!(error.contains("expected a regular file"), "{error}");
+}
+
+#[test]
 fn a_combined_certificate_setting_does_not_answer_for_a_place() {
     let mut asset = protocol(None, Some("on"));
     asset["evidence"]["occurrences"]
