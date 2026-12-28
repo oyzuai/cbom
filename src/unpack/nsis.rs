@@ -107,16 +107,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<u64> {
     let meter = out.meter();
     let head: [u8; HEAD as usize] = array(disk, 0)?;
     let (script, all) = (u64::from(u32_at(&head, 20)), u64::from(u32_at(&head, 24)));
-    if script > MAX_SCRIPT || all < HEAD || all > disk.size() {
+    if script > MAX_SCRIPT || all > disk.size() {
         return Err(damaged());
     }
     // There can be a sum at the end.
-    let end = all
-        - if head[0] & 4 == 0 || head[0] & 8 != 0 {
-            4
-        } else {
-            0
-        };
+    let has_sum = head[0] & 4 == 0 || head[0] & 8 != 0;
+    let end = all.checked_sub(if has_sum { 4 } else { 0 });
+    let end = end.filter(|end| *end >= HEAD).ok_or_else(damaged)?;
     let mut start = bytes(disk, HEAD, 16.min(end - HEAD), &meter)?;
     start.resize(16, 0);
     let first = u32_at(&start, 0);
