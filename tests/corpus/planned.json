@@ -1,8 +1,8 @@
 {
   "Languages": [
     {"name": "Go", "forms": "Programs, source ZIPs", "artifact": "Go", "source": "Go"},
-    {"name": "Java", "forms": "Classes, jar, war, ear, source ZIPs", "artifact": "Java", "source": true},
-    {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": true},
+    {"name": "Java", "forms": "Classes, jar, war, ear, source ZIPs", "artifact": "Java", "source": "Java"},
+    {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": "Kotlin"},
     {"name": "Scala", "forms": "Jars with JVM classes", "artifact": "Scala", "source": true},
     {"name": "Groovy", "forms": "Jars with JVM classes, including the two call-site formats", "artifact": "Groovy", "source": true},
     {"name": "Clojure", "forms": "Jars with ahead-of-time JVM classes", "artifact": "Clojure", "source": true},

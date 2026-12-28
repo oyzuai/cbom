@@ -58,6 +58,13 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Java | Source with password, SSH and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
+| Kotlin | Source with password, sodium and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Java | Calls of password and SSH libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
+| Kotlin | Calls of password and sodium libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Java | Source with Tink parameters and a Bouncy Castle parser | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
+| Java | Tink parameters and a Bouncy Castle parser that are elsewhere | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
+| Java | Java and Kotlin source with a class from the same project | Yes | – | – | – | – | – | – | – | – | – |
 | Java | Jar that leaves it to libraries beside it | In part, and it says so | 1 of 1 | 8 of 8 | 1 of 1 | – | – | – | – | – | – |
 | Java | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Java | Jar | In part, and it says so | 6 of 6 | 7 of 7 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – |
@@ -74,6 +81,7 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 2.5.23 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 2.5.23 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 2.5.23 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 URL text property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
 | Groovy | Groovy 3.0.22 JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
@@ -81,12 +89,14 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 3.0.22 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 3.0.22 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 3.0.22 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 curve constructor | Yes | – | – | 1 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 digest extension | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 interpolated cipher name | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 4.0.24 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 chained message digest | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 computed method name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
@@ -538,10 +548,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   is not seen.
 - A Java method that is looked up by its name is reported if it can be one that
   gives an algorithm. That is said for each file, and not which algorithm it is.
-- Java source that uses a library for cryptography, such as `DigestUtils` or
-  `Hashing`, is reported as not read, and so is a class that is made to be an
-  algorithm. This goes by a list of libraries. One that isn't in it is not
-  looked for yet, and nothing is said.
+- Java and Kotlin source report unexplained uses of known libraries. For
+  unlisted libraries they look for whole words such as `crypto` or `jwt`
+  in imports and resolved type names. Unlisted names without a word on
+  that list can go unreported.
 - C# source that uses a library for cryptography, such as `BCrypt.Net`, is
   reported as not read, by a list of libraries. One that isn't in it is not
   looked for yet, and nothing is said.
