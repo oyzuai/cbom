@@ -105,7 +105,22 @@ impl Names {
 }
 
 /// Any of these can start and end a text, whatever the other end is.
-const QUOTES: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{ff02}'];
+pub(in crate::crypto) const QUOTES: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{ff02}'];
+pub(in crate::crypto) const APOSTROPHES: [char; 4] = ['\'', '\u{2018}', '\u{2019}', '\u{ff07}'];
+
+pub(in crate::crypto) fn quoted(text: &str) -> Option<(&str, &str)> {
+    let body = &text[text.chars().next()?.len_utf8()..];
+    let mut at = 0;
+    loop {
+        at += body[at..].find(QUOTES)?;
+        let after = &body[at + body[at..].chars().next()?.len_utf8()..];
+        if let Some(quote) = after.chars().next().filter(|quote| QUOTES.contains(quote)) {
+            at = body.len() - after.len() + quote.len_utf8();
+        } else {
+            return Some((&body[..at], after));
+        }
+    }
+}
 
 fn name(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -232,7 +247,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 text = &text[c.len_utf8()..];
                 continue;
             }
-            '\'' | '\u{2018}' | '\u{2019}' | '\u{ff07}' => {
+            apostrophe if APOSTROPHES.contains(&apostrophe) => {
                 text = &text[text.find('\n').unwrap_or(text.len())..];
                 continue;
             }
@@ -251,21 +266,10 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 (Kind::Xml, len)
             }
             quote if QUOTES.contains(&quote) => {
-                let mut at = quote.len_utf8();
-                loop {
-                    let Some(end) = text[at..].find(QUOTES) else {
-                        return Ok((out, true));
-                    };
-                    at += end;
-                    at += text[at..].chars().next().ok_or(BROKEN)?.len_utf8();
-                    let next = text[at..].chars().next();
-                    if let Some(next) = next.filter(|next| QUOTES.contains(next)) {
-                        at += next.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-                (Kind::Text, at)
+                let Some((_, after)) = quoted(text) else {
+                    return Ok((out, true));
+                };
+                (Kind::Text, text.len() - after.len())
             }
             '[' => {
                 let end = text.find([']', '\n']).unwrap_or(text.len());

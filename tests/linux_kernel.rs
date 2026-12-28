@@ -140,3 +140,29 @@ fn a_large_script_that_names_a_socket_is_still_read() {
         "{answer}"
     );
 }
+
+#[test]
+fn dotnet_socket_sources() {
+    for (path, source) in [
+        (
+            "Kernel.vb",
+            include_str!("corpus/src/linux-kernel/Kernel.vb"),
+        ),
+        (
+            "Kernel.cs",
+            include_str!("corpus/src/linux-kernel/Kernel.cs"),
+        ),
+        (
+            "Kernel.razor",
+            include_str!("corpus/src/linux-kernel/Kernel.razor"),
+        ),
+    ] {
+        let answer = scan(path, source);
+        assert!(
+            answer["detectors"][0]["parts"]
+                .to_string()
+                .contains("asks the kernel"),
+            "{path}: {answer}"
+        );
+    }
+}

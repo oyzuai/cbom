@@ -1,10 +1,11 @@
 //! Source evidence for Linux socket addresses.
 
 use super::{checksum, class, CHOSEN, FAMILY};
+use crate::crypto::dotnet::{basic, pages, DotnetSource};
 use crate::crypto::{name, Cryptography, File, MORE_PLACES};
 use crate::{Budget, SPENT};
 use aho_corasick::AhoCorasick;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{cell::Cell, collections::HashSet, sync::LazyLock};
 
 /// As many as any of the readers of source takes.
 const MAX_TOKENS: usize = 12_000_000;
@@ -102,13 +103,57 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     let name = file.name().to_ascii_lowercase();
     let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
+    let read = match DotnetSource::of(name) {
+        Some(page @ (DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor)) => {
+            pages::kernel(into, file, &text, page)?
+        }
+        Some(DotnetSource::OtherPage) => false,
+        _ => look_text(into, file, [text.as_ref()], Some(extension))?,
+    };
+    if !read {
+        file.budget.spend(text.len()).ok_or(SPENT)?;
+        look_text(into, file, [text.as_ref()], None)?;
+    }
+    Ok(())
+}
+
+pub(in crate::crypto) fn look_text<'a>(
+    into: &mut Cryptography,
+    file: &File,
+    pieces: impl IntoIterator<Item = &'a str>,
+    extension: Option<&str>,
+) -> Result<bool, &'static str> {
+    let status = Cell::new(Ok(true));
+    let tokens = pieces.into_iter().enumerate().flat_map(|(index, piece)| {
+        (index != 0).then_some(End).into_iter().chain(text_tokens(
+            piece,
+            extension,
+            file.budget,
+            &status,
+        ))
+    });
+    look(into, file, tokens, 0)?;
+    status.into_inner()
+}
+
+fn text_tokens<'a, 'b>(
+    text: &'a str,
+    extension: Option<&str>,
+    budget: &'b Budget,
+    status: &'b Cell<Result<bool, &'static str>>,
+) -> impl Iterator<Item = Token<'a>> + 'b
+where
+    'a: 'b,
+{
+    let unmasked = extension.is_none();
+    let extension = extension.unwrap_or_default();
     let rust = extension == "rs";
     let csharp = extension == "cs";
-    let basic = matches!(extension, "vb" | "vbs" | "bas");
+    let visual_basic = matches!(extension, "vb" | "vbs" | "bas");
     let shell = matches!(
         extension,
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
-    ) || text.starts_with("#!");
+    ) || !unmasked && !visual_basic && !csharp && text.starts_with("#!");
     let sql = extension == "sql";
     // In these a quote closes on its own line. In the others a text can go on.
     let one_line = matches!(
@@ -141,13 +186,20 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             | "py"
             | "lua"
     );
-    let mut spent = false;
     let mut rest = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let mut line_start = true;
     let mut conditional = 0_usize;
-    let tokens = std::iter::from_fn(|| loop {
+    std::iter::from_fn(move || loop {
+        if status.get() != Ok(true) {
+            return None;
+        }
         let bytes = rest.as_bytes();
-        let byte = *bytes.first()?;
+        let Some(&byte) = bytes.first() else {
+            if conditional != 0 {
+                status.set(Ok(false));
+            }
+            return None;
+        };
         if matches!(byte, b'\n' | b'\r') {
             rest = &rest[1..];
             line_start = true;
@@ -157,19 +209,25 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             rest = &rest[1..];
             continue;
         }
-        if let Some(after) = rest
-            .strip_prefix("\\\r\n")
-            .or_else(|| rest.strip_prefix("\\\n"))
-        {
-            rest = after;
-            line_start = true;
-            continue;
+        if !unmasked && !visual_basic && !csharp {
+            if let Some(after) = rest
+                .strip_prefix("\\\r\n")
+                .or_else(|| rest.strip_prefix("\\\n"))
+            {
+                rest = after;
+                line_start = true;
+                continue;
+            }
         }
         if csharp && line_start {
             if let Some(directive) = csharp_directive(rest) {
                 match directive {
                     "if" => conditional += 1,
-                    "endif" => conditional = conditional.saturating_sub(1),
+                    "else" | "elif" | "endif" if conditional == 0 => {
+                        status.set(Ok(false));
+                        return None;
+                    }
+                    "endif" => conditional -= 1,
                     _ => {}
                 }
                 rest = end_of_line(rest);
@@ -177,21 +235,43 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             }
         }
         line_start = false;
-        if rest.starts_with("//") && !shell
-            || rest.starts_with("--") && sql
-            || byte == b'#' && shell
-            || byte == b'\'' && basic
+        if !unmasked
+            && (rest.starts_with("//") && !shell && !visual_basic
+                || rest.starts_with("--") && sql
+                || byte == b'#' && shell
+                || visual_basic && rest.starts_with(basic::APOSTROPHES))
         {
             rest = end_of_line(rest);
             continue;
         }
-        if rest.starts_with("/*") && !shell {
-            rest = after_comment(&rest[2..], rust);
+        if let Some(body) = rest
+            .strip_prefix("/*")
+            .filter(|_| !unmasked && !shell && !visual_basic)
+        {
+            if csharp {
+                let Some(after) = csharp_comment(body, conditional > 0) else {
+                    status.set(Ok(false));
+                    return None;
+                };
+                rest = after;
+            } else {
+                rest = after_comment(body, rust);
+            }
             continue;
         }
-        if let Some(after) = raw_text(rest, rust) {
+        if !unmasked && !visual_basic && !csharp {
+            if let Some(after) = raw_text(rest, rust) {
+                rest = after;
+                return Some(Other);
+            }
+        }
+        if visual_basic && rest.starts_with(basic::QUOTES) {
+            let Some((body, after)) = basic::quoted(rest) else {
+                status.set(Ok(false));
+                return None;
+            };
             rest = after;
-            return Some(Other);
+            return Some(Text(body));
         }
         if csharp {
             match csharp_text(rest, conditional > 0) {
@@ -199,10 +279,9 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
                     rest = after;
                     return Some(Text(body));
                 }
-                Err((opening, looked)) => {
-                    spent = file.budget.spend(looked).is_none();
-                    rest = if spent { "" } else { &rest[opening..] };
-                    return Some(Other);
+                Err(()) => {
+                    status.set(Ok(false));
+                    return None;
                 }
                 Ok(None) => {}
             }
@@ -211,15 +290,20 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
             rest = &rest[1..];
             continue;
         }
-        if matches!(byte, b'\'' | b'"' | 96) {
+        if !unmasked && !visual_basic && matches!(byte, b'\'' | b'"' | 96) {
             let start = if bytes.starts_with(&[byte; 3]) { 3 } else { 1 };
             let ends = one_line && start == 1 && byte != 96;
             let end = match closing_quote(&bytes[start..], byte, start, ends) {
                 Ok(end) => end,
                 Err(looked) => {
-                    // It opens nothing, as in `#error can't` or an unfinished file.
-                    spent = file.budget.spend(looked).is_none();
-                    rest = if spent { "" } else { &rest[start..] };
+                    if csharp {
+                        status.set(Ok(false));
+                        return None;
+                    }
+                    if budget.spend(looked).is_none() {
+                        status.set(Err(SPENT));
+                    }
+                    rest = &rest[start..];
                     return Some(Other);
                 }
             };
@@ -230,8 +314,14 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
         let word = |byte: &u8| {
             byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'$') || *byte >= 128
         };
-        if word(&byte) {
-            let mut end = bytes.iter().take_while(|b| word(b)).count();
+        let char_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+        let end = if visual_basic || unmasked {
+            rest.find(|c| !char_word(c)).unwrap_or(rest.len())
+        } else {
+            bytes.iter().take_while(|b| word(b)).count()
+        };
+        if end != 0 {
+            let mut end = end;
             // `10'000` in C++
             while one_line
                 && byte.is_ascii_digit()
@@ -242,7 +332,7 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
                 end += bytes[end..].iter().take_while(|b| word(b)).count();
             }
             let (known, after) = rest.split_at(end);
-            if basic
+            if visual_basic
                 && known.eq_ignore_ascii_case("rem")
                 && (after.is_empty() || after.starts_with(char::is_whitespace))
                 && !text[..text.len() - rest.len()]
@@ -261,17 +351,13 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
         }
         let end = match bytes {
             [b':' | b'=' | b'!' | b'<' | b'>', b'=', ..] | [b'=', b'>', ..] | [b':', b':', ..] => 2,
+            _ if visual_basic || unmasked => rest.chars().next()?.len_utf8(),
             _ => 1,
         };
         let (known, after) = rest.split_at(end);
         rest = after;
         return Some(Sign(known));
-    });
-    look(into, file, tokens, 0)?;
-    if spent {
-        return Err(SPENT);
-    }
-    Ok(())
+    })
 }
 
 fn end_of_line(text: &str) -> &str {
@@ -288,10 +374,34 @@ fn csharp_directive(line: &str) -> Option<&str> {
         .next()
 }
 
-fn csharp_text(rest: &str, in_conditional: bool) -> Result<Option<(&str, &str)>, (usize, usize)> {
-    let verbatim = rest.starts_with("@\"");
-    let opening = if verbatim {
-        2
+fn csharp_boundary(text: &str) -> bool {
+    matches!(csharp_directive(text), Some("else" | "elif" | "endif"))
+}
+
+fn csharp_comment(mut text: &str, in_conditional: bool) -> Option<&str> {
+    if !in_conditional {
+        return text.split_once("*/").map(|(_, after)| after);
+    }
+    while let Some(next) = text.find(['*', '\n', '\r']) {
+        let (mark, after) = text[next..].split_at(1);
+        if mark == "*" {
+            if let Some(after) = after.strip_prefix('/') {
+                return Some(after);
+            }
+        } else if csharp_boundary(after) {
+            return None;
+        }
+        text = after;
+    }
+    None
+}
+
+fn csharp_text(rest: &str, in_conditional: bool) -> Result<Option<(&str, &str)>, ()> {
+    let verbatim = ["@\"", "@$\""]
+        .iter()
+        .find(|prefix| rest.starts_with(**prefix));
+    let opening = if let Some(prefix) = verbatim {
+        prefix.len()
     } else {
         let quotes = rest.bytes().take_while(|&byte| byte == b'"').count();
         if quotes < 3 {
@@ -305,15 +415,10 @@ fn csharp_text(rest: &str, in_conditional: bool) -> Result<Option<(&str, &str)>,
         at += next;
         if text.as_bytes()[at] != b'"' {
             at += 1;
-            if in_conditional
-                && matches!(
-                    csharp_directive(&text[at..]),
-                    Some("else" | "elif" | "endif")
-                )
-            {
-                return Err((opening, at));
+            if in_conditional && csharp_boundary(&text[at..]) {
+                return Err(());
             }
-        } else if verbatim {
+        } else if verbatim.is_some() {
             if text.as_bytes().get(at + 1) != Some(&b'"') {
                 return Ok(Some((&text[..at], &text[at + 1..])));
             }
@@ -326,7 +431,7 @@ fn csharp_text(rest: &str, in_conditional: bool) -> Result<Option<(&str, &str)>,
             at += quotes;
         }
     }
-    Err((opening, text.len()))
+    Err(())
 }
 
 /// Where the text ends, or how far it was looked for.

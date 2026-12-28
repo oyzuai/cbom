@@ -3,13 +3,13 @@
 
 mod addresses;
 mod api;
-mod basic;
+pub(super) mod basic;
 mod checks;
 mod commands;
 mod declare;
 mod derives;
 mod numbers;
-mod pages;
+pub(super) mod pages;
 mod runtime;
 mod source;
 mod tokens;

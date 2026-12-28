@@ -5,7 +5,10 @@ use super::{
     declare::{self, Unit},
     tokens::{self, Token, What, Words, CLASS, USING, VOID},
 };
-use crate::{Budget, SPENT};
+use crate::{
+    crypto::{linux_kernel::source_code as kernel, Cryptography, File},
+    Budget, SPENT,
+};
 
 const WEB: &str = "has an ASP.NET block or attribute that is not read";
 const RAZOR: &str = "has a Razor block, directive or attribute that is not read";
@@ -396,6 +399,93 @@ fn csharp(
         token.line += line - 1;
     }
     Ok((out, gap))
+}
+
+pub(in crate::crypto) fn kernel(
+    into: &mut Cryptography,
+    file: &File,
+    text: &str,
+    source: super::DotnetSource,
+) -> Result<bool> {
+    use super::DotnetSource;
+
+    if matches!(source, DotnetSource::Razor) {
+        // Fences select branches for the C# resolver. The kernel scan searches
+        // outside that selection whenever it can't split the page reliably.
+        if text
+            .split(['\r', '\n'])
+            .any(|line| line.trim_start().starts_with('#'))
+        {
+            return Ok(false);
+        }
+        let mut words = Words::default();
+        let code = match razor_code(text, &mut words, file.budget) {
+            Ok(code) if code.gap.is_none() => code,
+            Err(SPENT) => return Err(SPENT),
+            _ => return Ok(false),
+        };
+        let words = &words;
+        let tokens = [code.imports, code.members, code.render]
+            .into_iter()
+            .flat_map(|part| {
+                part.into_iter()
+                    .map(move |token| kernel_token(token.what, words))
+                    .chain(std::iter::once(kernel::Token::End))
+            });
+        kernel::look(into, file, tokens, 0)?;
+        return Ok(true);
+    }
+
+    let Web {
+        pieces,
+        language,
+        gap,
+    } = match web(text, matches!(source, DotnetSource::Handler), file.budget) {
+        Ok(web) => web,
+        Err(SPENT) => return Err(SPENT),
+        Err(_) => return Ok(false),
+    };
+    if gap.is_some() || language.is_none() && pieces.iter().any(|piece| piece.form != Form::Import)
+    {
+        return Ok(false);
+    }
+    let extension = if language == Some(Language::Basic) {
+        "vb"
+    } else {
+        "cs"
+    };
+    kernel::look_text(
+        into,
+        file,
+        pieces.into_iter().map(|piece| piece.text),
+        Some(extension),
+    )
+}
+
+fn kernel_token(what: What, words: &Words) -> kernel::Token<'_> {
+    use kernel::Token;
+
+    match what {
+        What::Name(word) => Token::Word(words.text(word)),
+        What::Text(word) => Token::Text(words.text(word)),
+        What::Number(number) => Token::Number(number.cast_unsigned()),
+        What::Sign(b';') | What::End => Token::End,
+        What::Sign(sign) => match sign {
+            b'=' => Token::Sign("="),
+            b'.' => Token::Sign("."),
+            tokens::SCOPE => Token::Sign("::"),
+            b'(' => Token::Sign("("),
+            b')' => Token::Sign(")"),
+            b'[' => Token::Sign("["),
+            b']' => Token::Sign("]"),
+            b'{' => Token::Sign("{"),
+            b'}' => Token::Sign("}"),
+            b',' => Token::Sign(","),
+            b':' => Token::Sign(":"),
+            _ => Token::Other,
+        },
+        _ => Token::Other,
+    }
 }
 
 pub(super) fn read(
