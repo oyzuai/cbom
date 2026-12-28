@@ -3218,7 +3218,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let has = API
                 .line(known)
                 .any(|at| API.types[at].members.contains_key(text));
-            if has {
+            let ty = &API.types[known];
+            if has || super::bcrypt_type(ty.space, ty.name) {
                 let given = self.arguments(&[]);
                 return Value::of(self.known(known, text, &given, line));
             }
@@ -3558,6 +3559,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         let Some((at, overload)) = best.or(any) else {
+            let ty = &API.types[of];
+            if super::bcrypt_type(ty.space, ty.name) {
+                if let Some(reader) = &mut self.reader {
+                    let name = short(name);
+                    reader.into.missed(
+                        &reader.place.location,
+                        format!(".NET's BCrypt.{name} is not told yet"),
+                    );
+                }
+            }
             return Type::unknown();
         };
         let of = &API.types[at];

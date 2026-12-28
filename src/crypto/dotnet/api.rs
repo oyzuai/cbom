@@ -16,10 +16,24 @@ BCrypt.Net.BCrypt
  HashPassword(string)string
  HashPassword(string,int)string
  HashPassword(string,string)string
+ EnhancedHashPassword(string)string
+ EnhancedHashPassword(string,int)string
+ HashString(string)string
+ HashString(string,int)string
+ ValidateAndReplacePassword(?,?,?)string
+ EnhancedVerify(string,string)bool
+ Verify(string,string)bool
 BCryptNet.BCrypt
  HashPassword(string)string
  HashPassword(string,int)string
  HashPassword(string,string)string
+ EnhancedHashPassword(string)string
+ EnhancedHashPassword(string,int)string
+ HashString(string)string
+ HashString(string,int)string
+ ValidateAndReplacePassword(?,?,?)string
+ EnhancedVerify(string,string)bool
+ Verify(string,string)bool
 Microsoft.AspNetCore.Builder.WebApplication
  CreateBuilder()Microsoft.AspNetCore.Builder.WebApplicationBuilder
  CreateBuilder(string[])Microsoft.AspNetCore.Builder.WebApplicationBuilder

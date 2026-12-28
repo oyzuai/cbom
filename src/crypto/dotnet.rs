@@ -1161,12 +1161,20 @@ fn identity_type(space: &str, kind: &str, wanted: &[u8]) -> bool {
     space.as_bytes() == crate::mark(&IDENTITY) && kind.as_bytes() == wanted
 }
 
-fn bcrypt_password(member: &Member) -> bool {
+fn bcrypt_type(space: &str, kind: &str) -> bool {
     static BCRYPT: [u8; 10] = crate::turned(b"BCrypt.Net");
     static BCRYPT_NET: [u8; 9] = crate::turned(b"BCryptNet");
-    (member.namespace.as_bytes() == crate::mark(&BCRYPT)
-        || member.namespace.as_bytes() == crate::mark(&BCRYPT_NET))
-        && (member.kind.as_str(), member.name.as_str()) == ("BCrypt", "HashPassword")
+    kind == "BCrypt"
+        && (space.as_bytes() == crate::mark(&BCRYPT)
+            || space.as_bytes() == crate::mark(&BCRYPT_NET))
+}
+
+fn bcrypt_password(member: &Member) -> bool {
+    bcrypt_type(&member.namespace, &member.kind)
+        && matches!(
+            member.name.as_str(),
+            "HashPassword" | "EnhancedHashPassword" | "HashString"
+        )
 }
 
 fn identity_method(assembly: &Assembly<'_>, method: &Method<'_>) -> Option<(Algorithm, WorkValue)> {
@@ -1188,7 +1196,13 @@ fn identity_method(assembly: &Assembly<'_>, method: &Method<'_>) -> Option<(Algo
 
 fn framework_password(member: &Member) -> Option<Algorithm> {
     let (space, kind, method) = (&*member.namespace, &*member.kind, &*member.name);
-    if bcrypt_password(member) {
+    if bcrypt_type(space, kind)
+        && (bcrypt_password(member)
+            || matches!(
+                method,
+                "Verify" | "EnhancedVerify" | "ValidateAndReplacePassword"
+            ))
+    {
         named("bcrypt")
     } else if identity_type(space, kind, b"PasswordHasher`1")
         && matches!(method, ".ctor" | "HashPassword" | "VerifyHashedPassword")
@@ -1201,7 +1215,8 @@ fn framework_password(member: &Member) -> Option<Algorithm> {
 }
 
 fn is_password_call(member: &Member) -> bool {
-    framework_password(member).is_some()
+    bcrypt_password(member)
+        || (!bcrypt_type(&member.namespace, &member.kind) && framework_password(member).is_some())
         || member.namespace == CRYPTOGRAPHY
             && member.kind == "Rfc2898DeriveBytes"
             && matches!(member.name.as_str(), ".ctor" | "Pbkdf2")
@@ -1408,7 +1423,9 @@ impl Reader<'_> {
             _ => framework_password(member),
         };
         let Some(algorithm) = known else {
-            if namespace == CRYPTOGRAPHY {
+            if bcrypt_type(namespace, kind) {
+                self.unsure(member, "is not told yet");
+            } else if namespace == CRYPTOGRAPHY {
                 if CHOOSES.contains(&(kind, name)) {
                     self.unsure(member, BY_NAME);
                 } else if !NEUTRAL.contains(&kind) && !kind.starts_with("Cng") {
