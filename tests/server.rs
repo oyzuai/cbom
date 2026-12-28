@@ -455,7 +455,7 @@ fn cleartext_certificate_evidence_links_the_service_and_offer() {
             include_bytes!("schemas/jsf-0.82.schema.json").as_slice(),
         ),
     ] {
-        let resource = serde_json::from_slice(schema).unwrap();
+        let resource: serde_json::Value = serde_json::from_slice(schema).unwrap();
         registry = registry
             .add(
                 format!("http://cyclonedx.org/schema/{name}.schema.json"),
