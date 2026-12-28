@@ -2019,6 +2019,9 @@ pub(super) fn may_be_kept(value: &str, is_secret: bool) -> bool {
     if is_hash(value) {
         return false;
     }
+    if has_kept(value) {
+        return true;
+    }
     let mut before = b' ';
     for (at, byte) in value.bytes().enumerate() {
         let starts = before.is_ascii_whitespace() || b":,;'\"".contains(&before);
@@ -2056,6 +2059,12 @@ pub(super) fn may_be_kept(value: &str, is_secret: bool) -> bool {
         }
     }
     false
+}
+
+/// Whether what is kept of a password is anywhere in a text, in a form that is known.
+pub(super) fn has_kept(text: &str) -> bool {
+    text.match_indices(['{', '$'])
+        .any(|(at, _)| begins_kept(&text[at..]))
 }
 
 /// Whether a text begins with what is kept of a password. Only its start is looked at.

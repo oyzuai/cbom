@@ -3,8 +3,9 @@
 use super::{
     super::{algorithms::ssh, Evidence},
     meaning::{
-        alone, begins_kept, is_crypto, lists_packages, low, may_be_kept, names_any, ssh_list,
-        Reader, Setting, SettingPath, OPEN, OPEN_NAMED, OTHER_SETTINGS, TOO_MUCH, UNKNOWN,
+        alone, begins_kept, has_kept, is_crypto, lists_packages, low, may_be_kept, names_any,
+        ssh_list, Reader, Setting, SettingPath, OPEN, OPEN_NAMED, OTHER_SETTINGS, TOO_MUCH,
+        UNKNOWN,
     },
     Format,
 };
@@ -209,10 +210,7 @@ fn relevant(row: &str) -> bool {
 /// Whether what is kept of a password is in a line, wherever that is.
 fn holds_kept(row: &str) -> bool {
     let value = assignment(row).1.trim_start_matches(['=', ':']).trim();
-    may_be_kept(value, false)
-        || row
-            .match_indices(['{', '$'])
-            .any(|(at, _)| begins_kept(&row[at..]))
+    may_be_kept(value, false) || has_kept(row)
 }
 
 fn assignment(row: &str) -> (&str, &str) {
