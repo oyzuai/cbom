@@ -453,13 +453,13 @@ fn go() {
         ),
         (
             "type C = tls.Config\nc := b.C{InsecureSkipVerify: true}",
-            "none",
+            "maybe",
         ),
-        ("c.InsecureSkipVerify = true", "off"),
-        ("t.TLSClientConfig.InsecureSkipVerify = true", "off"),
-        ("c.InsecureSkipVerify = true\ngo f()", "off"),
+        ("var c tls.Config; c.InsecureSkipVerify = true", "off"),
+        ("var t struct { TLSClientConfig *tls.Config }; t.TLSClientConfig.InsecureSkipVerify = true", "off"),
+        ("var c tls.Config; c.InsecureSkipVerify = true\ngo f()", "off"),
         ("c := &tls.Config{InsecureSkipVerify: false}", "none"),
-        ("c.InsecureSkipVerify = false", "none"),
+        ("var c tls.Config; c.InsecureSkipVerify = false", "none"),
         ("c := &tls.Config{InsecureSkipVerify: insecure}", "maybe"),
         (
             "c := &tls.Config{InsecureSkipVerify: true && insecure}",
@@ -473,13 +473,13 @@ fn go() {
             "maybe",
         ),
         (
-            "c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
+            "var c tls.Config; c.InsecureSkipVerify = true\nc.VerifyPeerCertificate = check",
             "maybe",
         ),
         // Nothing is set.
         ("if c.InsecureSkipVerify == true { f() }", "none"),
         ("if c.InsecureSkipVerify { f() }", "none"),
-        ("x := other{InsecureSkipVerify: true}", "none"),
+        ("type other struct { InsecureSkipVerify bool }; x := other{InsecureSkipVerify: true}", "none"),
         ("x := \"tls.Config{InsecureSkipVerify: true}\"", "none"),
         ("// c.InsecureSkipVerify = true", "none"),
     ];
@@ -500,11 +500,11 @@ fn go() {
             ),
             (
                 "package a\nimport \"a/tls\"\nvar c = tls.Config{InsecureSkipVerify: true}",
-                "none",
+                "maybe",
             ),
             (
-                "package a\nimport \"net/http\"\nfunc f() { t.TLSClientConfig.InsecureSkipVerify = true }",
-                "off",
+                "package a\nimport \"net/http\"\nfunc f(t *http.Transport) { t.TLSClientConfig.InsecureSkipVerify = true }",
+                "maybe",
             ),
         ],
     );

@@ -12,9 +12,9 @@ use super::{
 use crate::crypto::linux_kernel as kernel;
 use crate::crypto::{
     algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
-    checks::{Checks, MAYBE},
-    name as short, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, MAX_KEPT,
-    MORE_PLACES,
+    checks::Checks,
+    name as short, Cryptography, Evidence, File, Occurrence, Places, WorkParameters, WorkValue,
+    MAX_KEPT, MORE_PLACES,
 };
 use crate::SPENT;
 use std::{
@@ -124,6 +124,8 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
     table
 });
 
+const MAX_SETTINGS_KEPT: usize = MAX_KEPT / 8;
+
 /// What waits until every `go.mod` is known.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Later {
@@ -131,6 +133,10 @@ pub(in crate::crypto) struct Later {
     #[serde(with = "crate::wire::path_values")]
     modules: HashMap<String, String>,
     uses: Vec<Pending>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    settings_uses: Vec<Pending>,
+    #[serde(default)]
+    settings_kept: usize,
     /// Packages that may bring cryptography of their own, each with the first
     /// file that imports it.
     #[serde(with = "crate::wire::path_values")]
@@ -146,8 +152,6 @@ struct PackageFiles {
     count: usize,
     #[serde(with = "crate::wire::path_pairs")]
     wrappers: Vec<(String, DigestCoverage)>,
-    #[serde(default)]
-    settings_imports: u8,
     #[serde(default)]
     declarations: u8,
     #[serde(default, with = "crate::wire::path_pairs")]
@@ -174,13 +178,21 @@ impl DigestCoverage {
 }
 
 impl Later {
-    pub(in crate::crypto) fn absorb(&mut self, other: Self) -> usize {
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) -> Option<usize> {
         let Self {
             modules,
             uses,
+            settings_uses,
+            settings_kept,
             unknown,
             sources,
         } = other;
+        let kept = self.settings_kept.checked_add(settings_kept)?;
+        if kept > MAX_SETTINGS_KEPT {
+            return None;
+        }
+        self.settings_kept = kept;
+        self.settings_uses.extend(settings_uses);
         self.modules.extend(modules);
         self.uses.extend(uses);
         let mut duplicate = 0;
@@ -200,12 +212,11 @@ impl Later {
                 let files = known.entry(package).or_default();
                 files.count += incoming.count;
                 files.wrappers.extend(incoming.wrappers);
-                files.settings_imports |= incoming.settings_imports;
                 files.declarations |= incoming.declarations;
                 files.settings.extend(incoming.settings);
             }
         }
-        duplicate
+        Some(duplicate)
     }
 }
 
@@ -288,7 +299,6 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             for &(condition, field, line) in settings {
                 let report = match condition {
                     Condition::OtherFile => package.count > 1,
-                    Condition::PackageImport => package.settings_imports & field.import_bit() != 0,
                     Condition::PackageAppend => package.declarations & 1 != 0,
                 };
                 if report {
@@ -311,7 +321,12 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     }
     // Uses come file by file, so the last folder is mostly the next one too.
     let mut last = (String::new(), None);
-    for mut pending in later.uses {
+    let usual = later.uses.into_iter().map(|pending| (pending, false));
+    let settings = later
+        .settings_uses
+        .into_iter()
+        .map(|pending| (pending, true));
+    for (mut pending, setting) in usual.chain(settings) {
         let own = folder(&pending.place.location);
         if let Some((package, conditions)) = &pending.settings_scope {
             let info = later
@@ -337,6 +352,17 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         };
         let caller = pending.place.caller.unwrap_or_default();
         pending.place.caller = Some(format!("{package}.{caller}"));
+        if setting && !into.has_room(Places::size(&pending.place, &pending.work)) {
+            if let Some(line) = pending.place.line {
+                into.missed(
+                    &pending.place.location,
+                    format!("{} at line {line}", settings::UNREAD),
+                );
+            } else {
+                into.missed(&pending.place.location, settings::UNREAD);
+            }
+            continue;
+        }
         match pending.checks {
             Checks::Unseen => into.found_with_work(
                 pending.algorithm,
@@ -520,10 +546,6 @@ struct Source<'a> {
     tokens: Vec<Token<'a>>,
     /// The path of every import.
     paths: Vec<&'a str>,
-    /// One of them is `crypto/tls`.
-    has_tls: bool,
-    /// Names of types that are `tls.Config`.
-    configs: HashSet<&'a str>,
     /// Each package by the name it has here.
     imports: HashMap<&'a str, Import<'a>>,
     /// Known ones whose names need nothing in front.
@@ -542,8 +564,6 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let mut source = Source {
         tokens: tokens(text.trim_start_matches('\u{feff}'))?,
         paths: Vec::new(),
-        has_tls: false,
-        configs: HashSet::new(),
         imports: HashMap::new(),
         open: Vec::new(),
         unnamed: Vec::new(),
@@ -575,25 +595,21 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     }
     source.methods();
     source.numbers();
-    source.configs();
     let size = size_of::<Pending>() + size_of::<Found>() + file.path.len();
     let mut room = |found: &Found| {
         let caller = found.caller.as_ref().map_or(0, |caller| caller.len());
         into.keep(size + found.symbol.len() + caller + size_of_val(&*found.work))
     };
-    let (mut found, coverage) = source.uses(file, &mut room)?;
+    let (found, coverage) = source.uses(file, &mut room)?;
     let imports = settings::import_bits(&source);
-    let declarations = u8::from(source.tokens.windows(3).any(|tokens| {
-        tokens[0].what == What::Name("func")
-            && tokens[1].what == What::Name("append")
-            && tokens[2].what == What::Sign(b'(')
-    }));
+    let declarations = u8::from(settings::declares_append(&source, file));
     let package = match source.what(1) {
         Some(What::Name(package)) => Some(short(package)),
         _ => None,
     };
     let mut settings_scope = HashMap::new();
-    if remember_source(into, file, &source, coverage, imports, declarations).is_err() {
+    let mut settings_found = Vec::new();
+    if remember_source(into, file, &source, coverage, declarations).is_err() {
         into.missed(file.path, MORE_PLACES);
     } else {
         let mut retained = 0;
@@ -604,38 +620,26 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 + size_of_val(&*found.work)
                 + package.as_ref().map_or(0, String::len);
             let next = retained + size + size_of::<String>();
-            if !into.has_room(next + MAX_KEPT / 8) {
+            if into.go.settings_kept + next > MAX_SETTINGS_KEPT {
                 return false;
             }
             retained = next;
             true
         });
-        if !settings.limited {
-            let already_read: HashSet<_> = found
-                .iter()
-                .filter(|item| item.symbol == "crypto/tls.Config" && !item.is_open)
-                .map(|item| item.at)
-                .collect();
-            found.retain(|item| {
-                item.symbol != "crypto/tls.Config"
-                    || !(settings.unrelated.contains(&item.at)
-                        || item.is_open && settings.checks.contains(&item.at))
-            });
-            settings
-                .found
-                .retain(|item| !already_read.contains(&item.at));
-        }
         let conditions: Vec<_> = settings
             .conditional
             .into_iter()
             .map(|((condition, field), line)| (condition, field, line))
             .collect();
         if let Some(package) = package.as_ref() {
-            let reserve = file.path.len() + size_of_val(conditions.as_slice());
+            let reserve = file.path.len()
+                + size_of_val(conditions.as_slice())
+                + size_of::<(String, SettingReasons)>();
             if conditions.is_empty()
-                || into.has_room(retained + reserve + size_of::<String>() + MAX_KEPT / 8)
+                || into.go.settings_kept + retained + reserve <= MAX_SETTINGS_KEPT
             {
-                if !conditions.is_empty() && into.keep(reserve) {
+                if !conditions.is_empty() {
+                    into.go.settings_kept += reserve;
                     if let Some(info) = into
                         .go
                         .sources
@@ -657,26 +661,32 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 .found
                 .retain(|item| !settings.package_values.contains_key(&item.at));
         }
-        if retained != 0 && into.has_room(retained + size_of::<String>()) {
-            into.keep(retained);
-            found.extend(settings.found);
-        }
+        into.go.settings_kept += retained;
+        settings_found = settings.found;
         for (reason, line) in settings.unread {
             into.missed(file.path, format!("{reason} at line {line}"));
         }
     }
-    if found.iter().any(|found| found.is_open) {
-        into.missed(file.path, MAYBE);
-    }
     let is_vendored = file.path.split('/').any(|part| part == "vendor");
-    for used in found.into_iter().filter(|found| !found.is_open) {
-        into.go.uses.push(Pending {
+    let usual = found.into_iter().map(|used| (used, false));
+    let choices = settings_found.into_iter().map(|used| (used, true));
+    for (used, setting) in usual.chain(choices) {
+        let out = if setting {
+            &mut into.go.settings_uses
+        } else {
+            &mut into.go.uses
+        };
+        out.push(Pending {
             algorithm: used.algorithm,
             function: used.function,
             checks: used.checks,
-            settings_scope: settings_scope
-                .get(&used.at)
-                .and_then(|&conditions| package.clone().map(|package| (package, conditions))),
+            settings_scope: if setting {
+                settings_scope
+                    .get(&used.at)
+                    .and_then(|&conditions| package.clone().map(|package| (package, conditions)))
+            } else {
+                None
+            },
             place: Occurrence {
                 evidence: match is_vendored {
                     true => Evidence::DependencyCall,
@@ -700,7 +710,6 @@ fn remember_source(
     file: &File,
     source: &Source<'_>,
     coverage: DigestCoverage,
-    imports: u8,
     declarations: u8,
 ) -> Result<(), &'static str> {
     let Some(What::Name(package)) = source.what(1) else {
@@ -737,7 +746,6 @@ fn remember_source(
         .entry(package)
         .or_default();
     files.count += 1;
-    files.settings_imports |= imports;
     files.declarations |= declarations;
     if report {
         files.wrappers.push((file.path.to_owned(), coverage));
@@ -751,8 +759,6 @@ struct Found {
     algorithm: Algorithm,
     function: Option<&'static str>,
     checks: Checks,
-    /// It isn't known, and only what it could be.
-    is_open: bool,
     symbol: Cow<'static, str>,
     line: u32,
     caller: Option<Rc<str>>,
@@ -1248,8 +1254,6 @@ impl<'a> Source<'a> {
         let mut waiting: Vec<(usize, &'static str)> = Vec::new();
         // For each open bracket, whether it is that of a call.
         let mut brackets: Vec<bool> = Vec::new();
-        // Where the settings of a connection with TLS begin, and how deep.
-        let mut configs: Vec<(usize, usize)> = Vec::new();
         let mut signature_open = false;
         // Qualified uses alone cannot declare a binding of the package name.
         file.budget.spend(self.tokens.len()).ok_or(SPENT)?;
@@ -1282,58 +1286,14 @@ impl<'a> Source<'a> {
             binding_open.set(binding_open.get() || resolved.is_none());
             resolved
         };
-        // How deep the items of lists of them are, and how many lists are in
-        // each other from there on.
-        let mut lists: Vec<(usize, usize)> = Vec::new();
         let (mut caller, mut start) = (None, 0);
         for at in 0..self.tokens.len() {
             file.budget.spend(self.price(at)).ok_or(SPENT)?;
             match self.tokens[at].what {
                 What::Sign(b'(') => brackets.push(self.is_call(at)),
-                What::Sign(sign @ (b'[' | b'{')) => {
-                    if sign == b'{' {
-                        // `{` or `"name": {` in a list of them.
-                        let item = lists.last().filter(|(depth, _)| *depth == brackets.len());
-                        let within = match self.is_config(at) {
-                            true => Some(self.lists(at)),
-                            false => item.map(|(_, lists)| lists - 1),
-                        };
-                        match within {
-                            Some(0) => configs.push((at, brackets.len())),
-                            Some(more) => lists.push((brackets.len() + 1, more)),
-                            None => {}
-                        }
-                    }
-                    brackets.push(false);
-                }
+                What::Sign(b'[' | b'{') => brackets.push(false),
                 What::Sign(b')' | b']' | b'}') => {
                     brackets.pop();
-                    configs.pop_if(|(_, depth)| *depth >= brackets.len());
-                    lists.pop_if(|(depth, _)| *depth > brackets.len());
-                }
-                What::Name("InsecureSkipVerify") => {
-                    let inside = configs
-                        .last()
-                        .filter(|(_, depth)| depth + 1 == brackets.len());
-                    let inside = inside.map(|(from, _)| *from);
-                    let is_off = self.is_unchecked(at, inside, start, file).ok_or(SPENT)?;
-                    if let Some(is_certain) = is_off {
-                        let found = Found {
-                            at,
-                            algorithm: tls(),
-                            function: None,
-                            checks: Checks::Off,
-                            is_open: !is_certain,
-                            symbol: "crypto/tls.Config".into(),
-                            line: self.tokens[at].line,
-                            caller: caller.clone(),
-                            work: Box::default(),
-                        };
-                        if !room(&found) {
-                            return Err(MORE_PLACES);
-                        }
-                        out.push(found);
-                    }
                 }
                 What::Name(word @ ("func" | "var" | "const" | "type")) if brackets.is_empty() => {
                     // `var f = func() {` stays where it is.
@@ -1359,7 +1319,6 @@ impl<'a> Source<'a> {
                         algorithm: algorithm.for_signature(),
                         function: function.filter(|_| algorithm.primitive == Some("signature")),
                         checks: Checks::Unseen,
-                        is_open: false,
                         symbol: symbol.clone(),
                         line: self.tokens[at].line,
                         caller: caller.clone(),
@@ -1438,7 +1397,6 @@ impl<'a> Source<'a> {
                 algorithm,
                 function,
                 checks: Checks::Unseen,
-                is_open: false,
                 symbol,
                 line: self.tokens[at].line,
                 caller: caller.clone(),
@@ -1614,7 +1572,6 @@ impl<'a> Source<'a> {
                                 algorithm: hash(digest).expect("the table names known digests"),
                                 function: None,
                                 checks: Checks::Unseen,
-                                is_open: false,
                                 symbol: "crypto.Hash.New".into(),
                                 line: self.tokens[at].line,
                                 caller: caller.clone(),
@@ -1652,31 +1609,6 @@ impl<'a> Source<'a> {
         coverage
     }
 
-    /// See which names stand for `tls.Config`: `type C = tls.Config`, `type C tls.Config`.
-    fn configs(&mut self) {
-        self.has_tls = self.paths.contains(&"crypto/tls");
-        for at in 1..self.tokens.len() {
-            if self.what(at) != Some(What::Name("Config")) || !self.names_config(at + 1) {
-                continue;
-            }
-            let from = if self.is(at - 1, b'.') { at - 2 } else { at };
-            let is_same = from > 0 && self.is(from - 1, b'=');
-            let name = from.checked_sub(1 + usize::from(is_same));
-            if let Some(What::Name(name)) = name.and_then(|name| self.what(name)) {
-                self.configs.insert(name);
-            }
-        }
-    }
-
-    /// Whether the settings of a connection begin with the bracket here.
-    fn is_config(&self, at: usize) -> bool {
-        self.names_config(at) || {
-            let is_own = at < 2 || !self.is(at - 2, b'.');
-            let name = at.checked_sub(1).and_then(|name| self.what(name));
-            matches!(name, Some(What::Name(name)) if is_own && self.configs.contains(name))
-        }
-    }
-
     /// How many lists and maps they are in that begin with the bracket here: one
     /// in `[]*tls.Config{{…}}`, two in `map[string][]tls.Config{"a": {{…}}}`.
     fn lists(&self, at: usize) -> usize {
@@ -1698,65 +1630,6 @@ impl<'a> Source<'a> {
             }
         }
         lists
-    }
-
-    /// Whether what is before this place is `tls.Config`.
-    fn names_config(&self, at: usize) -> bool {
-        let [Some(of), Some(dot), Some(name)] = [3, 2, 1].map(|back| at.checked_sub(back)) else {
-            return false;
-        };
-        let is_tls =
-            |import: &&Import| import.path == "crypto/tls" || import.path.ends_with("/utls");
-        self.what(name) == Some(What::Name("Config"))
-            && match self.what(of) {
-                Some(What::Name(of)) if self.is(dot, b'.') => {
-                    self.imports.get(of).filter(is_tls).is_some()
-                }
-                _ => !self.is(dot, b'.') && self.open.iter().any(|import| is_tls(&import)),
-            }
-    }
-
-    /// Whether the check of certificates is turned off here, and if that is
-    /// certain. `inside` is where the settings around this begin. The outer
-    /// `None` is for too much work.
-    fn is_unchecked(
-        &self,
-        at: usize,
-        inside: Option<usize>,
-        start: usize,
-        file: &File,
-    ) -> Option<Option<bool>> {
-        let behind = match inside {
-            Some(_) if self.is(at + 1, b':') => at + 2,
-            // `config.InsecureSkipVerify = true`, where only the name says what
-            // `config` is.
-            _ if at > 1
-                && self.is(at - 1, b'.')
-                && self.is(at + 1, b'=')
-                && !self.is(at + 2, b'=')
-                && (self.has_tls
-                    || matches!(
-                        self.what(at - 2),
-                        Some(What::Name("TLSClientConfig" | "TLSConfig"))
-                    )) =>
-            {
-                at + 2
-            }
-            _ => return Some(None),
-        };
-        let line = |at: usize| self.tokens.get(at).map(|token| token.line);
-        let is_end = matches!(
-            self.what(behind + 1),
-            None | Some(What::Sign(b',' | b'}' | b';'))
-        ) || line(behind) != line(behind + 1);
-        let is_certain = match self.what(behind) {
-            Some(What::Name("false")) if is_end => return Some(None),
-            Some(What::Name("true")) => is_end,
-            _ => false,
-        };
-        Some(Some(
-            !self.has_own_check(inside.unwrap_or(start), file)? && is_certain,
-        ))
     }
 
     /// A connection can check certificates with its own function.

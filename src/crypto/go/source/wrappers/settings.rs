@@ -8,15 +8,12 @@ use std::{
 };
 
 const STEPS: usize = 32;
-const UNREAD: &str = "Go cryptography settings were not all read";
+pub(in crate::crypto::go::source) const UNREAD: &str = "Go cryptography settings were not all read";
 
 #[derive(Default)]
 pub(in crate::crypto::go::source) struct Settings {
     pub found: Vec<Found>,
-    pub checks: HashSet<usize>,
-    pub unrelated: HashSet<usize>,
     pub unread: BTreeMap<&'static str, u32>,
-    pub limited: bool,
     pub conditional: BTreeMap<(Condition, Field), u32>,
     pub package_values: HashMap<usize, u8>,
     line: u32,
@@ -32,10 +29,14 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
     Tls,
+    Utls,
+    ClientHello,
     Certificate,
+    CertificateRequest,
+    RevocationList,
     Struct(Span),
     Text,
     Other,
@@ -45,7 +46,6 @@ enum Kind {
 pub(in crate::crypto::go::source) enum Condition {
     OtherFile,
     PackageAppend,
-    PackageImport,
 }
 
 #[derive(
@@ -75,10 +75,13 @@ impl Field {
         }
     }
 
-    fn kind(self) -> Kind {
+    fn belongs(self, kind: Kind) -> bool {
         match self {
-            Self::Checks | Self::Suites => Kind::Tls,
-            Self::Signature => Kind::Certificate,
+            Self::Checks | Self::Suites => matches!(kind, Kind::Tls | Kind::Utls),
+            Self::Signature => matches!(
+                kind,
+                Kind::Certificate | Kind::CertificateRequest | Kind::RevocationList
+            ),
         }
     }
 
@@ -91,7 +94,7 @@ impl Field {
 
     pub fn unread(self) -> &'static str {
         match self {
-            Self::Checks => super::super::MAYBE,
+            Self::Checks => crate::crypto::checks::MAYBE,
             Self::Suites => "Go cryptography settings: a TLS cipher suite choice could not be read",
             Self::Signature => {
                 "Go cryptography settings: an X.509 signature choice could not be read"
@@ -114,6 +117,27 @@ pub(in crate::crypto::go::source) fn import_bits(source: &Source<'_>) -> u8 {
     })
 }
 
+pub(in crate::crypto::go::source) fn declares_append(source: &Source<'_>, file: &File<'_>) -> bool {
+    if !source
+        .tokens
+        .iter()
+        .any(|token| token.what == What::Name("append"))
+    {
+        return false;
+    }
+    if source
+        .tokens
+        .windows(2)
+        .any(|pair| pair[0].what == What::Name("func") && pair[1].what == What::Name("append"))
+    {
+        return true;
+    }
+    let work = Work::new(file.budget);
+    Syntax::read(source, &work)
+        .and_then(|syntax| Scopes::read(&syntax, &work))
+        .is_none_or(|scopes| scopes.package_declares("append"))
+}
+
 pub(in crate::crypto::go::source) fn read(
     source: &Source<'_>,
     file: &File<'_>,
@@ -129,7 +153,6 @@ pub(in crate::crypto::go::source) fn read(
         return report;
     }
     if walk(source, file, imports, room, &mut report).is_none() {
-        report.limited = true;
         report.mark(UNREAD, report.line.max(1));
     }
     report
@@ -160,7 +183,9 @@ fn walk(
         indirect: HashSet::new(),
         imports,
         dots: source.open.iter().fold(0, |bits, import| {
-            bits | if is_tls(import.path) {
+            bits | if import.path.ends_with("/utls") {
+                5
+            } else if is_tls(import.path) {
                 1
             } else if import.path == "crypto/x509" {
                 2
@@ -201,8 +226,17 @@ fn walk(
                         });
                     }
                 }
-                if matches!(literal, Some((Kind::Tls | Kind::Certificate, 0)))
-                    && reader.syntax.mate(at).is_none()
+                if matches!(
+                    literal,
+                    Some((
+                        Kind::Tls
+                            | Kind::Utls
+                            | Kind::Certificate
+                            | Kind::CertificateRequest
+                            | Kind::RevocationList,
+                        0
+                    ))
+                ) && reader.syntax.mate(at).is_none()
                 {
                     report.mark(UNREAD, source.tokens[at].line);
                 }
@@ -219,7 +253,7 @@ fn walk(
                 let targets = reader.syntax.split((left, operator), &reader.work)?;
                 let mut values = None;
                 for (index, target) in targets.iter().copied().enumerate() {
-                    let Some(target) = reader.target(target, report)? else {
+                    let Some(target) = reader.target(target)? else {
                         continue;
                     };
                     if values.is_none() {
@@ -239,32 +273,25 @@ fn walk(
                         file,
                         start,
                     };
-                    if !target.known && !reader.has_import(target.field) {
-                        if matches!(target.field, Field::Checks) || !reader.is_other_value(value)? {
-                            report.conditional(
-                                Condition::PackageImport,
-                                target.field,
-                                source.tokens[target.at].line,
-                            );
-                        }
-                    } else if !target.known && matches!(target.field, Field::Checks) {
-                        report.unrelated.insert(target.at);
+                    if let Some(owner) = target.owner {
+                        reader.setting(target.field, owner, value, target.indexed, &mut site)?;
+                    } else if matches!(target.field, Field::Checks)
+                        || !reader.is_other_value(value)?
+                    {
                         reader.unresolved(report, target.field, target.at);
-                    } else if target.known || !reader.is_other_value(value)? {
-                        reader.setting(target.field, value, target.indexed, &mut site)?;
                     }
                 }
             }
             What::Sign(sign @ (b'+' | b'-')) if source.is(at + 1, sign) => {
                 let left = reader.syntax.left(at, &reader.work)?;
-                if let Some(target) = reader.target((left, at), report)? {
+                if let Some(target) = reader.target((left, at))? {
                     reader.unresolved(report, target.field, target.at);
                 }
             }
             What::Name(name) if Field::named(name).is_some() && source.what(at + 1).is_none() => {
                 if let Some((open, Some((kind, 0)))) = stack.last().copied() {
                     if let Some(field) = Field::named(name) {
-                        if kind == field.kind() && reader.syntax.mate(open).is_none() {
+                        if field.belongs(kind) && reader.syntax.mate(open).is_none() {
                             report.mark(field.unread(), source.tokens[at].line);
                         }
                     }
@@ -283,8 +310,14 @@ fn walk(
                 let Some(field) = Field::named(name).filter(|_| source.is(open, b'{')) else {
                     continue;
                 };
-                let known = shape == Some((field.kind(), 0));
-                if !known && (matches!(field, Field::Checks) || !reader.possible(shape, field)?) {
+                let owner = shape
+                    .and_then(|(kind, depth)| (depth == 0 && field.belongs(kind)).then_some(kind));
+                if owner.is_none()
+                    && (shape.is_some()
+                        || !reader
+                            .literal_head(open)
+                            .is_some_and(|from| reader.literal_context(from)))
+                {
                     continue;
                 }
                 let from = at + 2;
@@ -295,7 +328,10 @@ fn walk(
                     end = reader.syntax.next(end);
                 }
                 let value = Some((from, end));
-                if !known && reader.is_other_value(value)? {
+                if owner.is_none()
+                    && !matches!(field, Field::Checks)
+                    && reader.is_other_value(value)?
+                {
                     continue;
                 }
                 let mut site = Site {
@@ -306,7 +342,11 @@ fn walk(
                     file,
                     start: open,
                 };
-                reader.setting(field, value, false, &mut site)?;
+                if let Some(owner) = owner {
+                    reader.setting(field, owner, value, false, &mut site)?;
+                } else {
+                    reader.unresolved(report, field, at);
+                }
             }
             _ => {}
         }
@@ -317,7 +357,7 @@ fn walk(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Selection {
     Other,
-    Known,
+    Known(Kind),
     Open,
 }
 
@@ -325,7 +365,7 @@ struct Target {
     at: usize,
     field: Field,
     indexed: bool,
-    known: bool,
+    owner: Option<Kind>,
 }
 
 struct Site<'a, 'f> {
@@ -343,7 +383,7 @@ struct Reader<'s, 'a> {
     work: Work<'s>,
     results: HashMap<&'a str, Span>,
     changed: HashSet<Span>,
-    indirect: HashSet<Field>,
+    indirect: HashSet<(Field, Option<Kind>)>,
     imports: u8,
     dots: u8,
     /// A list named at many places counts at each. This keeps the sum in
@@ -410,15 +450,25 @@ impl<'a> Reader<'_, 'a> {
             );
         }
         match self.member((from, to), Field::Suites)? {
-            Some("Config") => return Some(Some((Kind::Tls, 0))),
-            Some("ClientHelloInfo") => return Some(Some((Kind::Other, 0))),
+            Some("Config") => {
+                let utls = if to == from + 1 {
+                    self.dots & 4 != 0
+                } else {
+                    self.syntax
+                        .name(from)
+                        .and_then(|name| source.imports.get(name))
+                        .is_some_and(|import| import.path.ends_with("/utls"))
+                };
+                return Some(Some((if utls { Kind::Utls } else { Kind::Tls }, 0)));
+            }
+            Some("ClientHelloInfo") => return Some(Some((Kind::ClientHello, 0))),
             _ => {}
         }
-        if matches!(
-            self.member((from, to), Field::Signature)?,
-            Some("Certificate" | "CertificateRequest" | "RevocationList")
-        ) {
-            return Some(Some((Kind::Certificate, 0)));
+        match self.member((from, to), Field::Signature)? {
+            Some("Certificate") => return Some(Some((Kind::Certificate, 0))),
+            Some("CertificateRequest") => return Some(Some((Kind::CertificateRequest, 0))),
+            Some("RevocationList") => return Some(Some((Kind::RevocationList, 0))),
+            _ => {}
         }
         if to == from + 1 {
             if let Some(local) = self.local(from)? {
@@ -497,33 +547,41 @@ impl<'a> Reader<'_, 'a> {
         &self,
         shape: Option<(Kind, usize)>,
         field: Field,
-        steps: usize,
-    ) -> Option<Selection> {
+        depth: usize,
+    ) -> Option<Option<(Selection, usize)>> {
         self.work.spend(1)?;
-        if steps == STEPS {
-            return Some(Selection::Open);
+        if depth == STEPS {
+            return Some(Some((Selection::Open, depth)));
         }
         match shape {
-            Some((kind, 0)) if kind == field.kind() => Some(Selection::Known),
+            Some((kind, 0)) if field.belongs(kind) => Some(Some((Selection::Known(kind), depth))),
+            Some((Kind::ClientHello, 0)) if matches!(field, Field::Suites) => {
+                Some(Some((Selection::Other, depth)))
+            }
             Some((Kind::Struct(body), 0)) => {
                 let members = self.fields(body)?;
                 if members.iter().any(|(name, _)| *name == Some(field.name())) {
-                    return Some(Selection::Other);
+                    return Some(Some((Selection::Other, depth)));
                 }
-                let mut selected = Selection::Other;
+                let mut selected = None::<(Selection, usize)>;
                 for (_, ty) in members.into_iter().filter(|(name, _)| name.is_none()) {
-                    match self.selected(self.ty(ty, steps + 1)?, field, steps + 1)? {
-                        Selection::Other => {}
-                        Selection::Known if selected == Selection::Other => {
-                            selected = Selection::Known
+                    let Some(candidate) =
+                        self.selected(self.ty(ty, depth + 1)?, field, depth + 1)?
+                    else {
+                        continue;
+                    };
+                    selected = match selected {
+                        Some((_, nearest)) if nearest < candidate.1 => selected,
+                        Some((_, nearest)) if nearest == candidate.1 => {
+                            Some((Selection::Open, nearest))
                         }
-                        _ => return Some(Selection::Open),
-                    }
+                        _ => Some(candidate),
+                    };
                 }
                 Some(selected)
             }
-            None => Some(Selection::Open),
-            _ => Some(Selection::Other),
+            None => Some(Some((Selection::Open, depth))),
+            _ => Some(None),
         }
     }
 
@@ -606,7 +664,9 @@ impl<'a> Reader<'_, 'a> {
                     && source.is(open - 2, b'.')
                 {
                     let owner = self.receiver((from, open - 2), steps + 1)?;
-                    return Some(owner.filter(|&(kind, depth)| kind == Kind::Tls && depth == 0));
+                    return Some(owner.filter(|&(kind, depth)| {
+                        matches!(kind, Kind::Tls | Kind::Utls) && depth == 0
+                    }));
                 }
                 self.ty((from, open), steps + 1)
                     .map(|ty| ty.filter(|&(kind, _)| kind != Kind::Other))
@@ -633,7 +693,7 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
-    fn target(&self, span: Span, report: &mut Settings) -> Option<Option<Target>> {
+    fn target(&self, span: Span) -> Option<Option<Target>> {
         let (from, mut to) = self.syntax.bare(span, &self.work)?;
         let mut indexed = false;
         while to > from && self.source().is(to - 1, b']') {
@@ -652,44 +712,21 @@ impl<'a> Reader<'_, 'a> {
             return Some(None);
         };
         let kind = self.receiver((from, to - 2), 0)?;
-        let selection = self.selected(kind, field, 0)?;
-        if matches!(field, Field::Checks) && selection == Selection::Other {
-            report.unrelated.insert(at);
-        }
-        if selection == Selection::Other {
-            return Some(None);
-        }
-        if selection == Selection::Open
-            && matches!(field, Field::Checks)
-            && self.has_import(field)
-            && kind.is_none()
-            && self.local(from)?.is_none()
-        {
-            return Some(None);
-        }
+        let owner = match self.selected(kind, field, 0)? {
+            Some((Selection::Known(owner), _)) => Some(owner),
+            Some((Selection::Open, _)) => None,
+            _ => return Some(None),
+        };
         Some(Some(Target {
             at,
             field,
             indexed,
-            known: selection == Selection::Known,
+            owner,
         }))
     }
 
-    fn possible(&self, kind: Option<(Kind, usize)>, field: Field) -> Option<bool> {
-        Some(self.has_import(field) && self.selected(kind, field, 0)? != Selection::Other)
-    }
-
-    fn has_import(&self, field: Field) -> bool {
-        self.imports & field.import_bit() != 0
-    }
-
     fn unresolved(&self, report: &mut Settings, field: Field, at: usize) {
-        let line = self.source().tokens[at].line;
-        if self.has_import(field) {
-            report.mark(field.unread(), line);
-        } else {
-            report.conditional(Condition::PackageImport, field, line);
-        }
+        report.mark(field.unread(), self.source().tokens[at].line);
     }
 
     fn builtin(&self, at: usize, name: &str) -> Option<bool> {
@@ -707,9 +744,32 @@ impl<'a> Reader<'_, 'a> {
             self.work.spend(1)?;
             match token.what {
                 What::Sign(b'=') if !source.is(at + 1, b'=') => {
-                    if let Some((operator, _)) = self.assignment(at) {
+                    if let Some((operator, plain)) = self.assignment(at) {
                         let left = self.syntax.left(operator, &self.work)?;
-                        for target in self.syntax.split((left, operator), &self.work)? {
+                        let targets = self.syntax.split((left, operator), &self.work)?;
+                        if plain
+                            && targets.iter().any(|&(first, last)| {
+                                last == first + 1
+                                    && self.syntax.name(first).is_some_and(|name| name != "_")
+                                    && !self.scopes.declares(first)
+                            })
+                        {
+                            let end =
+                                self.syntax
+                                    .statement(at + 1, source.tokens.len(), &self.work)?;
+                            for (target, value) in targets
+                                .iter()
+                                .zip(self.syntax.split((at + 1, end), &self.work)?)
+                            {
+                                if target.1 == target.0 + 1
+                                    && self.local(target.0)?.is_some()
+                                    && !self.scopes.declares(target.0)
+                                {
+                                    self.record_mutation(value, 0)?;
+                                }
+                            }
+                        }
+                        for target in targets {
                             let target = self.syntax.bare(target, &self.work)?;
                             if target.0 < target.1 && source.is(target.1 - 1, b']') {
                                 self.record_mutation(target, 0)?;
@@ -728,19 +788,40 @@ impl<'a> Reader<'_, 'a> {
                         && at > 0
                         && source.is(at - 1, b'.')
                         && source.is(at + 1, b'(')
-                        && source.is(at + 3, b')') =>
+                        && source.is(at + 3, b')')
+                        && source.is(at + 4, b'.')
+                        && source.is(at + 6, b'(')
+                        && self.syntax.name(at + 5).is_some_and(|name| {
+                            matches!(
+                                name,
+                                "Set"
+                                    | "SetZero"
+                                    | "SetBool"
+                                    | "SetInt"
+                                    | "SetUint"
+                                    | "SetLen"
+                                    | "SetCap"
+                            )
+                        }) =>
                 {
                     if let Some(What::Text(name)) = source.what(at + 2) {
                         if let Some(field) = Field::named(name) {
-                            self.indirect.insert(field);
-                            self.unresolved(report, field, at);
+                            let shape = self.reflect_value(at - 1)?;
+                            match self.selected(shape, field, 0)? {
+                                Some((Selection::Known(kind), _)) => {
+                                    self.indirect.insert((field, Some(kind)));
+                                    self.unresolved(report, field, at);
+                                }
+                                Some((Selection::Open, _)) => self.unresolved(report, field, at),
+                                _ => {}
+                            }
                         }
                     }
                 }
                 What::Sign(b'&') if self.unary_address(at) => {
                     let target = self.address_operand(at)?;
-                    if let Some(target) = self.target(target, report)? {
-                        self.indirect.insert(target.field);
+                    if let Some(target) = self.target(target)? {
+                        self.indirect.insert((target.field, target.owner));
                         self.unresolved(report, target.field, target.at);
                     }
                     self.record_mutation(target, 0)?;
@@ -765,9 +846,9 @@ impl<'a> Reader<'_, 'a> {
                     let args = self.syntax.split((at + 1, end), &self.work)?;
                     if self.builtin(callee, "copy")? {
                         if let Some(&dest) = args.first() {
-                            if let Some(target) = self.target(dest, report)? {
+                            if let Some(target) = self.target(dest)? {
                                 if matches!(target.field, Field::Suites) {
-                                    self.indirect.insert(target.field);
+                                    self.indirect.insert((target.field, target.owner));
                                     self.unresolved(report, target.field, target.at);
                                 }
                             }
@@ -778,9 +859,9 @@ impl<'a> Reader<'_, 'a> {
                             let spread =
                                 to >= from + 3 && (to - 3..to).all(|one| source.is(one, b'.'));
                             let arg = (from, to - 3 * usize::from(spread));
-                            if let Some(target) = self.target(arg, report)? {
+                            if let Some(target) = self.target(arg)? {
                                 if matches!(target.field, Field::Suites) {
-                                    self.indirect.insert(target.field);
+                                    self.indirect.insert((target.field, target.owner));
                                     self.unresolved(report, target.field, target.at);
                                 }
                             }
@@ -792,6 +873,34 @@ impl<'a> Reader<'_, 'a> {
             }
         }
         Some(())
+    }
+
+    fn reflect_value(&self, mut end: usize) -> Option<Option<(Kind, usize)>> {
+        let source = self.source();
+        while end >= 4 && source.is(end - 1, b')') {
+            self.work.spend(1)?;
+            let Some(open) = self.syntax.mate(end - 1).filter(|&open| open >= 3) else {
+                break;
+            };
+            if !source.is(open - 2, b'.') {
+                break;
+            }
+            match self.syntax.name(open - 1) {
+                Some("Elem") if open + 2 == end => end = open - 2,
+                Some("ValueOf")
+                    if self
+                        .syntax
+                        .name(open - 3)
+                        .and_then(|name| source.imports.get(name))
+                        .is_some_and(|import| import.path == "reflect")
+                        && self.local(open - 3)?.is_none() =>
+                {
+                    return self.receiver((open + 1, end - 1), 0);
+                }
+                _ => break,
+            }
+        }
+        Some(None)
     }
 
     fn is_slice_expression(&self, span: Span, steps: usize) -> Option<bool> {
@@ -874,41 +983,53 @@ impl<'a> Reader<'_, 'a> {
         )
     }
 
-    /// The type of the literal that begins here, and how many lists it is in.
-    fn literal(&self, open: usize) -> Option<Option<(Kind, usize)>> {
-        let source = self.source();
-        let Some(name) = open
+    fn literal_head(&self, open: usize) -> Option<usize> {
+        let name = open
             .checked_sub(1)
-            .filter(|&at| self.syntax.name(at).is_some())
-        else {
-            return Some(None);
-        };
-        let from = if name > 1 && source.is(name - 1, b'.') {
+            .filter(|&at| self.syntax.name(at).is_some())?;
+        let from = if name > 1 && self.source().is(name - 1, b'.') {
             name - 2
         } else {
             name
         };
+        Some(from)
+    }
+
+    fn literal_context(&self, from: usize) -> bool {
+        matches!(
+            from.checked_sub(1).and_then(|at| self.source().what(at)),
+            Some(
+                What::Sign(b'=' | b'(' | b',' | b'&' | b'*' | b']' | b':' | b'{')
+                    | What::Name("return")
+            )
+        )
+    }
+
+    /// The type of the literal that begins here, and how many lists it is in.
+    fn literal(&self, open: usize) -> Option<Option<(Kind, usize)>> {
+        let Some(from) = self
+            .literal_head(open)
+            .filter(|&from| self.literal_context(from))
+        else {
+            return Some(None);
+        };
         let shape = self.ty((from, open), 0)?;
-        Some(shape.map(|(kind, depth)| (kind, depth + source.lists(open))))
+        Some(shape.map(|(kind, depth)| (kind, depth + self.source().lists(open))))
     }
 
     fn setting(
         &self,
         field: Field,
+        owner: Kind,
         value: Option<Span>,
         indexed: bool,
         site: &mut Site<'_, '_>,
     ) -> Option<()> {
-        if self.indirect.contains(&field) {
-            if matches!(field, Field::Checks) {
-                site.report.unrelated.insert(site.at);
-            }
+        if self.indirect.contains(&(field, None)) || self.indirect.contains(&(field, Some(owner))) {
             self.unresolved(site.report, field, site.at);
             return Some(());
         }
-        if matches!(field, Field::Checks) {
-            site.report.checks.insert(site.at);
-        }
+        let before = site.report.found.len();
         let complete = match value {
             Some(span) => self.value(
                 field,
@@ -916,14 +1037,15 @@ impl<'a> Reader<'_, 'a> {
                 matches!(field, Field::Suites) && !indexed,
                 0,
                 site,
-            )?,
-            None => false,
+            ),
+            None => Some(false),
         };
-        if !complete {
+        if complete != Some(true) {
+            site.report.found.truncate(before);
             site.report
                 .mark(field.unread(), self.source().tokens[site.at].line);
         }
-        Some(())
+        complete.map(|_| ())
     }
 
     fn value(
@@ -1093,7 +1215,6 @@ impl<'a> Reader<'_, 'a> {
             algorithm,
             function: None,
             checks,
-            is_open: false,
             symbol,
             line: self.source().tokens[site.at].line,
             caller: site.caller.clone(),

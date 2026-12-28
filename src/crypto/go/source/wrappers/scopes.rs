@@ -871,6 +871,10 @@ impl<'a> Scopes<'a> {
         }
     }
 
+    pub(super) fn package_declares(&self, name: &str) -> bool {
+        self.blocks[0].names.contains_key(name)
+    }
+
     pub(super) fn local(&self, at: usize, name: &str, work: &Work<'_>) -> Option<Option<Local>> {
         Some(self.find(at, name, work)?.map(|id| self.locals[id]))
     }
