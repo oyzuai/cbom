@@ -16,7 +16,7 @@ mod zone;
 pub(super) use private::private_key;
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> bool {
-    // Comments are often in an older encoding, and what is no letter is no name.
+    // Comments and names can be in an older encoding.
     let text = String::from_utf8_lossy(file.bytes);
     let text = text.trim_start_matches('\u{feff}');
     zone::read(into, file, text) || bind::read(into, file, text)

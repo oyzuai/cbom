@@ -1171,6 +1171,13 @@ fn dns_reads_files_with_letters_of_older_encodings() {
         &[&zone[..], b"\xff IN NSEC3PARAM 1 0 0 -\n"].concat(),
         Limits::default(),
     );
+    assert_eq!(state(&answer), "covered", "{answer}");
+
+    let answer = scan(
+        "anything",
+        &[&zone[..], b"\xff IN \xff 1 0 0 -\n"].concat(),
+        Limits::default(),
+    );
     assert_eq!(state(&answer), "partial", "{answer}");
 
     let keys = b"// M\xfcller\nkey \"a\" { algorithm hmac-sha256; secret \"AAAA\"; };\n";
