@@ -214,13 +214,26 @@ fn spent(answer: &mut Value) {
 #[derive(Default)]
 struct Unexplained {
     names: HashSet<(String, String)>,
+    /// Of keys, what each is and for which algorithm. Those that don't say
+    /// which key they are stand apart.
+    keys: BTreeSet<(String, String)>,
+    unnamed_keys: BTreeSet<(String, String)>,
     /// Those that can be the same as one with another name.
     algorithms: Vec<Value>,
 }
 
 impl Unexplained {
     fn add(&mut self, finding: &Value) {
-        let is_new = self.names.insert(name_of(finding));
+        let name = name_of(finding);
+        if finding["kind"] == "key" {
+            let keys = match name {
+                Some(_) => &mut self.keys,
+                None => &mut self.unnamed_keys,
+            };
+            keys.insert(kind_of_key(finding));
+        }
+        let Some(name) = name else { return };
+        let is_new = self.names.insert(name);
         if is_new && finding["kind"] == "algorithm" {
             let keys = ["kind", "name", "family", "parameter", "mode"];
             let keys = keys.map(|key| (key.to_owned(), finding[key].clone()));
@@ -229,8 +242,19 @@ impl Unexplained {
     }
 
     fn could_be(&self, finding: &Value, work: &Work) -> bool {
-        if self.names.contains(&name_of(finding)) {
+        let name = name_of(finding);
+        if name.as_ref().is_some_and(|name| self.names.contains(name)) {
             return true;
+        }
+        if finding["kind"] == "key" {
+            let (what, algorithm) = kind_of_key(finding);
+            let fits = |(other, by): &(String, String)| {
+                let is_open = [&algorithm, by].iter().any(|one| *one == "Encrypted");
+                *other == what && (is_open || *by == algorithm)
+            };
+            // One of the two doesn't say which key it is.
+            return self.unnamed_keys.iter().any(fits)
+                || name.is_none() && self.keys.iter().any(fits);
         }
         if finding["kind"] != "algorithm" {
             return false;
@@ -240,9 +264,30 @@ impl Unexplained {
     }
 }
 
-fn name_of(finding: &Value) -> (String, String) {
+/// `private-key` and `EC`, which OpenSSH calls ECDSA.
+fn kind_of_key(finding: &Value) -> (String, String) {
+    let text = |key: &str| finding[key].as_str().unwrap_or_default();
+    let algorithm = text("algorithm").split('-').next().unwrap_or_default();
+    let algorithm = match algorithm {
+        "ECDSA" => "EC",
+        other => other,
+    };
+    (text("type").to_owned(), algorithm.to_owned())
+}
+
+/// What tells a finding from others, if anything does.
+fn name_of(finding: &Value) -> Option<(String, String)> {
     let text = |key: &str| finding[key].as_str().unwrap_or_default().to_owned();
-    (text("kind"), text("name"))
+    let name = match finding["kind"].as_str() {
+        Some("key") => format!(
+            "{}:{}",
+            text("type"),
+            finding["public_fingerprint"].as_str()?
+        ),
+        Some("certificate") => finding["fingerprint"].as_str()?.to_owned(),
+        _ => text("name"),
+    };
+    Some((text("kind"), name))
 }
 
 fn findings(answer: &Value) -> &[Value] {
@@ -254,6 +299,17 @@ fn findings(answer: &Value) -> &[Value] {
 fn is_alike(one: &Value, other: &Value) -> bool {
     if one["kind"] != other["kind"] {
         return false;
+    }
+    match one["kind"].as_str() {
+        Some("key") => {
+            return one["type"] == other["type"]
+                && one["public_fingerprint"].is_string()
+                && one["public_fingerprint"] == other["public_fingerprint"]
+        }
+        Some("certificate") => {
+            return one["fingerprint"].is_string() && one["fingerprint"] == other["fingerprint"]
+        }
+        _ => {}
     }
     // `cipher.NewCTR(block, iv)`, where nothing says what the block cipher is.
     let is_unknown = |finding: &Value| {
@@ -871,6 +927,33 @@ mod tests {
 
     fn own(source: &str, caller: &str) -> Value {
         json!({"evidence": "own-call", "location": "app", "source": source, "caller": caller})
+    }
+
+    /// A key without its public half can be any of its kind, and is no other.
+    #[test]
+    fn a_key_that_does_not_say_which_one_it_is_can_be_one_in_the_source() {
+        let key = |algorithm: &str, public: Option<&str>| {
+            let mut finding = json!({"kind": "key", "type": "private-key",
+                "algorithm": algorithm, "name": format!("{algorithm} private key"),
+                "occurrences": [{"evidence": "certificate", "location": "app/a.pem"}]});
+            if let Some(public) = public {
+                finding["public_fingerprint"] = json!(public);
+            }
+            json!({"detectors": [{"name": "cryptography", "state": "covered"}],
+                "findings": {"cryptography": [finding]}})
+        };
+        for (source, built, expected) in [
+            (("Ed25519", Some("a")), ("Ed25519", Some("a")), "yes"),
+            (("Ed25519", Some("a")), ("Ed25519", Some("b")), "not-found"),
+            (("Ed25519", Some("a")), ("Ed25519", None), "unknown"),
+            (("Ed25519", None), ("Ed25519", Some("a")), "unknown"),
+            (("ECDSA-P-256", Some("a")), ("EC-P-256", None), "unknown"),
+            (("RSA-2048", Some("a")), ("Ed25519", None), "not-found"),
+            (("RSA-2048", Some("a")), ("Encrypted", None), "unknown"),
+        ] {
+            let (words, _) = joined(key(source.0, source.1), key(built.0, built.1));
+            assert_eq!(words, [expected], "{source:?} {built:?}");
+        }
     }
 
     #[test]

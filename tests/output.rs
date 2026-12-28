@@ -187,6 +187,25 @@ fn a_terminal_defaults_to_text_and_honors_explicit_formats() {
     );
 }
 
+/// Different keys of the same kind are one line with their number.
+#[test]
+fn keys_of_a_kind_are_counted_on_one_line() {
+    let demo = Demo::new("counted-keys");
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/key-identity.zip");
+    let text = stdout(
+        demo.scan(&["--format", "text"])
+            .arg(&keys)
+            .output()
+            .unwrap(),
+    );
+    let (_, keys) = text.split_once("Keys\n").unwrap();
+    let rows: Vec<_> = keys
+        .lines()
+        .filter(|line| line.starts_with("  RSA-2048 private key"))
+        .collect();
+    assert_eq!(rows, ["  RSA-2048 private key | 2 keys"], "{text}");
+}
+
 #[test]
 fn certificates_end_on_a_day_and_private_keys_show_their_kind() {
     let demo = Demo::new("keys");
@@ -218,12 +237,16 @@ fn certificates_end_on_a_day_and_private_keys_show_their_kind() {
         .filter(|line| line.contains("private key"))
         .collect();
     assert!(
-        private.contains(&"  Encrypted private key"),
+        private.contains(&"  Encrypted private key | up to 2 keys"),
         "the report must list the encrypted private key by kind"
     );
     assert!(
-        private.iter().all(|line| line.ends_with(" private key")),
-        "a private key entry must end with the kind"
+        private.iter().all(|line| {
+            line.split(" | ")
+                .next()
+                .is_some_and(|kind| kind.ends_with(" private key"))
+        }),
+        "a private key entry must begin with the kind"
     );
     assert!(
         certificates.lines().any(|line| line.contains(".crt")),

@@ -8,8 +8,8 @@
 //! occurrences: [{evidence, location, line, symbol, caller, source}]}`. A `certificate` has
 //! `{kind, name, subject, issuer, serial, not_before, not_after, fingerprint,
 //! algorithms, seen, occurrences}` and a `key` has `{kind, name, type,
-//! algorithm, encrypted, seen, occurrences}`. What wasn't seen is left out.
-//! Nothing of a private key is ever written but what kind it is.
+//! algorithm, encrypted, public_fingerprint, key_place, seen, occurrences}`.
+//! Key fingerprints identify the public SubjectPublicKeyInfo.
 
 mod absorb;
 mod address;
@@ -304,12 +304,11 @@ pub struct Cryptography {
     library_report: Vec<Value>,
     /// By fingerprint.
     certificates: BTreeMap<String, (material::Certificate, Places)>,
-    /// By name, what it is, and whether a password protects it.
     #[serde(
         serialize_with = "crate::wire::pairs::serialize",
         deserialize_with = "absorb::keys"
     )]
-    keys: BTreeMap<(String, &'static str, bool), Places>,
+    keys: BTreeMap<(&'static str, material::KeyId), material::Key>,
     /// The names of the artifact's dependencies, in lower case, to tell their
     /// code from the project's own.
     packages: BTreeSet<String>,
@@ -850,6 +849,11 @@ impl Detector for Cryptography {
         if is_text {
             self.text(file.path);
         }
+        if let Some(read) = material::putty(self, file) {
+            read?;
+            self.read += 1;
+            return Ok(());
+        }
         let extension = material::extension::format(file)
             .map(|signature| material::extension::read(self, file, signature));
         if extension.is_some() {
@@ -1026,13 +1030,7 @@ impl Detector for Cryptography {
             places.render(&mut out, named);
             findings.push(out);
         }
-        for ((algorithm, what, encrypted), places) in &self.keys {
-            let words = what.replace('-', " ");
-            let mut out = json!({"kind": "key", "name": format!("{algorithm} {words}"),
-                "type": what, "algorithm": algorithm, "encrypted": encrypted});
-            places.render(&mut out, named);
-            findings.push(out);
-        }
+        material::keys(self, &mut findings, named);
         Outcome {
             state,
             reason,
