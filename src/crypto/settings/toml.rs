@@ -421,7 +421,7 @@ impl<'a> Toml<'a, '_> {
 
     /// Takes out what only lists packages. No such place is deeper than this.
     fn leave_packages(&mut self, file: &str, table: usize, path: &mut Vec<String>) {
-        const DEPTH: usize = 5;
+        const DEPTH: usize = 6;
         let entries = std::mem::take(&mut self.tables[table].entries);
         for (name, node) in entries {
             path.push(name);
@@ -449,9 +449,7 @@ impl<'a> Toml<'a, '_> {
                         self.report(reader, *table, path.inside(name));
                     }
                 }
-                Node::Value(value, line) => {
-                    self.report_value(reader, path, name, value, *line, false)
-                }
+                Node::Value(value, line) => self.report_value(reader, path, name, value, *line),
             }
         }
     }
@@ -463,7 +461,6 @@ impl<'a> Toml<'a, '_> {
         name: &str,
         value: &Value<'_>,
         line: u32,
-        list: bool,
     ) {
         match value {
             Value::Scalar(value) => {
@@ -471,13 +468,13 @@ impl<'a> Toml<'a, '_> {
                     && reader.password_hash(value, &path.shown(name), line);
                 if !is_kept {
                     let said = reader.said;
-                    reader.generic(path, name, value, line, list);
+                    reader.generic(path, name, value, line);
                     reader.unknown_password(said, value, &path.shown(name), line);
                 }
             }
             Value::Array(values) => {
                 for value in values {
-                    self.report_value(reader, path, name, value, line, true);
+                    self.report_value(reader, path, name, value, line);
                 }
             }
             Value::Inline(table) => self.report(reader, *table, path.inside(name)),

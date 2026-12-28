@@ -66,12 +66,12 @@ The last key part names the setting. A dot inside a quoted TOML key is part of t
 key. Earlier parts and enclosing tables carry TLS or cryptography context through all
 levels. For example, `[tls]` makes `min_version` a TLS version. The occurrence shows
 the two closest enclosing names and the last key part, at the line of the assignment.
-A name that selects algorithms can use a TOML list. Without a selecting name, only
-a scalar with a specific full algorithm or suite name counts, or a scalar with several
-of them, separated by commas, colons, semicolons or spaces. A text that names one in
-any other way gives an unread reason, whatever stands between the names. Bare labels such as `AES`, `DES` and `RSA`, TOML
-arrays, and lists of features or keywords supply no choice and give no reason. Fields
-for exclusions and disabled algorithms supply none either. A checksum digest is data.
+Each value of a TOML list counts as it would alone. Without a name that selects
+algorithms, only a value with a specific full algorithm or suite name counts, or one
+with several of them, separated by commas, colons, semicolons or spaces. A text that
+names one in any other way gives an unread reason, whatever stands between the names.
+Bare labels such as `AES`, `DES` and `RSA`, and lists of features or keywords supply no
+choice and give no reason. Fields for exclusions and disabled algorithms supply none either. A checksum digest is data.
 An explicit hash name in a checksum setting can name the algorithm.
 
 A setting that is turned on and has a version of TLS in its name allows that version.
@@ -81,7 +81,8 @@ a size or a port.
 
 Names of packages can be those of algorithms. They are passed over only in the places
 where `pyproject.toml`, `setup.cfg`, `tox.ini`, `Pipfile` and Gradle's `*.versions.toml`
-list them. Every other setting in these files is read as anywhere else.
+list them. In `pyproject.toml`, the warnings that tests and checks are told to ignore
+are passed over too. Every other setting in these files is read as anywhere else.
 
 Credential sections can contain ordinary algorithm settings. A scalar whose own
 name is a credential counts only if its complete value names an algorithm.

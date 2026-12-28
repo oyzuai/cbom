@@ -124,11 +124,13 @@ const PACKAGES: &[(&str, &[&str])] = &[
             "dependency-groups",
             "project.dependencies",
             "project.optional-dependencies",
+            "tool.deptry.per_rule_ignores",
             "tool.flit.metadata.dev-requires",
             "tool.flit.metadata.requires",
             "tool.flit.metadata.requires-extra",
             "tool.hatch.envs.*.dependencies",
             "tool.hatch.envs.*.extra-dependencies",
+            "tool.hatch.metadata.hooks.*.optional-dependencies",
             "tool.pdm.dev-dependencies",
             "tool.pdm.overrides",
             "tool.pixi.dependencies",
@@ -139,8 +141,16 @@ const PACKAGES: &[(&str, &[&str])] = &[
             "tool.poetry.dev-dependencies",
             "tool.poetry.extras",
             "tool.poetry.group.*.dependencies",
+            // Not packages, but the warnings that tests and checks pass over.
+            "tool.pytest.filterwarnings",
+            "tool.pytest.ini_options.filterwarnings",
+            "tool.ruff.lint.per-file-ignores",
             "tool.setuptools.dynamic.dependencies",
             "tool.setuptools.dynamic.optional-dependencies",
+            "tool.tox.*.deps",
+            "tool.tox.*.extras",
+            "tool.tox.env.*.deps",
+            "tool.tox.env.*.extras",
             "tool.uv.build-constraint-dependencies",
             "tool.uv.constraint-dependencies",
             "tool.uv.dev-dependencies",
@@ -513,23 +523,14 @@ impl Reader<'_, '_> {
 
     /// A file of an unknown program has no program-specific defaults, and its
     /// values do not become commands, addresses or paths to other files.
-    pub(super) fn generic(
-        &mut self,
-        path: SettingPath<'_>,
-        name: &str,
-        value: &str,
-        line: u32,
-        list: bool,
-    ) {
+    pub(super) fn generic(&mut self, path: SettingPath<'_>, name: &str, value: &str, line: u32) {
         let leaf = low(name);
         // `skip_tls_verify` skips a check, and not a word in a list.
         if ignored(name, &leaf) && !checks::is_setting(&leaf) {
             return;
         }
         if is_secret(&leaf) {
-            if !list {
-                self.secret_choice(&path.shown(name), value, line);
-            }
+            self.secret_choice(&path.shown(name), value, line);
             return;
         }
         let value = value.trim();
@@ -538,7 +539,7 @@ impl Reader<'_, '_> {
         }
         if is_name(&leaf) && leaf != "checksum" {
             // `tls_group`, and not where a file is.
-            if !list && is_crypto(name) && value.len() <= MAX_VALUE && !is_place(&leaf, value) {
+            if is_crypto(name) && value.len() <= MAX_VALUE && !is_place(&leaf, value) {
                 self.unnamed(path, name, &leaf, value, line);
             }
             return;
@@ -565,13 +566,10 @@ impl Reader<'_, '_> {
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
         if !purpose
-            && (list
-                || !specific_name(value)
+            && (!specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
-            if !list {
-                self.unnamed(path, name, &leaf, value, line);
-            }
+            self.unnamed(path, name, &leaf, value, line);
             return;
         }
         let shown = path.shown(name);
@@ -644,7 +642,7 @@ impl Reader<'_, '_> {
                 if self.file.budget.spend(64 + 4 * name.len()).is_none() {
                     return self.missed(name, line, TOO_MUCH);
                 }
-                self.generic(path, name, part, line, false);
+                self.generic(path, name, part, line);
             }
             return;
         }
