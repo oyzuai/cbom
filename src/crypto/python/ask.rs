@@ -1071,7 +1071,14 @@ impl Asker<'_, '_> {
                 if call.is_some_and(|call| {
                     is_client(path) && self.program.checks(call, path).checks != Checks::Unseen
                 }) => {}
-            Means::Tls(version) => self.place(tls(), None, path, own, version),
+            Means::Tls(version) => {
+                if let Some(facts) = call.and_then(|call| self.tls_method(path, call)) {
+                    let place = self.occurrence(path, own);
+                    self.into.found_versions(place, facts);
+                } else {
+                    self.place(tls(), None, path, own, version);
+                }
+            }
             Means::Named => self.jose_name(path, &path[path.rfind('.').map_or(0, |at| at + 1)..]),
             Means::Ssh => self.found(ssh(), None, path, own),
             means => match call {
@@ -1081,6 +1088,42 @@ impl Asker<'_, '_> {
                 None => {}
             },
         }
+    }
+
+    fn tls_method(&mut self, path: &str, call: (u32, u32)) -> Option<TlsVersions> {
+        let argument = match path {
+            "ssl.SSLContext" | "_ssl._SSLContext" => Arg(0, "protocol"),
+            "ssl.wrap_socket" => Arg(5, "ssl_version"),
+            "ssl.get_server_certificate" => Arg(1, "ssl_version"),
+            "OpenSSL.SSL.Context" => Arg(0, "method"),
+            _ => return None,
+        };
+        let values = self.arg(call, argument)?;
+        if let [Term::Library { path, from: None }] = values.as_slice() {
+            let name = self.program.names.text(*path);
+            if name.starts_with("ssl.PROTOCOL_") || name.starts_with("OpenSSL.SSL.") {
+                if let Some((Means::Tls(Some(version)), _)) =
+                    libraries::look_up(name).filter(|(_, length)| *length == name.len())
+                {
+                    return Some(TlsVersions::list([version]));
+                }
+            }
+            if matches!(
+                name,
+                "ssl.PROTOCOL_TLS"
+                    | "ssl.PROTOCOL_TLS_CLIENT"
+                    | "ssl.PROTOCOL_TLS_SERVER"
+                    | "ssl.PROTOCOL_SSLv23"
+                    | "OpenSSL.SSL.TLS_METHOD"
+                    | "OpenSSL.SSL.TLS_CLIENT_METHOD"
+                    | "OpenSSL.SSL.TLS_SERVER_METHOD"
+                    | "OpenSSL.SSL.SSLv23_METHOD"
+            ) {
+                return None;
+            }
+        }
+        self.missed("sets a TLS version that could not be read");
+        None
     }
 
     fn found_work(

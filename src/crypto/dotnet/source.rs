@@ -2133,11 +2133,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// A value and all that is asked of it.
     fn operand(&mut self, wanted: Option<&Type>) -> Value {
         let mut is_less = false;
+        let mut is_complement = false;
         let (mut waits, mut is_out, mut is_lent) = (false, false, false);
         loop {
             match self.what() {
                 What::Sign(b'-') => is_less = !is_less,
-                What::Sign(b'!' | b'~' | b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
+                What::Sign(b'~') => is_complement = !is_complement,
+                What::Sign(b'!' | b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
                 What::Name(AWAIT) if !matches!(self.ahead(1), What::Sign(b'=' | b';' | b')')) => {
                     waits = true;
                 }
@@ -2198,6 +2200,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         if is_less {
             value.number = value.number.and_then(i64::checked_neg);
+        }
+        if is_complement {
+            value.number = value.number.map(|number| !number);
+            value.bits = value.number.map_or(0, |number| number as i32);
         }
         value
     }
@@ -3565,6 +3571,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 .filter(|value| !value.is_choice)
                 .and_then(|value| value.number);
             let work = password_work(&member, iterations, None);
+            if super::is_tls_protocol_setting(&member) {
+                let mut place = reader.place.clone();
+                place.symbol = format!("{}.{name}", of.name);
+                super::tls_protocols(reader.into, place, number);
+            }
             reader.member(&member, number, bits, text.as_deref(), work);
             if super::takes_signature_hash(&member) {
                 let argument = if let Some(index) = super::legacy_signature_index(&member) {

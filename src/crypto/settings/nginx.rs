@@ -225,8 +225,11 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
                 reader.tls("listen ssl", line);
             }
             if values.iter().any(|value| value == "quic") {
-                // There is no other version for it.
-                reader.tls("listen quic", line).versions.insert("1.3");
+                // QUIC uses TLS 1.3 (RFC 9001, section 4.2).
+                reader
+                    .tls_versions("listen quic", line, TlsVersions::list(["1.3"]))
+                    .versions
+                    .insert("1.3");
             }
         }
         // To another server, whose certificate nginx only looks at if it is told to.

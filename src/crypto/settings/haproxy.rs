@@ -2,6 +2,7 @@
 //! own, and values that go through functions such as `,sha2(256)`.
 
 use super::{
+    super::TlsVersions,
     meaning::{alone, is_open, names_any, Reader, Setting, BROKEN, CHOSEN, KEYED, OPEN, UNKNOWN},
     names,
 };
@@ -244,7 +245,10 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
         "bind" => {
             // There is no other version for it.
             if first.starts_with("quic") && first.contains('@') {
-                reader.tls("bind quic", line).versions.insert("1.3");
+                reader
+                    .tls_versions("bind quic", line, TlsVersions::list(["1.3"]))
+                    .versions
+                    .insert("1.3");
             }
             options(reader, from(1), line);
         }
@@ -289,6 +293,17 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
 
 /// What `bind` and `server` have behind their address.
 fn options(reader: &mut Reader, words: &[String], line: u32) {
+    let has_other_restrictions = words.iter().any(|word| {
+        word.starts_with("no-tls")
+            || word.starts_with("no-ssl")
+            || matches!(word.as_str(), "ssl-min-ver" | "ssl-max-ver")
+    });
+    let one_forced = words
+        .iter()
+        .filter(|word| word.starts_with("force-"))
+        .take(2)
+        .count()
+        == 1;
     let mut words = words.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
@@ -317,7 +332,15 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
             _ => {
                 let version = word.strip_prefix("force-");
                 if let Some(version) = version.and_then(|name| names::version(name, false)) {
-                    reader.tls(word, line).versions.insert(version);
+                    let facts = if one_forced && !has_other_restrictions {
+                        TlsVersions::list([version])
+                    } else {
+                        TlsVersions::Unseen
+                    };
+                    reader
+                        .tls_versions(word, line, facts)
+                        .versions
+                        .insert(version);
                 }
             }
         }

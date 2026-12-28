@@ -876,10 +876,19 @@ alongside unread parts and can set the exit code or raise a SARIF finding to `er
 
 | Source of TLS versions | Facts used by the gate | Where support stays open |
 | --- | --- | --- |
-| nginx | A complete `ssl_protocols` list of explicit versions. | Unread list members and values supplied by a template or include. |
+| Apache | The final bare `SSLProtocol` or `SSLProxyProtocol` version is exact when every token is bare. Signed tokens and `all` give only the explicit versions still enabled. | The library's `all` set, invalid tokens and template values. |
+| nginx | A complete `ssl_protocols` list of explicit versions. A QUIC listener selects TLS 1.3. | Unread list members and values supplied by a template or include. |
+| HAProxy | `ssl-min-ver` and `ssl-max-ver` bounds, a single unopposed `force-tlsv*` option, and TLS 1.3 for QUIC. | Conflicting controls, defaults and an SSL hello used only for a health check. |
 | Node | Bounds from a literal options object passed to a resolved TLS API. | Open or overwritten options, unresolved callees and defaults. |
-| Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
-| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. | Runtime values and version summaries whose role is unresolved. |
+| Python | `ssl.SSLContext`, `_ssl._SSLContext`, `ssl.wrap_socket`, `ssl.get_server_certificate` and `OpenSSL.SSL.Context` take a version-specific method as an argument. A resolved SSL context also supplies explicit minimum and maximum assignments. | Flexible methods, arguments built at runtime and unresolved contexts. Version constants in other expressions supply no allowance. |
+| JVM source, class files and Android DEX | The platform's `SSLSocket`, `SSLServerSocket`, `SSLEngine` and `SSLParameters` protocol setters supply their explicit arrays. A readable array can supply individual names when an entry is unknown. | Arrays that escape or are assembled elsewhere, untraced dispatch, and `SSLContext` algorithms whose enabled protocols depend on the provider. |
+| C# and .NET assemblies | Known flag values at resolved `EnabledSslProtocols`, `SecurityProtocol` and `HttpClientHandler.SslProtocols` setters. | `None` and `SystemDefault`, unread values, and overloads whose protocol argument is not followed. An enum in a comparison supplies no setting. |
+| OpenSSL source and settings | A call to a version-specific `TLSv1_*` or `TLSv1_method` variant resolved through an OpenSSL include, a resolved bound setter, or a recognized minimum or maximum configuration field. | Flexible methods, unresolved calls and function values, binary imports alone, and settings whose role is unresolved. |
+| Go | Source and compiled TLS use without a protocol version fact. | The scanner does not follow Go configuration fields to per-place version bounds. |
+| PHP and Ruby | Protocol constant and TLS use summaries. | A name in source can be data, a disabled flag or a backend-specific selector. |
+| Rust | Versions represented by linked rustls source paths. | Linked material does not establish which versions the caller enables. |
+| curl | Versions mentioned by command options. | Download options, backend behavior and their overrides do not supply a per-place allowance. |
+| Mosquitto and Postfix | No product-specific version fact. | Generic settings cannot tell which daemon interprets a version, whether it is a bound, or whether it is excluded. |
 
 Signature digests are recorded where the reader has both the operation and its
 digest. These are the forms the readers can follow:

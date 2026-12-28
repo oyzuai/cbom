@@ -679,6 +679,7 @@ pub(super) struct Openings {
     pub calls: Vec<Opening>,
     pub iterations: BTreeMap<(usize, usize), i64>,
     pub signature_hashes: Vec<(usize, u32, Option<&'static str>)>,
+    pub protocols: Vec<(usize, u32, Option<i32>)>,
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
     /// The programs that it starts, with the index of the method.
@@ -701,6 +702,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
                 || is_client(member)
                 || super::is_password_call(member)
                 || super::takes_signature_hash(member)
+                || super::is_tls_protocol_setting(member)
         })
     {
         return Some(Openings::default());
@@ -712,6 +714,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let mut handed = Vec::new();
     let mut iterations = BTreeMap::new();
     let mut signature_hashes = Vec::new();
+    let mut protocols = Vec::new();
     for (index, method) in assembly.methods.iter().enumerate() {
         budget.spend(8 * method.code.len())?;
         let mut run = Run {
@@ -729,6 +732,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             handed: &mut handed,
             iterations: &mut iterations,
             signature_hashes: &mut signature_hashes,
+            protocols: &mut protocols,
         };
         run.follow(method.code, method.token)?;
     }
@@ -788,6 +792,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
         calls: known.collect(),
         iterations,
         signature_hashes,
+        protocols,
         is_handed: handed.iter().any(|value| program.is_tls(value)),
         commands,
     })
@@ -815,6 +820,7 @@ struct Run<'a, 'b> {
     handed: &'b mut Vec<Value>,
     iterations: &'b mut BTreeMap<(usize, usize), i64>,
     signature_hashes: &'b mut Vec<(usize, u32, Option<&'static str>)>,
+    protocols: &'b mut Vec<(usize, u32, Option<i32>)>,
 }
 
 impl Run<'_, '_> {
@@ -1131,6 +1137,10 @@ impl Run<'_, '_> {
         let Some(shape) = self.assembly.shapes.get(&token) else {
             // How much it takes from the stack isn't known.
             if let Some(member) = self.assembly.members.get(&token) {
+                if super::is_tls_protocol_setting(member) {
+                    self.budget.spend(64)?;
+                    self.protocols.push((self.method, token, None));
+                }
                 if opened(&member.namespace, &member.kind, &member.name).is_some() {
                     self.program.kept += 8;
                     self.found.push((self.method, token, Value::open()));
@@ -1150,6 +1160,11 @@ impl Run<'_, '_> {
         given.reverse();
         let value = match self.assembly.members.get(&token) {
             Some(member) => {
+                if super::is_tls_protocol_setting(member) {
+                    self.budget.spend(64)?;
+                    let number = given.last().and_then(|value| value.number);
+                    self.protocols.push((self.method, token, number));
+                }
                 if super::takes_signature_hash(member) {
                     self.budget.spend(64)?;
                     let digest = if let Some(index) = super::legacy_signature_index(member) {

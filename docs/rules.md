@@ -47,7 +47,7 @@ conditions. All conditions on a line must match for that rule to break.
 | `min_bits` | The numeric size is lower than this many bits. Named `ffdhe` groups carry their modulus size. |
 | `min_level` | The recorded classical security level is lower than this many bits. |
 | `mode`, `curve` | The recorded mode or curve has this name, for example `cbc` or `P-256`. |
-| `protocol_version` | TLS names or allows this SSL, TLS or DTLS version, for example `TLS 1.0`. |
+| `protocol_version` | The occurrence explicitly allows this SSL, TLS or DTLS version, for example `TLS 1.0`. |
 | `use` | The occurrence has this use: `signature`, `key-exchange`, `hash`, `cipher` or `password`. |
 | `evidence` | The evidence is `own-call`, `dependency-call`, `source`, `config`, `linked`, `certificate` or `library-name`. |
 | `ships` | The source join reports `yes`, `dependency` or `not-found`. |
@@ -65,12 +65,28 @@ when several places share the asset. An algorithm name outside the catalog leave
 algorithm rules open unless the spelling has an unambiguous mapping. A bare
 password-encryption scheme may also leave its constituent algorithms open.
 
-A complete TLS version list answers for the place that names it. A minimum
+A complete TLS version list answers for every version at its occurrence. A named
+allowance breaks the matching rule and leaves other versions open. A minimum
 excludes versions below it and allows versions from that endpoint through an
-explicit maximum. A maximum alone leaves earlier versions open. Defaults, partial
-lists and combined version summaries from older scans leave unspecified support
-open. Places omitted by the occurrence limit and absent coverage are reported
-alongside the gate.
+explicit maximum. A maximum alone leaves earlier versions open. A conflicting
+fact leaves the occurrence open. Defaults and combined version summaries from
+older scans leave unspecified support open. Places omitted by the occurrence
+limit and absent coverage are reported alongside the gate.
+
+Python's version-specific `ssl` protocol arguments and OpenSSL's version-specific
+TLS methods select a single version. A complete array passed to Java's
+`setEnabledProtocols` or `SSLParameters.setProtocols` gives the whole list.
+In Apache, a bare name in `SSLProtocol` or `SSLProxyProtocol` replaces the current
+list. Each `+` or `-` then adds or removes its version. The rule only uses explicit
+additions left in a directive with `all` or signed tokens. A .NET protocol setter
+with a known `SslProtocols` mask contributes the versions selected by its flags.
+An operating-system default leaves the answer open. [Python ssl](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLSv1),
+[OpenSSL methods](https://docs.openssl.org/3.5/man3/SSL_CTX_new/),
+[Java SSLSocket](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLSocket.html#setEnabledProtocols(java.lang.String%5B%5D)),
+[Java SSLParameters](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLParameters.html#setProtocols(java.lang.String%5B%5D)),
+[Apache directive](https://httpd.apache.org/docs/2.4/mod/mod_ssl.html#sslprotocol),
+[Apache parser](https://github.com/apache/httpd/blob/2.4.66/modules/ssl/ssl_engine_config.c#L1346-L1418),
+[.NET protocol flags](https://learn.microsoft.com/en-us/dotnet/api/system.security.authentication.sslprotocols).
 
 The signature rows inventory self-signed roots too. This records what the
 certificate says about its signature even when a client uses that certificate as a

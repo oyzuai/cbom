@@ -21,7 +21,7 @@ use super::{
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     checks::MAYBE,
     derivations, name as short, rust, settings, without_end, Cryptography, Evidence, File,
-    Occurrence, WorkValue, LIBRARY,
+    Occurrence, TlsVersions, WorkValue, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
 use runtime::Version;
@@ -987,6 +987,18 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     }
     // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    for (method, token, value) in openings.protocols {
+        let member = &assembly.members[&token];
+        let place = Occurrence {
+            evidence,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: format!("{}.{}", member.kind, member.name),
+            caller: Some(assembly.methods[method].caller()),
+            source: None,
+        };
+        tls_protocols(into, place, value);
+    }
     for (method, token, digest) in openings.signature_hashes {
         let member = &assembly.members[&token];
         let place = Occurrence {
@@ -1463,17 +1475,51 @@ fn one_go(name: &str) -> Option<&'static str> {
 }
 
 /// The bits of `SslProtocols`.
-fn versions(bits: i32) -> impl Iterator<Item = &'static str> {
-    [
-        (0x30, "SSL 3.0"),
-        (0xc0, "1.0"),
-        (0x300, "1.1"),
-        (0xc00, "1.2"),
-        (0x3000, "1.3"),
-    ]
-    .into_iter()
-    .filter(move |(bit, _)| bits & bit != 0)
-    .map(|(_, version)| version)
+const SSL_PROTOCOLS: [(i32, &str); 6] = [
+    (0xc, "SSL 2.0"),
+    (0x30, "SSL 3.0"),
+    (0xc0, "1.0"),
+    (0x300, "1.1"),
+    (0xc00, "1.2"),
+    (0x3000, "1.3"),
+];
+
+fn versions(bits: i32) -> impl Iterator<Item = &'static str> + Clone {
+    SSL_PROTOCOLS
+        .into_iter()
+        .filter(move |(bit, _)| bits & bit != 0)
+        .map(|(_, version)| version)
+}
+
+fn is_tls_protocol_setting(member: &Member) -> bool {
+    matches!(
+        (&*member.namespace, &*member.kind, &*member.name),
+        (
+            "System.Net.Security",
+            "SslClientAuthenticationOptions" | "SslServerAuthenticationOptions",
+            "set_EnabledSslProtocols"
+        ) | ("System.Net", "ServicePointManager", "set_SecurityProtocol")
+            | ("System.Net.Http", "HttpClientHandler", "set_SslProtocols")
+    )
+}
+
+fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>) {
+    let read = value.filter(|bits| {
+        bits & !0x3ffc == 0
+            && SSL_PROTOCOLS
+                .iter()
+                .all(|(mask, _)| bits & mask == 0 || bits & mask == *mask)
+    });
+    if read.is_none() {
+        into.missed(
+            &place.location,
+            "sets .NET TLS protocols that could not be read",
+        );
+    }
+    let versions = versions(read.unwrap_or(0));
+    into.found_versions(place, TlsVersions::named(versions.clone()))
+        .versions
+        .extend(versions);
 }
 
 /// What one of [`CHOOSES`] is asked for, or has when it isn't asked.

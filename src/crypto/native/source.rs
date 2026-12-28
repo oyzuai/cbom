@@ -1698,7 +1698,21 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             Some(Meaning::Tls(version)) => {
-                let finding = self.into.found(tls(), None, place(word));
+                let facts = if is_call
+                    && self.openssl
+                    && plain
+                    && !self.local.contains(word)
+                    && !self.values.contains_key(word)
+                    && word.starts_with("TLSv")
+                {
+                    TlsVersions::list(version)
+                } else {
+                    if version.is_some() && !self.local.contains(word) {
+                        self.reasons.insert(super::TLS_VERSION);
+                    }
+                    TlsVersions::Unseen
+                };
+                let finding = self.into.found_versions(place(word), facts);
                 finding.versions.extend(version);
             }
             Some(Meaning::Version(argument)) => {

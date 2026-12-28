@@ -30,8 +30,8 @@ use super::{
     marks::Table,
     name,
     rust::algorithm,
-    settings, shortened, Cryptography, Evidence, File, Occurrence, WorkValue, LIBRARY, MAX_KEPT,
-    MORE_PLACES,
+    settings, shortened, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkValue, LIBRARY,
+    MAX_KEPT, MORE_PLACES,
 };
 use crate::{Budget, SPENT};
 use class::{Class, Code, Constant, Member};
@@ -1002,6 +1002,37 @@ fn version(name: &str) -> Option<&'static str> {
         "TLSv1.3" => "1.3",
         _ => return None,
     })
+}
+
+fn sets_protocols(symbol: &str) -> bool {
+    symbol.ends_with(".setEnabledProtocols") || symbol == "SSLParameters.setProtocols"
+}
+
+fn protocol_list(
+    into: &mut Cryptography,
+    at: &Occurrence,
+    versions: impl IntoIterator<Item = Option<&'static str>>,
+) {
+    let mut read = Vec::new();
+    let mut complete = true;
+    for version in versions {
+        match version {
+            Some(version) => read.push(version),
+            None => complete = false,
+        }
+    }
+    let facts = if !complete {
+        into.missed(
+            &at.location,
+            "sets a list of TLS protocols that could not be read completely",
+        );
+        TlsVersions::named(read.iter().copied())
+    } else if read.is_empty() {
+        TlsVersions::List(0)
+    } else {
+        TlsVersions::list(read.iter().copied())
+    };
+    into.found_versions(at.clone(), facts).versions.extend(read);
 }
 
 /// Whether a text can only be the name of an algorithm or protocol.
@@ -2375,6 +2406,44 @@ impl<'a, 'b> Reading<'a, 'b> {
                     chosen(into, self.file.path);
                     continue;
                 };
+                if sets_protocols(asked.symbol) {
+                    let place = self.seen(asked.symbol, line(*at));
+                    let array = match value {
+                        Value::One(Source::Made(array))
+                            if !flow.scattered.contains(array)
+                                && !method.loose.contains(array)
+                                && !method.given.contains_key(array) =>
+                        {
+                            flow.array_lengths
+                                .get(array)
+                                .copied()
+                                .flatten()
+                                .map(|len| (array, len))
+                        }
+                        _ => None,
+                    };
+                    if let Some((array, len)) = array {
+                        let items = flow.placed.range((*array, 0)..=(*array, i32::MAX));
+                        if self.file.budget.spend(len).is_some() && items.clone().count() == len {
+                            protocol_list(
+                                into,
+                                &place,
+                                items
+                                    .enumerate()
+                                    .map(|(i, ((_, index), value))| match value {
+                                        Value::One(Source::Text(text))
+                                            if usize::try_from(*index) == Ok(i) =>
+                                        {
+                                            version(text)
+                                        }
+                                        _ => None,
+                                    }),
+                            );
+                            continue;
+                        }
+                    }
+                    protocol_list(into, &place, [None]);
+                }
                 let from = self.from(into, &method, value, Spot::of(line(*at)));
                 // One that is written here is told with what it is for.
                 if asked.on == CURVE

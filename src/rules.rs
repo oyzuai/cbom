@@ -420,26 +420,38 @@ fn functions(list: &Value) -> u8 {
 
 fn place_versions(value: &Value) -> Option<TlsVersions> {
     let fields = value.as_object()?;
+    let bits = |list: &Value| {
+        list.as_array()?.iter().try_fold(0, |bits, word| {
+            Some(bits | (1 << tls_version(word.as_str()?)?))
+        })
+    };
     if let Some(list) = fields.get("list") {
         if fields.len() != 1 {
             return None;
         }
-        let mut bits = 0;
-        for word in list.as_array()? {
-            bits |= 1 << tls_version(word.as_str()?)?;
-        }
-        return (bits != 0).then_some(TlsVersions::List(bits));
+        return Some(TlsVersions::List(bits(list)?));
     }
     let (mut min, mut max) = (None, None);
+    let mut named = TlsVersions::Unseen;
     for (key, word) in fields {
-        let version = tls_version(word.as_str()?)?;
         match key.as_str() {
-            "min" => min = Some(version),
-            "max" => max = Some(version),
+            "min" => min = Some(tls_version(word.as_str()?)?),
+            "max" => max = Some(tls_version(word.as_str()?)?),
+            "named" => {
+                let mask = bits(word)?;
+                if mask == 0 {
+                    return None;
+                }
+                named = TlsVersions::Named(mask);
+            }
+            "conflict" if fields.len() == 1 && word == true => return Some(TlsVersions::Conflict),
             _ => return None,
         }
     }
-    (min.is_some() || max.is_some()).then_some(TlsVersions::Bounds { min, max })
+    if min.is_some() || max.is_some() {
+        return Some(TlsVersions::bounds(min, max).merge(named));
+    }
+    (named != TlsVersions::Unseen).then_some(named)
 }
 
 fn properties<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a str> {

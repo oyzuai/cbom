@@ -4,7 +4,7 @@
 use super::{
     super::{
         checks::{Checks, MAYBE},
-        Evidence,
+        Evidence, TlsVersions,
     },
     lines::{joined, variables},
     meaning::{
@@ -235,7 +235,11 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
         | "tlsengine" => {
             reader.tls(name, line);
         }
-        "sslprotocol" | "sslproxyprotocol" | "tlsprotocol" | "tlsproxyprotocol" | "nssprotocol" => {
+        "sslprotocol" | "sslproxyprotocol" => {
+            setting(name, &value, true);
+            protocols(reader, name, values, line);
+        }
+        "tlsprotocol" | "tlsproxyprotocol" | "nssprotocol" => {
             setting(name, &value, true);
         }
         "sslciphersuite" | "sslproxyciphersuite" => {
@@ -308,6 +312,60 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
         }
         _ => {}
     }
+}
+
+fn protocols(reader: &mut Reader, name: &str, words: &[String], line: u32) {
+    let mut allowed = std::collections::BTreeSet::new();
+    let mut complete = !words.is_empty();
+    for word in words {
+        let (action, protocol) = if let Some(rest) = word.strip_prefix(['+', '-']) {
+            complete = false;
+            (word.as_bytes().first().copied(), rest)
+        } else {
+            (None, word.as_str())
+        };
+        if protocol.eq_ignore_ascii_case("all") {
+            complete = false;
+            if action != Some(b'+') {
+                allowed.clear();
+            }
+            continue;
+        }
+        let version = match protocol.to_ascii_lowercase().as_str() {
+            "sslv2" if action == Some(b'-') => continue,
+            "sslv2" => Some("SSL 2.0"),
+            "sslv3" => Some("SSL 3.0"),
+            "tlsv1" => Some("1.0"),
+            "tlsv1.1" => Some("1.1"),
+            "tlsv1.2" => Some("1.2"),
+            "tlsv1.3" => Some("1.3"),
+            _ => None,
+        };
+        let Some(version) = version else {
+            reader.missed(name, line, UNKNOWN);
+            return;
+        };
+        // mod_ssl replaces the mask at every bare name and edits it for +/-.
+        // https://github.com/apache/httpd/blob/2.4.66/modules/ssl/ssl_engine_config.c#L1346
+        match action {
+            Some(b'-') => {
+                allowed.remove(version);
+            }
+            Some(b'+') => {
+                allowed.insert(version);
+            }
+            _ => {
+                allowed.clear();
+                allowed.insert(version);
+            }
+        }
+    }
+    let facts = if complete {
+        TlsVersions::list(allowed)
+    } else {
+        TlsVersions::named(allowed)
+    };
+    reader.tls_versions(name, line, facts);
 }
 
 fn algorithm(reader: &mut Reader, name: &str, value: &str, line: u32) {

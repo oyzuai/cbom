@@ -1,0 +1,116 @@
+"""Scan published files, check their saved CBOMs, and optionally compare a base build.
+
+From the repository root, run:
+    python tests/corpus/rules-named-tls.py ./target/debug/oyzu-cbom [BASE_BINARY]
+
+The checked-in JAR and DLL were made by compilers. To rebuild just the fixtures
+with OpenJDK 25.0.2 and .NET SDK 10.0.100, run these from the repository root:
+    mkdir -p target/named-tls-proof/java
+    javac -g:source,lines --release 17 -d target/named-tls-proof/java tests/corpus/src/java/planted/ex/Names.java
+    jar --create --file target/named-tls-proof/names.jar -C target/named-tls-proof/java .
+    cp -R tests/corpus/src/dotnet/planted target/named-tls-proof/dotnet
+    (cd target/named-tls-proof/dotnet && dotnet publish --nologo -o ../dll)
+Pass the resulting names.jar or dll/Planted.dll to the same scanner.
+"""
+
+import argparse
+import json
+import subprocess
+from collections import Counter
+from pathlib import Path
+from urllib.request import urlretrieve
+
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "target" / "named-tls-proof"
+PUBLISHED = {
+    "test_ssl.py": "https://raw.githubusercontent.com/python/cpython/v3.11.11/Lib/test/test_ssl.py",
+    "s_client.c": "https://raw.githubusercontent.com/openssl/openssl/OpenSSL_1_0_2u/apps/s_client.c",
+}
+ANSWERS = ("broken", "kept", "unknown")
+
+
+def run(binary, *arguments):
+    result = subprocess.run([binary, *arguments], capture_output=True, timeout=120)
+    if result.returncode not in (0, 3):
+        raise RuntimeError((arguments, result.returncode, result.stderr.decode(errors="replace")))
+    return json.loads(result.stdout)
+
+
+def scan(binary, path, rules):
+    return run(binary, "scan", "--source", "--rules", rules, "--format", "json", path)
+
+
+def by_rule(report):
+    return {row["id"]: row for row in report["rules"]}
+
+
+def real_files(binary):
+    for name, url in PUBLISHED.items():
+        if not (OUT / name).exists():
+            urlretrieve(url, OUT / name)
+    rules = OUT / "proof.jsonl"
+    rules.write_text(
+        "".join(
+            json.dumps({
+                "id": name,
+                "because": "Read the configured version.",
+                "protocol_version": version,
+            }) + "\n"
+            for name, version in (("tls10", "TLS 1.0"), ("tls12", "TLS 1.2"), ("tls13", "TLS 1.3"))
+        ),
+        encoding="utf-8",
+    )
+    for path, expected in (
+        (OUT / "test_ssl.py", "tls10"),
+        (OUT / "s_client.c", "tls10"),
+        (ROOT / "tests/corpus/built/Planted.dll", "tls12"),
+        (ROOT / "tests/corpus/built/planted.jar", "tls13"),
+        (ROOT / "tests/corpus/built/planted.apk", None),
+    ):
+        saved_bom = OUT / "saved.cdx.json"
+        subprocess.run(
+            [binary, "scan", "--source", "--output", saved_bom, path],
+            check=True,
+            timeout=120,
+        )
+        live = scan(binary, path, rules)
+        saved = run(binary, "check", "--rules", rules, "--format", "json", saved_bom)
+        assert live == saved, path
+        print(path.name, {key: row["broken"] for key, row in by_rule(live).items()})
+        if expected:
+            assert by_rule(live)[expected]["broken"] > 0, (path, live)
+
+
+def compare(base, head):
+    files = subprocess.check_output(["git", "ls-files", "-z", "tests/corpus"], cwd=ROOT)
+    totals = {scope: [Counter(), Counter()] for scope in ("built", "other corpus files")}
+    losses = []
+    for name in files.decode().split("\0"):
+        if not name:
+            continue
+        path = ROOT / name
+        scope = "built" if name.startswith("tests/corpus/built/") else "other corpus files"
+        before, after = (by_rule(scan(binary, path, "broken-today")) for binary in (base, head))
+        for counts, rows in zip(totals[scope], (before, after)):
+            counts["files"] += 1
+            for answer in ANSWERS:
+                counts[answer] += sum(row[answer] for row in rows.values())
+        for rule, row in before.items():
+            if row["broken"] + row["kept"] > after[rule]["broken"] + after[rule]["kept"]:
+                losses.append((name, rule, {key: row[key] for key in ANSWERS},
+                               {key: after[rule][key] for key in ANSWERS}))
+    for scope, (before, after) in totals.items():
+        print(scope, "before", dict(before), "after", dict(after))
+    assert not losses, losses
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("head", type=Path)
+    parser.add_argument("base", nargs="?", type=Path)
+    args = parser.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    if args.base:
+        compare(args.base.resolve(), args.head.resolve())
+    real_files(args.head.resolve())

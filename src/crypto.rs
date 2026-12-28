@@ -223,14 +223,29 @@ pub(crate) enum TlsVersions {
     #[default]
     Unseen,
     List(u16),
+    Named(u16),
     Bounds {
         min: Option<u8>,
         max: Option<u8>,
+        #[serde(default)]
+        named: u16,
     },
     Conflict,
 }
 
 impl TlsVersions {
+    fn named(versions: impl IntoIterator<Item = &'static str>) -> Self {
+        let bits = versions
+            .into_iter()
+            .filter_map(tls_version)
+            .fold(0, |bits, version| bits | (1 << version));
+        if bits == 0 {
+            Self::Unseen
+        } else {
+            Self::Named(bits)
+        }
+    }
+
     fn list(versions: impl IntoIterator<Item = &'static str>) -> Self {
         let mut bits = 0;
         for word in versions {
@@ -249,22 +264,58 @@ impl TlsVersions {
     fn bound(version: &'static str, minimum: bool) -> Self {
         let version = tls_version(version);
         if minimum {
-            Self::Bounds {
-                min: version,
-                max: None,
-            }
+            Self::bounds(version, None)
         } else {
-            Self::Bounds {
-                min: None,
-                max: version,
-            }
+            Self::bounds(None, version)
+        }
+    }
+
+    pub(crate) fn bounds(min: Option<u8>, max: Option<u8>) -> Self {
+        if matches!((min, max), (Some(min), Some(max)) if min > max || (min < 6) != (max < 6)) {
+            Self::Conflict
+        } else {
+            Self::Bounds { min, max, named: 0 }
         }
     }
 
     pub(crate) fn merge(self, other: Self) -> Self {
+        // Open evidence leaves known allowances intact. An explicit contradiction wins.
         match (self, other) {
             (Self::Unseen, facts) | (facts, Self::Unseen) => facts,
             (first, second) if first == second => first,
+            (Self::Named(a), Self::Named(b)) => Self::Named(a | b),
+            (Self::Named(named), list @ Self::List(bits))
+            | (list @ Self::List(bits), Self::Named(named))
+                if named & !bits == 0 =>
+            {
+                list
+            }
+            (Self::Named(bits), bounds @ Self::Bounds { min, max, named })
+            | (bounds @ Self::Bounds { min, max, named }, Self::Named(bits)) => {
+                if (0..TLS_VERSIONS.len() as u8)
+                    .any(|v| bits & (1 << v) != 0 && bounds.answer(v) == Some(false))
+                {
+                    Self::Conflict
+                } else {
+                    Self::Bounds {
+                        min,
+                        max,
+                        named: named | bits,
+                    }
+                }
+            }
+            (
+                Self::Bounds { min, max, named: a },
+                Self::Bounds {
+                    min: other_min,
+                    max: other_max,
+                    named: b,
+                },
+            ) if min == other_min && max == other_max => Self::Bounds {
+                min,
+                max,
+                named: a | b,
+            },
             _ => Self::Conflict,
         }
     }
@@ -272,10 +323,10 @@ impl TlsVersions {
     pub(crate) fn answer(self, wanted: u8) -> Option<bool> {
         let same_protocol = |other: u8| (wanted < 6) == (other < 6);
         match self {
-            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
-                Some(bits & (1 << wanted) != 0)
-            }
-            Self::Bounds { min, max }
+            Self::List(bits) if bits < (1 << TLS_VERSIONS.len()) => Some(bits & (1 << wanted) != 0),
+            Self::Named(bits) if bits & (1 << wanted) != 0 => Some(true),
+            Self::Bounds { named, .. } if named & (1 << wanted) != 0 => Some(true),
+            Self::Bounds { min, max, .. }
                 if min
                     .into_iter()
                     .chain(max)
@@ -296,21 +347,31 @@ impl TlsVersions {
 
     fn render(self) -> Option<Value> {
         let word = |version: u8| TLS_VERSIONS.get(usize::from(version)).copied();
+        let names = |bits| {
+            TLS_VERSIONS
+                .iter()
+                .enumerate()
+                .filter_map(|(index, name)| (bits & (1_u16 << index) != 0).then_some(name))
+                .collect::<Vec<_>>()
+        };
         match self {
-            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
-                Some(json!({"list": TLS_VERSIONS.iter().enumerate()
-                .filter_map(|(index, name)| (bits & (1 << index) != 0).then_some(name))
-                .collect::<Vec<_>>()}))
+            Self::List(bits) if bits < (1 << TLS_VERSIONS.len()) => {
+                Some(json!({"list": names(bits)}))
             }
-            Self::Bounds { min, max } => {
+            Self::Named(bits) => Some(json!({"named": names(bits)})),
+            Self::Bounds { min, max, named } => {
                 let mut out = serde_json::Map::new();
                 for (key, version) in [("min", min), ("max", max)] {
                     if let Some(version) = version.and_then(word) {
                         out.insert(key.to_owned(), json!(version));
                     }
                 }
+                if named != 0 {
+                    out.insert("named".to_owned(), json!(names(named)));
+                }
                 (!out.is_empty()).then_some(Value::Object(out))
             }
+            Self::Conflict => Some(json!({"conflict": true})),
             _ => None,
         }
     }
