@@ -3362,11 +3362,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let before = self.at;
             // `size: 2048`
             if self.code.name(self.at).is_some() && self.ahead(1) == What::Sign(b':') {
-                if self
-                    .code
-                    .name(self.at)
-                    .is_some_and(|word| self.all.words.text(word) == "iterations")
-                {
+                // Visual Basic takes it in any spelling.
+                if self.code.name(self.at).is_some_and(|word| {
+                    let name = self.all.words.text(word);
+                    name.eq_ignore_ascii_case("iterations")
+                }) {
                     given.iterations = Some(given.values.len());
                 }
                 self.at += 2;
