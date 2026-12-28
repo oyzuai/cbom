@@ -109,15 +109,15 @@ const MAX_DEPTH: u8 = 6;
 
 /// The language of a text, by its name and how it begins.
 pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
+    if bytes.starts_with(VAULT) {
+        return Some(Format::Vault);
+    }
     let path = path.to_ascii_lowercase();
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
     let name = path.rsplit('/').next().unwrap_or(path);
     static NETWORK_SECURITY_CONFIG: [u8; 27] = crate::turned(b"network_security_config.xml");
     if name.as_bytes() == crate::mark(&NETWORK_SECURITY_CONFIG) {
         return Some(Format::AndroidPins);
-    }
-    if bytes.starts_with(VAULT) {
-        return Some(Format::Vault);
     }
     // `nginx.conf.j2` is what its name says before the end.
     let inner = without_template(name);
