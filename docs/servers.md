@@ -1,121 +1,180 @@
 # Ask a server what cryptography it offers
 
-This is a proposal. The `server` command and the behavior described here do not exist yet.
+A file scan can tell you what cryptography a program contains. If you run a
+server, you also need to know what answers at its address. This proposal adds a
+separate command that asks the server and shows which settings its replies reveal,
+including older settings you may want to turn off.
 
-If you run a server, you can use the proposed `oyzu-cbom server example.com:443`
-to see which cryptography answers at that address. You get a CycloneDX bill of
-cryptography and a text report. See whether a reply picked an older TLS version
-or cipher suite, or selected `X25519MLKEM768`. The check can also read certificates
-sent in the clear. An SSH check lists the algorithms advertised before login.
-Only ask servers that you own or have permission to test.
+The proposed `oyzu-cbom server example.com:443` writes a text report and a
+CycloneDX bill of cryptography (CBOM). A TLS reply can show a version, cipher
+suite, key exchange group such as `X25519MLKEM768`, or a certificate sent in the
+clear. An SSH reply can list algorithms advertised before login. Only ask servers
+that you own or have permission to test.
 
-![The server command checks an explicit target, pins its address, and reads bounded replies. The scan command stays offline.](servers.svg)
+The first implementation covers TLS. The second adds SSH. `scan` reads files
+offline. An address found in a scan never starts a server check.
 
-`server` runs only when you name that command. `scan` reads files offline. An address
-found in a scan never starts a server check. Implementation starts after
-this proposal has passed a security review. The first implementation pull request
-covers TLS. The second adds SSH.
+![The server command checks its arguments, looks up names, and connects only to checked addresses within fixed limits. A failed lookup leaves a gap in the report. The scan command reads files offline.](servers.svg)
 
 ## Whom it may ask
 
-- `server` takes 1 to 20 target arguments. Each has one DNS name or IP address and
-  an optional decimal port from 1 to 65535. Use brackets around an IPv6 literal
-  when giving a port. TLS is the default and uses port 443. Select SSH explicitly
-  with `--protocol ssh`. Its default port is 22. No port changes the protocol.
-- Accept ASCII DNS labels of 1 to 63 bytes, up to 253 bytes for the name without
-  its final dot. Accept letters, digits, and interior hyphens. Accept international
-  names in their ASCII form. Lowercase the name and remove one final dot for
-  comparison and SNI. Accept IPv4 only as four decimal octets with no leading zeroes.
-  Reject ambiguous numeric names, IPv6 zones, URLs, paths, CIDR ranges, wildcards,
-  and list syntax. Read targets only from arguments. No file, standard input,
-  environment setting, scan, redirect, certificate, or lookup record adds targets.
-- Check all arguments before any lookup. Resolve each distinct name once, as an
-  absolute name, through the system resolver. Use its configured name service,
-  which may send DNS traffic. No proxy or program-specific environment setting
-  supplies a destination, changes resolution, or changes the probe. Take at most
-  5 seconds per lookup and accept at most 32 returned addresses. An empty, failed,
-  timed-out, or oversized result ends preflight with no target connection. DNS
-  aliases may yield addresses for the original name. They never add names to ask.
-- Normalize each address before checking it. Convert IPv4-mapped IPv6 addresses
-  in either spelling to IPv4. Reject other IPv6 literals with a dotted tail, the
-  deprecated IPv4-compatible range `::/96` except `::1`, and the known translation
-  or tunnel prefixes `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16`, and `2001::/32`.
-  Apply prefix rules to address bytes, including answers from the resolver. A
-  router can apply its own translation to a unicast destination. A client cannot
-  infer that translation from the address alone. [RFC 4291, §2.5.5][ipv6],
-  [RFC 6052][translation], [IANA IPv4][iana4], [IANA IPv6][iana6].
-- Reject IPv4 `0.0.0.0/8`, `169.254.0.0/16`, `224.0.0.0/4`, and `240.0.0.0/4`,
-  including `255.255.255.255`. Reject IPv6 `::`, `fe80::/10`, and `ff00::/8`.
-  Reject directed broadcasts identified by the local interface or route and use
-  only ordinary TCP sockets with no broadcast option. A remote subnet's prefix
-  is generally unavailable to the client. Also reject the known metadata addresses
-  `100.100.100.200`, `fd00:ec2::254`, and `fd20:ce::254`. Other private and loopback
-  addresses can be checked with permission. [IANA IPv4][iana4], [IANA IPv6][iana6],
-  [Alibaba Cloud][alibaba], [AWS][aws], [Google Cloud][gcp].
-- If any address for any target is forbidden, reject the whole run before the
-  first target TCP connection. Otherwise deduplicate the addresses and sort by
-  family, IPv4 first, then by address bytes. Pin the first address and the port.
-  The dialer accepts only the checked numeric socket address. It never resolves
-  a name, tries a second address, or follows a reply to another destination. An
-  identical target is checked once. Different names and ports that pin to the
-  same IP share the IP's limits.
+`server` reads targets only from arguments. No file, standard input, environment
+setting, scan, redirect, certificate, or lookup record adds targets. Reading a
+target list from a file or CBOM in a later version requires a separate security
+review, an explicit flag, and the same checks before any connection. That flag
+would leave the `--allow-private` requirement in place.
 
-| Situation | What you read |
-| --- | --- |
-| Several addresses pass preflight | `Asked 192.0.2.10:443 (1 of 3 addresses, the others were not checked)` |
-| A name returns one allowed address and one link-local address | `Target refused: name resolved to a blocked address. No server was checked.` |
-| The input is `[::ffff:169.254.169.254]:443` or `[::ffff:a9fe:a9fe]:443` | `Target refused: blocked address 169.254.169.254.` |
-| The input is `[::ffff:192.0.2.10]:443` | `Asked 192.0.2.10:443` |
-| DNS changes after preflight | `Asked 192.0.2.10:443`, the pinned address. If it cannot be reached, the text gives that address and the reason. |
+The GitHub Action has no `server` input in the first version. If the Action adds
+the command later, it must take targets only from workflow inputs. A file in the
+checked-out repository must never choose where the runner connects.
+
+### Target syntax and name lookups
+
+Each target has one DNS name or IP address and can include a decimal port.
+Put brackets around an IPv6 literal when you give a port. TLS is the default
+protocol. Use `--protocol ssh` for SSH. The table below lists the port defaults
+and input limits.
+
+DNS names use ASCII letters, digits, and interior hyphens. Write international
+names in their `xn--` form. Lowercase the name and remove one final dot for
+comparison and for TLS server name indication (SNI), the name sent in the
+ClientHello. Write IPv4 literals as four decimal octets without leading zeroes.
+For anything parsed as a DNS name, reject a last label that is all digits or
+starts with `0x` or `0X`. This rules out alternate numeric address spellings.
+Reject IPv6 zones, URLs, paths, CIDR ranges, wildcards, and list syntax.
+
+Check all arguments before any lookup. Look up each distinct DNS name once as
+an absolute name. Pass the port separately as a numeric service. Use the system
+resolver on every platform so the lookup follows the machine's hosts file and
+configured name service, including private DNS on a VPN. The name service may
+send DNS traffic. A DNS alias can lead to addresses for that name only.
+The command uses direct sockets and ignores proxy settings.
+
+Give each lookup its own worker and one-shot channel for the result. Wait for one
+lookup at a time. Check the clock before using an answer. At the deadline the main
+thread drops the receiver. A late answer cannot be pinned, logged, or reported.
+Once four timed-out workers are still running, stop starting lookups. Report
+each remaining name as
+`not reached (resolver not answering, lookup not started)`.
+The main thread never joins the workers. The process exits without waiting for
+them, and they do not extend the run deadline. A timed-out worker may keep sending
+queries to the configured resolver until the system's own timeout or process
+exit. It never connects to a target. Native cancellation on Windows and macOS
+can come later.
+
+An empty, failed, timed-out, or oversized lookup marks each target that uses
+that name as `not reached` with its reason. Other targets continue through the
+address checks. The address check could not see a timed-out name's answers.
+That name is never dialed.
+
+### Which addresses pass
+
+Apply the same rules to literal addresses and resolver answers. First convert
+IPv4-mapped IPv6 to IPv4, whether written with a dotted tail or in hexadecimal.
+Reject other IPv6 literals with a dotted tail. Apply the range checks to the
+address bytes.
+
+- **Always refused.** IPv4 `0.0.0.0/8`, `169.254.0.0/16`, `224.0.0.0/4`,
+  and `240.0.0.0/4` (including `255.255.255.255`). IPv6 `::`, `fe80::/10`,
+  `ff00::/8`, and the old IPv4-compatible range `::/96` except `::1`.
+  Refuse the translation and tunnel ranges `64:ff9b::/96`, `64:ff9b:1::/48`,
+  `2002::/16`, and `2001::/32`. Refuse directed broadcasts identified by a
+  local interface or route. The command uses ordinary TCP sockets with no
+  broadcast option. It cannot infer a remote subnet or a router's own
+  translation rules from the address alone. [RFC 4291, §2.5.5][ipv6],
+  [RFC 6052][translation], [IANA IPv4][iana4], [IANA IPv6][iana6].
+- **Always refused cloud addresses.** Alibaba Cloud metadata `100.100.100.200`
+  and the Azure platform address `168.63.129.16` stay blocked. So do the IPv6
+  addresses for AWS metadata (`fd00:ec2::254`), DNS (`fd00:ec2::253`), and time
+  (`fd00:ec2::123`), Google Cloud metadata (`fd20:ce::254`), and Oracle Cloud
+  metadata (`fd00:c1::a9fe:a9fe`). The IPv4 link-local block
+  `169.254.0.0/16` already covers the shared metadata address
+  `169.254.169.254` and the AWS time address `169.254.169.123`.
+  [Alibaba Cloud][alibaba], [Azure platform][azure], [Azure metadata][azuremeta],
+  [AWS metadata][aws], [AWS DNS][awsdns], [AWS time][awstime],
+  [Google Cloud][gcp], [Oracle Cloud][oci], [DigitalOcean][digitalocean].
+- **Refused unless `--allow-private` is set.** Loopback `127.0.0.0/8` and
+  `::1`. Private IPv4 `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16`.
+  Shared IPv4 `100.64.0.0/10`, protocol assignments `192.0.0.0/24`,
+  benchmarking `198.18.0.0/15`, and IPv6 unique local addresses `fc00::/7`.
+  The always-refused addresses in these ranges stay refused with the flag,
+  including the AWS, Google Cloud, and Oracle Cloud IPv6 metadata addresses.
+  A public name can point to an internal address. A script or CI job may also
+  pass targets on your behalf. The flag makes permission to check private
+  addresses explicit. [IANA IPv4][iana4], [IANA IPv6][iana6].
+
+The example ranges `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, and
+`2001:db8::/32` are allowed for documentation. On a DNS64/NAT64-only
+network, the resolver gives IPv4-only names translated IPv6 addresses that
+this policy refuses. Use a native IPv6 target, by name or literal.
+
+Finish checking all available answers before opening a target connection.
+A forbidden address in a literal or a lookup result rejects the whole run.
+For each name with a usable result, check every address before deduplicating.
+Sort by family, IPv4 first, then by address bytes. Pin the first address and
+the port. The dialer accepts only that checked numeric socket address. It
+never looks up the name again, tries a second address, or follows a reply to
+another destination. Check an identical target once. Different names or ports
+that pin to the same IP share that IP's limits.
 
 ## How much it may do
 
-These are fixed ceilings. An option can lower a count, a byte limit, or a
-deadline. The CLI rejects zero or any value above the ceiling before a lookup.
-The pause has a fixed minimum. No option lowers it.
+An option can lower a count, byte limit, or deadline. The command rejects zero
+or a value above the fixed ceiling before any lookup. The minimum pause is fixed.
 
 | Limit | Rule |
 | --- | --- |
-| Concurrency | One target TCP connection at a time across the run. Preflight lookups run one at a time, before dialing. |
-| Pause | At least 250 ms from the end of one TCP attempt until the start of the next, even across addresses or after a failed dial. |
-| Per host | At most 12 TCP attempts, 45 seconds of work, and 1,300,000 TCP payload bytes sent plus received per pinned IP. A failed dial counts. Time includes resolution, dial, write, read, parsing, and pauses before this host's attempts. Idle time while working on another host is excluded. Each lookup has its own 5-second preflight deadline. Debit its actual elapsed time from the pinned IP's remaining time once known. |
-| Per TCP attempt | At most 5 seconds from before the dial through the last parse or close. TLS offers 1–4 get 250,000 bytes each. Offers 5–7 get 16,384 bytes each, except offer 5 gets 250,000 bytes if it may read a certificate. An SSH attempt gets 65,536 bytes. Apply the smaller remaining host allowance on every operation. The byte count includes framing, alerts, and invalid bytes the process reads. The resolver has its own result and time limits. |
-| Stops | Dial each scheduled offer once. After TCP refusal, stop checking that target. After one timeout, the next distinct offer may run if time remains. Two consecutive timeouts stop all work for that IP. An attempt ending for any other reason breaks the timeout streak. Expired budgets prevent new attempts and mark skipped offers as `couldn't tell (limit reached)`. |
+| Target arguments | 1 to 20. DNS labels are 1 to 63 bytes and the whole name is at most 253 bytes without the final dot. Ports are 1 to 65535. The defaults are 443 for TLS and 22 for SSH. |
+| Per DNS name | 1 lookup, up to 5 seconds and 32 returned addresses before deduplication. Pin 1 checked address. |
+| Lookup workers | Wait for 1 lookup at a time. Stop starting lookups when 4 timed-out workers are still running. |
+| Across connections | 1 target socket at a time. Wait at least 250 ms from the end of one attempt to the start of the next, including after a failed dial or when changing addresses. |
+| Per connection attempt | Up to 5 seconds from before the dial through the last parse or close. TLS offers 1–4 each get 250,000 bytes. Offers 5–7 each get 16,384 bytes, except offer 5 gets 250,000 bytes if it may read a certificate. An SSH attempt gets 65,536 bytes. |
+| Per target | Up to 7 TLS attempts, or 4 with `--no-legacy`. SSH makes 1 attempt. Dial each scheduled offer at most once. Stop checking that target after a TCP refusal. |
+| Per pinned IP | Up to 12 TCP attempts, including failed dials, 45 seconds of work, and 1,300,000 payload bytes. Count lookup, dial, write, read, parse, and pauses before attempts for that IP. Exclude time spent on other IPs. Charge each distinct name's lookup time once to its pinned IP. A timeout allows the next distinct offer if time remains. Stop work for that IP after 2 consecutive timeouts. Any other result breaks the streak. |
+| Whole run | Up to 900 seconds from the start, including preflight and all pauses, and 26,000,000 target TCP payload bytes. The run has its own deadline and byte counter. Resolver traffic does not count as target TCP payload. |
+| TLS input | A plaintext record and an ordinary handshake body each hold at most 16,384 bytes. A session ID has at most 32 bytes. A Certificate body can hold its 3-byte list length plus up to 192 KiB of list data, with at most 16 DER certificates, each up to 64 KiB. |
+| SSH input | Up to 8 pre-banner lines. Each line and the identification line may have up to 255 bytes including the ending. The SSH packet payload cap is 32,768 bytes and the total packet cap is 35,000 bytes. Allow up to 8 `IGNORE` or `DEBUG` packets before the algorithm list. Each algorithm name may have up to 64 bytes. |
+| Memory | Up to 2 MiB of active server-derived buffers and parser state, including certificate parsing. Keep up to 64 KiB of report data per target. |
+| Planned TLS work | One distinct named IP takes up to 41.5 seconds at minimum spacing, including its lookup. Its full schedule sends and reads up to 1,282,768 bytes if offer 5 can read a certificate, or 1,049,152 bytes otherwise. A lookup and two timeouts at minimum spacing take up to 15.25 seconds. At 20 distinct IPs, plan for up to 140 attempts, 834.75 seconds and 25,655,360 bytes. |
+| Planned SSH work | One named IP takes up to 10 seconds and 65,536 bytes. At 20 distinct IPs, plan for up to 20 attempts, 204.75 seconds and 1,310,720 bytes. |
 
-Use a monotonic clock and absolute deadlines for I/O and parsing. Before each
-read or write, set its maximum to the remaining time and byte allowance. Check
-the clock again after progress, including partial I/O. Receiving one byte
-never restarts a timer. The OS may receive data beyond the application read cap.
-The command stops reading and closes its socket at the cap.
+Use absolute deadlines on a monotonic clock. Apply the smallest remaining time
+and byte allowance before each read or write. Recheck the clock after partial
+I/O and during parsing. Receiving one byte never restarts a timer. Count sent
+and received TCP payload, including framing, alerts, and invalid bytes. The OS
+may receive more than the command reads. Close the socket when a limit stops
+the exchange. An exhausted limit prevents new work in its scope. Mark skipped
+offers as `couldn't tell (limit reached)` and targets with no TCP connection
+as `not reached` with their reason.
 
-| One named host | Planned TCP attempts | Maximum work for one address with one name | TCP payload ceiling |
-| --- | ---: | ---: | ---: |
-| TLS | 7: four modern offers, then three legacy offers | 5 s lookup + 7 × 5 s + 6 × 0.25 s = 41.5 s at minimum spacing | 5 × 250,000 + 2 × 16,384 = 1,282,768 bytes if offer 5 may read a certificate. Otherwise 4 × 250,000 + 3 × 16,384 = 1,049,152 bytes. |
-| SSH | 1: identification and one algorithm list | 5 s lookup + 5 s = 10 s | 65,536 bytes |
+The planned times assume minimum spacing, include a lookup per name, and count
+the 19 pauses between targets in a full run. Scheduling can take longer. Shared
+IP budgets can cut the number of attempts. The independent run limits apply
+even if a later version changes the plan for a target.
 
-These totals fit within the IP limits. The 45-second deadline still applies if
-scheduling takes longer, a pause crosses hosts, or aliases share the budget.
-A silent TLS target still stops after two timeouts. With a lookup and one
-250 ms pause, those attempts can take 15.25 seconds.
-
-For 20 targets with distinct addresses, the full TLS schedule has 140 attempts,
-up to 25,655,360 payload bytes, and 834.75 seconds at the per-attempt deadlines
-and minimum spacing. The SSH schedule has 20 attempts, up to 1,310,720 bytes,
-and 204.75 seconds on the same basis. Both estimates include 20 lookups at 5
-seconds each and 19 pauses between targets.
-
-Send only the initial messages below and any TLS alerts needed to end the
-exchange. No login, password, client certificate, HTTP, malformed probe,
-vulnerability test, or application data. The server sees the connecting IP, the
-protocol messages, the TLS server name you typed if applicable, and the SSH tool
-version. Random fields come from the OS random source. No user name, machine
-name, environment value, or telemetry is sent.
+Send only the initial messages below and the TLS alerts needed to end the
+exchange. There is no login, password, client certificate, HTTP, malformed
+probe, vulnerability test, or application data. The peer sees the source IP,
+the protocol messages, and either the TLS server name you supplied (if any)
+or the SSH tool version. The OS supplies the random bytes. The command sends
+no user name, machine name, environment value, or telemetry.
 
 ## How it asks
 
 The first version uses direct TLS and SSH over TCP. STARTTLS for mail, databases,
 and LDAP, QUIC, IPsec, and importing testssl.sh or nmap results are outside this
 proposal.
+
+The docs and `server --help` explain the default TLS schedule in plain words.
+
+> The TLS check sends TLS 1.0, TLS 1.1, and older-suite TLS 1.2 hellos, including
+> RC4 and 3DES, to find outdated server settings. Current TLS client standards
+> forbid those old versions and RC4. These checks never complete a handshake
+> or carry application data. Intrusion detection may log the hellos as a scan
+> or temporarily block your address. Only ask servers you own or have
+> permission to test. Use `--no-legacy` to send only the four modern offers.
+
+[RFC 8996, §§4–5][oldtls], [RFC 7465, §2][rc4].
 
 ### TLS ClientHello
 
@@ -129,7 +188,7 @@ registry lookup runs during a check. [RFC 9846, §§4.2–4.3, 5.1][tls13],
 
 | Field | Offer 1, modern TLS 1.2 | Offers 2–4, TLS 1.3 |
 | --- | --- | --- |
-| TLS record | `16 03 03` and a 2-byte record length | `16 03 01` and a 2-byte record length, allowed for an initial ClientHello |
+| TLS record | `16 03 01` and a 2-byte record length | Same |
 | Handshake | `01` and a 3-byte body length | Same |
 | Body prefix | `03 03`, 32 random bytes, and `00` for an empty session ID | Same. `03 03` is the legacy version field. |
 | Cipher suite vector | `00 0c c0 2b c0 2f cc a9 cc a8 c0 2c c0 30` | `00 06 13 01 13 02 13 03` |
@@ -137,17 +196,21 @@ registry lookup runs during a check. [RFC 9846, §§4.2–4.3, 5.1][tls13],
 | Extensions | 2-byte total length, followed by the entries below | Same framing |
 
 Run the offers in order. Offer 2 mixes hybrid and classical groups, offer 3
-uses the hybrid group alone, and offer 4 uses only classical groups. Then try
-the older offers. Offer 5 reads a certificate only if offer 1 read none. That
-decision sets its byte limit before dialing.
+uses the hybrid group alone, and offer 4 uses only classical groups. Run the
+older offers last so their replies or any temporary block cannot affect the
+modern results already collected. Each offer has a fixed version and its own
+connection. The command never retries with a lower version. Offer 5 may read
+a certificate only if offer 1 read none. That decision sets its byte limit
+before dialing.
 
-| Offer | Version and first record | Cipher suite vector |
+| Offer | ClientHello version | Cipher suite vector |
 | --- | --- | --- |
-| 5, older suites | TLS 1.2 (`03 03`), record `16 03 03` | Length `00 34`, then all 26 codes below in order. |
-| 6 | TLS 1.1 (`03 02`), record `16 03 02` | Length `00 1c`, then the 14 codes marked `5–7`, in order. |
-| 7 | TLS 1.0 (`03 01`), record `16 03 01` | Same vector as offer 6. |
+| 5, older suites | TLS 1.2 (`03 03`) | Length `00 34`, then all 26 codes below in order. |
+| 6 | TLS 1.1 (`03 02`) | Length `00 1c`, then the 14 codes marked `5–7`, in order. |
+| 7 | TLS 1.0 (`03 01`) | Same vector as offer 6. |
 
-Use each offer's version in the first two bytes of the ClientHello body.
+Start every ClientHello record with `16 03 01`. Use each offer's version in
+the first two bytes of the ClientHello body.
 Record and handshake lengths, the random, empty session ID, and `01 00`
 compression methods use the framing above. Offers 5–7 use the same SNI and
 extensions as offer 1 except for the signature list below.
@@ -173,7 +236,7 @@ order, write these entries where applicable.
 
 | Extension | Data bytes and when to send them |
 | --- | --- |
-| `server_name` (`00 00`) | DNS targets only. Write the 2-byte list length `3 + N`, `00` for DNS name, a 2-byte length `N`, and the `N` ASCII bytes of the normalized input name without its final dot. Use the original target name for every offer, never its pinned IP or DNS alias. [RFC 6066, §3][sni]. |
+| `server_name` (`00 00`) | DNS targets only. Write the 2-byte list length `3 + N`, `00` for DNS name, a 2-byte length `N`, and the `N` ASCII bytes of the normalized input name without its final dot. Use that same name for every offer. [RFC 6066, §3][sni]. |
 | `supported_versions` (`00 2b`) | Offers 2–4 use `02 03 04` to offer exactly TLS 1.3. The other offers use the version in the ClientHello body. |
 | `supported_groups` (`00 0a`) | Offers 1 and 4–7 use `00 06 00 1d 00 17 00 18` for X25519, P-256, and P-384. The mixed probe uses `00 08 00 1d 00 17 00 18 11 ec`. The hybrid-only probe uses `00 02 11 ec`. `11 ec` is `X25519MLKEM768`, group 4588. It combines X25519 with ML-KEM-768. [RFC 10024, §7.1][hybrid], [IANA TLS groups][ianatls]. |
 | `signature_algorithms` (`00 0d`) | Offers 1–4 use `00 12 04 03 05 03 08 07 08 04 08 05 08 09 08 0a 04 01 05 01`. The last two identifiers cover RSA PKCS#1 certificate signatures in TLS 1.3 and can also be used in TLS 1.2. For offer 5, replace `00 12` with `00 16` and append `02 01 02 03` for RSA and ECDSA with SHA-1. Offers 6 and 7 omit the extension. |
@@ -185,11 +248,8 @@ order, write these entries where applicable.
 There is no PSK, resumption, ALPN, early data, padding extension, or application
 request. Offer 1 covers six ECDHE suites with RSA or ECDSA and AES-GCM or
 ChaCha20-Poly1305. A server may need a suite, group, signature, or ALPN outside
-these offers. The report leaves it unknown. The legacy checks deliberately
-send historical ClientHellos to look for outdated configurations. Current TLS
-standards prohibit offering RC4 and sending a ClientHello with TLS 1.0 or 1.1
-in its version field. The probes end before completing any handshake.
-[RFC 7465, §2][rc4], [RFC 8996, §§4–5][oldtls].
+these offers. An older server may also reject extensions in an older offer.
+Report what the reply shows and leave the rest unknown.
 
 ### TLS replies
 
@@ -320,8 +380,9 @@ may speak for the server. A different client or a different connection may get
 a different answer. The probes stop before authentication and do not enumerate
 every possible TLS suite or group. A TLS reply selects a suite. An SSH list
 advertises algorithms. `Took` and `picked` describe one reply. They give no
-answer for the other suites in that offer or for a full handshake. Every TLS
-report includes `SSL 3.0, NULL, anonymous, and export suites were not tested`.
+answer for the other suites in that offer or for a full handshake. Tie every
+legacy result to what answered at its pinned address. Every TLS report includes
+`SSL 3.0, NULL, anonymous, and export suites were not tested`.
 
 | Status | What makes it true |
 | --- | --- |
@@ -344,86 +405,125 @@ another name or without SNI. [RFC 6066, §3][sni], [IANA TLS alerts][ianatls].
 | Hybrid-only selects `X25519MLKEM768`, while classical-only gives a general alert or no reply | `X25519MLKEM768 offered. Classical-only: couldn't tell.` The first version cannot establish that a server insists on hybrid key exchange. |
 | A server ignores an empty key share | `TLS 1.3 group: couldn't tell (timeout)` or the actual failure reason. Two consecutive timeouts stop all remaining offers. Any earlier TLS 1.2 evidence stays visible. |
 | A TLS 1.2-only server answers a TLS 1.2 offer | `TLS 1.2 offered` and the selected suite, plus a group and certificates if read. Other version offers show `refused` only with a version alert. Silence or a general alert gives `couldn't tell`. |
-| Offer 5 gets a valid `c0 13` selection | `Offer 5 picked ECDHE-RSA-AES128-SHA from 26 older suites. The other suites were not tested individually.` Include the version picked in that reply. |
-| Offer 7 gets a valid RC4 selection | `Offer 7 took RC4 with TLS 1.0`. Include the exact IANA suite name. A general alert to offer 6 or 7 gives `couldn't tell`. |
+| Offer 5 gets a valid `c0 13` selection | `At this address, offer 5 picked TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA from 26 older suites.` Include the selected version and say that the other suites were not tested individually. |
+| Offer 7 gets a valid RC4 selection | `At this address, offer 7 took RC4 with TLS 1.0`. Include the exact IANA suite name. A general alert to offer 6 or 7 gives `couldn't tell`. |
 | TLS 1.3 answers and all older offers refuse their versions | `Certificate not read (only TLS 1.3 answered, and its certificates are encrypted)`. If an older offer gives no version answer, report its `couldn't tell` reason beside `TLS 1.3 certificate not read (encrypted)`. Any cleartext chain is labelled with the version that sent it. |
 | A balancer gives different replies | Show each answer beside its offer and IP. Add `Different replies at this address` when one TLS 1.3 offer selects the version and another explicitly refuses it. Also add it when offers 1 and 5 pick different versions, or one picks TLS 1.2 and the other explicitly refuses it. Show suite differences in the offer rows. The report gives no backend count. |
 
-The CBOM uses the same CycloneDX version and algorithm identifiers as a scan.
-Give a server component the original target, numeric address, port, protocol,
-and offer IDs. Use `oyzu-cbom:evidence=server` for positive findings. Keep refused,
-unknown, and skipped checks as explicit observation or coverage fields with
-reasons. Keep coverage incomplete for an endpoint that answers because the
-offers cover only a sample. Use unknown if nothing can be read. The text has
-the same statuses and reasons. No raw banners, certificate bodies, cookies, or
-peer-supplied diagnostic text enter either output.
+When you use `--no-legacy`, the text and CBOM say
+`TLS 1.0, 1.1 and older TLS 1.2 suites not tested (--no-legacy)`.
 
-Write the time of the check once as a UTC timestamp in report metadata and show
-the same time in text. Keep durations and random values out of reports. Keep
-probe rows in schedule order, preserve advertised SSH preference order, and
-sort other findings by endpoint, offer, and registry ID. Base the document
-identifier on the canonical evidence before adding the timestamp. Replaying
-identical replies and preflight results with a different clock changes only
-that timestamp and its text display.
+### The text and the bill
 
-Exit `2` for invalid arguments or a forbidden address. Report no completed
-check when preflight rejects the run. Codes `3` and `4` belong to the rules for
-reports. Exit `5` when a target was not reached. This includes a name that
-preflight cannot resolve and a target that never completes a TCP connection.
-Keep the results for reachable targets. A peer that connects and then sends
-nothing still gets `couldn't tell`. Exit `1` for local failures such as a failed
-report write.
-Otherwise exit `0`, regardless of the peer's algorithms or reply.
+`server` writes its own CycloneDX 1.7 document and uses the same algorithm
+identifiers as `scan`. It sets `oyzu-cbom:mode=server` in the document metadata.
+The metadata also records whether you used `--allow-private`. The first version
+has no way to merge this bill into a scan and writes no SARIF.
+
+Use one entry in CycloneDX `services` per target. Its `endpoints` list identifies
+the target by protocol, name or literal, and port, for example
+`tls://example.com:443`. Use service properties for the pinned address, the
+number of distinct addresses, and the offer IDs actually sent to that address.
+TLS uses IDs 1–7. SSH uses `ssh-kexinit` when the client sent its algorithm list.
+Omit unsent offers from that list. Give each scheduled offer its own outcome.
+Endpoint entries have no file component or `oyzu-cbom:location`.
+[CycloneDX 1.7 JSON reference][cyclonedx].
+
+Attach positive findings to the service's `bom-ref` and the offer ID with
+`oyzu-cbom:evidence=server`. The existing certificate reader works on the
+bytes from the reply. A certificate finding points to the service and the
+offer that produced it. It has no file path.
+
+An endpoint with usable evidence has coverage `incomplete` because the offers
+cover only a sample. Use `unknown` if nothing could be read. Endpoint coverage
+never says `complete`. The report never says `no cryptography found` for an
+endpoint. Keep reasons for refused, unknown, and skipped checks in both outputs.
+Keep a `not reached` entry for every target without a completed TCP connection.
+For a failed lookup, keep the target name, port, and protocol with coverage
+`unknown`, the reason, no address, and an empty list of offers sent. Count these
+targets in the summary.
+
+The report includes the targets you supplied and the IP pinned for each target.
+It can describe your internal network. Handle it like other internal documents.
+Output may show the count of addresses returned after deduplication. It shows
+no DNS alias chain or alternative address. A preflight error reports the reason
+without echoing a blocked address. Keep raw banners, certificate bodies, subject
+names, alternative names, cookies, and peer diagnostic text out of all output.
+The same rules apply to error messages and any verbose or debug output.
+
+Write the UTC time of the check once in the CBOM metadata and show that time in
+text. Keep durations and random values out. List offers in schedule order.
+Preserve the SSH peer's algorithm order. Sort other findings by endpoint,
+offer, and registry ID. Base the document identifier on the evidence before
+adding the timestamp. If the replies and preflight results stay the same,
+changing the clock changes only the timestamp shown in both formats.
+
+### Example and exit codes
+
+This is an excerpt of the proposed text for
+`oyzu-cbom server --no-legacy example.com alpha.example beta.example`.
+The command reaches two targets. The third lookup times out. The names and IPs
+are examples.
+
+```text
+What answered at this address
+example.com:443 — Asked 192.0.2.10:443 (1 of 3 addresses, the others were not checked)
+  TLS offers sent: 1, 2, 3, 4
+  Offer 1 picked TLS 1.2 and TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+alpha.example:443 — Asked 192.0.2.11:443
+  TLS offers sent: 1, 2, 3, 4
+beta.example:443 — not reached (lookup timed out)
+TLS 1.0, 1.1 and older TLS 1.2 suites not tested (--no-legacy)
+1 of 3 targets not reached
+```
+
+The example returns exit 5 and keeps all three entries in the CBOM.
+
+| Exit code | When it applies |
+| --- | --- |
+| `0` | Every target completed a TCP connection. If a peer connects and sends nothing, its offer is still marked `couldn't tell`. |
+| `1` | A local failure, such as a failed report write. |
+| `2` | An invalid argument or a forbidden address. Report that no check ran. |
+| `3`, `4` | Reserved here for the rules that apply to reports. |
+| `5` | At least one target was `not reached`. Keep the results for the other targets. |
 
 ## What could go wrong
 
-All connection tests in step 2 use services started by the test on `127.0.0.1`.
-Test address decisions and DNS changes with injected resolver and dialer
-results. They never dial a DNS fixture's external address or use live DNS.
-Check OpenSSL, nginx, Go, and OpenSSH in local containers with external network
-access disabled. Include an OpenSSL server limited to TLS 1.0 and TLS 1.1 with
-`-cipher 'ALL:@SECLEVEL=0'`. Include a separate TLS 1.2 server limited to CBC
-with `-cipher 'ECDHE-RSA-AES128-SHA:@SECLEVEL=0'`. Compare what those peers send
-with local `openssl s_client` and `ssh -vv` results within the same offers.
-A test of each limit must fail if that limit is removed. [OpenSSL server options][opensslserver].
+The implementation tests use peers that the test starts on `127.0.0.1` with
+`--allow-private`. Use an injected resolver and dialer to test address decisions
+without live DNS or external connections. Compare the results from local
+containers for OpenSSL, nginx, Go, and OpenSSH with those from local
+`openssl s_client` and `ssh -vv` using the same offers. Disable external network
+access in the containers. Try a server limited to TLS 1.0 and one limited to TLS 1.1 with
+`-cipher 'ALL:@SECLEVEL=0'` and a separate TLS 1.2 server limited to CBC with
+`-cipher 'ECDHE-RSA-AES128-SHA:@SECLEVEL=0'`. A test of each limit must fail if
+the implementation removes it. [OpenSSL server options][opensslserver].
 
-| Risk | What stops it | Step 2 test |
+| Risk | What stops it | Planned test |
 | --- | --- | --- |
-| A scan starts a connection, or a dependency does it for the scan | Only `src/server/` can resolve names or open sockets. The `scan` dispatcher has no path into that module. The CLI never starts another program for a server check. | On all platforms, check source for `std::net`, `ToSocketAddrs`, socket crates, resolver calls, and subprocess tools such as `curl` outside `src/server/`. Compare the resolved crate list to a person-approved list. Test that the checks reject a forbidden import and an extra crate. |
-| A network call escapes the source check | On GitHub's standard Linux runner, trace the full scan process tree. Fail on the first network syscall, including `socket` and `connect`. Trace libc lookup entry points separately since a lookup satisfied by a local file can make no network syscall. | Run `strace -f -e trace=network` on `scan` against the full corpus through every supported option and its applicable argument forms. The same trace checker must catch `server` dialing loopback. The libc lookup check must catch the test's positive control using a local hosts entry. Compare scan output byte for byte in a networkless namespace. On macOS and Windows, document that only the source and dependency test applies. |
-| An argument, DNS reply, or later lookup changes where traffic goes | Preflight the entire list, normalize and check all addresses, then dial only the pinned numeric address and port. | Check 20 and 21 inputs, invalid names and ports, files, standard input, mapped and blocked addresses, locally directed broadcasts, mixed DNS results, and a resolver that supplies a new address if called again. Assert zero target connects on preflight rejection and exactly one lookup per distinct name. Check the printed address and test alternate-address fallback is absent. |
-| Proxies, credentials, or follow-on protocols leak data | A direct socket and a fixed offer are the only ways to send. No ambient credentials, automatic discovery, or application requests. | Set proxy, TLS key-log, and credential environment traps. A loopback peer records every byte. Assert the exact initial messages and allowed shutdown, with zero requests for auth, application data, redirects, or certificate URLs. |
-| A server stalls, drips bytes, floods, or hangs up | Absolute deadlines and read caps apply before each operation. Partial evidence stays visible. | A local peer stalls, sends a byte just before an idle timeout, floods, and closes mid-record. Check the 5-second and 45-second deadlines with a controlled clock, one active socket, the 250 ms minimum pause, byte limits in both directions, and cleanup at the deadline. |
-| Repeated work overloads a host | Count failed dials, share limits across aliases and ports, stop after refusal or two consecutive timeouts as specified, and cap the knobs. | Exercise the 12th and 13th attempt using aliases, TCP refusal with one dial, one timeout followed by a different offer, and two timeouts with no later offer. Check that lowering any exposed limit works and raising one fails before dialing. |
-| Nested lengths lie, input is fragmented, or a certificate claims gigabytes | Byte readers have no socket access. Check lengths before using them. Bound active server-derived buffers and parser state to 2 MiB, including DER work. Bound retained report data to 64 KiB per target. Charge repeated or skipped input to the same byte and time budgets. | Feed split and coalesced TLS records, truncated vectors, bad SSH packet lengths and padding, overlong banners, duplicate extensions, and oversized certificate entries. Assert bounded buffering and specific reported gaps on every rejection. Add one byte-parser fuzz target for TLS and one for SSH in `fuzz/targets.json`. |
-| A peer writes a terminal escape, fake line, or forged evidence | Keep registry IDs and bounded validated names. Pass displayed names through `name()` and the terminal sanitizer. Escape JSON with the serializer. Omit all other peer text, including subject names that would need raw display. | Give the peer control characters, ANSI escapes, invalid UTF-8, and overlong names. Assert no raw control sequences in stdout or stderr and valid output JSON. Replay known, unknown, skipped, and conflicting replies with a fixed clock and compare the exact output. |
-| An answer looks stronger than the evidence | Keep one result per offer, preserve gaps, and attach certificate evidence to its TLS version. | Assert the output for an ignored key share, TLS 1.2-only and TLS 1.3-only modes, a cookie-only retry, SNI required, mixed balancer replies, all exit codes, and a peer whose only reply is a general alert or reset. Assert no hybrid requirement, trust verdict, or SSH negotiation from early replies. |
-| A legacy check overstates what an older reply shows | Older suites and versions have fixed offers after modern TLS. A reply gives one selected suite and version. | Assert the seven-offer order, exact suite and extension bytes, the cutoff after ServerHello or the optional certificate, and both byte limits for offer 5. Check old-version and CBC-only replies, RC4 with a scripted local peer, and `Different replies at this address` when offers 1 and 5 disagree on TLS 1.2. |
+| A scan connects or a dependency connects for it | Only `src/server/` can resolve names or open sockets. `scan` has no path into that module. `server` never starts another program. | On every platform, check for `std::net`, `ToSocketAddrs`, other socket and lookup APIs, socket crates, and subprocess tools such as `curl` outside `src/server/`. Compare the resolved crate list to one a maintainer approved. Prove the checks catch a forbidden import and an extra crate. |
+| A network call escapes the source check | Trace network calls and system lookups separately on the standard Linux runner. A lookup can use a hosts file without a network call. | Trace the full `scan` process tree with `strace -f -e trace=network` over the corpus and all supported options and argument forms. Fail on any network syscall. The trace must catch `server` dialing loopback. The lookup check must catch a lookup answered by a hosts file. Compare scan output byte for byte in a namespace without a network. On macOS and Windows, document that only the source and dependency checks apply. |
+| An argument or a lookup changes where the command connects | Check every address from each usable result and dial only the pinned IP and port. Refuse the run before the first connection if any checked address is forbidden. | Check 20 and 21 targets, name and port bounds, numeric aliases, argument-only input, mapped addresses in both forms, locally directed broadcasts, and a mixed allowed and forbidden answer. Use a resolver whose answer changes if called again. Assert one lookup per distinct name and no second address, stale address, or target dial after preflight rejection. |
+| A name points into the local network or to a cloud service | Private ranges require `--allow-private`. Always-refused addresses stay blocked with that flag. | Resolve a name to `127.0.0.1` and require the flag for it to pass. Test every refused range, the individual cloud addresses including `168.63.129.16` and the blocked IPv6 metadata addresses, and DNS64 answers. Test literals and DNS answers. Assert zero dials for a rejected run and check the private flag in report metadata. |
+| A lookup stalls or fails | Give each lookup its own deadline and discard answers that arrive late. Keep failed lookups visible while other targets continue. | Test results with 32 and 33 addresses, no answers, and resolver errors. Simulate a lookup that never returns and one that returns after 5 seconds. The run ends on time, never dials or prints the late answer, and reports the target as `not reached` with exit 5. Supply five names whose lookups would hang. The fifth lookup never starts. Check the reason in text and the CBOM, and confirm that a reachable target keeps its results. |
+| Proxies, credentials, or follow-on protocols leak data | Each connection uses a direct socket and a fixed offer. | Set proxy, TLS key-log, and credential environment traps. Record the outgoing bytes at a loopback peer. Check the exact initial messages and allowed shutdown. Assert zero requests for authentication, application data, redirects, or certificate URLs. |
+| A connection stalls, drips bytes, floods, or hangs up | Check absolute deadlines and both directions of the byte limits. Keep partial evidence. | With a controlled clock and loopback peers, check the 5-second attempt and 45-second IP deadlines, one active socket, and the 250 ms pause. Test byte caps for both protocols and cleanup at the deadline. Use stalling, flooding, slow bytes, and mid-record close. |
+| Many targets or aliases take too much time or traffic | Count failed dials, share the IP limits, and enforce separate run caps. | Exercise the 12th and 13th attempts with aliases and ports, the 1,300,000-byte IP limit, a single dial after TCP refusal, one timeout followed by a different offer, and two timeouts with no later offer. Check the defaults of 900 seconds and 26,000,000 bytes. Lower each run limit in turn and exhaust it across several targets while each IP is within its own limits. Check that raising a limit fails before lookup. |
+| Malformed lengths or repeated messages consume memory | Byte readers have no sockets. Check each length before reading or allocating. Charge repeated and discarded bytes to the same limits. | Feed split and coalesced records, truncated vectors, oversized certificate lists and entries, bad SSH lengths and padding, overlong lines and names, and too many pre-banner or ignored packets. Check the TLS and SSH input caps, 2 MiB of active state, 64 KiB of retained data per target, and the reported reasons. Put both byte readers in `fuzz/targets.json`. |
+| A peer name, error, or address leaks more than the report allows | Keep registry IDs and bounded, validated names. Use `name()` and the terminal sanitizer. Escape JSON with the serializer. | Include ANSI escapes, invalid UTF-8, overlong names, certificate names, aliases, alternate addresses, and a forbidden address. Check JSON, text, stderr, and verbose or debug output. Assert that only the pinned address and allowed names appear. Replay identical evidence at different times and check that only the timestamp changes. |
+| The bill looks like a file scan or suggests full coverage | Put endpoints in services and connect evidence to a service and offer. Keep every gap visible. | Check the mode, service endpoints, property values, and certificate references. Assert no file locations, SARIF, `complete` coverage, or clean scan wording. Check exact output for all exit codes, a cookie-only retry, an ignored key share, required SNI, a general alert or reset, and mixed balancer replies. Early replies imply no trust verdict, hybrid requirement, or SSH negotiation. |
+| An older TLS offer overstates what the reply shows | Use fixed legacy offers after the modern ones. Show the selected version and suite for each reply at that address. | Verify the seven-offer order, initial record version `03 01`, exact suite and extension bytes, and cutoff after ServerHello or the optional certificate. Check both offer 5 byte limits and TLS 1.0, 1.1, 1.2-only, and 1.3-only reply patterns. Check CBC and RC4 with local peers. Assert that `--no-legacy` sends exactly four hellos, shows the omitted offers, and records only sent IDs. Check differing replies to offers 1 and 5. |
 
-## Open questions
+## TLS 1.3 certificate collection comes later
 
-- **Should we read TLS 1.3 certificates in the first release?** Defer it. Without
-  a TLS library, TLS 1.3 still gives early version, suite, and group observations.
-  It cannot give the chain, certificate keys and signatures, or a trust verdict.
-  Reading Certificate in TLS 1.3 needs a reviewed TLS library and a crypto
-  provider to decrypt that message.
-
-  If certificate collection becomes necessary, review rustls with the smallest
-  maintained provider that meets supported platforms and the approved licence
-  rules. Measure the release binary and build deltas with an exact lockfile.
-  Keep socket I/O under `src/server/` and turn off resumption, client auth,
-  key logs, and URL fetching. Decide how the report can show a peer's presented
-  chain as unverified without a trust bypass shared by any other command.
-- **How do we cancel DNS across platforms?** Require a resolver operation that
-  stops within the deadline and cannot return a late address to the dialer. Keep
-  the platform adapter inside `src/server/`. Do not use a blocking lookup in a
-  detached worker. If a platform cannot meet this rule, enable only literal
-  addresses there until the resolver is reviewed. Confirm that limitation with
-  the security reader before implementation.
-- **Should the first version check older TLS?** Keep the seven TLS offers above
-  and the one SSH exchange if security review accepts the historical ClientHellos.
-  Keep the legacy offers after the modern ones, end them at ServerHello or the
-  optional certificate, and review any expansion separately.
+The first version reads cleartext certificate chains. Its early TLS 1.3
+replies can show versions, suites, and groups, but the certificate message is
+encrypted. Reading it later requires a reviewed TLS library and a provider
+that supports the project's platforms and licence rules. Evaluate rustls and
+measure the release binary and build with an exact lockfile before choosing a
+provider. Any later design keeps sockets in `src/server/`, turns off
+resumption, client authentication, key logs, and URL fetching, and reports the
+presented chain without claiming it is trusted.
 
 [ipv6]: https://www.rfc-editor.org/rfc/rfc4291.html#section-2.5.5
 [translation]: https://www.rfc-editor.org/rfc/rfc6052.html
@@ -431,6 +531,13 @@ A test of each limit must fail if that limit is removed. [OpenSSL server options
 [iana6]: https://www.iana.org/assignments/iana-ipv6-special-registry/
 [alibaba]: https://www.alibabacloud.com/help/en/ecs/user-guide/view-instance-metadata
 [aws]: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-IMDS-existing-instances.html
+[awsdns]: https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html
+[awstime]: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configure-ec2-ntp.html
+[azure]: https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16
+[azuremeta]: https://learn.microsoft.com/en-us/azure/virtual-machines/windows/instance-metadata-service
+[oci]: https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/gettingmetadata.htm
+[digitalocean]: https://docs.digitalocean.com/products/droplets/how-to/access-metadata/
+[cyclonedx]: https://cyclonedx.org/docs/1.7/json/#services
 [gcp]: https://docs.cloud.google.com/compute/docs/metadata/overview
 [tls13]: https://www.rfc-editor.org/info/rfc9846/
 [tls10]: https://www.rfc-editor.org/rfc/rfc2246.html

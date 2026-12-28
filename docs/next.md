@@ -29,4 +29,4 @@ only called supported once planted artifacts show it.
 | 19 | Zig, Haskell, OCaml, Nim, Crystal, D, Ada, R, Julia, Solidity, COBOL, models and notebooks | Named as not read, or read in part as native code | Open |
 | 20 | Generators used for secrets in Java, Kotlin, C#, Go, C and C++. Zig's `DefaultPrng` is also open | Projects that generate credentials or give random values to cryptography libraries | Open |
 
-The [optional live server check](servers.md) is a proposal awaiting security review.
+The [optional live server check](servers.md) is a proposal. Implementation starts with TLS, then adds SSH.

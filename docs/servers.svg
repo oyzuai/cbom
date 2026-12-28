@@ -1,45 +1,73 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="510" viewBox="0 0 1100 510" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
   <title id="title">Proposed server check and offline scan</title>
-  <desc id="desc">An explicit server command validates targets and pins one address per target. It plans up to seven TLS attempts or one SSH attempt per target, one connection at a time. Byte readers hand findings and gaps to the report. The separate scan path reads files offline.</desc>
-  <rect width="880" height="360" fill="#f8fafc"/>
-  <rect x="18" y="18" width="844" height="240" rx="8" fill="#eff6ff" stroke="#94a3b8"/>
-  <text x="36" y="45" font-size="16" font-weight="bold" fill="#0f172a">Explicit server command</text>
-  <path d="M648 53V242" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 5"/>
-  <text x="666" y="69" font-size="12" fill="#334155">Network boundary</text>
+  <desc id="desc">The server command takes explicit targets and resolves each name once. Failed lookups produce not reached entries. A forbidden address stops the run before any target connection. Each usable target has one pinned address. The command opens one bounded socket at a time, within the IP and run limits. Byte readers produce findings and gaps in a separate server bill and text report. Scan reads files offline.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1L7 4 1 7" fill="none" stroke="#475569" stroke-width="1.4"/>
+    </marker>
+  </defs>
+  <rect width="1100" height="510" fill="#f8fafc"/>
+  <rect x="18" y="18" width="1064" height="408" rx="8" fill="#eff6ff" stroke="#94a3b8"/>
+  <text x="36" y="47" font-size="17" font-weight="bold" fill="#0f172a">Explicit server command</text>
+  <text x="36" y="68" font-size="13" fill="#334155">Whole run  ·  900 s  ·  26,000,000 target TCP payload bytes</text>
+  <path d="M870 84V408" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <text x="890" y="99" font-size="12" fill="#334155">Target network</text>
   <g fill="#fff" stroke="#475569" stroke-width="1.5">
-    <rect x="36" y="88" width="170" height="61" rx="6"/>
-    <rect x="244" y="88" width="166" height="61" rx="6"/>
-    <rect x="448" y="88" width="170" height="61" rx="6"/>
-    <rect x="682" y="88" width="160" height="61" rx="6"/>
-    <rect x="448" y="181" width="170" height="57" rx="6"/>
-    <rect x="244" y="181" width="166" height="57" rx="6"/>
+    <rect x="36" y="115" width="144" height="113" rx="6"/>
+    <rect x="210" y="115" width="186" height="113" rx="6"/>
+    <rect x="426" y="115" width="186" height="113" rx="6"/>
+    <rect x="642" y="115" width="198" height="113" rx="6"/>
+    <rect x="900" y="115" width="164" height="113" rx="6"/>
+    <rect x="642" y="315" width="198" height="69" rx="6"/>
+    <rect x="354" y="315" width="234" height="69" rx="6"/>
   </g>
-  <g text-anchor="middle" font-size="14" fill="#0f172a">
-    <text x="121" y="112">Command-line targets</text>
-    <text x="327" y="112">Address checks</text>
-    <text x="533" y="112">TCP limits</text>
-    <text x="762" y="112">Named endpoint</text>
-    <text x="533" y="204">Byte readers</text>
-    <text x="327" y="204">CBOM and text</text>
+  <g text-anchor="middle" font-size="15" font-weight="bold" fill="#0f172a">
+    <text x="108" y="142">Arguments only</text>
+    <text x="303" y="142">System lookup</text>
+    <text x="519" y="142">Address checks</text>
+    <text x="741" y="142">TCP limits</text>
+    <text x="982" y="142">Pinned endpoint</text>
+    <text x="741" y="341">Byte readers</text>
+    <text x="471" y="341">Server CBOM and text</text>
   </g>
   <g text-anchor="middle" font-size="12" fill="#334155">
-    <text x="121" y="131">at most 20</text>
-    <text x="327" y="131">one lookup, pin one IP</text>
-    <text x="533" y="131">one socket at a time</text>
-    <text x="762" y="131">Up to 7 TLS or 1 SSH</text>
-    <text x="533" y="222">no socket access</text>
-    <text x="327" y="222">findings and gaps</text>
+    <text x="108" y="167">At most 20 targets</text>
+    <text x="303" y="163">1 per name · 5 s</text>
+    <text x="303" y="182">At most 32 addresses</text>
+    <text x="303" y="201">Stop at 4 timed-out workers</text>
+    <text x="519" y="163">Check all usable answers</text>
+    <text x="519" y="182">Private needs permission</text>
+    <text x="519" y="201">Forbidden stops the run</text>
+    <text x="741" y="163">1 socket · 5 s per attempt</text>
+    <text x="741" y="182">At least 250 ms between</text>
+    <text x="741" y="201">Per IP · 12 attempts · 45 s</text>
+    <text x="741" y="218">1,300,000 bytes per IP</text>
+    <text x="982" y="163">Up to 7 TLS attempts</text>
+    <text x="982" y="182">Up to 4 TLS with no legacy</text>
+    <text x="982" y="201">Or 1 SSH attempt</text>
+    <text x="741" y="362">No socket access</text>
+    <text x="471" y="362">Findings and gaps, by endpoint</text>
   </g>
-  <g fill="none" stroke="#475569" stroke-width="1.5">
-    <path d="M206 118H240m-7-4 7 4-7 4 M410 118H444m-7-4 7 4-7 4 M618 118H678m-7-4 7 4-7 4"/>
-    <path d="M678 132H622m7-4-7 4 7 4 M533 149V177m-4-7 4 7 4-7 M448 210H414m7-4-7 4 7 4"/>
+  <g fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)">
+    <path d="M180 170H205"/>
+    <path d="M396 170H421"/>
+    <path d="M612 170H637"/>
+    <path d="M840 162H895"/>
+    <path d="M900 190H845"/>
+    <path d="M741 228V310"/>
+    <path d="M642 350H593"/>
+    <path d="M303 228V349H349"/>
   </g>
-  <text x="548" y="170" font-size="12" fill="#334155">Bounded reply</text>
-  <rect x="18" y="277" width="844" height="65" rx="8" fill="#fff" stroke="#94a3b8"/>
-  <text x="36" y="316" font-size="16" font-weight="bold" fill="#0f172a">Offline scan command</text>
-  <text x="249" y="316" font-size="14" fill="#0f172a">Files only</text>
-  <path d="M328 311H365m-7-4 7 4-7 4" fill="none" stroke="#475569" stroke-width="1.5"/>
-  <text x="386" y="316" font-size="14" fill="#0f172a">Artifact readers</text>
-  <path d="M505 311H542m-7-4 7 4-7 4" fill="none" stroke="#475569" stroke-width="1.5"/>
-  <text x="563" y="316" font-size="14" fill="#0f172a">CBOM and text</text>
+  <g font-size="12" fill="#334155">
+    <text x="288" y="251" text-anchor="end">Failed lookup</text>
+    <text x="288" y="269" text-anchor="end">Not reached</text>
+    <text x="756" y="273">Bounded reply</text>
+  </g>
+  <rect x="18" y="445" width="1064" height="47" rx="8" fill="#fff" stroke="#94a3b8"/>
+  <text x="36" y="474" font-size="16" font-weight="bold" fill="#0f172a">Offline scan command</text>
+  <text x="260" y="474" font-size="14" fill="#0f172a">Files only</text>
+  <path d="M337 469H370" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="386" y="474" font-size="14" fill="#0f172a">Artifact readers</text>
+  <path d="M508 469H541" fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="557" y="474" font-size="14" fill="#0f172a">Scan CBOM and text</text>
 </svg>
