@@ -33,26 +33,23 @@ static JAVA: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new([&mark(&SUN)[..], &mark(&JCE)[..]]).expect("fixed provider prefixes")
 });
 
-enum Runtime {
-    Dotnet { frozen: Option<Range<u64>> },
-    Graal,
+#[derive(Default)]
+struct Runtimes {
+    dotnet: Option<Dotnet>,
+    graal: bool,
 }
 
-impl Runtime {
-    fn gap(&self) -> &'static str {
-        match self {
-            Self::Dotnet { .. } => "has .NET Native AOT code, whose application calls are not read",
-            Self::Graal => "has GraalVM Native Image code, whose application calls are not read",
-        }
-    }
+struct Dotnet {
+    frozen: Option<Range<u64>>,
 }
 
 /// Read the module table from loadable bytes, even in an ELF without sections.
-fn identify(object: &object::File, file: &File) -> Result<Option<Runtime>, &'static str> {
+fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str> {
+    let mut runtimes = Runtimes::default();
     if !matches!(object.format(), BinaryFormat::Elf | BinaryFormat::Pe)
         || !object.is_little_endian()
     {
-        return Ok(None);
+        return Ok(runtimes);
     }
     let (mut version, mut platform) = (false, false);
     for segment in object.segments() {
@@ -64,31 +61,35 @@ fn identify(object: &object::File, file: &File) -> Result<Option<Runtime>, &'sta
         for hit in RUNTIME.find_iter(bytes) {
             file.budget.spend(16).ok_or(SPENT)?;
             match hit.pattern().as_usize() {
-                0 => {
-                    if let Some(runtime) = module(&bytes[hit.start()..], object.is_64(), file)? {
-                        return Ok(Some(runtime));
-                    }
+                0 if runtimes.dotnet.is_none() => {
+                    runtimes.dotnet = module(&bytes[hit.start()..], object.is_64(), file)?;
                 }
                 1 => version = true,
-                _ => platform = true,
+                2 => platform = true,
+                _ => {}
+            }
+            if runtimes.dotnet.is_some() && version && platform {
+                runtimes.graal = true;
+                return Ok(runtimes);
             }
         }
     }
     if version && platform {
-        return Ok(Some(Runtime::Graal));
+        runtimes.graal = true;
+        return Ok(runtimes);
     }
     // Older images can still name their heap even if they lack these properties.
     // Look for the spelling before following the section-name table.
     static HEAP_NAME: [u8; 8] = turned(b".svm_hea");
     file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
-    if !contains(file.bytes, &mark(&HEAP_NAME)) {
-        return Ok(None);
+    if contains(file.bytes, &mark(&HEAP_NAME)) {
+        runtimes.graal = section(object, file, is_heap)?.is_some();
     }
-    Ok(section(object, file, is_heap)?.map(|_| Runtime::Graal))
+    Ok(runtimes)
 }
 
 /// Native AOT module headers differ from the ReadyToRun headers in CLI assemblies.
-fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Runtime>, &'static str> {
+fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Dotnet>, &'static str> {
     let Some(header) = bytes.first_chunk::<16>() else {
         return Ok(None);
     };
@@ -129,7 +130,7 @@ fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Runtime>, &'st
             }
         }
     }
-    Ok((manager && has_frozen).then_some(Runtime::Dotnet { frozen }))
+    Ok((manager && has_frozen).then_some(Dotnet { frozen }))
 }
 
 fn is_heap(name: &str) -> bool {
@@ -185,37 +186,28 @@ pub(super) fn read(
     object: &object::File,
     names: &Names,
 ) -> Look {
-    let Some(runtime) = identify(object, file)? else {
-        return Ok(());
-    };
-    into.missed(file.path, runtime.gap());
+    let runtimes = identify(object, file)?;
     let mut found = BTreeSet::new();
-    let read = match &runtime {
-        Runtime::Dotnet { frozen } => {
-            if object.format() == BinaryFormat::Elf {
-                shims(into, object, file, names, &mut found)
-            } else if names.bcrypt_open {
-                let mut bytes = None;
-                if let Some(region) = frozen {
-                    if let Ok(size) = usize::try_from(region.end - region.start) {
-                        bytes = data_at(object, file, region.start, size)?;
-                    }
-                }
-                if let Some(bytes) = bytes {
-                    cng(file, bytes, &mut found)
-                } else {
-                    into.missed(
-                        file.path,
-                        "has a Native AOT frozen object region that is not available in the file",
-                    );
-                    Ok(())
-                }
-            } else {
-                Ok(())
-            }
+    if let Some(dotnet) = runtimes.dotnet {
+        into.missed(
+            file.path,
+            "has .NET Native AOT code, whose application calls are not read",
+        );
+        if let Err(why) = read_dotnet(dotnet, into, file, object, names, &mut found) {
+            into.missed(file.path, why);
         }
-        Runtime::Graal => heap(object, file, &mut found),
-    };
+    }
+    if runtimes.graal {
+        into.missed(
+            file.path,
+            "has GraalVM Native Image code, whose application calls are not read",
+        );
+        if let Err(why) = heap(object, file, &mut found) {
+            into.missed(file.path, why);
+        } else if let Err(why) = names.sbom.read(into, file, object) {
+            into.missed(file.path, why);
+        }
+    }
     for (algorithm, symbol) in found {
         into.found(
             algorithm,
@@ -230,11 +222,33 @@ pub(super) fn read(
             },
         );
     }
-    read?;
-    if matches!(runtime, Runtime::Graal) {
-        names.sbom.read(into, file, object)?;
-    }
     Ok(())
+}
+
+fn read_dotnet(
+    dotnet: Dotnet,
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    names: &Names,
+    found: &mut BTreeSet<(Algorithm, String)>,
+) -> Result<(), &'static str> {
+    if object.format() == BinaryFormat::Elf {
+        return shims(into, object, file, names, found);
+    }
+    if !names.bcrypt_open {
+        return Ok(());
+    }
+    let mut bytes = None;
+    if let Some(region) = dotnet.frozen {
+        if let Ok(size) = usize::try_from(region.end - region.start) {
+            bytes = data_at(object, file, region.start, size)?;
+        }
+    }
+    match bytes {
+        Some(bytes) => cng(file, bytes, found),
+        None => Err("has a Native AOT frozen object region that is not available in the file"),
+    }
 }
 
 fn shims(
@@ -674,7 +688,6 @@ fn heap(
     file: &File,
     found: &mut BTreeSet<(Algorithm, String)>,
 ) -> Result<(), &'static str> {
-    let heap = section(object, file, is_heap)?.filter(|bytes| !bytes.is_empty());
     let mut seen = BTreeSet::new();
     let mut read = |bytes: &[u8]| {
         file.budget.spend(bytes.len()).ok_or(SPENT)?;
@@ -705,9 +718,6 @@ fn heap(
         }
         Ok(())
     };
-    if let Some(bytes) = heap {
-        return read(bytes);
-    }
     for segment in object.segments() {
         file.budget.spend(32).ok_or(SPENT)?;
         if let Ok(bytes) = segment.data() {
