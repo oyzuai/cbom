@@ -193,6 +193,7 @@ struct Follower<'a> {
     /// they have. It is made when it is first needed.
     changed: Option<HashSet<At>>,
     password_fields: Option<BTreeMap<At, Option<(usize, Id)>>>,
+    password_setters: BTreeMap<usize, Option<BTreeSet<u32>>>,
 }
 
 struct Signature {
@@ -754,6 +755,7 @@ pub(super) fn follow(into: &mut Cryptography) {
         last: None,
         changed: None,
         password_fields: None,
+        password_setters: BTreeMap::new(),
     };
     // Each step needs what the one before found in all files.
     let mut is_spent = vec![false; files.len()];
@@ -2734,7 +2736,10 @@ impl<'a> Follower<'a> {
                 let program = &mut into.java.program;
                 let above = self.resolve(program, (file, at), above.name);
                 let known = above.filter(|above| libraries::has_methods(program.name(*above)));
-                if let Some(above) = known.filter(|above| !self.all.classes.contains_key(above)) {
+                if let Some(above) = known.filter(|above| {
+                    !self.all.classes.contains_key(above)
+                        && password::encoder(program.name(*above)).is_none()
+                }) {
                     self.not_told(into, above, None, file);
                 }
             }
@@ -2901,8 +2906,8 @@ impl<'a> Follower<'a> {
         let mut does = libraries::by_call(path, called).unwrap_or_default();
         does.extend(by_class(path).map(|(algorithm, _)| algorithm));
         let place = self.seen(program, &libraries::symbol(path, called), spot);
-        let is_password_reference = password::encoder(path)
-            .is_some_and(|encoder| encoder.configures(called))
+        let is_password_reference = (called != "<init>"
+            && password::encoder(path).is_some_and(|encoder| encoder.configures(called)))
             || password::bouncy(path).is_some_and(|generator| generator.parameters(called));
         for algorithm in does {
             into.found(algorithm, None, place.clone());
@@ -3247,11 +3252,15 @@ impl<'a> Follower<'a> {
                             self.password_argument(&mut into.java.program, file, *argument)
                         })
                         .collect();
+                    let mutable_prf = encoder == password::Encoder::Pbkdf2
+                        && called == "<init>"
+                        && self.password_prf_can_change(&mut into.java.program, file, call);
                     encoder.reads(
                         into,
                         &called,
                         arguments.len(),
                         |index| actuals.get(index).copied().unwrap_or_default(),
+                        mutable_prf,
                         place,
                     );
                     return;
@@ -4453,6 +4462,36 @@ impl<'a> Follower<'a> {
             value = only;
         }
         None
+    }
+
+    fn password_prf_can_change(&mut self, program: &mut Program, file: usize, call: u32) -> bool {
+        if !self.password_setters.contains_key(&file) {
+            let setters = (|| {
+                let unit = self.unit(file);
+                let mut receivers = BTreeSet::new();
+                for (number, setter) in (0..).zip(&unit.calls) {
+                    self.budget.spend(1)?;
+                    if program.name(setter.name) != "setAlgorithm"
+                        || !matches!(self.target(program, &self.known[file], file, number),
+                            Target::Outside(owner)
+                                if password::encoder(program.name(owner)) == Some(password::Encoder::Pbkdf2))
+                    {
+                        continue;
+                    }
+                    let receiver = self.password_value(file, setter.on?)?;
+                    let Node::Call(made) = unit.node(receiver) else {
+                        return None;
+                    };
+                    unit.calls[made as usize].made?;
+                    receivers.insert(made);
+                }
+                Some(receivers)
+            })();
+            self.password_setters.insert(file, setters);
+        }
+        self.password_setters[&file]
+            .as_ref()
+            .is_none_or(|receivers| receivers.contains(&call))
     }
 
     fn password_argument(&self, program: &mut Program, file: usize, id: Id) -> password::Argument {

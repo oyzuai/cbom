@@ -566,7 +566,7 @@ pub(super) fn has_methods(class: &str) -> bool {
 /// Whether this is a method of a known class that nobody has looked at.
 pub(super) fn is_left(class: &str, method: &str) -> bool {
     if let Some(encoder) = super::password::encoder(class) {
-        return !COMMON.contains(&method) && !encoder.uses(method);
+        return !COMMON.contains(&method) && !encoder.uses(method) && !encoder.neutral(method);
     }
     if is_accounted(class) {
         return !COMMON.contains(&method) && by_call(class, method).is_none();

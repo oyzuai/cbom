@@ -3,7 +3,7 @@
 use super::{named, Algorithm, Cryptography, Occurrence, WorkValue};
 use crate::crypto::WorkParameters;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Encoder {
     Bcrypt,
     Pbkdf2,
@@ -116,7 +116,50 @@ impl Encoder {
     }
 
     pub(super) fn uses(self, method: &str) -> bool {
-        self.configures(method) || matches!(method, "encode" | "matches" | "upgradeEncoding")
+        self.configures(method)
+            || matches!(method, "encode" | "matches" | "upgradeEncoding")
+            || self == Self::Pbkdf2 && method == "setAlgorithm"
+    }
+
+    pub(super) fn neutral(self, method: &str) -> bool {
+        self == Self::Pbkdf2 && method == "setEncodeHashAsBase64"
+    }
+
+    pub(super) fn constructor(self, types: &[&str]) -> bool {
+        let object = |descriptor: &str, matches: fn(&str) -> bool| {
+            descriptor
+                .strip_prefix('L')
+                .and_then(|kind| kind.strip_suffix(';'))
+                .is_some_and(matches)
+        };
+        match (self, types) {
+            (_, []) => true,
+            (Self::Bcrypt, ["I"] | ["I", "Ljava/security/SecureRandom;"]) => true,
+            (
+                Self::Bcrypt,
+                [kind]
+                | [kind, "I" | "Ljava/security/SecureRandom;"]
+                | [kind, "I", "Ljava/security/SecureRandom;"],
+            ) => object(kind, version),
+            (
+                Self::Pbkdf2,
+                ["Ljava/lang/CharSequence;"]
+                | ["Ljava/lang/CharSequence;", "I"]
+                | ["Ljava/lang/CharSequence;", "I", "I"]
+                | ["Ljava/lang/CharSequence;", "I", "I", "I"],
+            ) => true,
+            (Self::Pbkdf2, ["Ljava/lang/CharSequence;", "I", "I", kind]) => object(kind, prf),
+            (Self::Argon2 | Self::Scrypt, ["I", "I", "I", "I", "I"]) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn unrecognized(self, into: &mut Cryptography, at: Occurrence) {
+        into.missed(
+            &at.location,
+            "uses a Spring password encoder in an unknown form",
+        );
+        into.found(self.algorithm(), None, at);
     }
 
     pub(super) fn reads(
@@ -125,6 +168,7 @@ impl Encoder {
         method: &str,
         count: usize,
         argument: impl Fn(usize) -> Argument,
+        mutable_prf: bool,
         at: Occurrence,
     ) {
         let number = |index| WorkValue::number(argument(index).number.map(i64::from));
@@ -162,10 +206,13 @@ impl Encoder {
                     }),
                 )
             }
-            (Self::Pbkdf2, "<init>", 0 | 1) => (None, iterations(default_applies)),
-            (Self::Pbkdf2, "<init>", 3 | 4) => {
+            (Self::Pbkdf2, "<init>", 0..=2) => (None, iterations(default_applies)),
+            (Self::Pbkdf2, "<init>", 3) => (None, iterations(number(1))),
+            (Self::Pbkdf2, "<init>", 4) => {
                 let last = argument(3);
-                let digest = if count == 4 && (last.integer || last.number.is_some()) {
+                let digest = if mutable_prf {
+                    None
+                } else if last.integer || last.number.is_some() {
                     Some("SHA-1")
                 } else {
                     last.digest
@@ -201,11 +248,8 @@ impl Encoder {
                 (None, argon(default(2), default(16384), default(1)))
             }
             _ => {
-                into.missed(
-                    &at.location,
-                    "uses a Spring password encoder in an unknown form",
-                );
-                (None, Box::default())
+                self.unrecognized(into, at);
+                return;
             }
         };
         into.found_with_work(self.algorithm().with(digest), None, at, work);

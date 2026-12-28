@@ -2220,6 +2220,8 @@ impl<'a, 'b> Reading<'a, 'b> {
         let method = method;
         let parameters = parameters_of(flow);
         let mut password_specs = BTreeMap::new();
+        let mut prf_receivers = BTreeSet::new();
+        let mut open_prf = false;
         for call in flow.calls.values() {
             budget.spend(1)?;
             if call.name == "<init>" && pbe_spec(call.owner) {
@@ -2232,6 +2234,19 @@ impl<'a, 'b> Reading<'a, 'b> {
                         .entry(*object)
                         .and_modify(|rounds| *rounds = None)
                         .or_insert(rounds);
+                }
+            }
+            if call.name == "setAlgorithm"
+                && password::encoder(&self.original(call.owner)) == Some(password::Encoder::Pbkdf2)
+            {
+                match call.arguments.first() {
+                    Some(Value::One(receiver @ Source::Made(_))) => {
+                        prf_receivers.insert(*receiver);
+                    }
+                    Some(Value::One(Source::Parameter(0))) if of.name == "<init>" => {
+                        prf_receivers.insert(Source::Parameter(0));
+                    }
+                    _ => open_prf = true,
                 }
             }
         }
@@ -2317,7 +2332,22 @@ impl<'a, 'b> Reading<'a, 'b> {
                     value
                 };
                 let place = self.seen(&libraries::symbol(&owner, called), line(*at));
-                encoder.reads(into, called, descriptors.len(), argument, place);
+                if called == "<init>" && !encoder.constructor(&descriptors) {
+                    encoder.unrecognized(into, place);
+                    continue;
+                }
+                let mutable_prf = encoder == password::Encoder::Pbkdf2
+                    && (open_prf
+                        || matches!(call.arguments.first(),
+                        Some(Value::One(receiver)) if prf_receivers.contains(receiver)));
+                encoder.reads(
+                    into,
+                    called,
+                    descriptors.len(),
+                    argument,
+                    mutable_prf,
+                    place,
+                );
                 continue;
             }
             if called == "getInstance" && gives_factory(call.kind) {
@@ -3104,7 +3134,10 @@ impl<'a, 'b> Reading<'a, 'b> {
     fn hands_on(&self, into: &mut Cryptography) {
         for above in &self.class.above {
             let above = self.original(above);
-            if libraries::has_methods(&above) && !libraries::is_same(self.class.name, &above) {
+            if libraries::has_methods(&above)
+                && !libraries::is_same(self.class.name, &above)
+                && password::encoder(&above).is_none()
+            {
                 self.not_told(into, &libraries::symbol(&above, "<init>"));
             }
         }
@@ -3138,7 +3171,8 @@ impl<'a, 'b> Reading<'a, 'b> {
                 into.found(algorithm, None, place.clone());
             }
             if password_reference
-                || password::encoder(&owner).is_some_and(|encoder| encoder.configures(name))
+                || name != "<init>"
+                    && password::encoder(&owner).is_some_and(|encoder| encoder.configures(name))
             {
                 self.not_told(into, &place.symbol);
             }
