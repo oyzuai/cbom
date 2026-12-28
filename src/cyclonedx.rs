@@ -51,20 +51,6 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
                     .filter_map(Value::as_str)
                     .map(|path| property("unread-path", path)),
             );
-            let duplicates: BTreeSet<_> = Layers::duplicates(artifact.answer).collect();
-            properties.extend(
-                duplicates
-                    .into_iter()
-                    .map(|path| property("ambiguous-layer-path", path)),
-            );
-            if artifact.answer["images"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|image| image["hidden_in_part"] == true)
-            {
-                properties.push(property("layer-paths-limited", "true"));
-            }
         }
         let lines = Layers::lines(artifact.answer);
         properties.extend(lines.iter().map(|line| property("layer", line)));

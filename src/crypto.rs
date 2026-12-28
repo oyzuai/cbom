@@ -37,7 +37,7 @@ mod rust;
 mod scripts;
 mod settings;
 
-use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
+use crate::{bundle, shortened, walk::LEADS_OUT, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
@@ -696,7 +696,9 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
-        if let Some(paths) = &mut self.unread_paths {
+        // All that an archive has was read, also if one of its links leads out of it.
+        let leads_out = reason.as_ref().starts_with("has ") && reason.as_ref().ends_with(LEADS_OUT);
+        if let Some(paths) = self.unread_paths.as_mut().filter(|_| !leads_out) {
             paths.mark_unread(path);
         }
         self.libraries.partial_source(path);

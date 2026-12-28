@@ -65,15 +65,17 @@ A finding keeps its identity when the asset name, artifact, caller and symbol
 stay the same. Line numbers and artifact hashes are ignored. Single artifacts of
 the same kind match across renames. The comparison ignores versions in package
 names and wheel metadata directories, script build hashes, and container layer
-digests. The same path in several layers can leave the comparison uncertain.
+digests. A public key that a certificate or a private key has is compared with that.
+If two single artifacts have different names, not only other versions, the answer says so.
 A second call or a call in another file can be a new place of the same finding.
 
-Diff reports gaps before changes. A complete list of unread paths can prove a
+Text and Markdown begin with what can't be compared and a count of each kind of change,
+and only count what stayed. JSON lists every place. A complete list of unread paths can prove a
 finding is gone when it has neither the file nor a parent directory or archive.
 If the scan cannot tell whether the file still exists, the answer says
 `Gone, or its file is`. A path that the new scan lists as unread is reported as
 `Not read this time`. When both scans read it in part, the answer says
-`Can't tell: read in part both times`. A different scanner version, ambiguous
+`Can't tell: read in part both times`. A different scanner version, unclear
 paths, or a limited list of unread paths or occurrences can leave changes
 uncertain. Older bills can still identify matching calls. Their coverage of a
 whole standalone file can prove that the file was read. A bill

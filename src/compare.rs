@@ -148,7 +148,6 @@ struct Root<'a> {
     legacy_read: BTreeSet<String>,
     presence: BTreeMap<String, &'a str>,
     ambiguous: BTreeSet<String>,
-    layers_limited: bool,
 }
 
 impl Root<'_> {
@@ -177,8 +176,11 @@ impl Root<'_> {
         }
     }
 
+    /// Whether an older list has more than one file by this name, of which only some may
+    /// have been read. Files by one name in several layers of an image are no trouble: if
+    /// one of them wasn't read, the name counts as unread.
     fn ambiguous(&self, path: &str) -> bool {
-        self.ambiguous.contains(path) || self.layers_limited && path.contains("!/(layer)")
+        self.ambiguous.contains(path)
     }
 
     fn present(&self, path: &str) -> bool {
@@ -294,8 +296,6 @@ impl<'a> Scan<'a> {
                     legacy_read: BTreeSet::new(),
                     presence: BTreeMap::new(),
                     ambiguous: BTreeSet::new(),
-                    layers_limited: properties(component, "layer-paths-limited").next()
-                        == Some("true"),
                 };
                 for path in properties(component, "unread-path") {
                     pay(&budget, path.len())?;
@@ -315,12 +315,6 @@ impl<'a> Scan<'a> {
                         if !root.legacy_read.insert(normalized.clone()) {
                             root.ambiguous.insert(normalized);
                         }
-                    }
-                }
-                for path in properties(component, "ambiguous-layer-path") {
-                    pay(&budget, path.len())?;
-                    if let Some(path) = short(path).filter(|path| inside(path, raw)) {
-                        root.ambiguous.insert(root.path(path));
                     }
                 }
                 if scan.roots.insert(index, root).is_some() {
@@ -343,6 +337,7 @@ impl<'a> Scan<'a> {
             .chain(bill["metadata"].get("component"))
             .collect();
         let mut references = BTreeSet::new();
+        let paired_keys = paired_keys(bill);
         while let Some(component) = stack.pop() {
             stack.extend(parts(component));
             if component["type"] != "cryptographic-asset" {
@@ -431,14 +426,7 @@ impl<'a> Scan<'a> {
                 };
                 let root = scan.roots.get_mut(&id).expect("matched root");
                 let normal = root.path(path);
-                if root
-                    .presence
-                    .insert(normal.clone(), path)
-                    .is_some_and(|first| first != path)
-                    || context.contains(", replaced in layer ")
-                {
-                    root.ambiguous.insert(normal.clone());
-                }
+                root.presence.insert(normal.clone(), path);
                 let group = Group {
                     kind,
                     algorithm,
@@ -455,7 +443,11 @@ impl<'a> Scan<'a> {
                     reference,
                 });
             }
-            if !any {
+            // Such a key is compared with what has it.
+            let is_paired = component["bom-ref"]
+                .as_str()
+                .is_some_and(|key| paired_keys.contains(key));
+            if !any && !is_paired {
                 scan.truncated.insert((kind, algorithm));
                 scan.unmatched
                     .push(unmatched(algorithm, None, "asset has no occurrence"));
@@ -471,6 +463,18 @@ impl<'a> Scan<'a> {
             .map(|root| (&root.key, root))
             .collect()
     }
+}
+
+/// The public keys that are only there because a certificate or a private key has them.
+fn paired_keys(bill: &Value) -> BTreeSet<&str> {
+    let kinds = ["certificateProperties", "relatedCryptoMaterialProperties"];
+    parts(bill)
+        .flat_map(|part| kinds.map(|kind| &part["cryptoProperties"][kind]))
+        .filter_map(|properties| properties["relatedCryptographicAssets"].as_array())
+        .flatten()
+        .filter(|asset| asset["type"] == "publicKey")
+        .filter_map(|asset| asset["ref"].as_str())
+        .collect()
 }
 
 fn pay(budget: &Budget, bytes: usize) -> Result<(), String> {
@@ -515,14 +519,20 @@ fn unmatched(algorithm: &str, location: Option<&str>, reason: &str) -> Value {
 
 pub struct Report {
     pub warnings: Vec<String>,
+    /// What was compared, if the names differ before the first number in them.
+    names: Option<[String; 2]>,
     changes: Vec<Value>,
     current: BTreeMap<String, (&'static str, Option<&'static str>)>,
 }
 
 impl Report {
     pub fn json(&self) -> Value {
-        json!({"comparable": self.warnings.is_empty(), "warnings": self.warnings,
-            "changes": self.changes})
+        let mut report = json!({"comparable": self.warnings.is_empty(),
+            "warnings": self.warnings, "changes": self.changes});
+        if let Some([old, new]) = &self.names {
+            report["artifacts"] = json!({"old": old, "new": new});
+        }
+        report
     }
 
     pub(crate) fn changes(&self) -> &[Value] {
@@ -608,19 +618,45 @@ impl Report {
                 out.push('\n');
             }
         }
-        let mut any = false;
-        for (state, heading) in [
+        if let Some([old, new]) = &self.names {
+            let _ = writeln!(
+                out,
+                "The names differ: {} is compared with {}.",
+                label(old),
+                label(new)
+            );
+            if markdown {
+                out.push('\n');
+            }
+        }
+        let headings = [
+            ("new", "New finding"),
+            ("new-place", "New place of a known finding"),
+            ("gone", "Gone"),
             ("not-read", "Not read this time"),
             ("read-in-part", "Can't tell: read in part both times"),
             ("uncertain", "Comparison unknown"),
             ("unmatched-old", "Unmatched in the old scan"),
             ("unmatched-new", "Unmatched in the new scan"),
-            ("new", "New finding"),
-            ("new-place", "New place of a known finding"),
-            ("gone", "Gone"),
-            ("stayed", "Stayed"),
             ("name-match", "Matched by name only"),
-        ] {
+            ("stayed", "Stayed"),
+        ];
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for change in &self.changes {
+            *counts
+                .entry(change["state"].as_str().unwrap_or_default())
+                .or_default() += 1;
+        }
+        let summary: Vec<_> = headings
+            .iter()
+            .filter_map(|(state, heading)| Some(format!("{heading}: {}", counts.get(state)?)))
+            .collect();
+        if !summary.is_empty() {
+            let _ = writeln!(out, "{}\n", summary.join(". "));
+        }
+        let mut any = counts.contains_key("stayed");
+        // What stayed is only counted here. JSON has each place.
+        for (state, heading) in headings.into_iter().filter(|(state, _)| *state != "stayed") {
             let rows = self
                 .changes
                 .iter()
@@ -696,10 +732,19 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
     let pair = sole_root(old)
         .zip(sole_root(new))
         .filter(|((_, old_source), (_, new_source))| old_source == new_source)
-        .map(|((old_name, _), _)| old_name);
+        .map(|((old_name, _), (new_name, _))| (old_name, new_name));
+    let names = pair
+        .filter(|(old, new)| {
+            let stem =
+                |name| str::split_once(name, |c: char| c.is_ascii_digit()).map(|(stem, _)| stem);
+            normalized(old) != normalized(new) && (stem(old).is_none() || stem(old) != stem(new))
+        })
+        .map(|(old, new)| [name(old), name(new)]);
+    let pair = pair.map(|(old, _)| old);
     let (mut old, mut new) = (Scan::of(old, pair)?, Scan::of(new, pair)?);
     let mut report = Report {
         warnings: Vec::new(),
+        names,
         changes: Vec::new(),
         current: BTreeMap::new(),
     };

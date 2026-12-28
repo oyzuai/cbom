@@ -116,16 +116,96 @@ fn pairs_renamed_single_artifacts_and_versioned_debian_roots() {
 }
 
 #[test]
-fn matches_image_layer_changes_and_explains_duplicate_paths() {
+fn matches_places_across_image_layers_and_paths_in_several_of_them() {
     for kind in ["docker", "oci"] {
         let old = format!("{kind}-1.tar");
         let new = format!("{kind}-2.tar");
         let report = compare_fixtures(kind, &[&old], &[&new]);
         let result = states(&report);
         assert!(result.contains(&("SHA-256", "stayed")), "{report}");
-        assert!(result.contains(&("SHA-384", "uncertain")), "{report}");
-        assert!(!result.contains(&("SHA-384", "stayed")), "{report}");
+        // It is in one path of both layers, and one of them has changed.
+        assert!(result.contains(&("SHA-384", "stayed")), "{report}");
+        assert!(!result.contains(&("SHA-384", "uncertain")), "{report}");
     }
+}
+
+#[test]
+fn a_scan_compared_with_itself_has_no_doubt() {
+    for artifact in [
+        "compare/docker-1.tar",
+        "chrome-p256/site.der",
+        "key-identity.zip",
+    ] {
+        let bill = write("itself", &run(&["scan", &fixture(artifact)]));
+        let report = json_of(&run(&["diff", &bill, &bill, "--format", "json"]));
+        let result = states(&report);
+        assert!(!result.is_empty(), "{artifact}");
+        assert!(
+            result.iter().all(|(_, state)| *state == "stayed"),
+            "{report}"
+        );
+        assert_eq!(report["comparable"], true, "{report}");
+        assert!(report["artifacts"].is_null(), "{report}");
+    }
+}
+
+/// One entry of a tar: a file, or a link to what isn't there.
+fn entry(name: &str, link: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut head = vec![0; 512];
+    let mut put =
+        |at: usize, text: &str| head[at..at + text.len()].copy_from_slice(text.as_bytes());
+    put(0, name);
+    put(100, "0000644");
+    put(124, &format!("{:011o}", bytes.len()));
+    put(148, "        ");
+    put(156, if link.is_empty() { "0" } else { "2" });
+    put(157, link);
+    put(257, "ustar");
+    let sum: u32 = head.iter().map(|byte| u32::from(*byte)).sum();
+    head[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+    head.extend(bytes);
+    head.resize(head.len().next_multiple_of(512), 0);
+    head
+}
+
+#[test]
+fn a_link_that_leads_out_does_not_hide_what_changed() {
+    let scan = |version: &str, code: &str| {
+        let code = format!("#!/bin/sh\n{code} input.txt\n");
+        let mut tar = entry("usr/bin/check.sh", "", code.as_bytes());
+        tar.extend(entry("usr/lib/libother.so", "libother.so.1", b""));
+        tar.extend([0; 1024]);
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let path = folder.join(format!("linked-{}-{version}.tar", std::process::id()));
+        fs::write(&path, tar).unwrap();
+        let bill = run(&["scan", path.to_str().unwrap()]);
+        assert!(String::from_utf8_lossy(&bill).contains("has a link to something"));
+        write(&format!("linked-{version}"), &bill)
+    };
+    let (old, new) = (scan("1.0", "sha1sum"), scan("2.0", "sha256sum"));
+    let report = json_of(&run(&["diff", &old, &new, "--format", "json"]));
+    assert_eq!(
+        states(&report),
+        [("SHA-1", "gone"), ("SHA-256", "new")],
+        "{report}"
+    );
+}
+
+#[test]
+fn the_text_counts_what_stayed_and_says_when_the_names_differ() {
+    let bill = |name: &str| write(&name.replace('/', "-"), &run(&["scan", &fixture(name)]));
+    let (old, new) = (bill("compare-1.0.zip"), bill("compare-2.0.zip"));
+    let text = String::from_utf8(run(&["diff", &old, &new])).unwrap();
+    assert!(text.contains("Stayed: "), "{text}");
+    assert!(!text.contains("\nStayed\n"), "{text}");
+    assert!(!text.contains("The names differ"), "{text}");
+
+    let other = bill("compare/partial-2.0.zip");
+    let text = String::from_utf8(run(&["diff", &old, &other])).unwrap();
+    let expected = "The names differ: compare-1.0.zip is compared with partial-2.0.zip.";
+    assert!(text.contains(expected), "{text}");
+    let report = json_of(&run(&["diff", &old, &other, "--format", "json"]));
+    assert_eq!(report["artifacts"]["new"], "partial-2.0.zip", "{report}");
 }
 
 #[test]
