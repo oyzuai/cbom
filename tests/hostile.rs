@@ -1203,6 +1203,10 @@ fn bind_reads_tsig_key_algorithms_by_number() {
             answer["findings"].to_string().contains(algorithm),
             "{answer}"
         );
+        assert!(
+            answer["findings"].to_string().contains("secret-key"),
+            "{answer}"
+        );
         assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
     }
 }
