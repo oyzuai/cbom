@@ -8,7 +8,9 @@ hands each file once to every *detector*, with its bytes and its path from the
 artifact's name on (`app.war!/WEB-INF/lib/a.jar!/a/B.class`). It is the only part
 that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
-Reaching one is reported as something that wasn't read.
+Reaching one is reported as something that wasn't read. The walk visits folders
+from a list of paths still to visit. It reads eight archive levels by default,
+with a maximum of sixteen when a caller supplies a different limit.
 
 **What packages are made of** (`src/unpack.rs` and the files in `src/unpack/`) has a
 reader for each format. It gives the files in a package back to the walk, so every
@@ -510,6 +512,9 @@ that chooses it when it runs. A library that isn't in the table is only seen whe
 own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
 packed with bzip2 are reported as not read.
 
+The Perl and Ruby readers read queued here-documents in order. An interpolated
+document goes back through the ordinary expression reader.
+
 ### Generators used for secrets
 
 ![How the readers report a generator used for a secret](secret-generators.svg)
@@ -646,7 +651,8 @@ Go source reads resolved settings in TLS and X.509 and marks open choices at the
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
 each side starts with the braces that were open before it. Functions are named as in
-the program, `app::Auth::login`, so that the two can be matched.
+the program, `app::Auth::login`, so that the two can be matched. The source reader
+keeps up to 10,000 open brace scopes and reports when it reaches that limit.
 
 For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
 `_ex` forms, a resolved digest is attributed to a signature only when the key
@@ -1095,6 +1101,9 @@ digest. These are the forms the readers can follow:
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
+- Scope and expression limits also apply to syntax that adds no settings-tree
+  level. Terraform follows up to 128 nested delimiters. C# follows up to 32 levels
+  of generic arguments, whether written in a type or inferred from values.
 - The parsers for class files, Android's files, .NET metadata, DER, Go tables,
   packages, disks and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring
