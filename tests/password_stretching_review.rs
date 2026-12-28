@@ -59,6 +59,16 @@ class Legacy {
 }
 class LegacySubclass extends Pbkdf2PasswordEncoder {
     LegacySubclass(String word) { super(word, 100005, 256); }
+}
+class LegacyShared {
+    private final Pbkdf2PasswordEncoder encoder;
+    LegacyShared(String word) {
+        encoder = new Pbkdf2PasswordEncoder(word, 16, 100006,
+            SecretKeyFactoryAlgorithm.PBKDF2WithHmacSHA512);
+    }
+    void configure(SecretKeyFactoryAlgorithm algorithm) {
+        encoder.setAlgorithm(algorithm);
+    }
 }";
     let class = include_bytes!("corpus/src/java/framework-review/legacy.jar");
     for (file, contents, source) in [
@@ -91,6 +101,16 @@ class LegacySubclass extends Pbkdf2PasswordEncoder {
             !reasons(&answer).contains("setEncodeHashAsBase64"),
             "{answer}"
         );
+        if source {
+            assert!(
+                settings.contains(&("PBKDF2".into(), json!(100006))),
+                "{answer}"
+            );
+            assert!(
+                !settings.contains(&("PBKDF2-SHA-512".into(), json!(100006))),
+                "{answer}"
+            );
+        }
     }
     let kotlin = br"
 import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder
@@ -111,11 +131,18 @@ fn spring_constructor_references_and_inheritance_name_the_encoder() {
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 class Factory {
     java.util.function.Supplier<Object> factory = BCryptPasswordEncoder::new;
+    Object noRandom() { return new BCryptPasswordEncoder(BCryptPasswordEncoder.BCryptVersion.$2B, null); }
 }
 class Inherited extends BCryptPasswordEncoder {
     Inherited() { super(6); }
 }";
     let source = scan("Factory.java", java, true);
+    assert!(
+        work(&source, "bcrypt", "cost")
+            .iter()
+            .any(|(_, one)| one["default"] == 10),
+        "{source}"
+    );
     let class = include_bytes!("corpus/src/java/framework-review/legacy.jar");
     for answer in [source, scan("legacy.jar", class, false)] {
         assert!(
