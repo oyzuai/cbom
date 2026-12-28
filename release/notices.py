@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""release/notices.py TARGET FOLDER
+"""release/notices.py [TARGET FOLDER]
 
 Writes what the licences ask for of everything that is a part of the program for
 TARGET: the libraries of `Cargo.lock` that are compiled in, Rust's own library, and
 what the linker adds. All of it comes from what the build itself uses. Fails if a
 library has no licence text, or a licence that nobody has looked at.
+
+Without arguments it writes nothing, and only looks at the libraries of every target
+that `build.sh` builds for. Each pull request is checked that way.
 """
 
 import json
@@ -56,7 +59,20 @@ def crates(target):
     return out
 
 
+def look():
+    script = Path(__file__).with_name("build.sh").read_text(encoding="utf-8")
+    targets = re.search(r"^all=\((.*?)^\)", script, re.DOTALL | re.MULTILINE).group(1).split()
+    if not targets:
+        sys.exit("build.sh names no targets")
+    for target in targets:
+        crates(target)
+        print(f"{target}: every library has a known licence and its text")
+
+
 def main():
+    if len(sys.argv) == 1:
+        look()
+        return
     target, folder = sys.argv[1], Path(sys.argv[2])
     rust = Path(output("rustc", "--print", "sysroot").strip()) / "share/doc/rust"
     zig = Path(re.search(r'lib_dir\W+"([^"]+)"', output("zig", "env")).group(1))

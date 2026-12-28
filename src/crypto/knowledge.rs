@@ -3,6 +3,8 @@
 use serde_json::Value;
 use std::sync::LazyLock;
 
+pub(super) mod key_exchange;
+
 /// The key exchanges that TLS offers when nobody chooses, and each with the releases
 /// that do: from which one, up to which other one that doesn't.
 pub(super) struct Offers<V>(Vec<Offer<V>>);
