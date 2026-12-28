@@ -81,8 +81,9 @@ fn dated_check(path: &std::path::Path, set: &std::ffi::OsStr, date: Option<&str>
     report
 }
 
-const NIST_ROWS: [(&str, &str, &str, u64); 5] = [
+const NIST_ROWS: [(&str, &str, &str, u64); 6] = [
     ("rsa-transition", "RSA-2048", "", 112),
+    ("ec-transition", "EC-P-256", "", 128),
     ("ecdsa-transition", "ECDSA-P-256", "ECDSA", 128),
     ("eddsa-transition", "Ed25519", "EdDSA", 128),
     ("ffdh-transition", "DH-ffdhe2048", "FFDH", 112),
@@ -134,18 +135,243 @@ fn nist_public_key_rows_follow_the_published_dates() {
             assert_eq!(row["deprecated"], deprecated);
             assert_eq!(row["active"], active);
             assert_eq!(row["broken"], u8::from(active));
-            assert_eq!(row["kept"], u8::from(!active));
+            assert_eq!(row["kept"], 0);
+            assert_eq!(row["scheduled"], u8::from(!active));
+            assert_eq!(
+                row["scheduled_at"].as_array().unwrap().len(),
+                usize::from(!active)
+            );
             assert_eq!(got["status"], if active { 3 } else { 0 });
         }
         let after = Some("2036-01-01");
         assert_eq!(rule(&dated_check(&unknown, set, after), id)["unknown"], 1);
         assert_eq!(rule(&dated_check(&library, set, after), id)["unknown"], 1);
         assert_eq!(rule(&dated_check(&kept, set, after), id)["kept"], 1);
+        let baseline = dated_check(&forbidden, set, None);
+        let explicit = dated_check(&forbidden, set, Some("2026-12-28"));
+        assert_eq!(baseline["as_of"], "2026-12-28");
+        assert_eq!(baseline["as_of_source"], "baseline");
+        assert_eq!(explicit["as_of_source"], "option");
+        assert_eq!(baseline["rules"], explicit["rules"]);
+    }
+}
+
+fn nist_source(files: &Files, filenames: &[&std::path::Path], date: &str) -> Value {
+    let command = || {
+        let mut cmd = program();
+        cmd.arg("scan");
+        for path in filenames {
+            if path.extension().is_some_and(|ext| ext == "go") {
+                cmd.arg("--source");
+            }
+            cmd.arg(path);
+        }
+        cmd
+    };
+    let scan = command().output().unwrap();
+    assert!(scan.status.success(), "{scan:?}");
+    let saved = files.write("source.cdx.json", &scan.stdout);
+    let report = dated_check(&saved, "nist-ir-8547".as_ref(), Some(date));
+    let live = command()
+        .args([
+            "--rules",
+            "nist-ir-8547",
+            "--as-of",
+            date,
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&live.stdout).unwrap(),
+        report,
+        "{live:?}"
+    );
+    assert_eq!(
+        live.status.code(),
+        report["status"].as_i64().map(|n| n as i32)
+    );
+    report
+}
+
+#[test]
+fn nist_ssh_hybrid_and_standalone_at_the_same_place() {
+    let files = Files::new("nist-ssh");
+    let path = files.write(
+        "sshd_config",
+        "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n",
+    );
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(report["status"], 0, "{report}");
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 0, "{report}");
+    fs::write(
+        &path,
+        "KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n",
+    )
+    .unwrap();
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(report["status"], 3, "{report}");
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 1, "{report}");
+}
+
+#[test]
+fn nist_digest_direction_at_separate_go_and_openssl_calls() {
+    let files = Files::new("nist-direction");
+    let go = files.write(
+        "sign.go",
+        r#"package app
+import ("crypto"; "crypto/rand"; "crypto/rsa")
+func sign(k *rsa.PrivateKey, d []byte) ([]byte, error) {
+    return rsa.SignPKCS1v15(rand.Reader, k, crypto.SHA1, d)
+}
+func verify(k *rsa.PublicKey, d, s []byte) error {
+    return rsa.VerifyPKCS1v15(k, crypto.SHA1, d, s)
+}
+"#,
+    );
+    let c = files.write(
+        "sign.c",
+        r#"#include <openssl/evp.h>
+void test(EVP_MD_CTX *c) {
+    EVP_DigestSignInit(c, NULL, EVP_sha1(), NULL, EVP_RSA_gen(2048));
+    EVP_DigestVerifyInit(c, NULL, EVP_sha1(), NULL, EVP_RSA_gen(2048));
+}
+"#,
+    );
+    let report = nist_source(&files, &[&go, &c], "2026-12-28");
+    let sha1 = rule(&report, "sha1-generation");
+    assert_eq!(sha1["broken"], 2, "{sha1}");
+    let paths = sha1["broken_at"].to_string();
+    assert!(
+        paths.contains("sign.go:4") && paths.contains("sign.c:3"),
+        "{sha1}"
+    );
+    assert!(
+        !paths.contains("sign.go:7") && !paths.contains("sign.c:4"),
+        "{sha1}"
+    );
+}
+
+#[test]
+fn nist_numbered_dh_and_generic_ec_keys() {
+    let files = Files::new("nist-key-settings");
+    let dh = files.write(
+        "sshd_config",
+        "KexAlgorithms diffie-hellman-group14-sha256,diffie-hellman-group1-sha1\n",
+    );
+    let ec = files.write(
+        "keys.py",
+        r#"from cryptography.hazmat.primitives.asymmetric import ec
+ec.generate_private_key(ec.SECP256R1())
+"#,
+    );
+    let report = nist_source(&files, &[&dh], "2036-01-01");
+    let ffdh = rule(&report, "ffdh-transition");
+    assert_eq!(ffdh["broken"], 1, "{report}");
+    assert_eq!(ffdh["unknown"], 1, "{report}");
+    let report = nist_source(&files, &[&ec], "2036-01-01");
+    assert_eq!(rule(&report, "ec-transition")["broken"], 1, "{report}");
+    for id in ["ecdh-transition", "ecdsa-transition"] {
+        assert_eq!(rule(&report, id)["broken"], 0, "{report}");
+    }
+    for (name, id) in [
+        ("RSA-1024", "rsa-transition"),
+        ("DH-1024", "ffdh-transition"),
+        ("EC-P-192", "ec-transition"),
+    ] {
+        let saved = files.write(
+            "weak.json",
+            bill(algorithm(name, json!({"classicalSecurityLevel":80}))).to_string(),
+        );
         assert_eq!(
-            dated_check(&forbidden, set, None),
-            dated_check(&forbidden, set, Some("2026-12-28"))
+            rule(
+                &dated_check(&saved, "nist-ir-8547".as_ref(), Some("2036-01-01")),
+                id
+            )["unknown"],
+            1,
+            "{name}"
         );
     }
+}
+
+#[test]
+fn nist_partial_assets_stay_open_and_known_other_families_are_kept() {
+    let files = Files::new("nist-incomplete");
+    let date = Some("2036-01-01");
+    let set = "nist-ir-8547".as_ref();
+    for properties in [
+        json!({}),
+        json!({"algorithmFamily":"ECDSA"}),
+        json!({"classicalSecurityLevel":128}),
+        json!({"cryptoFunctions":["sign"]}),
+    ] {
+        let mut asset = algorithm("Unmapped", properties);
+        asset.as_object_mut().unwrap().remove("name");
+        let saved = files.write("partial.json", bill(asset).to_string());
+        let report = dated_check(&saved, set, date);
+        for row in report["rules"].as_array().unwrap() {
+            assert_eq!(row["unknown"], 1, "{row}");
+        }
+    }
+    let saved = files.write(
+        "rsa.json",
+        bill(algorithm("RSA-2048", json!({"classicalSecurityLevel":112}))).to_string(),
+    );
+    let report = dated_check(&saved, set, date);
+    for id in ["ecdsa-transition", "ecdh-transition", "ffdh-transition"] {
+        assert_eq!(rule(&report, id)["kept"], 1, "{report}");
+    }
+}
+
+#[test]
+fn nist_date_and_scheduled_examples_are_in_all_reports() {
+    let files = Files::new("nist-report");
+    let der =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/made/rules/DigiCertGlobalRootCA.der");
+    let ran = program()
+        .arg("scan")
+        .arg(&der)
+        .args(["--rules", "nist-ir-8547", "--format", "sarif"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let text = String::from_utf8(ran.stderr).unwrap();
+    assert!(text.starts_with("Checked as of 2026-12-28"), "{text}");
+    assert!(text.contains("scheduled at:"), "{text}");
+    let sarif: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let report = &sarif["properties"]["oyzu-cbom:rules"];
+    assert_eq!(report["as_of"], "2026-12-28");
+    assert_eq!(report["as_of_source"], "baseline");
+    assert_eq!(rule(report, "rsa-transition")["scheduled"], 1);
+    let saved = files.write(
+        "empty.json",
+        json!({"bomFormat":"CycloneDX","specVersion":"1.7","components":[]}).to_string(),
+    );
+    let today = dated_check(&saved, "nist-ir-8547".as_ref(), Some("today"));
+    assert_eq!(today["as_of_source"], "today");
+    let day: oyzu_cbom::rules::Date = today["as_of"].as_str().unwrap().parse().unwrap();
+    let dated = dated_check(&saved, "nist-ir-8547".as_ref(), Some(&day.to_string()));
+    assert_eq!(dated["rules"], today["rules"]);
+}
+
+#[test]
+fn nist_all_classical_tls_groups_and_a_mixed_list() {
+    let files = Files::new("nist-tls-groups");
+    let path = files.write("nginx.conf", "ssl_ecdh_curve X25519:prime256v1;\n");
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(
+        rule(&report, "tls-key-exchange-transition")["broken"],
+        1,
+        "{report}"
+    );
+    fs::write(&path, "ssl_ecdh_curve X25519:X25519MLKEM768;\n").unwrap();
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(
+        rule(&report, "tls-key-exchange-transition")["unknown"],
+        1,
+        "{report}"
+    );
 }
 
 #[test]
