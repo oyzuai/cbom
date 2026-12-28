@@ -320,6 +320,10 @@ impl<'de> serde::Deserialize<'de> for Ask {
     }
 }
 
+/// So many other texts of two capitals make a list of countries. No list of kinds
+/// of keys has as many.
+const COUNTRIES: usize = 20;
+
 const MAX_CHOICES: usize = 10_000;
 /// How much work the commands of all files may be.
 const MAX_STARTED: usize = 64 << 20;
@@ -2818,7 +2822,14 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// Texts that something else in the archive can take for a name.
     fn choices(&mut self, into: &mut Cryptography) {
         self.method = "";
-        for text in self.class.texts().filter(|text| text.len() < 64) {
+        // `EC` is Ecuador in a list of countries, as readers of barcodes have.
+        let countries = self.class.texts().filter(|text| {
+            let is_code = text.len() == 2 && text.bytes().all(|byte| byte.is_ascii_uppercase());
+            is_code && *text != "EC"
+        });
+        let has_countries = countries.collect::<BTreeSet<_>>().len() >= COUNTRIES;
+        let texts = self.class.texts();
+        for text in texts.filter(|text| text.len() < 64 && !(has_countries && *text == "EC")) {
             if !self.choice(into, text) {
                 return;
             }

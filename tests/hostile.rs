@@ -1714,6 +1714,111 @@ fn beam_compiled_capture_names_the_algorithm() {
     assert!(!unread(&answer).contains("target is chosen when it runs"));
 }
 
+/// Modules that `erlc` of OTP 25 made of the file beside each.
+fn beam(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/beam/{name}.beam"));
+    scan("m.beam", &fs::read(path).unwrap(), Limits::default())
+}
+
+#[test]
+fn beam_calls_that_are_handed_on_are_not_overlooked() {
+    for name in [
+        "phi", "phi2", "phi3", "mapup", "mapup2", "mapup3", "funarg", "funarg2", "dynarg", "timer",
+        "tc", "rpc", "proc", "erpc", "later",
+    ] {
+        let answer = beam(name);
+        assert!(
+            unread(&answer).contains("external BEAM fun"),
+            "{name}: {answer}"
+        );
+    }
+    for name in ["clean", "cleanM", "rand", "httpc5"] {
+        let answer = beam(name);
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+        assert_eq!(names(&answer), [""; 0], "{name}: {answer}");
+    }
+}
+
+#[test]
+fn beam_calls_are_named() {
+    for (name, expected) in [
+        ("md5bif", "MD5"),
+        ("md5cap", "MD5"),
+        ("closure", "MD5"),
+        ("try2", "MD5"),
+        ("trim", "MD5"),
+        ("des", "3DES-CBC"),
+        ("mlkem", "ML-KEM-768"),
+        ("ssl9", "TLS"),
+        ("sshc", "SSH"),
+    ] {
+        let answer = beam(name);
+        assert_eq!(names(&answer), [expected], "{name}: {answer}");
+        assert_eq!(state(&answer), "covered", "{name}: {answer}");
+    }
+    assert_eq!(
+        beam("ssl9")["findings"]["cryptography"][0]["certificate_check"],
+        "off"
+    );
+}
+
+#[test]
+fn a_key_among_the_constants_of_a_beam_module_is_found() {
+    let mut keys = Vec::new();
+    flate2::read::GzDecoder::new(&*built("keys.tar.gz"))
+        .read_to_end(&mut keys)
+        .unwrap();
+    let text = String::from_utf8_lossy(&keys);
+    let line = |word: &str| format!("-----{word} PRIVATE KEY-----\n");
+    let (start, end) = (text.find(&line("BEGIN")).unwrap(), line("END"));
+    let key = &text[start..start + text[start..].find(&end).unwrap() + end.len()];
+
+    // One text is all that the packed table of this module holds.
+    let long = |length: usize| u32::try_from(length).unwrap().to_be_bytes();
+    let term = [&[131, 109][..], &long(key.len()), key.as_bytes()].concat();
+    let table = [&long(1)[..], &long(term.len()), &term].concat();
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    packed.write_all(&table).unwrap();
+    let packed = [&long(table.len())[..], &packed.finish().unwrap()].concat();
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/beam/text.beam");
+    let module = fs::read(path).unwrap();
+    let at = module.windows(4).position(|word| word == b"LitT").unwrap() + 4;
+    let old = u32::from_be_bytes(module[at..at + 4].try_into().unwrap()) as usize;
+    let mut made = [&module[..at], &long(packed.len()), &packed].concat();
+    made.resize(made.len().next_multiple_of(4), 0);
+    made.extend_from_slice(&module[at + 4 + old.next_multiple_of(4)..]);
+    let size = long(made.len() - 8);
+    made[4..8].copy_from_slice(&size);
+
+    let answer = scan("m.beam", &made, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(
+        answer["findings"].to_string().contains("private-key"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn settings_in_an_erlang_application_are_not_overlooked() {
+    let app = |env: &str| {
+        format!("{{application, x, [{{applications, [ssl]}}, {{env ,\n [{env}]}}]}}.\n")
+    };
+    let answer = scan("x.app", app("").as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    is_reported(
+        "x.app",
+        app("{ssl_options, [{verify, verify_none}]}").as_bytes(),
+        "names cryptography",
+    );
+    for env in ["'env'", "% settings\n env"] {
+        let app = format!(
+            "{{application, x, [{{applications, [ssl]}}, {{{env}, [{{verify, verify_none}}]}}]}}.\n"
+        );
+        is_reported("x.app", app.as_bytes(), "names cryptography");
+    }
+}
+
 #[test]
 fn erlang_release_files_are_recognized_by_their_contents() {
     for (path, data) in [
@@ -3760,6 +3865,41 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
         let found = answer["findings"].to_string();
         assert!(found.contains(r#""evidence":"source""#), "{found}");
         assert!(!found.contains("own-call"), "{found}");
+    }
+}
+
+#[test]
+fn a_country_is_not_a_kind_of_key() {
+    // Asks for a kind of key that is only known when it runs, so that the names in
+    // the same archive are told as what it can be.
+    let mut open = made::Class::default();
+    let kind = "(Ljava/lang/String;)V";
+    let mut code = vec![0x2a];
+    code.extend(open.call("java/security/KeyPairGenerator", "getInstance", kind));
+    code.push(0xb1);
+    let open = open.build_with("a/Open", kind, 4, &[], &[code]);
+    let names = |texts: &str| {
+        let mut class = made::Class::default();
+        let mut code = Vec::new();
+        for text in texts.split(' ') {
+            code.extend(class.load(text));
+            code.push(0x57);
+        }
+        code.push(0xb1);
+        class.build("a/Names", &[code])
+    };
+    let countries = "US FR BG SI HR BA DE JP RU TW EE LV AZ LT UZ LK PH BY UA MD PE BO CL PY";
+    for (texts, expected) in [
+        (format!("{countries} EC"), false),
+        (format!("{countries} RSA"), true),
+        ("RSA DSA DH EC".to_owned(), true),
+    ] {
+        let jar = zip(&[("a/Open.class", &open), ("a/Names.class", &names(&texts))]);
+        let answer = scan("a.jar", &jar, Limits::default());
+        let name = texts.rsplit(' ').next().unwrap();
+        assert_eq!(finds(&answer, name), expected, "{texts}: {answer}");
+        // What it chooses isn't known either way.
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
     }
 }
 
