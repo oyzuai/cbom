@@ -4501,6 +4501,7 @@ impl<'a> Follower<'a> {
             Kind::Of(kind, 0) => password::Argument::typed(program.name(kind), ""),
             _ => password::Argument::default(),
         };
+        value.random |= unit.node(id) == Node::Nothing;
         if let Some(Constant::Number(number)) = self.constant(program, (file, id), MAX_CONSTANTS) {
             value.integer = true;
             value.number = Some(number);

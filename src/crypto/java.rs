@@ -1338,6 +1338,7 @@ struct Reading<'a, 'b> {
     /// The parts of the class's texts that have marks for others in them.
     recipes: OnceCell<Vec<&'a str>>,
     password_factories: OnceCell<BTreeMap<&'a str, Option<Algorithm>>>,
+    open_password_prf: OnceCell<bool>,
 }
 
 /// Texts that are put together out of others that are put together are followed
@@ -1416,6 +1417,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             depth: Cell::new(0),
             recipes: OnceCell::new(),
             password_factories: OnceCell::new(),
+            open_password_prf: OnceCell::new(),
         }
     }
 
@@ -2197,6 +2199,52 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
+    fn sets_password_prf(&self, call: &Call<'_>) -> bool {
+        call.name == "setAlgorithm"
+            && password::encoder(&self.original(call.owner)) == Some(password::Encoder::Pbkdf2)
+    }
+
+    fn password_receiver(of: &Member<'a>, flow: &Flow<'a>, call: &Call<'a>) -> Option<Source<'a>> {
+        match call.arguments.first()? {
+            Value::One(receiver @ Source::Made(at)) if !flow.calls.contains_key(at) => {
+                Some(*receiver)
+            }
+            Value::One(Source::Parameter(0)) if of.name == "<init>" => Some(Source::Parameter(0)),
+            _ => None,
+        }
+    }
+
+    fn class_changes_password_prf(&self) -> bool {
+        *self.open_password_prf.get_or_init(|| {
+            let budget = self.file.budget;
+            if budget.spend(self.class.constants.len()).is_none() {
+                return true;
+            }
+            if !self.class.called().any(|(class, name)| {
+                name == "setAlgorithm"
+                    && password::encoder(class) == Some(password::Encoder::Pbkdf2)
+            }) {
+                return false;
+            }
+            for method in &self.class.methods {
+                let Some(code) = &method.code else { continue };
+                let Some(flow) = follow(self.class, code, method.is_static(), method.kind, budget)
+                else {
+                    return true;
+                };
+                if budget.spend(flow.calls.len()).is_none()
+                    || flow.calls.values().any(|call| {
+                        self.sets_password_prf(call)
+                            && Self::password_receiver(method, &flow, call).is_none()
+                    })
+                {
+                    return true;
+                }
+            }
+            false
+        })
+    }
+
     /// `None` when it is too much work.
     fn method(
         &self,
@@ -2236,17 +2284,11 @@ impl<'a, 'b> Reading<'a, 'b> {
                         .or_insert(rounds);
                 }
             }
-            if call.name == "setAlgorithm"
-                && password::encoder(&self.original(call.owner)) == Some(password::Encoder::Pbkdf2)
-            {
-                match call.arguments.first() {
-                    Some(Value::One(receiver @ Source::Made(_))) => {
-                        prf_receivers.insert(*receiver);
-                    }
-                    Some(Value::One(Source::Parameter(0))) if of.name == "<init>" => {
-                        prf_receivers.insert(Source::Parameter(0));
-                    }
-                    _ => open_prf = true,
+            if self.sets_password_prf(call) {
+                if let Some(receiver) = Self::password_receiver(of, flow, call) {
+                    prf_receivers.insert(receiver);
+                } else {
+                    open_prf = true;
                 }
             }
         }
@@ -2337,7 +2379,9 @@ impl<'a, 'b> Reading<'a, 'b> {
                     continue;
                 }
                 let mutable_prf = encoder == password::Encoder::Pbkdf2
+                    && called == "<init>"
                     && (open_prf
+                        || self.class_changes_password_prf()
                         || matches!(call.arguments.first(),
                         Some(Value::One(receiver)) if prf_receivers.contains(receiver)));
                 encoder.reads(

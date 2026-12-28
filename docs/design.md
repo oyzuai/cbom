@@ -246,9 +246,10 @@ The bcrypt constructor without a strength uses the documented library cost.
 In the three-argument PBKDF2 constructor, the iteration count follows the
 secret. In the four-argument forms, it follows the salt length. The two-argument
 constructor uses the library's iteration default. A hash-width argument sets
-the output size. The reader leaves the hash open if a setter can change the
-constructor's choice. Constructor references and inherited encoders identify
-the algorithm without supplying work parameters. Unknown constructor and
+the output size. Within a source file or compiled class, the reader leaves the
+hash open if a setter can change the constructor's choice. Constructor
+references and inherited encoders identify the algorithm without supplying
+work parameters. Unknown constructor and
 preset forms and unknown encoder members are reported as unread. A project
 field or a constructor parameter whose value is open gives work parameters
 chosen when the program runs.
