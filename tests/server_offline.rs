@@ -1,0 +1,193 @@
+//! Network entry points belong to the live command. This test also runs on Windows and macOS.
+use proc_macro2::{TokenStream, TokenTree};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
+
+const APPROVED: &str = include_str!("server_crates.txt");
+
+fn network_token(tokens: TokenStream) -> Option<String> {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Group(group) => {
+                if let Some(name) = network_token(group.stream()) {
+                    return Some(name);
+                }
+            }
+            TokenTree::Ident(id) => {
+                let id = id.to_string();
+                let name = id.strip_prefix("r#").unwrap_or(&id);
+                if matches!(
+                    name,
+                    "net"
+                        | "TcpStream"
+                        | "TcpListener"
+                        | "UdpSocket"
+                        | "ToSocketAddrs"
+                        | "to_socket_addrs"
+                        | "getaddrinfo"
+                        | "getnameinfo"
+                        | "gethostbyname"
+                        | "socket2"
+                        | "UnixStream"
+                        | "UnixListener"
+                        | "reqwest"
+                        | "ureq"
+                        | "curl"
+                        | "hyper"
+                        | "WinSock"
+                ) {
+                    return Some(id);
+                }
+                if name == "process" {
+                    let mut after = tokens.iter().skip(at + 1);
+                    let next = after.next().map(ToString::to_string);
+                    let namespace = next.as_deref() == Some(":")
+                        && after.next().is_some_and(|token| token.to_string() == ":");
+                    if namespace
+                        && !after.next().is_some_and(|token| {
+                            matches!(
+                                token.to_string().as_str(),
+                                "ExitCode" | "id" | "exit" | "geteuid"
+                            )
+                        })
+                        || next.as_deref() == Some("as")
+                    {
+                        return Some(id);
+                    }
+                }
+            }
+            TokenTree::Literal(literal) => {
+                if matches!(literal.to_string().as_str(), "\"curl\"" | "\"wget\"") {
+                    return Some(literal.to_string());
+                }
+            }
+            TokenTree::Punct(_) => {}
+        }
+    }
+    None
+}
+
+fn package_names(lock: &str) -> BTreeSet<&str> {
+    lock.split("[[package]]")
+        .skip(1)
+        .map(|entry| {
+            entry
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+                .expect("package has a name")
+        })
+        .collect()
+}
+
+#[test]
+fn only_server_can_use_network_apis_and_the_crate_list_is_reviewed() {
+    fn check(folder: &Path, excluded: &Path) {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path == excluded {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                check(&path, excluded);
+            } else if path.extension().is_some_and(|suffix| suffix == "rs") {
+                let source = fs::read_to_string(&path).unwrap();
+                let tokens = source
+                    .parse()
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                assert_eq!(network_token(tokens), None, "{}", path.display());
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    check(&root, &root.join("server"));
+    let approved = APPROVED.lines().collect::<BTreeSet<_>>();
+    assert_eq!(package_names(include_str!("../Cargo.lock")), approved);
+}
+
+#[test]
+fn the_offline_boundary_checks_catch_a_network_import_and_an_extra_crate() {
+    for source in [
+        "use std :: net as internal;",
+        "use std::{io, net::{self as transport}};",
+        "use std::process::{Command as Child};",
+        "let _ = \"curl\";",
+    ] {
+        assert!(network_token(source.parse().unwrap()).is_some(), "{source}");
+    }
+    assert!(network_token("let _ = \"std::net\";".parse().unwrap()).is_none());
+    let lock = format!(
+        "{}\n[[package]]\nname = \"new-crate\"\n",
+        include_str!("../Cargo.lock")
+    );
+    let approved = APPROVED.lines().collect::<BTreeSet<_>>();
+    assert_eq!(
+        package_names(&lock)
+            .difference(&approved)
+            .copied()
+            .collect::<Vec<_>>(),
+        ["new-crate"]
+    );
+}
+
+#[test]
+fn the_dialer_needs_a_type_only_address_policy_can_construct() {
+    let folder = std::env::temp_dir().join(format!("cbom-checked-address-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("proof.rs");
+    let address_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server/address.rs");
+    let compile = |body| {
+        let program = format!(
+            r##"
+            mod server {{
+                #[path = r#"{}"#]
+                mod address;
+                mod caller {{
+                    use super::address;
+                    use std::{{net::SocketAddr, time::Duration}};
+                    pub fn dial(raw: SocketAddr) {{ {} }}
+                }}
+            }}
+            "##,
+            address_file.display(),
+            body
+        );
+        fs::write(&file, program).unwrap();
+        Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .args([
+                "--crate-name",
+                "checked_address",
+                "--crate-type",
+                "lib",
+                "--edition",
+                "2021",
+                "--emit",
+                "metadata",
+                "--out-dir",
+            ])
+            .arg(&folder)
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let good = compile(
+        "let (checked, _) = address::AddressPolicy::new(true).pin([raw], raw.port()).unwrap().unwrap();
+         let _ = address::connect(checked, Duration::from_millis(1));"
+    );
+    let raw = compile("let _ = address::connect(raw, Duration::from_millis(1));");
+    let forged = compile("let _ = address::Checked(raw, address::Decision::Public);");
+    fs::remove_dir_all(&folder).unwrap();
+    assert!(
+        good.status.success(),
+        "{}",
+        String::from_utf8_lossy(&good.stderr)
+    );
+    assert!(!raw.status.success());
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("E0308"));
+    assert!(!forged.status.success());
+    let error = String::from_utf8_lossy(&forged.stderr);
+    assert!(
+        error.contains("E0603") && error.contains("E0423"),
+        "{error}"
+    );
+}
