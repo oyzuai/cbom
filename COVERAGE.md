@@ -80,7 +80,7 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 2.5.23 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 2.5.23 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 2.5.23 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 2.5.23 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 2.5.23 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 URL text property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
@@ -88,14 +88,14 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 3.0.22 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 3.0.22 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 3.0.22 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 3.0.22 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 3.0.22 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 curve constructor | Yes | – | – | 1 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 digest extension | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 interpolated cipher name | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 4.0.24 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 4.0.24 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 4.0.24 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 chained message digest | Yes | – | 1 of 1 | – | – | – | – | – | – | – |

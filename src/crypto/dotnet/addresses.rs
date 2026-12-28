@@ -680,6 +680,7 @@ pub(super) struct Openings {
     pub iterations: BTreeMap<(usize, usize), i64>,
     pub signature_hashes: Vec<(usize, u32, Option<&'static str>)>,
     pub protocols: Vec<(usize, u32, Option<i32>)>,
+    pub protocol_arguments_unread: bool,
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
     /// The programs that it starts, with the index of the method.
@@ -715,6 +716,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let mut iterations = BTreeMap::new();
     let mut signature_hashes = Vec::new();
     let mut protocols = Vec::new();
+    let mut protocol_arguments_unread = false;
     for (index, method) in assembly.methods.iter().enumerate() {
         budget.spend(8 * method.code.len())?;
         let mut run = Run {
@@ -733,6 +735,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             iterations: &mut iterations,
             signature_hashes: &mut signature_hashes,
             protocols: &mut protocols,
+            protocol_arguments_unread: &mut protocol_arguments_unread,
         };
         run.follow(method.code, method.token)?;
     }
@@ -793,6 +796,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
         iterations,
         signature_hashes,
         protocols,
+        protocol_arguments_unread,
         is_handed: handed.iter().any(|value| program.is_tls(value)),
         commands,
     })
@@ -821,6 +825,7 @@ struct Run<'a, 'b> {
     iterations: &'b mut BTreeMap<(usize, usize), i64>,
     signature_hashes: &'b mut Vec<(usize, u32, Option<&'static str>)>,
     protocols: &'b mut Vec<(usize, u32, Option<i32>)>,
+    protocol_arguments_unread: &'b mut bool,
 }
 
 impl Run<'_, '_> {
@@ -1138,8 +1143,7 @@ impl Run<'_, '_> {
             // How much it takes from the stack isn't known.
             if let Some(member) = self.assembly.members.get(&token) {
                 if super::is_tls_protocol_setting(member) {
-                    self.budget.spend(64)?;
-                    self.protocols.push((self.method, token, None));
+                    *self.protocol_arguments_unread = true;
                 }
                 if opened(&member.namespace, &member.kind, &member.name).is_some() {
                     self.program.kept += 8;

@@ -987,6 +987,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     }
     // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    if openings.protocol_arguments_unread {
+        into.missed(
+            file.path,
+            "sets .NET TLS protocols in a call that could not be read",
+        );
+    }
     for (method, token, value) in openings.protocols {
         let member = &assembly.members[&token];
         let place = Occurrence {
@@ -1510,7 +1516,7 @@ fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>)
                 .iter()
                 .all(|(mask, _)| bits & mask == 0 || bits & mask == *mask)
     });
-    if read.is_none() {
+    if value.is_some() && read.is_none() {
         into.missed(
             &place.location,
             "sets .NET TLS protocols that could not be read",

@@ -4333,7 +4333,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy25-nested.jar",
@@ -4425,7 +4426,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy30-nested.jar",
@@ -4484,7 +4486,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy40-nested.jar",
@@ -6427,7 +6430,8 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "sets a list of TLS protocols that could not be read completely"
       ],
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it",
@@ -7049,7 +7053,8 @@
         "an algorithm is chosen when it runs",
         "connects to an address that is only known when it runs",
         "uses org.bouncycastle.jsse.BCSSLParameters",
-        "uses org.bouncycastle.jsse.BCSSLSocket"
+        "uses org.bouncycastle.jsse.BCSSLSocket",
+        "sets a list of TLS protocols that could not be read completely"
       ]
     },
     {
