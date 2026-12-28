@@ -164,7 +164,16 @@ impl Root<'_> {
             let parent = &path[..at];
             contains(parent) || parent.strip_suffix('!').is_some_and(contains)
         });
-        if within_gap || contains(path) {
+        // `FILE (attribute NAME)` and `FOLDER/(attribute NAME)`. One without a name
+        // stands for all of the same file or folder.
+        let attribute_gap = path.match_indices("(attribute ").any(|(at, _)| {
+            let owner = &path[..at];
+            owner.strip_suffix(' ').is_some_and(contains)
+                || ["(attribute )", "(attributes)"]
+                    .iter()
+                    .any(|all| contains(&format!("{owner}{all}")))
+        });
+        if within_gap || attribute_gap || contains(path) {
             Coverage::Unread
         } else if self.complete
             || self.legacy_read.contains(path)

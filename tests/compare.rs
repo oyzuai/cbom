@@ -571,3 +571,65 @@ fn names_of_a_bill_are_shown_and_mention_nobody() {
         }
     }
 }
+
+#[test]
+fn what_is_behind_a_gap_or_in_an_unread_attribute_is_not_gone() {
+    let place = |at: &str| {
+        json!({"type": "cryptographic-asset", "name": "MD5", "bom-ref": "one",
+            "cryptoProperties": {"assetType": "algorithm"},
+            "evidence": {"occurrences": [{"bom-ref": "occurrence:1:0:0::one", "location": at}]}})
+    };
+    let bill = |gap: Option<&str>, places: &[Value]| {
+        let mut properties = vec![
+            json!({"name": "oyzu-cbom:coverage", "value": "covered"}),
+            json!({"name": "oyzu-cbom:unread-paths", "value": "complete"}),
+        ];
+        properties.extend(gap.map(|gap| json!({"name": "oyzu-cbom:unread-path", "value": gap})));
+        let root = json!({"type": "file", "name": "x", "bom-ref": "artifact:1:x",
+            "properties": properties});
+        let parts = [&[root], places].concat();
+        json!({"bomFormat": "CycloneDX", "specVersion": "1.7",
+            "metadata": {"tools": {"components": [{"name": "oyzu-cbom", "version": "1"}]}},
+            "components": parts})
+        .to_string()
+    };
+    for (index, (at, gap, state)) in [
+        ("x!/a (attribute n)", "x!/a", "not-read"),
+        ("x!/a (attribute n)", "x!/a (attributes)", "not-read"),
+        ("x!/a (attribute n)", "x!/a (attribute )", "not-read"),
+        ("x!/d/(attribute n)", "x!/d/(attribute )", "not-read"),
+        ("x!/d/(attribute n)", "x!/d/(attributes)", "not-read"),
+        ("x!/a (attribute n)", "x!/a (attribute m)", "gone"),
+        ("x!/a (attribute n)", "x!/b", "gone"),
+        ("x!/d/b", "x!/d/(attribute )", "gone"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let old = bill(None, &[place(at)]);
+        let old = write(&format!("attribute-{index}-old"), old.as_bytes());
+        let new = bill(Some(gap), &[]);
+        let new = write(&format!("attribute-{index}-new"), new.as_bytes());
+        let report = json_of(&run(&["diff", &old, &new, "--format", "json"]));
+        assert_eq!(states(&report), [("MD5", state)], "{at} {gap}");
+    }
+
+    let code = b"import hashlib\nhashlib.md5(b'')\n";
+    let scan = |name: &str, between: &[u8]| {
+        let folder =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("app.tar");
+        let files = [
+            entry("a.py", "", code),
+            between.to_vec(),
+            entry("b.py", "", code),
+        ];
+        fs::write(&path, [files.concat(), vec![0; 1024]].concat()).unwrap();
+        write(name, &run(&["scan", path.to_str().unwrap()]))
+    };
+    let (old, new) = (scan("tar-whole", b""), scan("tar-gap", &[b'x'; 512]));
+    let report = json_of(&run(&["diff", &old, &new, "--format", "json"]));
+    assert!(states(&report).contains(&("MD5", "not-read")), "{report}");
+    assert!(!states(&report).contains(&("MD5", "gone")), "{report}");
+}

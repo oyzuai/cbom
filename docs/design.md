@@ -864,6 +864,12 @@ available coverage and caller text. For other tools it reads nested cryptographi
 by name and reports the limits of that comparison. See [Reading the output](output.md#comparing-scans)
 for the result states.
 
+Two things can still look gone when they were not read. A place can have a name from
+another file, such as the source name of a class from its outer class. If that file is
+unread, the place goes by another name. A disk with several APFS volumes names each
+volume in its paths and a disk with one does not, so the paths of the two differ. For
+the first, the warnings name the unread file.
+
 ## Choices
 
 - Built files are read instead of source code, because they are what runs: they

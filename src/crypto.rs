@@ -462,6 +462,8 @@ const HIDES_FILES: &[&str] = &[
     "(file ",
     "(folder ",
     "(disk)",
+    // Behind where an archive seems to end.
+    "(end)",
     "(journal)",
     "(snapshot",
     "(attributes)",
