@@ -32,6 +32,16 @@ fn names(answer: &Value) -> Vec<&str> {
     findings.map(|of| of["name"].as_str().unwrap()).collect()
 }
 
+#[test]
+fn vault_header_selects_the_reader() {
+    let answer = scan(
+        "network_security_config.xml",
+        "$ANSIBLE_VAULT;1.1;AES256\n3132\n",
+    );
+    assert_eq!(names(&answer), ["AES-CTR-256", "HMAC-SHA-256", "PBKDF2"]);
+    assert!(unread(&answer).contains("is encrypted"));
+}
+
 /// Everything that this tool can write about a file.
 fn written(name: &str, text: &str) -> String {
     let answer = scan(name, text);
