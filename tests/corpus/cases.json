@@ -1,5 +1,17 @@
 {
   "planted": {
+    "java-newer-algorithms": [
+      {"name": "SLH-DSA-SHAKE-192s", "kind": "signature"},
+      {"name": "Kyber768", "kind": "key exchange"},
+      {"name": "X25519 + ML-KEM-768", "kind": "key exchange"},
+      {"name": "Falcon-512", "kind": "signature"},
+      {"name": "XMSS-SHA2_16_256", "kind": "signature"}
+    ],
+    "kotlin-newer-algorithms": [
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "FrodoKEM-976-SHAKE", "kind": "key exchange"},
+      {"name": "AES-GCM-256", "kind": "cipher"}
+    ],
     "real-jvm-des": [{"name": "DES-ECB", "kind": "cipher"}],
     "real-jvm-p192": [{"name": "EC-P-192", "kind": "signature"}],
     "java-library-calls": [
@@ -3160,6 +3172,12 @@
         "kind": "digest"
       }
     ],
+    "rust-library-tls": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "machines": [
       {
         "name": "AES-CBC-256",
@@ -4074,6 +4092,30 @@
         "names cryptography, and a variable or template chooses which when it is used",
         "runs a command that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "java-newer-algorithms.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Java factories and Bouncy Castle parameter constants",
+      "planted": ["java-newer-algorithms"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "kotlin-newer-algorithms.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Aliased factory and Bouncy Castle and AndroidX parameter constants",
+      "planted": ["kotlin-newer-algorithms"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "java-newer-algorithms-clean.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Unrelated local factories and constants",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "java-library-calls.zip",
@@ -6950,6 +6992,22 @@
         "rust",
         "rust-off"
       ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-planted.zip",
+      "stack": "Rust",
+      "shape": "Source using TLS libraries",
+      "planted": ["rust-library-tls"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-clean.zip",
+      "stack": "Rust",
+      "shape": "Source using plain connections and local types",
+      "planted": [],
       "coverage": "covered",
       "source": true
     },
