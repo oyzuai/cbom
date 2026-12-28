@@ -162,11 +162,12 @@ fn decode(text: &str) -> Option<Vec<u8>> {
         material::base64(text.as_bytes())
     } else {
         let hex = text.strip_prefix("0x")?;
-        if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+        if !rest.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-        hex.as_bytes()
-            .chunks_exact(2)
+        pairs
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
             .collect()
     }
