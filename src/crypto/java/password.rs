@@ -18,23 +18,33 @@ macro_rules! matches_class {
     }};
 }
 
+macro_rules! matches_spring {
+    ($owner:expr, $class:literal) => {{
+        static CLASS: [u8; $class.len()] = crate::turned($class);
+        $owner
+            .as_bytes()
+            .strip_suffix(crate::mark(&CLASS).as_slice())
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(b"/"))
+    }};
+}
+
 pub(super) fn encoder(owner: &str) -> Option<Encoder> {
-    if matches_class!(
+    if matches_spring!(
         owner,
         b"org/springframework/security/crypto/bcrypt/BCryptPasswordEncoder"
     ) {
         Some(Encoder::Bcrypt)
-    } else if matches_class!(
+    } else if matches_spring!(
         owner,
         b"org/springframework/security/crypto/password/Pbkdf2PasswordEncoder"
     ) {
         Some(Encoder::Pbkdf2)
-    } else if matches_class!(
+    } else if matches_spring!(
         owner,
         b"org/springframework/security/crypto/scrypt/SCryptPasswordEncoder"
     ) {
         Some(Encoder::Scrypt)
-    } else if matches_class!(
+    } else if matches_spring!(
         owner,
         b"org/springframework/security/crypto/argon2/Argon2PasswordEncoder"
     ) {
@@ -47,14 +57,14 @@ pub(super) fn encoder(owner: &str) -> Option<Encoder> {
 const API: &str = "https://docs.spring.io/spring-security/site/docs/6.4.2/api/index-all.html";
 const BCRYPT_API: &str = "https://docs.spring.io/spring-security/site/docs/6.4.2/api/org/springframework/security/crypto/bcrypt/BCryptPasswordEncoder.html";
 fn version(owner: &str) -> bool {
-    matches_class!(
+    matches_spring!(
         owner,
         b"org/springframework/security/crypto/bcrypt/BCryptPasswordEncoder$BCryptVersion"
     )
 }
 
 fn prf(owner: &str) -> bool {
-    matches_class!(owner, b"org/springframework/security/crypto/password/Pbkdf2PasswordEncoder$SecretKeyFactoryAlgorithm")
+    matches_spring!(owner, b"org/springframework/security/crypto/password/Pbkdf2PasswordEncoder$SecretKeyFactoryAlgorithm")
 }
 
 pub(super) fn argument_type(owner: &str) -> bool {

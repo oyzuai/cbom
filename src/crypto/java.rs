@@ -3308,9 +3308,7 @@ fn by_class(name: &str) -> Option<(Algorithm, Option<&'static str>)> {
         bouncy_castle(last)
     } else if name.starts_with("com/google/crypto/tink/") {
         tink(last)
-    } else if matches!(password::encoder(name), Some(password::Encoder::Bcrypt))
-        || name == "org/mindrot/jbcrypt/BCrypt"
-    {
+    } else if name.ends_with("/BCryptPasswordEncoder") || name == "org/mindrot/jbcrypt/BCrypt" {
         named("bcrypt").map(|algorithm| (algorithm, None))
     } else {
         None
