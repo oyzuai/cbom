@@ -49,6 +49,48 @@ struct Item<'a> {
 #[derive(Clone, Copy)]
 struct Der<'a>(&'a [u8]);
 
+#[derive(Debug)]
+pub(crate) struct ServerCertificate {
+    pub(crate) fingerprint: String,
+    pub(crate) public_fingerprint: Option<String>,
+    pub(crate) algorithms: Vec<String>,
+    pub(crate) unread: bool,
+}
+
+/// Keep only cryptographic evidence from a certificate presented by a peer.
+pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
+    let certificate = Certificate::read(der, &Budget::of(1 << 17))?.ok()?;
+    let mut algorithms = certificate
+        .signature
+        .iter()
+        .flatten()
+        .copied()
+        .map(Algorithm::full_name)
+        .collect::<Vec<_>>();
+    algorithms.extend(
+        certificate
+            .key
+            .algorithm
+            .as_ref()
+            .ok()
+            .copied()
+            .map(Algorithm::full_name),
+    );
+    algorithms.sort_unstable();
+    algorithms.dedup();
+    Some(ServerCertificate {
+        fingerprint: crate::contents::sha256(der),
+        public_fingerprint: certificate
+            .key
+            .fingerprint
+            .map(|key| key.as_str().to_owned()),
+        algorithms,
+        unread: certificate.signature.is_err()
+            || certificate.key.algorithm.is_err()
+            || certificate.key.unread,
+    })
+}
+
 impl<'a> Der<'a> {
     fn item(&mut self) -> Option<Item<'a>> {
         let bytes = self.0;

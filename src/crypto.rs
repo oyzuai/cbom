@@ -30,6 +30,7 @@ mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
+pub(crate) use material::{server_certificate, ServerCertificate};
 mod linux_kernel;
 mod native;
 mod node;
