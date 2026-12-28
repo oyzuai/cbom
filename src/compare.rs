@@ -514,7 +514,8 @@ fn legacy_caller(context: &str) -> Option<&str> {
 }
 
 fn unmatched(algorithm: &str, location: Option<&str>, reason: &str) -> Value {
-    json!({"algorithm":algorithm, "location":location.map(name), "reason":reason})
+    json!({"algorithm":printable(algorithm), "reason":reason,
+        "location":location.map(|path| printable(&name(path)))})
 }
 
 pub struct Report {
@@ -597,13 +598,13 @@ impl Report {
         if markdown {
             out.push_str("## Scan comparison\n\n");
         }
-        let label = |text: &str| {
+        let plain = |text: &str| {
             let text = printable(text);
             if !markdown {
                 return text;
             }
             text.chars().fold(String::new(), |mut out, ch| {
-                // Escaping punctuation also prevents links, mentions and HTML.
+                // Escaping punctuation prevents links and HTML.
                 if ch.is_ascii_punctuation() {
                     let _ = write!(out, "&#{};", u32::from(ch));
                 } else {
@@ -611,6 +612,11 @@ impl Report {
                 }
                 out
             })
+        };
+        // Names can be anyone's. Only within code is an `@` or `#` surely no mention.
+        let label = |text: &str| match markdown {
+            true => format!("<code>{}</code>", plain(text)),
+            false => plain(text),
         };
         for warning in &self.warnings {
             let _ = writeln!(out, "Cannot fully compare: {}", label(warning));
@@ -693,7 +699,7 @@ impl Report {
                     let _ = write!(out, " from {}", label(caller));
                 }
                 if let Some(reason) = change["reason"].as_str() {
-                    let _ = write!(out, " ({})", label(reason));
+                    let _ = write!(out, " ({})", plain(reason));
                 }
                 out.push('\n');
             }
@@ -715,9 +721,11 @@ impl Report {
         current: bool,
         reason: Option<&'static str>,
     ) {
-        let mut change = json!({"state":state, "algorithm":group.algorithm, "kind":group.kind,
-            "artifact":group.artifact, "source":group.source, "caller":group.caller,
-            "symbol":group.symbol, "location":place.raw, "line":place.line});
+        // A bill can be from anyone, so its names are shown as those of a scan are.
+        let mut change = json!({"state":state, "algorithm":printable(group.algorithm),
+            "kind":printable(group.kind), "artifact":printable(&group.artifact),
+            "source":group.source, "caller":printable(group.caller),
+            "symbol":printable(group.symbol), "location":printable(place.raw), "line":place.line});
         if let Some(reason) = reason {
             change["reason"] = json!(reason);
         }
@@ -739,7 +747,7 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
                 |name| str::split_once(name, |c: char| c.is_ascii_digit()).map(|(stem, _)| stem);
             normalized(old) != normalized(new) && (stem(old).is_none() || stem(old) != stem(new))
         })
-        .map(|(old, new)| [name(old), name(new)]);
+        .map(|(old, new)| [old, new].map(|one| printable(&name(one))));
     let pair = pair.map(|(old, _)| old);
     let (mut old, mut new) = (Scan::of(old, pair)?, Scan::of(new, pair)?);
     let mut report = Report {
@@ -768,15 +776,15 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
             } else {
                 "unmatched-new"
             };
-            report
-                .changes
-                .push(json!({"algorithm":name, "kind":key.0, "state":state}));
+            report.changes.push(
+                json!({"algorithm":printable(name), "kind":printable(&key.0), "state":state}),
+            );
         }
         for (key, name) in &old.names {
             if !new.names.contains_key(key) {
                 report
                     .changes
-                    .push(json!({"algorithm":name, "kind":key.0, "state":"unmatched-old"}));
+                    .push(json!({"algorithm":printable(name), "kind":printable(&key.0), "state":"unmatched-old"}));
             }
         }
         return Ok(report);
@@ -787,8 +795,7 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
         .zip(new.reader)
         .is_none_or(|(old, new)| old == new);
     if !versions_match || !readers_match {
-        let before = old.version.unwrap_or("unknown");
-        let after = new.version.unwrap_or("unknown");
+        let [before, after] = [&old, &new].map(|scan| printable(scan.version.unwrap_or("unknown")));
         let detail = if versions_match {
             " (reader builds differ)"
         } else {
@@ -816,7 +823,7 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
         }) {
             report.warnings.push(format!(
                 "Not read this time: some or all of {}.",
-                before.raw
+                printable(before.raw)
             ));
         }
     }

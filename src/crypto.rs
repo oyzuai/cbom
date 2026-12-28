@@ -366,6 +366,21 @@ pub struct Cryptography {
     kept: usize,
 }
 
+/// How the names begin that stand for files of a disk or an archive which could not be listed.
+const HIDES_FILES: &[&str] = &[
+    "(files)",
+    "(file ",
+    "(folder ",
+    "(disk)",
+    "(journal)",
+    "(snapshot",
+    "(attributes)",
+    "(catalog)",
+    "(extents)",
+    "(lost)",
+    "(UDF)",
+];
+
 /// Unread paths for comparison. A truncated list cannot prove absence.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct UnreadPaths {
@@ -404,6 +419,13 @@ impl UnreadPaths {
         if place.len() > MAX_NAME {
             self.left = 0;
             return;
+        }
+        // Such a name stands for what a disk or an archive has, so all of that is unread.
+        for (at, _) in place.match_indices("/(") {
+            let name = &place[at + 1..];
+            if HIDES_FILES.iter().any(|start| name.starts_with(start)) {
+                self.mark(place[..at].trim_end_matches('!'));
+            }
         }
         let ends = place.match_indices(" (").map(|(at, _)| at);
         for end in ends.chain([place.len()]) {

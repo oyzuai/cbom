@@ -514,3 +514,59 @@ fn a_file_that_is_read_less_this_time_has_lost_nothing() {
     );
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn a_disk_that_can_no_longer_be_read_has_lost_nothing() {
+    let code = b"import hashlib\nhashlib.md5(b'')\n";
+    let inner = [entry("x.py", "", code), vec![0; 1024]].concat();
+    let mut locked = vec![0; 1 << 17];
+    locked[..6].copy_from_slice(b"LUKS\xba\xbe");
+    let scan = |name: &str, disk: &[u8]| {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("locked-{name}-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("app.tar");
+        let files = [entry("d/in.img", "", disk), entry("y.py", "", code)];
+        fs::write(&path, [files.concat(), vec![0; 1024]].concat()).unwrap();
+        write(name, &run(&["scan", path.to_str().unwrap()]))
+    };
+    let (old, new) = (scan("disk-open", &inner), scan("disk-locked", &locked));
+    let report = json_of(&run(&["diff", &old, &new, "--format", "json"]));
+    assert_eq!(states(&report), [("MD5", "not-read"), ("MD5", "stayed")]);
+}
+
+#[test]
+fn names_of_a_bill_are_shown_and_mention_nobody() {
+    let name = "a\u{9b}\u{202e}@someone #1";
+    let asset = json!({"type": "cryptographic-asset", "name": format!("MD5{name}"),
+        "bom-ref": "one", "cryptoProperties": {"assetType": "algorithm"},
+        "evidence": {"occurrences": [{"bom-ref": format!("occurrence:1:0:{}:{name}:one", name.len()),
+            "location": format!("app/{name}"), "symbol": name}]}});
+    let bill = |parts: &[&Value]| {
+        let root = json!({"type": "file", "name": "app", "bom-ref": "artifact:1:app",
+            "properties": [{"name": "oyzu-cbom:coverage", "value": "covered"},
+                {"name": "oyzu-cbom:unread-paths", "value": "complete"}]});
+        json!({"bomFormat": "CycloneDX", "specVersion": "1.7",
+            "metadata": {"tools": {"components": [{"name": "oyzu-cbom", "version": "1"}]}},
+            "components": [&[&root], parts].concat()})
+        .to_string()
+    };
+    let old = write("names-old", bill(&[]).as_bytes());
+    let new = write("names-new", bill(&[&asset]).as_bytes());
+    for format in ["text", "json", "markdown", "sarif"] {
+        let output = run(&["diff", &old, &new, "--format", format]);
+        let output = String::from_utf8(output).unwrap();
+        assert!(
+            !output.contains(['\u{9b}', '\u{202e}']),
+            "{format}: {output}"
+        );
+        if format == "markdown" {
+            let mut outside = output.as_str();
+            while let Some((before, rest)) = outside.split_once("<code>") {
+                assert!(!before.contains("&#64;"), "{output}");
+                outside = rest.split_once("</code>").unwrap().1;
+            }
+            assert!(!outside.contains("&#64;") && output.contains("&#64;someone"));
+        }
+    }
+}
