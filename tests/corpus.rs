@@ -78,9 +78,10 @@ enum Kind {
     Certificate,
     #[serde(rename = "private key")]
     PrivateKey,
+    Generator,
 }
 
-const KINDS: [(Kind, &str); 8] = [
+const KINDS: [(Kind, &str); 9] = [
     (Kind::Cipher, "Encryption"),
     (Kind::Digest, "Hashes and MACs"),
     (Kind::Signature, "Signatures and their keys"),
@@ -89,6 +90,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Protocol, "TLS and SSH"),
     (Kind::Certificate, "Certificates"),
     (Kind::PrivateKey, "Private and secret keys"),
+    (Kind::Generator, "Generators used for secrets"),
 ];
 
 #[derive(Deserialize)]
@@ -400,7 +402,13 @@ fn source_says_what_ships() {
         all_files(&corpus.join(&joined.source), &mut files);
         for file in files {
             let text = fs::read_to_string(&file).unwrap();
-            let name = file.strip_prefix(&corpus).unwrap().to_str().unwrap();
+            let name = file
+                .strip_prefix(&corpus)
+                .unwrap()
+                .iter()
+                .map(|part| part.to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
             for (index, line) in text.lines().enumerate() {
                 if let Some((_, answer)) = line.split_once("ships: ") {
                     let answer = answer.split_whitespace().next().unwrap();
@@ -434,6 +442,70 @@ fn source_says_what_ships() {
             }
         }
     }
+}
+
+#[test]
+fn reports_paths_with_slashes() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reported-paths");
+    let source = Path::new("source folder");
+    let nested = source.join("nested");
+    fs::create_dir_all(folder.join(&nested)).unwrap();
+    fs::write(
+        folder.join(nested.join("hash#one.c")),
+        "#include <openssl/sha.h>\nvoid f(void) { SHA256(0, 0, 0); }\n",
+    )
+    .unwrap();
+
+    let command = || {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        command.current_dir(&folder).arg("scan");
+        command
+    };
+    let bill = command().arg("--source").arg(source).output().unwrap();
+    assert!(bill.status.success());
+    let bill = String::from_utf8(bill.stdout).unwrap();
+    assert!(bill.contains("source folder/nested/hash#one.c"), "{bill}");
+
+    let report = command()
+        .args(["--format", "sarif", "--source"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(
+        report.contains("source%20folder/nested/hash%23one.c"),
+        "{report}"
+    );
+
+    let missing = command().arg(nested.join("missing.c")).output().unwrap();
+    assert!(!missing.status.success());
+    let error = String::from_utf8(missing.stderr).unwrap();
+    assert!(error.contains("source folder/nested/missing.c:"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sarif_keeps_the_parent_of_a_non_unicode_path() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("non-unicode-paths");
+    let source = Path::new("outer").join(OsStr::from_bytes(b"odd\xff\\name.c"));
+    fs::create_dir_all(folder.join("outer")).unwrap();
+    fs::write(
+        folder.join(&source),
+        "#include <openssl/sha.h>\nvoid f(void) { SHA256(0, 0, 0); }\n",
+    )
+    .unwrap();
+    let report = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .current_dir(folder)
+        .args(["scan", "--format", "sarif", "--source"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).unwrap();
+    assert!(report.contains("outer/odd%EF%BF%BD%5Cname.c"), "{report}");
 }
 
 #[test]
@@ -545,7 +617,9 @@ fn tls_of_java_goes_by_its_runtime() {
     // `watch/probes/java/Client.java`, compiled for Java 17.
     let class = include_bytes!("made/Client.class");
     let answer = |version: Option<&str>| {
-        let folder = std::env::temp_dir().join(format!("{}-{version:?}", std::process::id()));
+        let version_name = version.unwrap_or("no-runtime");
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-java-{version_name}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("Client.class"), class).unwrap();
         if let Some(version) = version {
@@ -2183,13 +2257,211 @@ fn no_two_lists_have_one_name() {
     assert!(!seen.is_empty());
 }
 
+#[test]
+fn chrome_p256_roles_follow_issuer_keys() {
+    let answer = scan("chrome-p256", false);
+    let properties = |serial: &str, expected: &[&str]| {
+        let artifact = Artifact {
+            name: "chrome-p256",
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        };
+        let bill = cyclonedx::bill(&[artifact]);
+        let cert = bill["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| {
+                component["cryptoProperties"]["certificateProperties"]["serialNumber"] == serial
+            })
+            .unwrap();
+        let roles: BTreeSet<_> = cert["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|property| property["name"] == "oyzu-cbom:chrome-p256-plan")
+            .map(|property| text(&property["value"]))
+            .collect();
+        assert_eq!(roles, expected.iter().copied().collect(), "serial {serial}");
+        if !expected.is_empty() {
+            assert!(
+                cert["properties"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(
+                        |property| property["name"] == "oyzu-cbom:chrome-p256-plan-date"
+                            && property["value"] == "2027-03-15"
+                    ),
+                "serial {serial}"
+            );
+            assert_eq!(
+                cert["externalReferences"][0]["url"],
+                "https://blog.google/security/keeping-https-connections-safe-in-chrome/"
+            );
+        }
+    };
+    properties("0100", &["authority"]);
+    properties("0101", &[]);
+    properties("0103", &["authority"]);
+    properties("0104", &["issued-by-authority", "server-key"]);
+    properties("0105", &["may-be-issued-by-authority"]);
+    properties("0106", &[]);
+    properties("0107", &[]);
+    properties("0108", &[]);
+    properties("0109", &["server-key"]);
+}
+
+#[test]
+fn chrome_p256_notes_group_a_bundle_and_qualify_an_unseen_issuer() {
+    let one = |files: &[&str]| {
+        let bytes: Vec<_> = files
+            .iter()
+            .flat_map(|file| {
+                fs::read(folder().join("corpus/built/chrome-p256").join(file)).unwrap()
+            })
+            .collect();
+        let name = "bundle.der";
+        let answer = walk::bytes(
+            &bytes,
+            name,
+            &mut [&mut Cryptography::new([])],
+            Limits::default(),
+        );
+        sarif::log(&[Artifact {
+            name,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }])
+    };
+    let sarif = one(&["root.der", "cross.der", "parent.der", "other.der"]);
+    let notes: Vec<_> = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|result| result["ruleId"] == "chrome-p256-plan")
+        .collect();
+    assert_eq!(notes.len(), 1, "{sarif}");
+    assert_eq!(notes[0]["level"], "note");
+    assert_eq!(notes[0]["properties"]["authority"], 1);
+    assert!(text(&notes[0]["message"]["text"]).contains("March 15, 2027"));
+    let sarif = one(&["alternate.der", "root.der"]);
+    let note = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["ruleId"] == "chrome-p256-plan")
+        .unwrap();
+    assert_eq!(note["properties"]["may-be-issued-by-authority"], 1);
+    assert!(note["properties"]["issued-by-authority"].is_null());
+    let sarif = one(&["clean.der", "parent.der"]);
+    assert!(sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|result| result["ruleId"] != "chrome-p256-plan"));
+}
+
+#[test]
+fn chrome_p256_accepts_an_empty_authority_key_identifier() {
+    let artifact = include_bytes!("corpus/built/chrome-p256/empty-identifier.der");
+    let oid = [6, 3, 0x55, 0x1d, 35];
+    let mut identifiers = artifact.windows(9).filter(|at| at.starts_with(&oid));
+    assert_eq!(
+        identifiers.next(),
+        Some(&[6, 3, 0x55, 0x1d, 35, 4, 2, 0x30, 0][..])
+    );
+    assert!(identifiers.next().is_none());
+    let answer = scan("chrome-p256/empty-identifier.der", false);
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    let cert = findings(&answer)
+        .iter()
+        .find(|finding| finding["kind"] == "certificate")
+        .unwrap();
+    assert_eq!(cert["chrome_p256_plan"], json!(["server-key"]));
+}
+
+#[test]
+fn chrome_p256_extension_coverage_requires_a_possible_role() {
+    let answer = scan("chrome-p256/rsa-inventory.der", false);
+    assert_eq!(answer["detectors"][0]["state"], "covered");
+    let cert = findings(&answer)
+        .iter()
+        .find(|finding| finding["kind"] == "certificate")
+        .unwrap();
+    assert!(cert["chrome_p256_plan"].is_null());
+}
+
+#[test]
+fn chrome_p256_sarif_describes_possible_server_certificates() {
+    let name = "chrome-p256/self.der";
+    let answer = scan(name, false);
+    let log = sarif::log(&[Artifact {
+        name,
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let results = log["runs"][0]["results"].as_array().unwrap();
+    let note = results
+        .iter()
+        .find(|result| result["ruleId"] == "chrome-p256-plan")
+        .unwrap();
+    assert!(text(&note["message"]["text"])
+        .contains("certificates that may be a server's and have P-256 keys"));
+}
+
+#[test]
+fn chrome_p256_sarif_notes_follow_findings_at_the_result_limit() {
+    let cert = json!({"findings": {"cryptography": [{
+        "kind": "certificate", "name": "CA", "fingerprint": "cert",
+        "chrome_p256_plan": ["authority"], "chrome_p256_ca_key": "key",
+        "occurrences": [{"location": "first.der", "evidence": "certificate"}]
+    }]}});
+    let finding = json!({"kind": "protocol", "name": "TLS",
+        "occurrences": [{"location": "second", "symbol": "connect",
+                         "evidence": "own-call", "certificate_check": "off"}]});
+    let ordinary = json!({"findings": {"cryptography": vec![finding; 25_000]}});
+    let log = sarif::log(&[
+        Artifact {
+            name: "first.der",
+            sha256: None,
+            is_source: false,
+            answer: &cert,
+        },
+        Artifact {
+            name: "second",
+            sha256: None,
+            is_source: false,
+            answer: &ordinary,
+        },
+    ]);
+    let run = &log["runs"][0];
+    let results = run["results"].as_array().unwrap();
+    assert_eq!(results.len(), 25_000);
+    assert_eq!(results[0]["ruleId"], "certificate/CA");
+    assert!(results[1..]
+        .iter()
+        .all(|result| result["ruleId"] == "protocol/TLS"));
+    let notifications = run["invocations"][0]["toolExecutionNotifications"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        notifications.last().unwrap()["message"]["text"],
+        "2 more places are not in this list, which is full."
+    );
+}
+
 /// What the TLS of a script offers is up to the Node.js that is there with it.
 #[test]
 fn tls_of_a_script_goes_by_its_node() {
     let script = include_bytes!("../watch/probes/node/client.js");
     let answer = |version: Option<&str>, openssl: &str| {
-        let folder = format!("{}-node-{version:?}{openssl}", std::process::id());
-        let folder = std::env::temp_dir().join(folder);
+        let version_name = version.unwrap_or("no-runtime");
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{}-node-{version_name}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("client.js"), script).unwrap();
         if let Some(version) = version {

@@ -12,11 +12,11 @@ use super::{
     is_key_builder, is_name, is_piece, is_text, keep_command, kotlin, libraries, library, modes,
     names, numbers, opened, parse,
     parse::{is_named, Id, Node, Type, Unit},
-    passes, plain_tls,
+    passes, password_derivation, password_use, pbe_spec, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
     says_enough, size, Asked, KeyKind, ADDRESS, ADDRESS_BUILDERS, COMPARES, CONNECTION,
     CRYPTOGRAPHY, CURVE, HASHES, LIBRARY, LOOKED_UP, MAC, MAX_CHOICES, MAX_DEPTH, MAX_PIECES, OPEN,
-    TEXT, TEXTS, UNTOLD, WEB_CLIENT,
+    SECRET_FACTORY, TEXT, TEXTS, UNTOLD, WEB_CLIENT,
 };
 use crate::{
     crypto::{
@@ -76,6 +76,12 @@ struct Source {
 #[derive(Default)]
 pub(super) struct Files(Vec<Source>);
 
+impl Files {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let text = std::str::from_utf8(file.bytes);
     let text = text.map_err(|_| "is not text that can be read")?;
@@ -94,6 +100,17 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     }
     if !into.keep(file.path.len() + 2 * unit.size()) {
         return Err(MORE_PLACES);
+    }
+    if crate::crypto::libraries::own_source(file.path) {
+        for import in &unit.imports {
+            let path = crate::crypto::name(into.java.program.name(import.path)).replace('/', ".");
+            crate::crypto::libraries::import(
+                into,
+                file,
+                crate::crypto::libraries::Kind::Maven,
+                &path,
+            );
+        }
     }
     into.java.sources.0.push(Source {
         path: file.path.to_owned(),
@@ -648,6 +665,16 @@ pub(super) fn unread_library(class: &str) -> Option<&'static str> {
     (!(accounted || support)).then_some(library)
 }
 
+fn library_type(class: &str) -> bool {
+    by_class(class).is_some() || libraries::is_told(class) || libraries::has_constants(class)
+}
+
+fn external_type(class: &str) -> bool {
+    class.rsplit('/').next().is_some_and(|name| {
+        name.len() > 1 && name.starts_with(char::is_uppercase) && unread_library(class).is_some()
+    })
+}
+
 /// What is only asked of a hash or HMAC, or of something as it.
 const HASHED: &[&str] = &["digest", "doFinal"];
 
@@ -706,13 +733,12 @@ pub(super) fn follow(into: &mut Cryptography) {
     let sizes = files.iter().map(|file| file.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
     let work = work.saturating_add(WORK);
-    // They end with a slash.
-    let packages = files
-        .iter()
-        .map(|file| file.unit.package.trim_end_matches('/').replace('/', "."));
     let mut follower = Follower {
         all: Index::new(&files, &mut into.java.program),
-        packages: packages.collect(),
+        packages: files
+            .iter()
+            .map(|file| file.unit.package.trim_end_matches('/').replace('/', "."))
+            .collect(),
         known: Vec::new(),
         budget: Budget::new(work),
         types: RefCell::default(),
@@ -767,10 +793,14 @@ impl<'a> Follower<'a> {
             if !imports.insert((import.path, import.is_all, import.is_static)) {
                 continue;
             }
-            if import.is_all && !import.is_static && self.packages.contains(name) {
+            let class = by_custom(name).unwrap_or_else(|| name.replace('.', "/"));
+            if import.is_all
+                && !import.is_static
+                && library_of(&class).is_none()
+                && self.packages.contains(name)
+            {
                 continue;
             }
-            let class = by_custom(name).unwrap_or_else(|| name.replace('.', "/"));
             let owner = if let Some((owner, member)) = class.rsplit_once('$') {
                 if !import.is_all
                     && (import.is_static || unit.is_kotlin)
@@ -810,6 +840,7 @@ impl<'a> Follower<'a> {
                 }
             }
         }
+        self.declared_types(into, file, &mut resolved, &mut said);
         for reason in said {
             into.missed(path, reason);
         }
@@ -839,6 +870,111 @@ impl<'a> Follower<'a> {
         if has_own {
             let reason = "has cryptography of its own, and which it is is not told yet";
             into.missed(path, reason);
+        }
+    }
+
+    fn declared_types(
+        &self,
+        into: &mut Cryptography,
+        file: usize,
+        resolved: &mut BTreeSet<Name>,
+        said: &mut BTreeSet<String>,
+    ) {
+        let unit = self.unit(file);
+        let types = unit
+            .type_uses
+            .iter()
+            .copied()
+            .chain(
+                unit.fields
+                    .iter()
+                    .map(|field| (field.class, field.kind.name)),
+            )
+            .chain(unit.variables.iter().map(|var| (var.class, var.kind.name)))
+            .chain(unit.methods.iter().flat_map(|method| {
+                std::iter::once(method.returns)
+                    .chain(method.parameters.iter().copied())
+                    .map(move |kind| (method.class, kind.name))
+            }))
+            .chain(unit.aliases.values().map(|kind| (0, kind.name)));
+        let mut written = BTreeSet::new();
+        for ty in types {
+            if self.budget.spend(8).is_none() {
+                return;
+            }
+            written.insert(ty);
+        }
+        for (class, name) in written {
+            if into.java.program.is_full() {
+                into.missed(&self.all.files[file].path, MORE_PLACES);
+                return;
+            }
+            if self.budget.is_spent() {
+                return;
+            }
+            if let Some(path) = self.resolve(&mut into.java.program, (file, class), name) {
+                if resolved.insert(path) {
+                    let program = &into.java.program;
+                    let path = program.name(path);
+                    if self.budget.spend(64 + path.len()).is_none() {
+                        return;
+                    }
+                    if let Some(reason) = self.unread_type(program, path) {
+                        said.insert(reason);
+                    }
+                }
+            }
+        }
+        for class in &unit.classes {
+            let above = self
+                .all
+                .above
+                .get(&class.path)
+                .into_iter()
+                .flatten()
+                .take(class.above.len());
+            let mut seen = BTreeSet::new();
+            for &parent in above {
+                if self.budget.spend(16).is_none() {
+                    return;
+                }
+                if !seen.insert(parent) || self.all.classes.contains_key(&parent) {
+                    continue;
+                }
+                let program = &into.java.program;
+                let path = program.name(parent);
+                let caller = program.name(class.path);
+                if self.budget.spend(64 + path.len() + caller.len()).is_none() {
+                    return;
+                }
+                if path.starts_with("?/") {
+                    continue;
+                }
+                if resolved.insert(parent) {
+                    if let Some(reason) = self.unread_type(program, path) {
+                        said.insert(reason);
+                    }
+                }
+                let declared = by_class(path);
+                let algorithms = libraries::by_call(path, "<init>").unwrap_or_default();
+                if declared.is_none() && algorithms.is_empty() {
+                    continue;
+                }
+                let place = Occurrence {
+                    evidence: Evidence::Source,
+                    location: self.all.files[file].path.clone(),
+                    line: None,
+                    symbol: crate::crypto::name(&path.replace(['/', '$'], ".")),
+                    caller: Some(crate::crypto::name(&caller.replace(['/', '$'], "."))),
+                    source: None,
+                };
+                for (algorithm, function) in declared
+                    .into_iter()
+                    .chain(algorithms.into_iter().map(|algorithm| (algorithm, None)))
+                {
+                    into.found(algorithm, function, place.clone());
+                }
+            }
         }
     }
 
@@ -984,31 +1120,43 @@ impl<'a> Follower<'a> {
             }
             return Some(below(program, found));
         }
-        if let Some(found) = is_known(program, &format!("{}{first}", unit.package)) {
+        let local = format!("{}{first}", unit.package);
+        if let Some(found) = is_known(program, &local) {
             return Some(below(program, found));
         }
+        let mut external =
+            (!unit.package.is_empty() && external_type(&local)).then(|| local.clone());
+        // Some libraries are listed by package, so any name can seem to be theirs. What the
+        // platform has comes first.
+        let mut library = (!unit.package.is_empty() && library_type(&local)).then_some(local);
+        let mut outside = None;
         for import in unit.imports.iter().filter(|import| import.is_all) {
             let path = program.name(import.path).to_owned();
             self.budget.spend(path.len() + first.len() + 64)?;
             // It can be all of a package, or all of a class.
             let package = format!("{}/{first}", path.replace('.', "/"));
-            let is_there = PLATFORM.contains(&&*package)
-                || package.starts_with(KEY_STORE)
-                || by_class(&package).is_some()
-                || is_to_connect(&package)
-                || libraries::is_told(&package)
-                || libraries::has_constants(&package)
-                || commands::STARTERS.contains(&&*package);
-            if is_there {
-                let found = program.number(&package);
-                return Some(below(program, found));
-            }
             let class = by_custom(&path).map(|class| format!("{class}${first}"));
-            for path in [Some(package), class].into_iter().flatten() {
-                if let Some(found) = is_known(program, &path) {
+            for path in [Some(&package), class.as_ref()].into_iter().flatten() {
+                if let Some(found) = is_known(program, path) {
                     return Some(below(program, found));
                 }
             }
+            if outside.is_none()
+                && (PLATFORM.contains(&&*package)
+                    || package.starts_with(KEY_STORE)
+                    || is_to_connect(&package)
+                    || commands::STARTERS.contains(&&*package))
+            {
+                outside = Some(package);
+            } else if library.is_none() && library_type(&package) {
+                library = Some(package);
+            } else if external.is_none() && external_type(&package) {
+                external = Some(package);
+            }
+        }
+        if let Some(path) = outside {
+            let found = program.number(&path);
+            return Some(below(program, found));
         }
         if LANGUAGE.contains(&first) {
             let found = program.number(&format!("java/lang/{first}"));
@@ -1027,6 +1175,12 @@ impl<'a> Follower<'a> {
         let is_primitive = rest.is_empty() && parse::PRIMITIVES.contains(&first);
         if is_primitive {
             return Some(name);
+        }
+        if !is_whole {
+            if let Some(path) = library.or(external) {
+                let found = program.number(&path);
+                return Some(below(program, found));
+            }
         }
         (is_whole && by_custom(&whole).is_some()).then(|| self.full(program, &whole))
     }
@@ -2472,9 +2626,11 @@ impl<'a> Follower<'a> {
             }
             let (class, name) = (program.name(class), program.name(name));
             let symbol = libraries::symbol(class, name);
+            let owner = crate::crypto::name(class);
             let spot = spot(reference.method, Some(reference.line), None);
             for algorithm in libraries::by_constant(class, name) {
                 let place = self.seen(&into.java.program, &symbol, spot);
+                crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
                 into.found(algorithm, None, place);
             }
         }
@@ -3071,14 +3227,27 @@ impl<'a> Follower<'a> {
                     if libraries.insert((class, owner)) {
                         let last = outer.rsplit('/').next().unwrap_or(outer);
                         let place = self.seen(program, last, spot);
+                        let owner = crate::crypto::name(outer);
+                        crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
                         into.found(algorithm, function, place);
                     }
                     return;
                 }
                 let called = program.name(name);
+                if (path, called) == (SECRET_FACTORY, "generateSecret") {
+                    let place = self.seen(program, "SecretKeyFactory.generateSecret", spot);
+                    if let Some((algorithm, rounds)) =
+                        self.password_arguments(&mut into.java.program, (file, call))
+                    {
+                        password_use(into, algorithm, place, rounds);
+                    }
+                    return;
+                }
                 let does = libraries::by_call(path, called).unwrap_or_default();
                 if !does.is_empty() {
                     let place = self.seen(program, &libraries::symbol(path, called), spot);
+                    let owner = crate::crypto::name(path);
+                    crate::crypto::libraries::java_type(into, &self.budget, &place, &owner);
                     for algorithm in does {
                         into.found(algorithm, None, place.clone());
                     }
@@ -4366,6 +4535,61 @@ impl<'a> Follower<'a> {
         key
     }
 
+    fn password_arguments(
+        &self,
+        program: &mut Program,
+        (file, call): At,
+    ) -> Option<(super::Algorithm, Option<i32>)> {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        let single = |mut value, mut left: usize| {
+            while let Node::Local(local) = unit.node(value) {
+                self.budget.spend(1)?;
+                left = left.checked_sub(1)?;
+                let [given] = unit.variables[local as usize].values.as_slice() else {
+                    break;
+                };
+                value = *given;
+            }
+            Some(value)
+        };
+        let Node::Call(factory) = unit.node(single(about.on?, MAX_CONSTANTS)?) else {
+            return None;
+        };
+        let made = &unit.calls[factory as usize];
+        if program.name(made.name) != "getInstance"
+            || !matches!(self.target(program, &self.known[file], file, factory),
+                Target::Outside(owner) if program.name(owner) == SECRET_FACTORY)
+        {
+            return None;
+        }
+        let name = *unit.list(made.arguments).first()?;
+        let Constant::Text(name) =
+            self.constant(program, (file, single(name, MAX_CONSTANTS)?), MAX_CONSTANTS)?
+        else {
+            return None;
+        };
+        let algorithm = password_derivation(&name)?;
+        let rounds = (|| {
+            let spec = *unit.list(about.arguments).first()?;
+            let Node::Call(spec) = unit.node(single(spec, MAX_CONSTANTS)?) else {
+                return None;
+            };
+            if !matches!(self.target(program, &self.known[file], file, spec),
+                Target::Outside(owner) if pbe_spec(program.name(owner)))
+            {
+                return None;
+            }
+            let args = unit.list(unit.calls[spec as usize].arguments);
+            let rounds = single(*args.get(2)?, MAX_CONSTANTS)?;
+            match self.constant(program, (file, rounds), MAX_CONSTANTS)? {
+                Constant::Number(rounds) => Some(rounds),
+                _ => None,
+            }
+        })();
+        Some((algorithm, rounds))
+    }
+
     /// The call that a value comes from.
     fn made_by(&self, file: usize, value: Id) -> Option<u32> {
         let unit = self.unit(file);
@@ -4439,7 +4663,7 @@ impl<'a> Follower<'a> {
             let class = self.all.method(*method).class;
             self.unit(method.0).classes[class as usize].path
         });
-        let classes: HashSet<Name> = classes.collect();
+        let classes: BTreeSet<Name> = classes.collect();
         let first = classes.iter().filter(|class| {
             let line = self.line(**class);
             self.budget.spend(line.len());

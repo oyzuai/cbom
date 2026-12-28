@@ -1,0 +1,33 @@
+# What the nights of fuzzing found on main is only for those who may write here. This hands
+# it to one of them in the public log, encrypted with a key that is made for this one time.
+# .github/checks/fuzz_find.py starts it and opens the answer.
+name: Fuzzing finds
+
+on:
+  workflow_dispatch:
+    inputs:
+      certificate:
+        description: Who may read it. fuzz_find.py fills this in
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  show:
+    if: github.ref == 'refs/heads/main' && github.repository == 'oyzuai/cbom' && github.event.repository.private != true
+    name: Show what is open
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      security-events: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CERTIFICATE: ${{ inputs.certificate }}
+        run: python3 -B -E -s .github/checks/fuzz_find.py answer-open

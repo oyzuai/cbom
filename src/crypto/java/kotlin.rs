@@ -855,7 +855,7 @@ impl<'a> Parser<'a, '_> {
             self.at += 2;
         }
         if self.is(b'[') {
-            return self.skip();
+            return self.annotation_values();
         }
         self.dotted()?;
         if self.is(b'<') && !self.type_arguments()? {
@@ -863,8 +863,31 @@ impl<'a> Parser<'a, '_> {
         }
         let token = self.tokens.get(self.at);
         if self.is(b'(') && token.is_some_and(|token| !token.is_first) {
-            self.skip()?;
+            self.annotation_values()?;
         }
+        Ok(())
+    }
+
+    fn annotation_values(&mut self) -> Result<()> {
+        let end = self.close()?;
+        let class = self.class;
+        super::parse::annotation_types(
+            &self.tokens[self.at + 1..end],
+            |token| match token.what {
+                What::Name(name) | What::Quoted(name) => Some(name),
+                _ => None,
+            },
+            |token| token.what == What::Sign(b'.'),
+            |token| token.what == What::Sign(HANDLE),
+            |_, _| false,
+            self.budget,
+            |path| {
+                self.unit
+                    .type_uses
+                    .push((class, self.program.number(&short(path))))
+            },
+        )?;
+        self.at = end + 1;
         Ok(())
     }
 
@@ -907,9 +930,11 @@ impl<'a> Parser<'a, '_> {
     /// A type, if one stands here. It goes back to where it was otherwise.
     fn kind(&mut self) -> Result<Option<Type>> {
         let start = self.at;
+        let before = self.unit.type_uses.len();
         let kind = self.deeper(Self::one_kind)?;
         if kind.is_none() {
             self.at = start;
+            self.unit.type_uses.truncate(before);
         }
         Ok(kind)
     }
@@ -1032,6 +1057,15 @@ impl<'a> Parser<'a, '_> {
     /// `<String, out T, *>`, or `false` if it is something else. It also takes
     /// what declares such types: `<reified T : Any>`.
     fn type_arguments(&mut self) -> Result<bool> {
+        let before = self.unit.type_uses.len();
+        let read = self.one_type_arguments()?;
+        if !read {
+            self.unit.type_uses.truncate(before);
+        }
+        Ok(read)
+    }
+
+    fn one_type_arguments(&mut self) -> Result<bool> {
         self.wants(b'<')?;
         loop {
             if self.takes(b'>')? {
@@ -1042,8 +1076,15 @@ impl<'a> Parser<'a, '_> {
             {
                 self.next()?;
             }
-            if self.kind()?.is_none() || self.takes(b':')? && self.kind()?.is_none() {
+            let Some(kind) = self.kind()? else {
                 return Ok(false);
+            };
+            self.unit.type_uses.push((self.class, kind.name));
+            if self.takes(b':')? {
+                let Some(bound) = self.kind()? else {
+                    return Ok(false);
+                };
+                self.unit.type_uses.push((self.class, bound.name));
             }
             if !self.takes(b',')? && !self.is(b'>') {
                 return Ok(false);
@@ -1060,7 +1101,8 @@ impl<'a> Parser<'a, '_> {
                 }
                 self.word()?;
                 self.wants(b':')?;
-                self.kind()?.ok_or(NOT_KOTLIN)?;
+                let bound = self.kind()?.ok_or(NOT_KOTLIN)?;
+                self.unit.type_uses.push((self.class, bound.name));
                 if !self.takes(b',')? {
                     break;
                 }
@@ -1230,6 +1272,7 @@ impl<'a> Parser<'a, '_> {
             || matches!(self.what(), What::Name(name) if !RESERVED.contains(&name))
                 && !(modifiers.is_companion && self.is_new_line());
         let name = if is_named { self.word()? } else { "Companion" };
+        let type_start = self.unit.type_uses.len();
         if self.is(b'<') && !self.type_arguments()? {
             return Err(NOT_KOTLIN);
         }
@@ -1244,6 +1287,9 @@ impl<'a> Parser<'a, '_> {
             None => format!("{}{name}", self.unit.package),
         };
         let class = self.class(&path, name, outer, Vec::new());
+        for (owner, _) in &mut self.unit.type_uses[type_start..] {
+            *owner = class;
+        }
         if modifiers.is_companion {
             let path = self.unit.classes[class as usize].path;
             self.unit.classes[self.class as usize].companion = Some(path);
@@ -2429,12 +2475,14 @@ impl<'a> Parser<'a, '_> {
     /// that something is less than something else.
     fn call_types(&mut self) -> Result<()> {
         let start = self.at;
+        let before = self.unit.type_uses.len();
         let is_type = matches!(self.ahead(1), What::Name(_) | What::Quoted(_))
             || matches!(self.ahead(1), What::Sign(b'(' | b'*' | b'@'));
         let is_type = is_type && matches!(self.type_arguments(), Ok(true));
         let follows = matches!(self.what(), What::Sign(b'(' | b'{' | HANDLE | b'.'));
         if !is_type || !follows {
             self.at = start;
+            self.unit.type_uses.truncate(before);
         }
         Ok(())
     }
