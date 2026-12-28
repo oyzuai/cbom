@@ -57,6 +57,7 @@ pub(super) enum Format {
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Plain,
+    Ipsec,
     Ini,
     Env,
     Toml,
@@ -119,6 +120,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     static NETWORK_SECURITY_CONFIG: [u8; 27] = crate::turned(b"network_security_config.xml");
     if name.as_bytes() == crate::mark(&NETWORK_SECURITY_CONFIG) {
         return Some(Format::AndroidPins);
+    }
+    if ipsec::is_config(name) {
+        return Some(Format::Ipsec);
     }
     // `nginx.conf.j2` is what its name says before the end.
     let inner = without_template(name);
@@ -230,7 +234,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
                 .any(|folder| path.contains(folder))
                 || matches!(name, "httpd.conf" | "apache2.conf");
             if extension.is_empty() && !is_nginx && !is_apache {
-                return None;
+                return std::str::from_utf8(&bytes[..bytes.len().min(MAX_TEXT)])
+                    .ok()
+                    .filter(|text| ipsec::has_connections(text))
+                    .map(|_| Format::Ipsec);
             }
             let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
             if extension != "cfg" && nginx::is_nginx(&text, is_nginx) {
@@ -334,7 +341,10 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
 
 /// A file in a language that is known.
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
-    let strict = matches!(format, Format::Plain | Format::Toml | Format::AndroidPins);
+    let strict = matches!(
+        format,
+        Format::Plain | Format::Ipsec | Format::Toml | Format::AndroidPins
+    );
     if marks.ssh {
         for line in file.bytes.split(|byte| *byte == b'\n') {
             material::ssh_key(into, file, line);
@@ -551,7 +561,9 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
-        Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
+        Format::Plain | Format::Ipsec | Format::Ini | Format::Env => {
+            lines::plain(reader, &text, format)
+        }
         Format::Toml => toml::read(reader, &text),
         Format::Passwords => lines::passwords(reader, &text),
         Format::Ssh => lines::ssh_settings(reader, &text),

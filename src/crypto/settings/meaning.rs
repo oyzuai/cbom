@@ -266,7 +266,11 @@ pub(super) fn qualified_signature_group(name: &str) -> bool {
             .rsplit_once('.')
             .filter(|(_, role)| role.eq_ignore_ascii_case("signature"))
             .map_or(group, |(group, _)| group);
+        // Qualified hosts or packages can use `example` as a label.
         excluded_signature_group(group)
+            || group
+                .split('.')
+                .any(|part| !part.eq_ignore_ascii_case("example") && excluded_signature_group(part))
     })
 }
 
@@ -842,20 +846,22 @@ impl Reader<'_, '_> {
         }
         let leaf = setting.name.rsplit('.').next().unwrap_or(setting.name);
         if !is_name(&low) && (signature_excluded || !ignored(leaf, &self::low(leaf))) {
-            if let Some(found) = super::signature_names::lookup(value, setting.shown) {
+            let lookup = |word| super::signature_names::lookup(word, setting.shown);
+            let found = lookup(value);
+            if !matches!(found, Some(Ok(_))) {
+                let mut words = scheme_words(value).peekable();
+                let first_is_newer = words.next().is_some_and(|word| lookup(word).is_some());
+                if words.peek().is_some()
+                    && (first_is_newer
+                        || super::signature_names::in_signature_context(setting.shown)
+                            && words.any(|word| lookup(word).is_some()))
+                {
+                    return self.schemes(&one, signature_excluded);
+                }
+            }
+            if let Some(found) = found {
                 let shown = super::super::name(setting.shown);
-                return match found {
-                    Err(())
-                        if scheme_words(value).next().is_some_and(|first| {
-                            super::signature_names::lookup(first, setting.shown).is_some()
-                        }) && scheme_words(value).nth(1).is_some() =>
-                    {
-                        self.schemes(&one, signature_excluded)
-                    }
-                    found => {
-                        self.new_signature(found, &shown, setting.line, value, signature_excluded)
-                    }
-                };
+                return self.new_signature(found, &shown, setting.line, value, signature_excluded);
             }
         }
         if self.by_own_name(&one) || self.by_name(&one) {
@@ -1488,11 +1494,13 @@ pub(super) fn signature_list(name: &str) -> bool {
     let mut parts = name.rsplit(['.', '/', ':']);
     let leaf = parts.next().unwrap_or(name);
     let leaf = leaf.split_once('[').map_or(leaf, |(name, _)| name);
+    let normalized = low(leaf);
+    if normalized.ends_with("signaturealgorithms") || normalized.ends_with("sigalgs") {
+        return true;
+    }
     let (before, last) =
         super::signature_names::words(leaf).fold(("", ""), |(_, last), next| (last, next));
-    ["signaturealgorithms", "signatureschemes", "sigalgs"]
-        .iter()
-        .any(|known| last.eq_ignore_ascii_case(known))
+    last.eq_ignore_ascii_case("signatureschemes")
         || (before.eq_ignore_ascii_case("signature")
             || before.is_empty()
                 && parts
@@ -1501,7 +1509,6 @@ pub(super) fn signature_list(name: &str) -> bool {
             && ["algorithms", "schemes"]
                 .iter()
                 .any(|known| last.eq_ignore_ascii_case(known))
-        || before.eq_ignore_ascii_case("sig") && last.eq_ignore_ascii_case("algs")
 }
 
 fn scheme_words(value: &str) -> impl Iterator<Item = &str> {

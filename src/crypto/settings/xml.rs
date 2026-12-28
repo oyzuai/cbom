@@ -25,6 +25,7 @@ pub(in crate::crypto) struct Attribute<'a> {
 
 enum AndroidElement {
     Root,
+    BaseConfig,
     Config {
         line: u32,
         has_domain: bool,
@@ -49,6 +50,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     const MAX_TEXT: usize = 1 << 20;
     const MAX_DEPTH: usize = 64;
     static ROOT: [u8; 23] = crate::turned(b"network-security-config");
+    static BASE: [u8; 11] = crate::turned(b"base-config");
     static CONFIG: [u8; 13] = crate::turned(b"domain-config");
     static DOMAIN: [u8; 6] = crate::turned(b"domain");
     static PIN_SET: [u8; 7] = crate::turned(b"pin-set");
@@ -59,6 +61,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     static SRC: [u8; 3] = crate::turned(b"src");
     static EXPIRATION: [u8; 10] = crate::turned(b"expiration");
     let root = crate::mark(&ROOT);
+    let base = crate::mark(&BASE);
     let config = crate::mark(&CONFIG);
     let domain = crate::mark(&DOMAIN);
     let pin_set = crate::mark(&PIN_SET);
@@ -109,6 +112,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                         *valid = false;
                         Other
                     }
+                    Some(Root) if name == base => BaseConfig,
                     Some(Root | Config { .. }) if name == config => Config {
                         line,
                         has_domain: false,
@@ -130,13 +134,16 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                                 .iter()
                                 .filter(|attr| attr.name.as_bytes() == expiration)
                             {
-                                if date_shape(attr.value.as_bytes()) {
+                                if valid_date(&attr.value) {
                                     reader.into.note(
                                         reader.file.path,
                                         format!("pin-set expiration is {}", attr.value),
                                     );
-                                } else if !is_open(&attr.value) {
-                                    reader.missed("pin-set.expiration", attr.line, UNKNOWN);
+                                } else {
+                                    rejected = true;
+                                    if !is_open(&attr.value) {
+                                        reader.missed("pin-set.expiration", attr.line, UNKNOWN);
+                                    }
                                 }
                             }
                             PinSet
@@ -170,6 +177,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                     }
                     _ => {
                         if name == pin_set {
+                            rejected |= matches!(parents.last(), Some(BaseConfig));
                             reader.missed(
                                 "pin-set",
                                 line,
@@ -304,9 +312,25 @@ fn pin_body(body: &[u8]) -> bool {
         && base64(body).is_some_and(|digest| digest.len() == 32)
 }
 
-fn date_shape(value: &[u8]) -> bool {
-    matches!(value, [year @ .., b'-', m1, m2, b'-', d1, d2]
+fn valid_date(value: &str) -> bool {
+    if !matches!(value.as_bytes(), [year @ .., b'-', m1, m2, b'-', d1, d2]
         if year.len() == 4 && year.iter().chain([m1, m2, d1, d2]).all(u8::is_ascii_digit))
+    {
+        return false;
+    }
+    let year: u32 = value[..4].parse().expect("four digits");
+    let month: u32 = value[5..7].parse().expect("two digits");
+    let day: u32 = value[8..].parse().expect("two digits");
+    let last = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
+    };
+    year != 0 && (1..=last).contains(&day)
 }
 
 /// It ends at the end of the text, or with an error where it isn't XML.

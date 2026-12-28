@@ -113,7 +113,7 @@ fn choice(word: &str) -> bool {
     .any(|choice| word.eq_ignore_ascii_case(choice))
 }
 
-fn in_signature_context(shown: &str) -> bool {
+pub(super) fn in_signature_context(shown: &str) -> bool {
     let mut parts = shown.rsplit(['.', '/', ':']);
     let leaf = parts.next().unwrap_or(shown);
     let name = low(leaf);

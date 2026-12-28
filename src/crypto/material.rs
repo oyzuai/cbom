@@ -290,25 +290,58 @@ fn public_key(mut key: Der) -> Option<KeyInfo> {
 }
 
 /// A DER public key in SubjectPublicKeyInfo or two-integer PKCS#1 form.
-pub(super) fn der_public_algorithm(bytes: &[u8]) -> Option<Algorithm> {
+pub(super) fn der_public_algorithm(bytes: &[u8]) -> Option<(Algorithm, Option<i32>)> {
     let mut key = Der(Der(bytes).only(SEQUENCE)?);
     if key.0.first() == Some(&INTEGER) {
-        let n = key.of(INTEGER)?;
-        let e = key.of(INTEGER)?;
-        if !key.0.is_empty()
-            || [n, e].iter().any(|int| {
-                int.first().is_none_or(|byte| byte & 0x80 != 0)
-                    || int.last().is_none_or(|byte| byte & 1 == 0)
-            })
-            || e == [1]
-        {
-            return None;
-        }
-        return Some(named("RSA")?.with(bits(n)));
+        let bits = rsa_der_bits(key)?;
+        return Some((named("RSA")?.with(size(bits)), Some(bits)));
     }
-    let key = public_key(key)?;
-    key.fingerprint?;
-    key.algorithm.ok()
+    let info = public_key(key)?;
+    info.fingerprint?;
+    let algorithm = info.algorithm.ok()?;
+    let exact_bits = if matches!(algorithm.name, "RSA" | "RSASSA-PSS") {
+        key.sequence()?;
+        let encoded = key.of(BITS)?.strip_prefix(&[0])?;
+        Some(rsa_der_bits(Der(Der(encoded).only(SEQUENCE)?))?)
+    } else {
+        None
+    };
+    Some((algorithm, exact_bits))
+}
+
+fn rsa_der_bits(mut key: Der<'_>) -> Option<i32> {
+    let n = positive_integer(key.of(INTEGER)?)?;
+    let e = positive_integer(key.of(INTEGER)?)?;
+    if !key.0.is_empty() {
+        return None;
+    }
+    rsa_public_bits(n, e)
+}
+
+fn positive_integer(bytes: &[u8]) -> Option<&[u8]> {
+    match bytes {
+        [0, next, ..] if next & 0x80 != 0 => Some(&bytes[1..]),
+        [first, ..] if *first != 0 && first & 0x80 == 0 => Some(bytes),
+        _ => None,
+    }
+}
+
+/// The size of an RSA modulus with a valid unsigned public exponent.
+pub(super) fn rsa_public_bits(n: &[u8], e: &[u8]) -> Option<i32> {
+    let first = *n.first()?;
+    if first == 0
+        || *e.first()? == 0
+        || e == [1]
+        || n.last()? & 1 == 0
+        || e.last()? & 1 == 0
+        || e.len() > n.len()
+        || e.len() == n.len() && e >= n
+    {
+        return None;
+    }
+    let bits =
+        i32::try_from(n.len().checked_mul(8)?).ok()? - i32::try_from(first.leading_zeros()).ok()?;
+    (bits >= 512).then_some(bits)
 }
 
 fn certificate_key(mut spki: Der) -> Option<KeyInfo> {
@@ -731,18 +764,19 @@ impl Key {
     }
 }
 
-/// A symmetric key is known by where the setting is written.
+/// A key is known by where its setting is written.
 pub(super) fn key_at(
     into: &mut Cryptography,
     algorithm: &str,
     what: &'static str,
     encrypted: bool,
     place: Occurrence,
+    entry: usize,
 ) {
     let id = KeyId::At(
         place.location.clone(),
         place.line.unwrap_or(0) as usize,
-        0,
+        entry,
         name(&place.symbol),
     );
     let path = place.location.clone();
@@ -1503,8 +1537,17 @@ fn ssh_public(mut key: &[u8], expected: Option<&[u8]>) -> Option<(Algorithm, Fin
     key.is_empty().then_some((algorithm, fingerprint))
 }
 
-pub(super) fn ssh_public_algorithm(bytes: &[u8]) -> Option<Algorithm> {
-    ssh_public(bytes, None).map(|(algorithm, _)| algorithm)
+pub(super) fn ssh_public_algorithm(mut bytes: &[u8]) -> Option<(Algorithm, Option<i32>)> {
+    let (algorithm, _) = ssh_public(bytes, None)?;
+    let exact_bits = if algorithm.name == "RSA" {
+        ssh_text(&mut bytes)?;
+        let e = positive_integer(ssh_text(&mut bytes)?)?;
+        let n = positive_integer(ssh_text(&mut bytes)?)?;
+        Some(rsa_public_bits(n, e)?)
+    } else {
+        None
+    };
+    Some((algorithm, exact_bits))
 }
 
 fn ssh_private(
