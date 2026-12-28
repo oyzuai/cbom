@@ -11,6 +11,8 @@ mod calls;
 mod lines;
 mod loaded;
 mod names;
+mod openssh;
+pub(super) mod openssl;
 pub(super) mod source;
 mod swift;
 mod system;
@@ -69,12 +71,19 @@ pub(super) struct Later {
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.
     has: BTreeSet<String>,
+    openssl: openssl::Inventory,
     source: source::Later,
 }
 
 impl Later {
-    pub(super) fn absorb(&mut self, other: Self) -> usize {
-        let Self { needs, has, source } = other;
+    pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            needs,
+            has,
+            openssl,
+            source,
+        } = other;
+        self.openssl.absorb(openssl)?;
         self.has.extend(has);
         let mut duplicate = self.source.absorb(source);
         for (name, path) in needs {
@@ -87,7 +96,7 @@ impl Later {
                 }
             }
         }
-        duplicate
+        Some(duplicate)
     }
 }
 
@@ -114,6 +123,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     }
     let object = object::File::parse(file.bytes).map_err(|_| Cow::from(BROKEN))?;
     super::libraries::native(into, file);
+    openssh::read(into, file, &object);
     let code = Contents::of(&object);
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
@@ -155,26 +165,30 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     Ok(())
 }
 
-fn is_fat(bytes: &[u8]) -> bool {
+pub(super) fn is_fat(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe]) || bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbf])
 }
 
-/// A file of macOS can have the same program for several processors.
-fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> crate::Look {
+/// The programs in a file of macOS that has one for each of several processors.
+pub(super) fn processors(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     fn parts<'a, Arch: FatArch>(bytes: &'a [u8], all: &[Arch]) -> Option<Vec<&'a [u8]>> {
         let parts = all.iter().map(|part| part.data(bytes).ok());
         parts.take(MAX_PROCESSORS + 1).collect()
     }
-    let parts = match file.bytes[3] {
-        0xbe => MachOFatFile32::parse(file.bytes)
+    let parts = match bytes.get(3)? {
+        0xbe => MachOFatFile32::parse(bytes)
             .ok()
-            .and_then(|fat| parts(file.bytes, fat.arches())),
-        _ => MachOFatFile64::parse(file.bytes)
+            .and_then(|fat| parts(bytes, fat.arches())),
+        _ => MachOFatFile64::parse(bytes)
             .ok()
-            .and_then(|fat| parts(file.bytes, fat.arches())),
+            .and_then(|fat| parts(bytes, fat.arches())),
     };
-    let parts = parts.filter(|parts| (1..=MAX_PROCESSORS).contains(&parts.len()));
-    for bytes in parts.ok_or(BROKEN)? {
+    parts.filter(|parts| (1..=MAX_PROCESSORS).contains(&parts.len()))
+}
+
+/// A file of macOS can have the same program for several processors.
+fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> crate::Look {
+    for bytes in processors(file.bytes).ok_or(BROKEN)? {
         file.budget.spend(bytes.len()).ok_or(crate::SPENT)?;
         if is_fat(bytes) {
             return Err(BROKEN.into());
@@ -696,6 +710,7 @@ fn found(
         .collect();
     let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
+    let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
         let calls = by_name.remove(&index).unwrap_or_default();
@@ -759,6 +774,19 @@ fn found(
                 }
             }
             Meaning::Control => {
+                let sets_groups = calls
+                    .iter()
+                    .any(|call| matches!(call.arguments[1], Some(Argument::Number(91 | 92))));
+                if sets_groups {
+                    group_control = Some(true);
+                } else if group_control != Some(true)
+                    && (calls.is_empty()
+                        || calls
+                            .iter()
+                            .any(|call| !matches!(call.arguments[1], Some(Argument::Number(_)))))
+                {
+                    group_control = None;
+                }
                 if calls.iter().all(|call| call.arguments[1].is_none()) {
                     reasons.insert(VERSIONS);
                 }
@@ -893,6 +921,7 @@ fn found(
     }
     // Its headers put the version into programs that only use the library, too.
     let uses_one = names.needs.iter().any(|name| is_known(name));
+    openssl::read(into, file, names, group_control);
     if !uses_one {
         super::node::runtime::read(into, file);
     }
@@ -1062,6 +1091,9 @@ fn by_text(
         if offers || known || text.len() < 6 {
             return;
         }
+        // A linker can put texts without an end of their own behind each other, and
+        // the first of them is then no name. No library has one that is this long.
+        let is_joined = text.len() > 64;
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
         if library.contains('.') && is_known(library) {
             if !names
@@ -1071,7 +1103,7 @@ fn by_text(
             {
                 libraries.insert(library.to_owned());
             }
-        } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
+        } else if let Some(meaning) = function(text).filter(|_| !is_joined && is_name(text)) {
             functions.insert(text.to_owned(), meaning);
         }
     });
@@ -1371,7 +1403,13 @@ impl Cryptography {
 
 pub(super) fn finish(into: &mut Cryptography) {
     source::finish(into);
-    let Later { needs, has, .. } = std::mem::take(&mut into.native);
+    let Later {
+        needs,
+        has,
+        openssl,
+        ..
+    } = std::mem::take(&mut into.native);
+    openssl.finish(into);
     let missing = |(name, _): &(&String, &String)| !has.contains(&name.to_ascii_lowercase());
     let missing: Vec<_> = needs.iter().filter(missing).collect();
     let Some((_, first)) = missing.first() else {

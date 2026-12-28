@@ -268,6 +268,29 @@ the version names found across places. SARIF includes an occurrence's version
 object in the result's `tls_versions` property. A scan writes occurrence facts
 whether or not it evaluates rules.
 
+## What TLS and SSH offer by default
+
+The `oyzu-cbom:offers-by-default` property gives the upstream groups for one
+library version at one location. Its value is a JSON object. The
+`version-from` field names the file that supplied the version, and `source`
+links to the maker's release documentation or source. When the table
+distinguishes them, `provider` or `role` identifies which list applies.
+The TLS record says whether that offer includes `X25519MLKEM768`.
+
+For an unchecked patch, `checked-release` identifies the older release of
+the same line that supplies the list. `program-choices` names Go functions
+that may set their own groups for some connections. `possible-program-choices`
+names functions where the reader saw only part of the assignment.
+`program-choices-omitted` counts additional functions outside the display limit.
+Wide Go struct copies can carry a group list into a `tls.Config` without
+a recognizable slice write.
+OpenSSH settings such as `KexAlgorithms` in `/etc/ssh/ssh_config` can change its offer.
+
+The `oyzu-cbom:key-exchange-default` property covers other cases, including
+unknown releases, feature-dependent orders and libraries supplied by the
+machine. These properties describe a library's offer. The peer and any
+distribution or runtime policy determine what gets used.
+
 ## Password stretching
 
 Each `oyzu-cbom:password-stretching` property is a JSON string with an
