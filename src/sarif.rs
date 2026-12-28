@@ -87,12 +87,32 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                     message = format!("{message}. {description}");
                     properties["generator_for_secrets"] = json!(false);
                 }
-                let print = fingerprint(&id, place, &mut prints);
-                results.push(json!({"ruleId": id, "level": "note",
+                let public = if kind == "key" {
+                    finding["public_fingerprint"].as_str()
+                } else {
+                    None
+                };
+                let print = match public {
+                    Some(public) => {
+                        unique_print(public.get(..16).unwrap_or(public).to_owned(), &mut prints)
+                    }
+                    None => fingerprint(&id, place, &mut prints),
+                };
+                let mut result = json!({"ruleId": id, "level": "note",
                     "message": {"text": plain(&message)},
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
-                    "properties": properties}));
+                    "properties": properties});
+                if let Some(public) = public {
+                    result["fingerprints"] = json!({"spkiSha256": public});
+                }
+                if finding["with_certificate"] == true {
+                    result["properties"]["matching_certificate_in_artifact"] = json!(true);
+                }
+                if finding["public_half_missing"] == true {
+                    result["properties"]["public_half"] = json!("not in the file");
+                }
+                results.push(result);
             }
             rules.entry(id.clone()).or_insert_with(|| {
                 let short = plain(&format!("{name} ({kind})"));
@@ -229,6 +249,10 @@ fn fingerprint(rule: &str, place: &Value, prints: &mut BTreeMap<String, usize>) 
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
+    unique_print(print, prints)
+}
+
+fn unique_print(print: String, prints: &mut BTreeMap<String, usize>) -> String {
     let seen = prints.entry(print.clone()).or_default();
     *seen += 1;
     format!("{print}:{seen}")

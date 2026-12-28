@@ -20,7 +20,8 @@ names. Ties are ordered by name. The evidence describes the first listed place,
 and the count includes every place the detector recorded.
 
 Protocols show the versions the artifact names. Certificates show their end dates
-and locations. Keys show their kinds and locations. A scan with `--source` also
+and locations. Keys show their kinds, how many different ones there are of each,
+and the location of one. Private keys come first. A scan with `--source` also
 lists findings with source places that the comparison could not find in what ships.
 
 The report gives details for up to five findings per kind and lists up to 100 more
@@ -83,6 +84,31 @@ there. It never says whether an algorithm is good or bad: that is for the reader
 Each find also says what it is inside of. An image's layers, and the jars and programs
 in them, are components of their own with their SHA-256 digests, which are the ones
 that their own builds and registries know them by.
+
+## Keys and certificates
+
+A key entry with a known public half has a `bom-ref` of
+`crypto:key:<type>:<digest>`. The digest is SHA-256 of its public
+SubjectPublicKeyInfo in DER. Private and public entries have different types.
+Copies of a key of the same type share one entry, including when they are in
+different image layers. CycloneDX 1.7 writes the digest in
+`relatedCryptoMaterialProperties.fingerprint`. A certificate and a private
+key each link to the corresponding public key in `relatedCryptographicAssets`.
+A public key may be present only through one of those links. The certificate
+still has its own `bom-ref` and certificate fingerprint.
+
+Keys without a readable public half have a `bom-ref` scoped to their artifact
+and place. For private keys the `oyzu-cbom:public-half` property says `not in
+the file`. An artifact with a private key and its matching certificate has an
+`oyzu-cbom:key-and-certificate` property with the public digest. An artifact that
+is one file has its SHA-256, unless it holds a private or symmetric key, or may
+hold one that could not be read. Archives, programs and image layers always
+have theirs, since it is what bills are joined by.
+
+SARIF records the public digest as `fingerprints.spkiSha256` and uses it in the
+key's `primaryLocationLineHash`, so moving the key keeps its identity. A
+private key result with a matching certificate in the artifact has the
+`matching_certificate_in_artifact` property.
 
 ## Libraries that supply algorithms
 

@@ -7,6 +7,7 @@ Everything that is compiled into the tool, with its licence. Made with
 | --- | --- |
 | adler2 v2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | aho-corasick v1.1.5 | Unlicense OR MIT |
+| autocfg v1.5.2 | Apache-2.0 OR MIT |
 | block-buffer v0.12.3 | MIT OR Apache-2.0 |
 | bzip2 v0.6.1 | MIT OR Apache-2.0 |
 | cfg-if v1.0.5 | MIT OR Apache-2.0 |
@@ -30,6 +31,9 @@ Everything that is compiled into the tool, with its licence. Made with
 | lzma-rust2 v0.27.0 | Apache-2.0 |
 | memchr v2.8.4 | Unlicense OR MIT |
 | miniz_oxide v0.9.1 | MIT OR Zlib OR Apache-2.0 |
+| num-bigint v0.4.8 | MIT OR Apache-2.0 |
+| num-integer v0.1.47 | MIT OR Apache-2.0 |
+| num-traits v0.2.19 | MIT OR Apache-2.0 |
 | object v0.41.1 | Apache-2.0 OR MIT |
 | proc-macro2 v1.0.107 | MIT OR Apache-2.0 |
 | quote v1.0.47 | MIT OR Apache-2.0 |
