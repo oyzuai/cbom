@@ -271,6 +271,13 @@ mode and configurable options determine which settings are used. The
 and V3 SHA-512 implementations. V3's iteration count is chosen when it runs.
 An Identity type reference alone gives no fixed hash or iteration count.
 
+The JavaScript reader looks for PBKDF2, scrypt and Argon2 work options on
+resolved `@noble/hashes` calls, including renamed imports and their async
+forms. It reads the PBKDF2 digest when the hash argument resolves to a known
+hash from that package. Unresolved options, including spreads, leave affected
+values open. Unknown arities and references whose calls cannot be followed
+give an unread reason.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new

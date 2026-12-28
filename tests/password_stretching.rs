@@ -371,6 +371,29 @@ fn tomcat_reports_literal_and_runtime_iterations_with_the_algorithm() {
 }
 
 #[test]
+fn noble_hashes_reads_options_on_the_resolved_call() {
+    let answer = scan(
+        include_bytes!("corpus/built/framework-password-noble.zip"),
+        "framework-password-noble.zip",
+    );
+    for (name, expected) in [
+        ("PBKDF2-SHA-256", json!({"iterations": 220000})),
+        ("scrypt", json!({"n": 65536, "r": 8, "p": 1})),
+        (
+            "Argon2",
+            json!({"passes": "chosen when it runs", "memory-kib": 32768, "lanes": 2}),
+        ),
+    ] {
+        assert!(
+            occurrences(&answer, name)
+                .iter()
+                .any(|place| place["password_stretching"] == expected),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
 fn compiled_java_and_dotnet_keep_the_same_iterations() {
     for (bytes, file, name, wanted) in [
         (

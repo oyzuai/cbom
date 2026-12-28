@@ -104,6 +104,19 @@ TOMCAT = """\
 </Engine></Service></Server>
 """
 
+NOBLE = """\
+import { pbkdf2 as derive } from '@noble/hashes/pbkdf2.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { scrypt } from '@noble/hashes/scrypt.js';
+import { argon2id } from '@noble/hashes/argon2.js';
+
+export function run(word, material, configured) {
+  derive(sha256, word, material, { c: 220000, dkLen: 32 });
+  scrypt(word, material, { N: 1 << 16, r: 8, p: 1 });
+  argon2id(word, material, { t: configured, m: 32768, p: 2 });
+}
+"""
+
 CLEAN = """\
 class Clean {
     static class BCryptPasswordEncoder { BCryptPasswordEncoder(int strength) {} }
@@ -136,6 +149,7 @@ def main():
     archive("framework-password-bouncy", {"PasswordWork.java": BOUNCY})
     archive("framework-password-dotnet", {"Encoders.cs": IDENTITY})
     archive("framework-password-tomcat", {"conf/server.xml": TOMCAT})
+    archive("framework-password-noble", {"encoders.mjs": NOBLE})
     archive("framework-password-java-clean", {"Clean.java": CLEAN})
     if args.published:
         factory = "org/springframework/security/crypto/factory/PasswordEncoderFactories.class"

@@ -1,5 +1,12 @@
 {
   "planted": {
+    "framework-password-noble": [
+      {"name": "PBKDF2-SHA-256", "kind": "password"},
+      {"name": "HMAC-SHA-256", "kind": "digest"},
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "scrypt", "kind": "password"},
+      {"name": "Argon2", "kind": "password"}
+    ],
     "framework-password-tomcat": [
       {"name": "PBKDF2-SHA-256", "kind": "password", "evidence": "config"}
     ],
@@ -3740,6 +3747,13 @@
       "planted": [],
       "coverage": "covered",
       "source": true
+    },
+    {
+      "artifact": "framework-password-noble.zip",
+      "stack": "Node.js",
+      "shape": "Noble PBKDF2, scrypt and Argon2 calls with work options",
+      "planted": ["framework-password-noble"],
+      "coverage": "covered"
     },
     {
       "artifact": "framework-password-tomcat.zip",

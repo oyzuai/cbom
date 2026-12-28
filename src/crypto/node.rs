@@ -1696,8 +1696,9 @@ impl Reader<'_> {
             }
             match NOBLE.iter().find(|(known, _)| known == name) {
                 Some((name, algorithm)) => {
+                    let hashes = is_noble_hashes(&module);
                     self.used.insert(module);
-                    self.noble(name, algorithm, asked);
+                    self.noble(name, algorithm, hashes, asked);
                 }
                 None => self.not_known(&module, asked),
             }
@@ -1757,8 +1758,8 @@ impl Reader<'_> {
         }
     }
 
-    fn noble(&mut self, name: &str, algorithm: &str, asked: &Asked) {
-        let on = match name {
+    fn noble(&mut self, name: &str, algorithm: &str, from_hashes: bool, asked: &Asked) {
+        let mut on = match name {
             "p256" => curve("P-256"),
             "p384" => curve("P-384"),
             "p521" => curve("P-521"),
@@ -1770,11 +1771,35 @@ impl Reader<'_> {
         let mut digests = Vec::new();
         if let Some((start, end)) = hashes {
             let values = self.program.value_of(*start, *end);
-            for (_, path) in values.modules() {
+            for (module, path) in values.modules() {
                 let known = NOBLE
                     .iter()
                     .find(|(name, _)| Some(*name) == path.first().map(|p| &**p));
                 digests.extend(known.and_then(|(_, hash)| hmac(hash)));
+                if from_hashes
+                    && algorithm == "PBKDF2"
+                    && !values.open
+                    && values.known.len() == 1
+                    && is_noble_hashes(module)
+                {
+                    on = known
+                        .and_then(|(_, digest)| hash(digest))
+                        .map(|digest| digest.name);
+                }
+            }
+        }
+        if from_hashes && matches!(algorithm, "PBKDF2" | "scrypt" | "Argon2") {
+            let maximum = if algorithm == "PBKDF2" { 4 } else { 3 };
+            let minimum = if algorithm == "Argon2" { 2 } else { maximum };
+            let is_open = match asked.arguments {
+                Some(arguments) => !(minimum..=maximum).contains(&arguments.len()),
+                None => !asked.is_open && !self.program.is_followed(asked.token, asked.last),
+            };
+            if is_open {
+                self.missed.insert(format!(
+                    "uses {}, whose work parameters could not be read",
+                    asked.symbol
+                ));
             }
         }
         for digest in digests.iter().copied() {
@@ -1828,8 +1853,27 @@ impl Reader<'_> {
                 .collect();
         }
 
-        let (index, keys, default): (_, &[(&str, &str, Option<&str>)], _) =
-            match asked.symbol.as_str() {
+        let (index, keys, default): (_, &[(&str, &str, Option<&str>)], _) = match asked
+            .symbol
+            .rsplit_once('.')
+            .filter(|(module, _)| is_noble_hashes(module))
+        {
+            Some((_, "pbkdf2" | "pbkdf2Async")) => (3, &[("iterations", "c", None)], false),
+            Some((_, "scrypt" | "scryptAsync")) => (
+                2,
+                &[("n", "N", None), ("r", "r", None), ("p", "p", None)],
+                false,
+            ),
+            Some((_, "argon2d" | "argon2i" | "argon2id" | "argon2idAsync")) => (
+                2,
+                &[
+                    ("passes", "t", None),
+                    ("memory-kib", "m", None),
+                    ("lanes", "p", None),
+                ],
+                true,
+            ),
+            _ => match asked.symbol.as_str() {
                 "crypto.scrypt" | "crypto.scryptSync" => (
                     3,
                     &[
@@ -1861,7 +1905,8 @@ impl Reader<'_> {
                     (2, &[("iterations", "iterations", None)], true)
                 }
                 _ => return Box::default(),
-            };
+            },
+        };
         let options = self.argument(asked, index);
         let here = asked.place(index);
         keys.iter()
@@ -2365,6 +2410,15 @@ fn canonical(module: &str) -> (String, Option<String>) {
         None => module,
     };
     (name.to_owned(), None)
+}
+
+fn is_noble_hashes(module: &str) -> bool {
+    static NOBLE_HASHES: [u8; 13] = crate::turned(b"@noble/hashes");
+    let prefix = crate::mark(&NOBLE_HASHES);
+    module
+        .as_bytes()
+        .strip_prefix(prefix.as_slice())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
 
 /// A digest by the names OpenSSL has for it, some of which name a signature.

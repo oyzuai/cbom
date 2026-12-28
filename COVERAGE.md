@@ -25,6 +25,7 @@ the lists under the table say what is known to go wrong.
 | Go | Source with an unrelated number | Yes | – | – | – | – | – | – | – | – | – |
 | C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
 | C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Node.js | Noble PBKDF2, scrypt and Argon2 calls with work options | Yes | – | 2 of 2 | – | – | 3 of 3 | – | – | – | – |
 | Java settings | Tomcat credentials configuration with a PBKDF2 algorithm and iterations | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
 | Framework password hashing in .NET | Identity options and BCrypt.Net work factors in C# | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
 | Bouncy Castle password hashing | JVM password generators and Argon2 builder methods in source | Yes | – | – | – | – | 3 of 3 | – | – | – | – |
