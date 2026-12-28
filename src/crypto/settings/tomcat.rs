@@ -194,9 +194,12 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
                     }
                     None => WorkValue::Default,
                 };
-                if let Some(algorithms) = names::algorithms(filled(value).trim()) {
+                let configured = filled(value);
+                if let Some(algorithms) = names::algorithms(configured.trim()) {
+                    let mut used = false;
                     for algorithm in algorithms {
-                        if algorithm.family == Some("PBKDF2") {
+                        if matches!(algorithm.family, Some("PBKDF2" | "PBES1" | "PBES2")) {
+                            used = true;
                             reader.set_iterations(
                                 algorithm,
                                 "CredentialHandler.algorithm",
@@ -207,6 +210,20 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
                             reader.set(&[algorithm], "CredentialHandler.algorithm", line);
                         }
                     }
+                    if let Some((_, at)) = raw.filter(|_| !used) {
+                        reader.missed(
+                            "CredentialHandler.iterations",
+                            at,
+                            "sets iterations for a handler without a known password derivation",
+                        );
+                    }
+                } else if let Some((_, at)) = raw {
+                    let reason = if is_open(&configured) {
+                        "sets iterations for a handler whose algorithm is chosen when it runs"
+                    } else {
+                        "sets iterations for a handler whose algorithm is unknown"
+                    };
+                    reader.missed("CredentialHandler.iterations", at, reason);
                 } else {
                     algorithm(reader, "CredentialHandler.algorithm", value, line);
                 }

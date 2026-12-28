@@ -214,10 +214,12 @@ or in `JAVA_OPTS` have the same form, so one reader has them all.
 
 Tomcat's `Connector` uses TLS only with `SSLEnabled="true"`. `scheme="https"` and `secure`
 tell of a proxy in front. A `CredentialHandler` says how passwords are kept. For
-Tomcat's `SecretKeyCredentialHandler`, the report records the PBKDF2 algorithm
-and `iterations`. An omitted iteration count uses the handler's default and
-a property substitution leaves it open. An `EncryptInterceptor` sets how servers
-talk to each other. `web.xml` can require TLS for a page.
+Tomcat's `SecretKeyCredentialHandler`, the report records the password
+derivation and its `iterations`. An omitted iteration count uses the handler's
+default, and a property substitution leaves it open. If the algorithm is
+unresolved, the iteration setting is named in an unread reason. An
+`EncryptInterceptor` sets how servers talk to each other. `web.xml` can require
+TLS for a page.
 
 ## Jetty, WildFly and Liberty
 

@@ -243,11 +243,15 @@ only uses the names and arguments that remain.
 Spring password encoder constructors report the numbers at the call. The
 version-named PBKDF2, scrypt and Argon2 presets report documented defaults.
 The bcrypt constructor without a strength uses the documented library cost.
-The hash in a PBKDF2 constructor is read from the recognized enum constant or
-the legacy hash-width overload. The reader marks other constructor and preset
-forms, callable references with no arguments to inspect, and unknown members
-of these encoder types as unread. A project field or a constructor parameter
-whose value is open gives work parameters chosen when the program runs.
+In the three-argument PBKDF2 constructor, the iteration count follows the
+secret. In the four-argument forms, it follows the salt length. The two-argument
+constructor uses the library's iteration default. A hash-width argument sets
+the output size. The reader leaves the hash open if a setter can change the
+constructor's choice. Constructor references and inherited encoders identify
+the algorithm without supplying work parameters. Unknown constructor and
+preset forms and unknown encoder members are reported as unread. A project
+field or a constructor parameter whose value is open gives work parameters
+chosen when the program runs.
 
 Bouncy Castle reports work at `PKCS5S2ParametersGenerator.init`,
 `SCrypt.generate`, and the Argon2 builder methods for iterations, memory and
@@ -270,18 +274,25 @@ mode and configurable options determine which settings are used. The
 `Microsoft.Extensions.Identity.Core` 9.0.0 assembly identifies its V2 SHA-1
 and V3 SHA-512 implementations. V3's iteration count is chosen when it runs.
 An Identity type reference alone gives no fixed hash or iteration count.
+In C# source, Identity configuration through a service collection can use
+explicit imports or the imports supplied by a Web SDK project that enables
+`ImplicitUsings`. Without those imports, an unresolved Identity configuration
+receiver leaves an unread reason.
 
 The JavaScript reader looks for PBKDF2, scrypt and Argon2 work options on
 resolved `@noble/hashes` calls, including renamed imports and their async
 forms. It reads the PBKDF2 digest when the hash argument resolves to a known
 hash from that package. Unresolved options, including spreads, leave affected
-values open. Unknown arities and references whose calls cannot be followed
-give an unread reason.
+values open. Literal powers of two are read within the safe integer range, and
+literal left shifts use a bounded shift count. Unknown arities and references
+whose calls cannot be followed give an unread reason.
 
 Ruby's Argon2 gem supplies passes and lanes directly and expresses its memory
 option as a base-two exponent. The reader converts that exponent to KiB.
 The scrypt gem can take explicit `n`, `r` and `p` values or a cost string
 containing those three numbers. A calibrated cost is chosen at runtime.
+The Argon2 and scrypt gem calls without cost options report that the library
+default applies.
 
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
