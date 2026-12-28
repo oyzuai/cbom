@@ -679,6 +679,7 @@ fn live_and_saved_reports_use_the_same_tls_offer() {
     use oyzu_cbom::{
         cyclonedx::{self, Artifact},
         rules::Rules,
+        sarif,
     };
     let place =
         json!({"location":"nginx.conf","line":3,"symbol":"ssl_ecdh_curve","evidence":"config"});
@@ -714,6 +715,14 @@ fn live_and_saved_reports_use_the_same_tls_offer() {
     assert_eq!(
         rule(&live, "tls-key-exchange-transition")["unknown_at"],
         json!(["nginx.conf:3 (the setting offers both classical and hybrid or ML-KEM groups)"])
+    );
+    let report = rules.scan_for_sarif(&artifacts, false).unwrap();
+    let output = sarif::log_with_rules(&[(&artifacts[0], None)], Some(&report));
+    let results = output["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "{output}");
+    assert!(
+        results.iter().all(|finding| finding["level"] == "note"),
+        "{output}"
     );
 }
 

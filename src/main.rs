@@ -286,6 +286,7 @@ fn run(options: &Options) -> Result<u8, String> {
         .as_ref()
         .map(|rules| match &cbom {
             Some(document) => rules.check_document(document, options.strict),
+            None if format == Format::Sarif => rules.scan_for_sarif(&artifacts, options.strict),
             None => rules.scan(&artifacts, options.strict),
         })
         .transpose()?;
@@ -316,7 +317,7 @@ fn run(options: &Options) -> Result<u8, String> {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
             let mut document = sarif::log_with_rules(
                 &artifacts.iter().zip(paths).collect::<Vec<_>>(),
-                rules.as_ref(),
+                report.as_ref(),
             );
             if let Some(report) = &report {
                 document["properties"]["oyzu-cbom:rules"] =

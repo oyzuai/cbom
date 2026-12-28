@@ -6,9 +6,9 @@
 
 use crate::{
     crypto::{chrome_p256 as chrome, security_levels},
-    cyclonedx::{checking, findings, record, shipping, shown, Artifact},
+    cyclonedx::{checking, findings, record, reference_of, shipping, shown, Artifact},
     image::Layers,
-    rules::Rules,
+    rules::Report,
     TOOL,
 };
 use serde_json::{json, Value};
@@ -32,12 +32,16 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
     log_with_rules(artifacts, None)
 }
 
-pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&Rules>) -> Value {
+pub fn log_with_rules(
+    artifacts: &[(&Artifact, Option<&str>)],
+    checks: Option<&Report<'_>>,
+) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
     let mut left_out = 0;
     let mut prints: BTreeMap<String, usize> = BTreeMap::new();
-    for (artifact, path) in artifacts {
+    let mut occurrences = BTreeMap::new();
+    for (index, (artifact, path)) in artifacts.iter().enumerate() {
         let location = |place: &str| {
             let place = from_here(place, artifact.name, *path);
             location(&place, path.is_some_and(is_absolute))
@@ -48,6 +52,14 @@ pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&R
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
             let description = finding["description"].as_str();
             let id = format!("{kind}/{name}");
+            // CycloneDX uses the same reference and the same ordering of places.
+            let mut rule_place = checks
+                .filter(|_| matches!(kind, "algorithm" | "protocol"))
+                .map(|report| {
+                    let reference = reference_of(finding, index + 1);
+                    let next = occurrences.entry(reference.clone()).or_insert(0);
+                    (report, reference, next)
+                });
             for place in shown(finding["occurrences"].as_array().into_iter().flatten()) {
                 if results.len() == MAX_RESULTS {
                     left_out += 1;
@@ -123,7 +135,12 @@ pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&R
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
-                if let Some(broken) = checks.and_then(|checks| checks.broken_at(finding, place)) {
+                let broken = rule_place.as_mut().and_then(|(report, reference, next)| {
+                    let broken = report.broken_at(reference, **next);
+                    **next += 1;
+                    broken
+                });
+                if let Some(broken) = broken {
                     result["level"] = json!("error");
                     result["message"]["text"] = json!(plain(&format!(
                         "{message}. Rule {}: {}",

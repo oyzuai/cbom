@@ -714,38 +714,6 @@ fn saved_size(item: crypto::RuleAlgorithm, name: &str, parameter: Option<&str>) 
 }
 
 impl<'a> Asset<'a> {
-    fn live(finding: &'a Value) -> Self {
-        let parameter = finding["parameter"].as_str();
-        let name = finding["name"].as_str();
-        let family = finding["family"].as_str();
-        let item = name.and_then(catalog_name);
-        let bits = item.and_then(|item| known_size(item, parameter?));
-        Self {
-            name,
-            family,
-            family_known: name != Some("TLS") && item.is_some(),
-            mode: finding["mode"].as_str(),
-            curve: parameter.filter(|word| crypto::rule_curve(word)),
-            bits,
-            level: crypto::security_levels::of(finding)
-                .classical()
-                .or_else(|| {
-                    if family == Some("FFDH") {
-                        crypto::security_levels::dh_strength(bits?)
-                    } else {
-                        None
-                    }
-                })
-                .map(u64::from),
-            reported_version: None,
-            functions: 0,
-            rsa_signature: false,
-            protocol: Some(finding["kind"] == "protocol"),
-            combined: finding["seen"].as_u64().is_some_and(|seen| seen > 1),
-            hybrid: parameter.and_then(hybrid).is_some() || name.and_then(hybrid).is_some(),
-        }
-    }
-
     fn saved(component: &'a Value) -> Self {
         let crypto = &component["cryptoProperties"];
         let algorithm = &crypto["algorithmProperties"];
@@ -860,20 +828,6 @@ struct Place<'a> {
 }
 
 impl<'a> Place<'a> {
-    fn live(place: &'a Value) -> Self {
-        Self {
-            path: place["location"].as_str().filter(|path| !path.is_empty()),
-            line: place["line"].as_u64(),
-            evidence: place["evidence"].as_str(),
-            ships: place["ships"].as_str(),
-            check: place["certificate_check"].as_str(),
-            password: place["password_stretching"]["scheme"].is_string(),
-            uses: place["uses"].as_array().map(|_| functions(&place["uses"])),
-            versions: place_versions(&place["versions"]).unwrap_or_default(),
-            offer: None,
-        }
-    }
-
     fn saved(place: &'a Value, asset_place: &Self, facts: Self) -> Self {
         let evidence = saved_evidence(place).or(asset_place.evidence);
         Self {
@@ -910,30 +864,31 @@ fn equal(wanted: &str, value: &str) -> bool {
 }
 
 impl Rule {
-    fn standalone_exchange(&self) -> bool {
-        self.at_least_level.is_some() && matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
+    fn exchange_family(&self) -> bool {
+        matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
     }
 
-    fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
+    fn ask(
+        &self,
+        asset: &Asset<'_>,
+        place: &Place<'_>,
+        library_unknown: bool,
+        tls_row: bool,
+    ) -> Answer {
         let uses = place.uses.unwrap_or(0);
         let hybrid_only = uses & crypto::use_bit("hybrid-component") != 0
             && uses & crypto::use_bit("standalone-key-exchange") == 0;
-        if (asset.hybrid || hybrid_only) && matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
-        {
+        if (asset.hybrid || hybrid_only) && self.exchange_family() {
             return Answer::Kept;
         }
-        if let Some(offer) = place.offer {
-            if asset.name == Some("TLS") && self.family.is_some() {
-                return Answer::Kept;
-            }
-            if self.standalone_exchange() && asset.family == self.family.as_deref() {
-                return match offer {
-                    TlsOffer::Classical | TlsOffer::Modern => Answer::Kept,
-                    TlsOffer::Mixed | TlsOffer::Open => Answer::Unknown,
-                };
-            }
+        if place.offer.is_some() && asset.name == Some("TLS") && self.family.is_some() {
+            return Answer::Kept;
         }
-        if self.at_least_level.is_some()
+        let offer = place
+            .offer
+            .filter(|_| self.exchange_family() && asset.family == self.family.as_deref());
+        if offer.is_none()
+            && self.at_least_level.is_some()
             && self.family.as_deref() == Some("FFDH")
             && uses & crypto::use_bit("tls-offer") != 0
             && uses & crypto::use_bit("standalone-key-exchange") == 0
@@ -997,6 +952,12 @@ impl Rule {
         if scope == Answer::Kept {
             return scope;
         }
+        let offer_scope = match offer {
+            Some(TlsOffer::Classical) if tls_row => Answer::Kept,
+            Some(TlsOffer::Modern) => Answer::Kept,
+            Some(TlsOffer::Mixed | TlsOffer::Open) => Answer::Unknown,
+            Some(TlsOffer::Classical) | None => Answer::Broken,
+        };
         let evidence = place.evidence.filter(|word| EVIDENCE.contains(word));
         if library_unknown
             && (evidence == Some("library-name") || evidence.is_none() && place.path.is_none())
@@ -1071,6 +1032,7 @@ impl Rule {
             )
         });
         let answer = scope
+            .and(offer_scope)
             .and(test(self.min_bits, asset.bits, |limit, bits| bits < limit))
             .and(test(
                 self.min_level.map(u64::from),
@@ -1128,6 +1090,8 @@ struct Row<'a> {
     broken_at: Vec<String>,
     scheduled_at: Vec<String>,
     unknown_at: Vec<String>,
+    #[serde(skip)]
+    tls_row: bool,
 }
 
 #[derive(Serialize)]
@@ -1142,9 +1106,19 @@ pub struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     tls_groups_omitted: Option<bool>,
     status: u8,
+    #[serde(skip)]
+    broken_occurrences: BTreeMap<String, Vec<(usize, &'a Rule)>>,
 }
 
-impl Report<'_> {
+impl<'a> Report<'a> {
+    pub(crate) fn broken_at(&self, reference: &str, occurrence: usize) -> Option<&'a Rule> {
+        let occurrences = self.broken_occurrences.get(reference)?;
+        let index = occurrences
+            .binary_search_by_key(&occurrence, |(index, _)| *index)
+            .ok()?;
+        Some(occurrences[index].1)
+    }
+
     pub fn status(&self) -> u8 {
         self.status
     }
@@ -1235,10 +1209,15 @@ struct Evaluation<'a> {
     rules: &'a Rules,
     report: Report<'a>,
     budget: Budget,
+    record_occurrences: bool,
 }
 
 impl<'a> Evaluation<'a> {
-    fn new(rules: &'a Rules) -> Self {
+    fn new(rules: &'a Rules, record_occurrences: bool) -> Self {
+        let active_tls_row = rules
+            .rules
+            .iter()
+            .any(|rule| rule.tls_classical_groups.is_some() && rule.active(rules.date()));
         Self {
             rules,
             report: Report {
@@ -1254,6 +1233,13 @@ impl<'a> Evaluation<'a> {
                         disallowed_from: rule.disallowed_from.map(|date| date.to_string()),
                         deprecated: rule.deprecated_from.map(|from| rules.date() >= from),
                         active: rule.disallowed_from.map(|_| rule.active(rules.date())),
+                        // Rows scheduled together also share the TLS list decision.
+                        tls_row: active_tls_row
+                            || !rule.active(rules.date())
+                                && rules.rules.iter().any(|other| {
+                                    other.tls_classical_groups.is_some()
+                                        && other.disallowed_from == rule.disallowed_from
+                                }),
                         ..Row::default()
                     })
                     .collect(),
@@ -1262,8 +1248,10 @@ impl<'a> Evaluation<'a> {
                 tls_groups_offered: BTreeSet::new(),
                 tls_groups_omitted: None,
                 status: 0,
+                broken_occurrences: BTreeMap::new(),
             },
             budget: Budget::of(WORK),
+            record_occurrences,
         }
     }
 
@@ -1285,20 +1273,24 @@ impl<'a> Evaluation<'a> {
         asset: &Asset<'_>,
         place: &Place<'_>,
         fallback: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Option<&'a Rule>, String> {
         // Every repetition of a rule can compare a prefix and several short words.
         self.spend(
             self.rules.rules.len() * (256 + place.path.map_or(0, |path| path.len().min(513))),
         )?;
+        let mut broken = None;
         for (rule, row) in self.rules.rules.iter().zip(&mut self.report.rules) {
-            let answer = rule.ask(asset, place, self.rules.library_unknown);
+            let answer = rule.ask(asset, place, self.rules.library_unknown, row.tls_row);
             let (count, places) = match (answer, row.active) {
                 (Answer::Kept, _) => {
                     row.kept += 1;
                     continue;
                 }
                 (Answer::Broken, Some(false)) => (&mut row.scheduled, &mut row.scheduled_at),
-                (Answer::Broken, _) => (&mut row.broken, &mut row.broken_at),
+                (Answer::Broken, _) => {
+                    broken.get_or_insert(rule);
+                    (&mut row.broken, &mut row.broken_at)
+                }
                 (Answer::Unknown, _) => (&mut row.unknown, &mut row.unknown_at),
             };
             *count += 1;
@@ -1309,7 +1301,7 @@ impl<'a> Evaluation<'a> {
                     let _ = write!(path, ":{line}");
                 }
                 if answer == Answer::Unknown
-                    && (rule.tls_classical_groups.is_some() || rule.standalone_exchange())
+                    && (rule.tls_classical_groups.is_some() || rule.exchange_family())
                 {
                     match place.offer {
                         Some(TlsOffer::Mixed) => path.push_str(
@@ -1324,7 +1316,7 @@ impl<'a> Evaluation<'a> {
                 places.push(path);
             }
         }
-        Ok(())
+        Ok(broken)
     }
 
     fn finish(mut self, strict: bool) -> Report<'a> {
@@ -1357,19 +1349,17 @@ impl Rules {
 
     pub fn check_document(&self, document: &Value, strict: bool) -> Result<Report<'_>, String> {
         cyclonedx::validate_export(document)?;
-        self.evaluate(document, strict)
+        self.evaluate(document, strict, false)
     }
 
-    pub(crate) fn broken_at(&self, finding: &Value, place: &Value) -> Option<&Rule> {
-        if !matches!(finding["kind"].as_str(), Some("algorithm" | "protocol")) {
-            return None;
-        }
-        let asset = Asset::live(finding);
-        let place = Place::live(place);
-        self.rules.iter().find(|rule| {
-            rule.active(self.date())
-                && rule.ask(&asset, &place, self.library_unknown) == Answer::Broken
-        })
+    pub fn scan_for_sarif(
+        &self,
+        artifacts: &[cyclonedx::Artifact<'_>],
+        strict: bool,
+    ) -> Result<Report<'_>, String> {
+        let document = cyclonedx::bill(artifacts);
+        cyclonedx::validate_export(&document)?;
+        self.evaluate(&document, strict, true)
     }
 
     pub fn check(&self, path: &Path, strict: bool) -> Result<Report<'_>, String> {
@@ -1380,11 +1370,16 @@ impl Rules {
 
     pub fn check_bytes(&self, bytes: &[u8], strict: bool) -> Result<Report<'_>, String> {
         let document = document(bytes)?;
-        self.evaluate(&document, strict)
+        self.evaluate(&document, strict, false)
     }
 
-    fn evaluate(&self, document: &Value, strict: bool) -> Result<Report<'_>, String> {
-        let mut evaluation = Evaluation::new(self);
+    fn evaluate(
+        &self,
+        document: &Value,
+        strict: bool,
+        record_occurrences: bool,
+    ) -> Result<Report<'_>, String> {
+        let mut evaluation = Evaluation::new(self, record_occurrences);
         let mut has_coverage = false;
         let mut named_gaps = BTreeSet::new();
         let components = list(document, "components")?;
@@ -1394,7 +1389,7 @@ impl Rules {
         let offers = if self
             .rules
             .iter()
-            .any(|rule| rule.tls_classical_groups.is_some() || rule.standalone_exchange())
+            .any(|rule| rule.tls_classical_groups.is_some() || rule.exchange_family())
         {
             OfferIndex::read(components.iter().chain(metadata), &|n| evaluation.spend(n))?
         } else {
@@ -1521,12 +1516,13 @@ fn offer_key(place: &Value) -> Option<OfferKey<'_>> {
     ))
 }
 
-fn unread_setting(note: &str) -> Option<SettingLocation<'_>> {
-    let note = note
-        .split_once(" times, such as in ")
-        .map_or(note, |(_, rest)| rest);
+fn unread_setting(note: &str) -> Option<(&str, &str)> {
     let (location, _) = note.split_once("): ")?;
-    let (place, symbol) = location.rsplit_once(" (")?;
+    location.rsplit_once(" (")
+}
+
+fn unread_site(note: &str) -> Option<SettingLocation<'_>> {
+    let (place, symbol) = unread_setting(note)?;
     let (path, line) = place.rsplit_once(':')?;
     Some((path, line.parse().ok()?, symbol))
 }
@@ -1547,6 +1543,7 @@ struct OfferIndex<'a> {
     unplaced: u32,
     path_open: bool,
     unread: BTreeSet<SettingLocation<'a>>,
+    grouped_unread: bool,
 }
 
 fn visit_components<'a>(
@@ -1636,7 +1633,14 @@ impl<'a> OfferIndex<'a> {
             spend(16)?;
             for note in properties(component, "oyzu-cbom:not-read") {
                 spend(note.len())?;
-                if let Some(at) = unread_setting(note).filter(|&(path, line, symbol)| {
+                if note
+                    .split_once(" times, such as in ")
+                    .or_else(|| note.split_once(" times: "))
+                    .is_some_and(|(count, _)| count.parse::<u64>().is_ok_and(|count| count > 1))
+                {
+                    // The example cannot locate any of the other notes with this reason.
+                    index.grouped_unread = true;
+                } else if let Some(at) = unread_site(note).filter(|&(path, line, symbol)| {
                     index
                         .sites
                         .range((path, line, symbol, "")..)
@@ -1716,6 +1720,7 @@ impl<'a> OfferIndex<'a> {
                 || set.allowed & self.unplaced != 0
                 || *groups == 0
                 || self.unread.contains(&(key.0, key.1, key.2))
+                || self.grouped_unread
             {
                 return Some(TlsOffer::Open);
             }
@@ -1877,6 +1882,7 @@ impl Evaluation<'_> {
                 self.observe(&asset, &asset_place, fallback)?;
             }
             let facts = self.place_facts(component)?;
+            let mut broken = Vec::new();
             for (index, place) in places.iter().enumerate() {
                 if !place.is_object() {
                     return Err("CBOM occurrence must be an object".to_owned());
@@ -1884,7 +1890,15 @@ impl Evaluation<'_> {
                 let facts = facts.get(&(index as u64)).copied().unwrap_or_default();
                 let mut observed = Place::saved(place, &asset_place, facts);
                 observed.offer = offers.at(tls_offer, group, place, observed.evidence);
-                self.observe(&asset, &observed, fallback)?;
+                let matched = self.observe(&asset, &observed, fallback)?;
+                if let Some(rule) = matched.filter(|_| self.record_occurrences) {
+                    broken.push((index, rule));
+                }
+            }
+            if let Some(reference) = component["bom-ref"].as_str().filter(|_| !broken.is_empty()) {
+                self.report
+                    .broken_occurrences
+                    .insert(reference.to_owned(), broken);
             }
         }
         for inner in list(component, "components")? {

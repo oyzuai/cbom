@@ -193,6 +193,10 @@ unknown, even if the CBOM lists each group as a separate finding. When
 those findings cannot be joined to the setting by occurrence, the
 answer explains that the association is unknown. An independent
 program call still gets its own answer.
+An incompletely read list leaves the answer unknown at every setting
+the coverage note could refer to.
+A custom ECDH or FFDH family rule can match an offered classical group
+when no rule in force already judges the classical TLS offer.
 
 The three recognized TLS hybrids have equivalent compact and expanded
 spellings, for example `X25519MLKEM768` and `X25519 + ML-KEM-768`.
