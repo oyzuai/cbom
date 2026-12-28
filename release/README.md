@@ -7,7 +7,8 @@ them into a draft. Nothing is published until an owner publishes the draft.
 
 ## Each release
 
-1. Everything that belongs in it is on `main`, with the new version in `Cargo.toml`.
+1. Everything that belongs in it is on `main`, with the new version in `Cargo.toml` and
+   what is new in [`notes.md`](notes.md), whose first line names the version.
 2. Start [Release](https://github.com/oyzuai/cbom/actions/workflows/release.yml) without a
    draft. All six tries have to be good: Linux, macOS and Windows, each on x86-64 and ARM.
    A program has to give the very same answer as the one for Linux does, for every planted
