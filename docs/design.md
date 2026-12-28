@@ -195,8 +195,8 @@ it is, and has a reader for each:
   by their records, including inherited owners, optional class and TTL, comments
   and parentheses around continued data. Master file names can contain escaped
   characters, slashes, and non-ASCII labels. BIND `key` blocks at the top level
-  and within a `view` report the configured TSIG algorithm. BIND DNSSEC private
-  key files report the algorithm and the presence of the key, with an RSA size
+  and within a `view` report the configured TSIG algorithm. BIND DNSSEC and
+  TSIG key files report the algorithm and the presence of the key, with an RSA size
   when the modulus can be read. Key and secret values stay out of the report.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
@@ -211,11 +211,14 @@ it is, and has a reader for each:
 
 ![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
 
-DNSKEY, CDNSKEY and BIND KEYDATA name the key algorithm, including the modulus bit length of
-RSA public keys. DS and CDS name the key algorithm and digest. RRSIG names the
-signature algorithm. NSEC3 and NSEC3PARAM name the hash. TLSA names TLS and the
-matching hash, when present. SSHFP names the public key algorithm and fingerprint
-hash. The CDS and CDNSKEY deletion signals carry no algorithm. These are inventory
+DNSKEY, CDNSKEY, KEY and BIND KEYDATA name the key algorithm, including the
+modulus bit length of RSA public keys. DS and CDS name the key algorithm and
+digest. RRSIG and SIG name the signature algorithm. DNS key, signer and
+delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
+NSEC3PARAM name the hash. TLSA names TLS and the matching hash, when present.
+SSHFP names the public key algorithm and fingerprint hash. BIND `trust-anchors`,
+`managed-keys` and `trusted-keys` name the algorithms in their key and digest
+entries. The CDS and CDNSKEY deletion signals carry no algorithm. These are inventory
 findings. They do not verify signatures or resolve delegations.
 
 TXT records can declare a DKIM public key across several character strings. The
@@ -227,11 +230,11 @@ locator records such as NID, L32 and L64.
 The reader reports unknown numbers, malformed recognized records, unread RSA key
 sizes, and TLSA associations that contain a full certificate or key. It names
 `$INCLUDE` and `$GENERATE` without opening other files or expanding ranges.
-RFC 3597 generic record data and other cryptographic record types, such as KEY,
-SIG, CERT, DLV, TA, IPSECKEY, OPENPGPKEY, HIP, SMIMEA, TKEY, TSIG, ZONEMD and
+RFC 3597 generic record data and other cryptographic record types, such as
+CERT, DLV, TA, IPSECKEY, OPENPGPKEY, HIP, SMIMEA, TKEY, TSIG, ZONEMD and
 RKEY, are reported as unread. A zone's unread records are listed by line. It
 reads text master files and reports other BIND
-statements, including includes and trust-anchor or DNSSEC policy blocks, as unread.
+statements, including includes and DNSSEC policy blocks, as unread.
 The reader reports when it reaches the record or work limits. A file with a line
 that is not a record is read for other settings too. Without an SOA record or
 `$ORIGIN`, such a file is reported as unread, because notes can show a record.

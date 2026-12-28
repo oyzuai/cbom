@@ -51,7 +51,15 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> bo
     if repeated {
         missed(into, file, 1, "has repeated fields in a BIND private key");
     }
-    let names = code.map(signature_names).unwrap_or_default();
+    let names = match code {
+        Some(157) => &["HMAC-MD5"][..],
+        Some(161) => &["HMAC-SHA-1"][..],
+        Some(162) => &["HMAC-SHA-224"][..],
+        Some(163) => &["HMAC-SHA-256"][..],
+        Some(164) => &["HMAC-SHA-384"][..],
+        Some(165) => &["HMAC-SHA-512"][..],
+        _ => code.map(signature_names).unwrap_or_default(),
+    };
     let mut key = "unknown".to_owned();
     if let Some((primary, more)) = names.split_first() {
         let rsa = *primary == "RSASSA-PKCS1";

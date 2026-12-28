@@ -1,6 +1,6 @@
 //! The key and view.key blocks from the BIND 9 configuration reference.
 
-use super::{found, missed, Cryptography, File, Lexer, Syntax, Token};
+use super::{found, missed, zone, Cryptography, File, Lexer, Syntax, Token};
 use crate::crypto::algorithms::{named, Algorithm};
 
 const OTHER: &str = "has other BIND statements that are not read";
@@ -24,7 +24,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> Option<b
         0,
         &mut Lexer::new(text, Syntax::Bind),
         |line, event| match event {
-            Ok(algorithm) => found(into, file, line, "BIND TSIG", algorithm),
+            Ok(Setting::Tsig(algorithm)) => found(into, file, line, "BIND TSIG", algorithm),
+            Ok(Setting::Anchor(digest, fields)) => {
+                zone::trust_anchor(into, file, line, digest, fields)
+            }
             Err(reason) => {
                 whole &= reason != OTHER;
                 missed(into, file, line, reason);
@@ -41,12 +44,7 @@ fn starts_with_block(lexer: &mut Lexer<'_>) -> bool {
     let Ok(Some(start)) = lexer.next() else {
         return false;
     };
-    if word!(
-        start.text,
-        b"trust-anchors",
-        b"managed-keys",
-        b"trusted-keys"
-    ) {
+    if anchors(start.text) {
         return expect(lexer, "{", start.line).is_ok();
     }
     if !word!(start.text, b"key", b"view") || value(lexer, start.line).is_err() {
@@ -61,13 +59,22 @@ fn starts_with_block(lexer: &mut Lexer<'_>) -> bool {
             && expect(lexer, "{", start.line).is_ok()
 }
 
-type Event = Result<Algorithm, &'static str>;
+fn anchors(text: &str) -> bool {
+    word!(text, b"trust-anchors", b"managed-keys", b"trusted-keys")
+}
+
+enum Setting<'a> {
+    Tsig(Algorithm),
+    Anchor(bool, [&'a str; 4]),
+}
+
+type Event<'a> = Result<Setting<'a>, &'static str>;
 
 fn statements(
     file: &File,
     work: usize,
     lexer: &mut Lexer<'_>,
-    mut emit: impl FnMut(u32, Event),
+    mut emit: impl FnMut(u32, Event<'_>),
 ) -> Result<(), u32> {
     let mut view = None;
     while let Some(start) = lexer.next()? {
@@ -82,6 +89,9 @@ fn statements(
             value(lexer, line)?;
             expect(lexer, "{", line)?;
             key(file, work, lexer, line, &mut emit)?;
+        } else if anchors(start.text) {
+            expect(lexer, "{", line)?;
+            trust(file, work, lexer, start, &mut emit)?;
         } else if word!(start.text, b"view") && view.is_none() {
             value(lexer, line)?;
             let rest = lexer.next()?.ok_or(line)?;
@@ -110,12 +120,51 @@ fn statements(
     view.map_or(Ok(()), Err)
 }
 
+fn trust(
+    file: &File,
+    work: usize,
+    lexer: &mut Lexer<'_>,
+    block: Token<'_>,
+    emit: &mut impl FnMut(u32, Event<'_>),
+) -> Result<(), u32> {
+    let legacy = word!(block.text, b"trusted-keys");
+    loop {
+        let owner = lexer.next()?.ok_or(block.line)?;
+        let line = owner.line;
+        if work != 0 {
+            file.budget.spend(work).ok_or(line)?;
+        }
+        if owner.text == "}" {
+            return expect(lexer, ";", line);
+        }
+        if punctuation(owner.text) {
+            return Err(line);
+        }
+        let mut digest = false;
+        if !legacy {
+            let mode = value(lexer, line)?.text;
+            digest = word!(mode, b"static-ds", b"initial-ds");
+            if !digest && !word!(mode, b"static-key", b"initial-key") {
+                skip(lexer, line)?;
+                emit(line, Err("has an unknown BIND trust anchor type"));
+                continue;
+            }
+        }
+        let mut fields = [""; 4];
+        for field in &mut fields {
+            *field = value(lexer, line)?.text;
+        }
+        expect(lexer, ";", line)?;
+        emit(line, Ok(Setting::Anchor(digest, fields)));
+    }
+}
+
 fn key(
     file: &File,
     work: usize,
     lexer: &mut Lexer<'_>,
     line: u32,
-    emit: &mut impl FnMut(u32, Event),
+    emit: &mut impl FnMut(u32, Event<'_>),
 ) -> Result<(), u32> {
     let mut algorithm = None;
     let mut secret = false;
@@ -144,7 +193,9 @@ fn key(
     match algorithm {
         Some(token) => emit(
             token.line,
-            hmac(token.text).ok_or("has an unknown BIND TSIG algorithm"),
+            hmac(token.text)
+                .map(Setting::Tsig)
+                .ok_or("has an unknown BIND TSIG algorithm"),
         ),
         None => emit(line, Err("has a BIND key without an algorithm")),
     }

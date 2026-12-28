@@ -231,7 +231,7 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
             _ => Row::Bad,
         };
     }
-    let action = if word!(kind, b"DNSKEY", b"CDNSKEY") {
+    let action = if word!(kind, b"DNSKEY", b"CDNSKEY", b"KEY") {
         key(kind, data)
     } else if word!(kind, b"KEYDATA") {
         match data {
@@ -244,7 +244,7 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         }
     } else if word!(kind, b"DS", b"CDS") {
         ds(kind, data)
-    } else if word!(kind, b"RRSIG") {
+    } else if word!(kind, b"RRSIG", b"SIG") {
         signature(data)
     } else if word!(kind, b"NSEC3", b"NSEC3PARAM") {
         nsec3(kind, data)
@@ -254,8 +254,6 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         sshfp(data)
     } else if word!(
         kind,
-        b"KEY",
-        b"SIG",
         b"CERT",
         b"DLV",
         b"TA",
@@ -276,7 +274,7 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
     ) {
         // Some of these are words of prose too, which no number follows.
         let prose = !(has_class && has_ttl)
-            && word!(kind, b"KEY", b"SIG", b"CERT", b"TA", b"HIP", b"NULL", b"SINK", b"WALLET")
+            && word!(kind, b"CERT", b"TA", b"HIP", b"NULL", b"SINK", b"WALLET")
             && !data
                 .iter()
                 .take(2)
@@ -315,6 +313,13 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
     match action {
         Some(Action::Delete) => Row::Plain(true),
         Some(action) => Row::Crypto(kind, action),
+        None if word!(kind, b"KEY", b"SIG")
+            && !has_ttl
+            && data.len() < 8
+            && number::<u16>(data[0]).is_none() =>
+        {
+            Row::Unknown
+        }
         None if has_class || indented || number::<u16>(data[0]).is_some() => Row::Gap(BAD),
         None => Row::Bad,
     }
@@ -337,6 +342,37 @@ fn number<T: std::str::FromStr>(value: &str) -> Option<T> {
         .all(|byte| byte.is_ascii_digit())
         .then(|| value.parse().ok())
         .flatten()
+}
+
+macro_rules! mnemonic {
+    ($text:expr, $($code:literal => [$($label:literal),+]),+ $(,)?) => {
+        number($text).or_else(|| {
+            $(if word!($text, $($label),+) { return Some($code); })+
+            None
+        })
+    };
+}
+
+fn signature_code(text: &str) -> Option<u8> {
+    mnemonic!(text,
+        0 => [b"DELETE"], 1 => [b"RSAMD5"], 2 => [b"DH"], 3 => [b"DSA"],
+        5 => [b"RSASHA1"], 6 => [b"DSA-NSEC3-SHA1"], 7 => [b"RSASHA1-NSEC3-SHA1"],
+        8 => [b"RSASHA256"], 10 => [b"RSASHA512"], 12 => [b"ECC-GOST"],
+        13 => [b"ECDSAP256SHA256"], 14 => [b"ECDSAP384SHA384"],
+        15 => [b"ED25519"], 16 => [b"ED448"], 17 => [b"SM2SM3"],
+        18 => [b"MLDSA44"], 19 => [b"MTLMLDSA44"], 23 => [b"ECC-GOST12"],
+        252 => [b"INDIRECT"], 253 => [b"PRIVATEDNS"], 254 => [b"PRIVATEOID"],
+    )
+}
+
+fn digest_code(text: &str) -> Option<u8> {
+    mnemonic!(text,
+        1 => [b"SHA-1", b"SHA1"], 2 => [b"SHA-256", b"SHA256"],
+        3 => [b"GOST", b"GOST94", b"GOST-R-34.11-94", b"GOST R 34.11-94"],
+        4 => [b"SHA-384", b"SHA384"],
+        5 => [b"GOST2012", b"GOST-R-34.11-2012", b"GOST R 34.11-2012"],
+        6 => [b"SM3"],
+    )
 }
 
 fn ttl(mut value: &str) -> bool {
@@ -536,9 +572,14 @@ fn key<'a>(kind: &str, data: &'a [&'a str]) -> Option<Action<'a>> {
         return None;
     };
     let flags = number::<u16>(flags)?;
-    let algorithm = number::<u8>(algorithm)?;
-    if number::<u8>(protocol)? != 3 {
+    let algorithm = signature_code(algorithm)?;
+    let protocol = number::<u8>(protocol)?;
+    let legacy = word!(kind, b"KEY");
+    if protocol != 3 && !legacy {
         return None;
+    }
+    if legacy && flags & 0xc000 == 0xc000 && body.is_empty() {
+        return (algorithm == 0).then_some(Action::Delete);
     }
     if flags == 0 && algorithm == 0 && body == ["AA=="] && word!(kind, b"CDNSKEY") {
         return Some(Action::Delete);
@@ -552,8 +593,8 @@ fn ds<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
     };
     let (tag, algorithm, digest) = (
         number::<u16>(tag)?,
-        number::<u8>(algorithm)?,
-        number::<u8>(digest)?,
+        signature_code(algorithm)?,
+        digest_code(digest)?,
     );
     if (tag, algorithm, digest) == (0, 0, 0) && matches!(body, ["0" | "00"]) && word!(kind, b"CDS")
     {
@@ -566,7 +607,7 @@ fn signature<'a>(data: &[&str]) -> Option<Action<'a>> {
     let [covered, algorithm, labels, original, end, start, tag, signer, sig @ ..] = data else {
         return None;
     };
-    let algorithm = number(algorithm)?;
+    let algorithm = signature_code(algorithm)?;
     (rrtype(covered)
         && number::<u8>(labels).is_some()
         && ttl(original)
@@ -634,6 +675,37 @@ fn rsa_bits(words: &[&str]) -> Option<i32> {
         return None;
     }
     material::bit_length(rest.get(exponent..)?)
+}
+
+pub(super) fn trust_anchor(
+    into: &mut Cryptography,
+    file: &File,
+    line: u32,
+    digest: bool,
+    fields: [&str; 4],
+) {
+    let [first, second, third, value] = fields;
+    let kind = if digest { "DS" } else { "DNSKEY" };
+    if value.len() <= MAX_ROW {
+        let value = value
+            .strip_prefix('"')
+            .and_then(|body| body.strip_suffix('"'))
+            .unwrap_or(value);
+        let mut data = vec![first, second, third];
+        data.extend(value.split_ascii_whitespace().take(MAX_WORDS - 2));
+        if data.len() <= MAX_WORDS {
+            let action = if digest {
+                ds(kind, &data)
+            } else {
+                key(kind, &data)
+            };
+            if let Some(action) = action {
+                action.report(into, file, line, kind);
+                return;
+            }
+        }
+    }
+    missed(into, file, line, "has a BIND trust anchor that is not read");
 }
 
 impl Action<'_> {
