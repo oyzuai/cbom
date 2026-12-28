@@ -21,6 +21,50 @@ use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+pub(super) fn annotation_types<'a, T>(
+    tokens: &[T],
+    name: impl Fn(&T) -> Option<&'a str>,
+    dot: impl Fn(&T) -> bool,
+    marker: impl Fn(&T) -> bool,
+    bracket: impl Fn(&T, u8) -> bool,
+    budget: &Budget,
+    mut found: impl FnMut(&str),
+) -> Result<()> {
+    budget.spend(tokens.len()).ok_or(SPENT)?;
+    for (at, pair) in tokens.windows(2).enumerate() {
+        if !marker(&pair[0]) || name(&pair[1]) != Some("class") || at == 0 {
+            continue;
+        }
+        let mut end = at;
+        while end >= 2 && bracket(&tokens[end - 2], b'[') && bracket(&tokens[end - 1], b']') {
+            budget.spend(2).ok_or(SPENT)?;
+            end -= 2;
+        }
+        let Some(mut start) = end.checked_sub(1) else {
+            continue;
+        };
+        if name(&tokens[start]).is_none() {
+            continue;
+        }
+        while start >= 2 && dot(&tokens[start - 1]) && name(&tokens[start - 2]).is_some() {
+            start -= 2;
+        }
+        let words = tokens[start..end].iter().step_by(2).map(&name);
+        let mut path = String::new();
+        for word in words.flatten() {
+            budget.spend(word.len() + 1).ok_or(SPENT)?;
+            if !path.is_empty() {
+                path.push('.');
+            }
+            path.push_str(word);
+        }
+        if !path.is_empty() {
+            found(&path);
+        }
+    }
+    Ok(())
+}
+
 const NOT_JAVA: &str = "could not be read as Java";
 const TOO_DEEP: &str = "nests deeper than it is read";
 /// Real code stays under fifty.
@@ -479,6 +523,7 @@ pub(super) struct Unit {
     pub marks: Vec<(&'static str, u32, u32)>,
     /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
     pub made_of: Vec<(Name, u32)>,
+    pub type_uses: Vec<(u32, Name)>,
     /// The class that the values from each number on are in.
     pub(super) spans: Vec<(Id, u32)>,
     pub(super) nodes: Vec<Node>,
@@ -523,6 +568,7 @@ impl Unit {
             + size_of_val(self.unchecked.as_slice())
             + size_of_val(self.unnamed.as_slice())
             + size_of_val(self.spans.as_slice())
+            + size_of_val(self.type_uses.as_slice())
             + (size_of::<Variable>() + 8) * self.variables.len()
             + (size_of::<Method>() + 32) * self.methods.len()
             + size_of_val(self.defaults.as_slice())
@@ -936,7 +982,25 @@ impl<'a> Parser<'a, '_> {
             self.next()?;
             self.dotted()?;
             if self.is(b'(') {
-                self.skip()?;
+                let end = self.close()?;
+                let class = self.class.unwrap_or_default();
+                annotation_types(
+                    &self.tokens[self.at + 1..end],
+                    |token| match token.what {
+                        What::Name(name) => Some(name),
+                        _ => None,
+                    },
+                    |token| token.what == What::Sign(b'.'),
+                    |token| token.what == What::Sign(b'.'),
+                    |token, sign| token.what == What::Sign(sign),
+                    self.budget,
+                    |path| {
+                        self.unit
+                            .type_uses
+                            .push((class, self.program.number(&short(path))))
+                    },
+                )?;
+                self.at = end + 1;
             }
         }
         Ok(())
@@ -977,9 +1041,11 @@ impl<'a> Parser<'a, '_> {
     /// A type, if one stands here. It goes back to where it was otherwise.
     fn kind(&mut self) -> Result<Option<Type>> {
         let start = self.at;
+        let before = self.unit.type_uses.len();
         let name = self.type_name()?;
         let Some(name) = name else {
             self.at = start;
+            self.unit.type_uses.truncate(before);
             return Ok(None);
         };
         let mut arrays = 0_u8;
@@ -1030,6 +1096,15 @@ impl<'a> Parser<'a, '_> {
 
     /// `<String, ? extends List<T>>`, or `false` if it is something else.
     fn type_arguments(&mut self) -> Result<bool> {
+        let before = self.unit.type_uses.len();
+        let read = self.one_type_arguments()?;
+        if !read {
+            self.unit.type_uses.truncate(before);
+        }
+        Ok(read)
+    }
+
+    fn one_type_arguments(&mut self) -> Result<bool> {
         self.next()?;
         if self.takes(b'>')? {
             return Ok(true);
@@ -1061,6 +1136,11 @@ impl<'a> Parser<'a, '_> {
 
     fn type_argument(&mut self) -> Result<bool> {
         let kind = self.deeper(Self::kind)?;
+        if let Some(kind) = kind {
+            self.unit
+                .type_uses
+                .push((self.class.unwrap_or_default(), kind.name));
+        }
         if let (Some(kind), Some(class)) = (kind, self.class) {
             let name = self.program.name(kind.name);
             let is_hash = HASHES.iter().any(|hash| is_named(name, hash));
@@ -1084,6 +1164,7 @@ impl<'a> Parser<'a, '_> {
         };
         self.next()?;
         let name = self.word()?;
+        let type_start = self.unit.type_uses.len();
         if self.is(b'<') && !self.type_arguments()? {
             return Err(NOT_JAVA);
         }
@@ -1101,6 +1182,10 @@ impl<'a> Parser<'a, '_> {
                 let kind = self.kind()?.ok_or(NOT_JAVA)?;
                 if word != "permits" {
                     above.push(kind);
+                } else {
+                    self.unit
+                        .type_uses
+                        .push((self.class.unwrap_or_default(), kind.name));
                 }
                 if !self.takes(b',')? {
                     break;
@@ -1119,6 +1204,10 @@ impl<'a> Parser<'a, '_> {
             }
             None => format!("{}{name}", self.unit.package),
         };
+        let class = self.unit.classes.len() as u32;
+        for (owner, _) in &mut self.unit.type_uses[type_start..] {
+            *owner = class;
+        }
         self.body(&path, name, above, word, header)?;
         Ok(true)
     }
@@ -1384,7 +1473,15 @@ impl<'a> Parser<'a, '_> {
             let returns = parser.brackets(returns)?;
             parser.unit.methods[number as usize].returns = returns;
             if parser.takes_word("throws")? {
-                while parser.kind()?.is_some() && parser.takes(b',')? {}
+                while let Some(kind) = parser.kind()? {
+                    parser
+                        .unit
+                        .type_uses
+                        .push((parser.class.unwrap_or_default(), kind.name));
+                    if !parser.takes(b',')? {
+                        break;
+                    }
+                }
             }
             if parser.takes_word("default")? {
                 parser.value()?;
@@ -1670,6 +1767,7 @@ impl<'a> Parser<'a, '_> {
     /// `String a = "AES", b`, if that stands here.
     fn variables(&mut self) -> Result<bool> {
         let start = self.at;
+        let before = self.unit.type_uses.len();
         let Some(kind) = self.kind()? else {
             return Ok(false);
         };
@@ -1680,6 +1778,7 @@ impl<'a> Parser<'a, '_> {
             );
         if !is_variable {
             self.at = start;
+            self.unit.type_uses.truncate(before);
             return Ok(false);
         }
         loop {
@@ -2119,6 +2218,7 @@ impl<'a> Parser<'a, '_> {
     /// `(String) value`, if that stands here.
     fn cast(&mut self) -> Result<Option<Id>> {
         let start = self.at;
+        let before = self.unit.type_uses.len();
         self.next()?;
         let Some(kind) = self.kind()? else {
             self.at = start;
@@ -2132,6 +2232,7 @@ impl<'a> Parser<'a, '_> {
         }
         if !self.takes(b')')? {
             self.at = start;
+            self.unit.type_uses.truncate(before);
             return Ok(None);
         }
         let is_primitive = kind.arrays == 0 && {
@@ -2147,6 +2248,7 @@ impl<'a> Parser<'a, '_> {
         };
         if !is_value {
             self.at = start;
+            self.unit.type_uses.truncate(before);
             return Ok(None);
         }
         let value = if self.is_lambda()? {
@@ -2233,11 +2335,13 @@ impl<'a> Parser<'a, '_> {
             return Ok(false);
         }
         let start = self.at;
+        let before = self.unit.type_uses.len();
         self.at -= 1;
         let is_type = self.kind()?.is_some()
             && (self.is(HANDLE) || self.is(b'.') && self.ahead(1) == What::Name("class"));
         if !is_type {
             self.at = start;
+            self.unit.type_uses.truncate(before);
         }
         Ok(is_type)
     }
