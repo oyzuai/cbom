@@ -172,7 +172,8 @@ fn assignments<'t>(
         let parents = section.split('.').chain(prefix.split('.'));
         let path = parents
             .filter(|part| !part.is_empty())
-            .fold(SettingPath::default(), SettingPath::inside);
+            .fold(SettingPath::default(), SettingPath::inside)
+            .line_scope(section, original);
         let literal = enclosed(value, '\'');
         let value = literal.or_else(|| enclosed(value, '"')).unwrap_or(value);
         if compatible && with_sign {

@@ -47,6 +47,7 @@ struct Level {
     name: Rc<str>,
     tls: bool,
     named: bool,
+    signature_excluded: bool,
     /// What is in it only says what something is called.
     is_label: bool,
     /// What belongs together: a resource, or a document.
@@ -94,6 +95,7 @@ impl Tree {
                 name: "".into(),
                 tls: false,
                 named: false,
+                signature_excluded: false,
                 is_label: false,
                 thing: 0,
                 is_task: false,
@@ -123,6 +125,8 @@ impl Tree {
             deep: above.deep + 1,
             tls: above.tls || name.is_some_and(meaning::is_tls),
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
+            signature_excluded: above.signature_excluded
+                || name.is_some_and(meaning::excluded_signature_group),
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
             name: name.map_or_else(|| above.name.clone(), Into::into),
             thing: above.thing,
@@ -284,7 +288,8 @@ impl Tree {
         names.join(".").replace([OPEN, OPEN_NAMED], "?")
     }
 
-    /// Whether each group is disabled or contains non-settings such as examples.
+    /// Whether each group is in one like `tls: {enabled: false}`, where nothing
+    /// that is set counts.
     fn off(&self) -> Vec<bool> {
         let mut off = vec![false; self.levels.len()];
         for leaf in &self.leaves {
@@ -295,8 +300,7 @@ impl Tree {
             }
         }
         for at in 1..off.len() {
-            let level = &self.levels[at];
-            off[at] |= off[level.up] || meaning::ignored_signature_path(&level.name);
+            off[at] |= off[self.levels[at].up];
         }
         off
     }
@@ -518,16 +522,19 @@ impl Tree {
         }
         // `--tls-min-version=VersionTLS12`, wherever arguments are written.
         if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
-            return reader.setting(&Setting {
-                name,
-                shown: name,
-                value,
-                named: false,
-                tls: false,
-                ..*setting
-            });
+            return reader.scoped_setting(
+                &Setting {
+                    name,
+                    shown: name,
+                    value,
+                    named: false,
+                    tls: false,
+                    ..*setting
+                },
+                level.signature_excluded,
+            );
         }
-        reader.setting(setting);
+        reader.scoped_setting(setting, level.signature_excluded);
     }
 
     /// `aescbc: {keys: [...]}`. The keys are never looked at.

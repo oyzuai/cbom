@@ -93,7 +93,7 @@ pub(super) struct SettingPath<'a> {
     parents: [&'a str; 2],
     tls: bool,
     named: bool,
-    ignored: bool,
+    signature_excluded: bool,
 }
 
 impl<'a> SettingPath<'a> {
@@ -102,8 +102,14 @@ impl<'a> SettingPath<'a> {
             parents: [self.parents[1], name],
             tls: self.tls || is_tls(name),
             named: self.named || is_crypto(name),
-            ignored: self.ignored || excluded_choices(name, &low(name)),
+            signature_excluded: self.signature_excluded || excluded_signature_group(name),
         }
+    }
+
+    pub(super) fn line_scope(mut self, section: &str, original: &str) -> Self {
+        self.signature_excluded =
+            excluded_signature_group(section) || qualified_signature_group(original);
+        self
     }
 
     pub(super) fn shown(self, name: &str) -> String {
@@ -219,12 +225,21 @@ pub(super) fn lists_packages<'n>(file: &str, path: impl Iterator<Item = &'n str>
 }
 
 fn ignored(name: &str, low: &str) -> bool {
+    const NEGATED: &[&str] = &[
+        "ignore", "exclude", "skip", "deny", "disallow", "banned", "disabled",
+    ];
     is_prose(low)
-        || matches!(low, "features" | "keywords" | "select" | "stopwords")
-        || excluded_choices(name, low)
+        || matches!(
+            low,
+            "features" | "keywords" | "select" | "example" | "examples" | "stopwords"
+        )
+        || NEGATED.iter().any(|word| low.starts_with(word))
+        || name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
 }
 
-fn excluded_choices(name: &str, low: &str) -> bool {
+pub(super) fn excluded_signature_group(name: &str) -> bool {
     const NEGATED: &[&str] = &[
         "ignore",
         "ignored",
@@ -240,14 +255,19 @@ fn excluded_choices(name: &str, low: &str) -> bool {
         "example",
         "examples",
     ];
-    NEGATED.iter().any(|word| low.starts_with(word))
-        || super::signature_names::words(name)
+    !name.contains('.')
+        && super::signature_names::words(name)
             .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
 }
 
-pub(super) fn ignored_signature_path(name: &str) -> bool {
-    name.split(['.', '/', ':'])
-        .any(|part| excluded_choices(part, &low(part)))
+pub(super) fn qualified_signature_group(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(group, _)| {
+        let group = group
+            .rsplit_once('.')
+            .filter(|(_, role)| role.eq_ignore_ascii_case("signature"))
+            .map_or(group, |(group, _)| group);
+        excluded_signature_group(group)
+    })
 }
 
 fn name_of_choice<'a>(name: &'a str, low: &str) -> &'a str {
@@ -459,7 +479,11 @@ impl Reader<'_, '_> {
 
     /// What a setting asks for. Whatever it is, it was read after this.
     pub(super) fn setting(&mut self, setting: &Setting) {
-        self.interpret(setting, SettingMode::Known);
+        self.scoped_setting(setting, false);
+    }
+
+    pub(super) fn scoped_setting(&mut self, setting: &Setting, signature_excluded: bool) {
+        self.interpret(setting, SettingMode::Known, signature_excluded);
     }
 
     pub(super) fn compatible_line(
@@ -486,9 +510,7 @@ impl Reader<'_, '_> {
                 });
         let shown = super::super::name(original);
         let leaf = low(name);
-        if (path.ignored || ignored_signature_path(original)) && !checks::is_setting(&leaf) {
-            return;
-        }
+        let signature_excluded = path.signature_excluded;
         let is_secret = is_secret(&leaf);
         // In a list of ciphers the others are told first.
         let is_listed = leaf.contains("cipher")
@@ -498,7 +520,7 @@ impl Reader<'_, '_> {
             return;
         }
         if is_secret {
-            self.secret_choice(&shown, value, line);
+            self.secret_choice(&shown, value, line, signature_excluded);
             return;
         }
         let filled = if !literal && value.contains('$') {
@@ -519,6 +541,7 @@ impl Reader<'_, '_> {
                 beside: &alone,
             },
             SettingMode::CompatibleLine,
+            signature_excluded,
         );
         self.unknown_password(said, value, &shown, line);
     }
@@ -547,12 +570,25 @@ impl Reader<'_, '_> {
     /// values do not become commands, addresses or paths to other files.
     pub(super) fn generic(&mut self, path: SettingPath<'_>, name: &str, value: &str, line: u32) {
         let leaf = low(name);
+        let signature_excluded = path.signature_excluded || excluded_signature_group(name);
         // `skip_tls_verify` skips a check, and not a word in a list.
-        if (ignored(name, &leaf) || path.ignored) && !checks::is_setting(&leaf) {
+        if ignored(name, &leaf) && !checks::is_setting(&leaf) {
+            if signature_excluded
+                && value.len() <= MAX_VALUE
+                && self.file.budget.spend(16 * value.len()).is_some()
+            {
+                let shown = path.shown(name);
+                if super::signature_names::lookup(value.trim(), &shown).is_some()
+                    || scheme_words(value)
+                        .any(|word| super::signature_names::lookup(word, &shown).is_some())
+                {
+                    self.missed(&shown, line, UNKNOWN);
+                }
+            }
             return;
         }
         if is_secret(&leaf) {
-            self.secret_choice(&path.shown(name), value, line);
+            self.secret_choice(&path.shown(name), value, line, signature_excluded);
             return;
         }
         let value = value.trim();
@@ -613,6 +649,7 @@ impl Reader<'_, '_> {
                 beside: &alone,
             },
             SettingMode::Generic,
+            signature_excluded,
         );
     }
 
@@ -691,21 +728,22 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn secret_choice(&mut self, shown: &str, value: &str, line: u32) {
+    fn secret_choice(&mut self, shown: &str, value: &str, line: u32, signature_excluded: bool) {
         let value = value.trim();
-        let algorithms =
-            specific_name(value).then(|| match super::signature_names::lookup(value, shown) {
-                Some(Ok(algorithm)) => Some(vec![algorithm]),
-                _ => names::algorithms(value),
-            });
-        if let Some(algorithms) = algorithms.flatten() {
+        let specific = specific_name(value);
+        if specific {
+            if let Some(Ok(algorithm)) = super::signature_names::lookup(value, shown) {
+                return self.new_signature(Ok(algorithm), shown, line, value, signature_excluded);
+            }
+        }
+        if let Some(algorithms) = specific.then(|| names::algorithms(value)).flatten() {
             self.set(&algorithms, shown, line);
         } else if may_be_kept(value, true) {
             self.missed(shown, line, UNKNOWN);
         }
     }
 
-    fn interpret(&mut self, setting: &Setting, mode: SettingMode) {
+    fn interpret(&mut self, setting: &Setting, mode: SettingMode, signature_excluded: bool) {
         let generic = mode == SettingMode::Generic;
         let value = setting.value.trim();
         let value = if mode == SettingMode::Known {
@@ -714,9 +752,6 @@ impl Reader<'_, '_> {
             value
         };
         let low = low(setting.name);
-        if ignored_signature_path(setting.shown) && !checks::is_setting(&low) {
-            return;
-        }
         if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
             return;
         }
@@ -778,24 +813,24 @@ impl Reader<'_, '_> {
             is_any: mode != SettingMode::Known,
             of: setting,
         };
-        let ignored_signature =
-            ignored_signature_path(setting.shown) || ignored(setting.name, &low);
-        if !ignored_signature && (signature_list(setting.name) || signature_list(setting.shown)) {
-            return self.schemes(&one);
+        let signature_excluded = signature_excluded || excluded_signature_group(setting.name);
+        if signature_list(setting.name) || signature_list(setting.shown) {
+            return self.schemes(&one, signature_excluded);
         }
-        if !ignored_signature && !is_name(&low) {
+        if !is_name(&low) && (signature_excluded || !ignored(setting.name, &low)) {
             if let Some(found) = super::signature_names::lookup(value, setting.shown) {
                 let shown = super::super::name(setting.shown);
                 return match found {
-                    Ok(algorithm) => self.set(&[algorithm], &shown, setting.line),
                     Err(())
                         if scheme_words(value).next().is_some_and(|first| {
                             super::signature_names::lookup(first, setting.shown).is_some()
                         }) && scheme_words(value).nth(1).is_some() =>
                     {
-                        self.schemes(&one)
+                        self.schemes(&one, signature_excluded)
                     }
-                    Err(()) => self.missed(&shown, setting.line, reason(value)),
+                    found => {
+                        self.new_signature(found, &shown, setting.line, value, signature_excluded)
+                    }
                 };
             }
         }
@@ -1111,20 +1146,32 @@ impl Reader<'_, '_> {
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`
-    fn schemes(&mut self, one: &One) {
+    fn schemes(&mut self, one: &One, signature_excluded: bool) {
         let Setting { shown, line, .. } = *one.of;
         for word in scheme_words(one.value) {
             if let Some(found) = super::signature_names::lookup(word, shown) {
-                match found {
-                    Ok(algorithm) => self.set(&[algorithm], shown, line),
-                    Err(()) => self.missed(shown, line, reason(word)),
-                }
+                self.new_signature(found, shown, line, word, signature_excluded);
                 continue;
             }
             match names::ssh(word).or_else(|| names::algorithms(word)) {
                 Some(algorithms) => self.set(&algorithms, shown, line),
                 None => self.missed(shown, line, reason(word)),
             }
+        }
+    }
+
+    fn new_signature(
+        &mut self,
+        found: Result<Algorithm, ()>,
+        shown: &str,
+        line: u32,
+        word: &str,
+        excluded: bool,
+    ) {
+        match found {
+            Ok(algorithm) if !excluded => self.set(&[algorithm], shown, line),
+            Ok(_) => self.missed(shown, line, UNKNOWN),
+            Err(()) => self.missed(shown, line, reason(word)),
         }
     }
 

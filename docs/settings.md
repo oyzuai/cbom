@@ -108,9 +108,9 @@ with case, hyphens and underscores normalized. The reader recognizes named
 prehash forms and the older SPHINCS+ simple and robust variants as separate
 choices. It also reads named XMSS, XMSSMT, LMS, HSS, Falcon and FN-DSA choices.
 Bare `LMS`, `HSS` and `Falcon` need a setting for a signature or a key's type.
-Signature lists are read entry by entry. An unsupported choice gives a reason
-without quoting its value. Groups of examples or excluded choices do not supply
-signature findings.
+Signature lists are read entry by entry. The report gives a reason for an
+unsupported choice or a newer signature name in a group of examples or excluded
+choices. It records the setting's location and omits its value.
 
 An Android text `network_security_config.xml` reports a SHA-256 public-key digest
 and TLS for a `pin` in a `pin-set` directly under a `domain-config`. Domain

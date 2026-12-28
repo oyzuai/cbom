@@ -143,10 +143,6 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         return;
     }
     let signature_list = super::meaning::signature_list(name);
-    if super::meaning::ignored_signature_path(name) && !super::super::checks::is_setting(&low(name))
-    {
-        return;
-    }
     if !signature_list && is_prose(value) {
         if names_any(name) || names_any(value) {
             reader.missed(name, line, UNKNOWN);
@@ -166,16 +162,19 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         _ => name,
     };
     let is_group = |part: &str| matches!(part, "ssl" | "tls" | "https" | "starttls");
-    reader.setting(&Setting {
-        name: one,
-        shown: name,
-        value: &value,
-        line,
-        tls: one.split('.').any(is_group),
-        named: false,
-        kind: "",
-        beside: &alone,
-    });
+    reader.scoped_setting(
+        &Setting {
+            name: one,
+            shown: name,
+            value: &value,
+            line,
+            tls: one.split('.').any(is_group),
+            named: false,
+            kind: "",
+            beside: &alone,
+        },
+        super::meaning::qualified_signature_group(one),
+    );
 }
 
 /// Whether a word of a command sets a property: `-Dhttps.protocols=TLSv1.2`.
