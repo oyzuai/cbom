@@ -268,6 +268,12 @@ pub(super) fn qualified_signature_group(name: &str) -> bool {
             .map_or(group, |(group, _)| group);
         // Qualified hosts or packages can use `example` as a label.
         excluded_signature_group(group)
+            || group.split_once('.').is_some_and(|(first, rest)| {
+                first.eq_ignore_ascii_case("example")
+                    && super::signature_names::in_signature_context(
+                        rest.split('.').next().unwrap_or(rest),
+                    )
+            })
             || group
                 .split('.')
                 .any(|part| !part.eq_ignore_ascii_case("example") && excluded_signature_group(part))
@@ -400,6 +406,8 @@ pub(super) struct Reader<'a, 'f> {
     pub installed: bool,
     /// How much was said so far.
     pub said: usize,
+    /// The next key recorded from text whose lines share an outer line.
+    pub next_key: usize,
 }
 
 impl Reader<'_, '_> {

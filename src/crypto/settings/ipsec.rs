@@ -19,6 +19,7 @@ static SIG: [u8; 6] = turned(b"sigkey");
 static PUBLIC: [u8; 6] = turned(b"pubkey");
 static IDENTIFIER: [u8; 5] = turned(b"ckaid");
 static CERTIFICATE: [u8; 4] = turned(b"cert");
+static CERTIFICATE_SECOND: [u8; 5] = turned(b"cert2");
 
 pub(super) fn is_config(name: &str) -> bool {
     name.as_bytes().eq_ignore_ascii_case(&mark(&CONFIG))
@@ -73,6 +74,7 @@ fn field(name: &str) -> Option<Field> {
         (mark(&PUBLIC).as_slice(), Field::Public),
         (mark(&IDENTIFIER).as_slice(), Field::Identifier),
         (mark(&CERTIFICATE).as_slice(), Field::Certificate),
+        (mark(&CERTIFICATE_SECOND).as_slice(), Field::Certificate),
     ]
     .into_iter()
     .find_map(|(name, field)| suffix.eq_ignore_ascii_case(name).then_some(field))
@@ -103,9 +105,33 @@ pub(super) fn setting(reader: &mut Reader, name: &str, value: &str, line: u32) -
 
 fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
     for method in value.split(',').map(str::trim) {
+        if let Some(bits) = method
+            .strip_prefix("rsa-")
+            .filter(|tail| {
+                !name.as_bytes().eq_ignore_ascii_case(&mark(&AUTH))
+                    && tail.bytes().all(|byte| byte.is_ascii_digit())
+            })
+            .and_then(|tail| tail.parse().ok())
+            .and_then(size)
+        {
+            reader.set(
+                &[Algorithm {
+                    primitive: Some("signature"),
+                    ..named("RSA")
+                        .expect("known authentication algorithm")
+                        .with(Some(bits))
+                }],
+                name,
+                line,
+            );
+            continue;
+        }
         let (algorithm, digest) = match method {
             "rsa" | "rsasig" | "xauthrsasig" => ("RSA", None),
             "ecdsa" | "ecdsasig" | "ecdsa-sha2" => ("ECDSA", None),
+            "ecdsa-sha2_256" => ("ECDSA", Some("SHA-256")),
+            "ecdsa-sha2_384" => ("ECDSA", Some("SHA-384")),
+            "ecdsa-sha2_512" => ("ECDSA", Some("SHA-512")),
             "eddsa" => ("EdDSA", None),
             "rsa-sha1" => ("RSASSA-PKCS1", Some("SHA-1")),
             "rsa-sha2" => ("RSASSA-PSS", None),
@@ -158,7 +184,12 @@ fn key(reader: &mut Reader, field: Field, name: &str, value: &str, line: u32) {
     );
     reader.set(&[algorithm], name, line);
     let at = reader.place(name, line, Evidence::Config);
-    let entry = if reader.flat { line as usize } else { 0 };
+    let entry = if reader.flat {
+        reader.next_key += 1;
+        reader.next_key
+    } else {
+        0
+    };
     material::key_at(reader.into, &label, "public-key", false, at, entry);
 }
 
@@ -167,13 +198,10 @@ fn public_key(field: Field, value: &str) -> Option<(Algorithm, Option<i32>)> {
     let bytes = decode(text)?;
     let rsa = matches!(field, Field::Rsa);
     let parsed = match format {
-        "dns" => dns_rsa(&bytes, false),
+        "dns" => dns_rsa(&bytes),
         "ssh" => material::ssh_public_algorithm(&bytes),
-        "" => material::der_public_algorithm(&bytes).or_else(|| {
-            (!matches!(field, Field::Signature))
-                .then(|| dns_rsa(&bytes, !rsa))
-                .flatten()
-        }),
+        "" if rsa => dns_rsa(&bytes),
+        "" => material::der_public_algorithm(&bytes),
         _ => None,
     }?;
     (!rsa || parsed.0.name == "RSA" || parsed.0.name == "RSASSA-PSS").then_some(parsed)
@@ -208,7 +236,7 @@ fn decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// RFC 3110's exponent length, exponent and modulus.
-fn dns_rsa(bytes: &[u8], generic: bool) -> Option<(Algorithm, Option<i32>)> {
+fn dns_rsa(bytes: &[u8]) -> Option<(Algorithm, Option<i32>)> {
     let (first, rest) = bytes.split_first()?;
     let (length, key) = if *first == 0 {
         let (length, key) = rest.split_first_chunk::<2>()?;
@@ -218,10 +246,6 @@ fn dns_rsa(bytes: &[u8], generic: bool) -> Option<(Algorithm, Option<i32>)> {
         (usize::from(*first), rest)
     };
     let (exponent, modulus) = key.split_at_checked(length)?;
-    // An untagged generic field can also hold a raw key of another type.
-    if generic && !matches!(exponent, [3] | [17] | [1, 0, 1]) {
-        return None;
-    }
     let bits = material::rsa_public_bits(modulus, exponent)?;
     Some((named("RSA")?.with(size(bits)), Some(bits)))
 }

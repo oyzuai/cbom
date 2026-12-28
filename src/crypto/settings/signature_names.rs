@@ -114,6 +114,9 @@ fn choice(word: &str) -> bool {
 }
 
 pub(super) fn in_signature_context(shown: &str) -> bool {
+    if super::meaning::signature_list(shown) {
+        return true;
+    }
     let mut parts = shown.rsplit(['.', '/', ':']);
     let leaf = parts.next().unwrap_or(shown);
     let name = low(leaf);

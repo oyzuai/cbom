@@ -118,9 +118,6 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
     let name = path.rsplit('/').next().unwrap_or(path);
     static NETWORK_SECURITY_CONFIG: [u8; 27] = crate::turned(b"network_security_config.xml");
-    if name.as_bytes() == crate::mark(&NETWORK_SECURITY_CONFIG) {
-        return Some(Format::AndroidPins);
-    }
     if ipsec::is_config(name) {
         return Some(Format::Ipsec);
     }
@@ -215,7 +212,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "security" if java::is_security(name, bytes) => Some(Format::Properties),
         // What the system allows, for Java.
         "config" if path.contains("crypto-policies/") => Some(Format::Properties),
-        "xml" | "default" => tomcat::server(name, bytes),
+        "xml" | "default" => tomcat::server(name, bytes).or_else(|| {
+            (name.as_bytes() == crate::mark(&NETWORK_SECURITY_CONFIG))
+                .then_some(Format::AndroidPins)
+        }),
         "cli" => {
             let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
             wildfly::is_script(&text).then_some(Format::WildflyScript)
@@ -246,6 +246,8 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
                 Some(Format::Apache)
             } else if haproxy::is_haproxy(&text) {
                 Some(Format::Haproxy)
+            } else if extension == "inc" && ipsec::has_connections(&text) {
+                Some(Format::Ipsec)
             } else if matches!(extension, "conf" | "cfg") {
                 Some(Format::Plain)
             } else {
@@ -387,6 +389,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         depth: 0,
         installed: false,
         said: 0,
+        next_key: 0,
     };
     match filled(&mut reader, &text, format) {
         Some(text) => of(&mut reader, &text, format),
@@ -483,6 +486,7 @@ pub(super) fn started(
         depth: 0,
         installed: place.installed,
         said: 0,
+        next_key: 0,
     };
     for (name, value) in place.settings {
         let work = 16 * (name.len() + value.len());
@@ -537,6 +541,7 @@ pub(super) fn command(
         depth: 1,
         installed: false,
         said: 0,
+        next_key: 0,
     };
     if file.budget.spend(text.len()).is_none() {
         return reader.missed("", 1, TOO_MUCH);
@@ -631,6 +636,7 @@ fn embedded(
         depth: reader.depth + 1,
         installed: reader.installed,
         said: 0,
+        next_key: reader.next_key,
     };
     let known = known.or_else(|| format(name, text.as_bytes()));
     let fits =
@@ -659,6 +665,7 @@ fn embedded(
         }
     }
     reader.said += inner.said;
+    reader.next_key = inner.next_key;
 }
 
 /// The language of a text without a name, by how it begins.

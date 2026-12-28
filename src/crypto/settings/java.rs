@@ -142,8 +142,7 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         }
         return;
     }
-    let signature_list = super::meaning::signature_list(name);
-    if !signature_list && is_prose(value) {
+    if !super::signature_names::in_signature_context(name) && is_prose(value) {
         if names_any(name) || names_any(value) {
             reader.missed(name, line, UNKNOWN);
         }

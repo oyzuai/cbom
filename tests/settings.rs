@@ -43,7 +43,7 @@ fn nested_property_groups_qualify_signature_choices() {
         assert!(unread(&example).contains("not known"), "{example}");
     }
 
-    for group in ["settings", "com.example"] {
+    for group in ["settings", "com.example", "example.com"] {
         let configured = scan(
             "application.properties",
             &format!("{group}.signing.signature.algorithm=Falcon-512\n"),

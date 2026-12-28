@@ -25,12 +25,16 @@ pub(in crate::crypto) struct Attribute<'a> {
 
 enum AndroidElement {
     Root,
-    BaseConfig,
+    BaseConfig {
+        has_anchors: bool,
+    },
     Config {
         line: u32,
         has_domain: bool,
         has_set: bool,
+        has_anchors: bool,
     },
+    TrustAnchors,
     Domain {
         line: u32,
         text: String,
@@ -57,6 +61,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     static PIN: [u8; 3] = crate::turned(b"pin");
     static DIGEST: [u8; 6] = crate::turned(b"digest");
     static CERTIFICATES: [u8; 12] = crate::turned(b"certificates");
+    static TRUST_ANCHORS: [u8; 13] = crate::turned(b"trust-anchors");
     static OVERRIDE: [u8; 12] = crate::turned(b"overridePins");
     static SRC: [u8; 3] = crate::turned(b"src");
     static EXPIRATION: [u8; 10] = crate::turned(b"expiration");
@@ -68,6 +73,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     let pin = crate::mark(&PIN);
     let digest = crate::mark(&DIGEST);
     let certificates = crate::mark(&CERTIFICATES);
+    let trust_anchors = crate::mark(&TRUST_ANCHORS);
     let override_pins = crate::mark(&OVERRIDE);
     let src = crate::mark(&SRC);
     let expiration = crate::mark(&EXPIRATION);
@@ -81,6 +87,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     let mut domains = HashSet::new();
     let mut rejected = false;
     let mut seen_root = false;
+    let mut seen_base = false;
     while let Some(event) = xml.next() {
         if let Some(line) = xml.unresolved.take() {
             reader.missed("", line, CHOSEN);
@@ -112,12 +119,61 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                         *valid = false;
                         Other
                     }
-                    Some(Root) if name == base => BaseConfig,
+                    Some(Root) if name == base => {
+                        if std::mem::replace(&mut seen_base, true) {
+                            rejected = true;
+                            reader.missed("base-config", line, BROKEN);
+                        }
+                        BaseConfig { has_anchors: false }
+                    }
                     Some(Root | Config { .. }) if name == config => Config {
                         line,
                         has_domain: false,
                         has_set: false,
+                        has_anchors: false,
                     },
+                    Some(BaseConfig { has_anchors } | Config { has_anchors, .. })
+                        if name == trust_anchors =>
+                    {
+                        if std::mem::replace(has_anchors, true) {
+                            rejected = true;
+                            reader.missed("trust-anchors", line, BROKEN);
+                        }
+                        TrustAnchors
+                    }
+                    Some(TrustAnchors) if name == certificates => {
+                        let attr = |name: &[u8]| {
+                            attributes.iter().find(|attr| attr.name.as_bytes() == name)
+                        };
+                        match attr(&src) {
+                            Some(attr) if attr.value == "user" => reader.missed(
+                                "certificates.src",
+                                attr.line,
+                                "trusts user certificates",
+                            ),
+                            Some(attr)
+                                if matches!(attr.value.as_str(), "system" | "wfa")
+                                    || attr.value.starts_with('@')
+                                    || is_open(&attr.value) => {}
+                            _ => {
+                                rejected = true;
+                                reader.missed("certificates.src", line, BROKEN);
+                            }
+                        }
+                        if let Some(attr) = attr(&override_pins) {
+                            let value = attr.value.trim();
+                            if matches!(value, "true" | "TRUE" | "True") {
+                                reader.missed(
+                                    "certificates.overridePins",
+                                    attr.line,
+                                    "can override public-key pins",
+                                );
+                            } else if value.starts_with(['@', '?']) || is_open(value) {
+                                reader.missed("certificates.overridePins", attr.line, CHOSEN);
+                            }
+                        }
+                        Other
+                    }
                     Some(Config { .. }) if name == domain => Domain {
                         line,
                         text: String::new(),
@@ -177,7 +233,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                     }
                     _ => {
                         if name == pin_set {
-                            rejected |= matches!(parents.last(), Some(BaseConfig));
+                            rejected |= matches!(parents.last(), Some(BaseConfig { .. }));
                             reader.missed(
                                 "pin-set",
                                 line,
@@ -185,25 +241,6 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                             );
                         } else if name == pin {
                             reader.missed("pin", line, UNKNOWN);
-                        }
-                        if name == certificates {
-                            for attr in attributes {
-                                if attr.name.as_bytes() == override_pins
-                                    && matches!(attr.value.trim(), "true" | "TRUE" | "True")
-                                {
-                                    reader.missed(
-                                        "certificates.overridePins",
-                                        attr.line,
-                                        "can override public-key pins",
-                                    );
-                                } else if attr.name.as_bytes() == src && attr.value == "user" {
-                                    reader.missed(
-                                        "certificates.src",
-                                        attr.line,
-                                        "trusts user certificates",
-                                    );
-                                }
-                            }
                         }
                         Other
                     }
@@ -430,7 +467,7 @@ impl<'a> Xml<'a> {
                 _ => return None,
             };
             self.take(1);
-            let value = decoded(self.until(quote)?);
+            let value = decoded(self.until(quote)?)?;
             attributes.push(Attribute { name, value, line });
         }
         self.open.push(name);
@@ -536,7 +573,7 @@ impl<'a> Xml<'a> {
                 let end = self.rest.find('<').unwrap_or(self.rest.len());
                 let text = self.take(end);
                 if !text.trim().is_empty() {
-                    return Some(Some(Event::Text(decoded(text), line)));
+                    return Some(Some(Event::Text(decoded(text)?, line)));
                 }
             }
         }
@@ -561,33 +598,57 @@ impl<'a> Iterator for Xml<'a> {
 
 /// With the letters that `&lt;` and `&#60;` stand for. What another name stands
 /// for isn't known.
-fn decoded(text: &str) -> String {
+fn decoded(text: &str) -> Option<String> {
     let mut parts = text.split('&');
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
-        let Some((name, rest)) = part.split_once(';') else {
-            out.push('&');
-            out.push_str(part);
-            continue;
-        };
-        let number = name.strip_prefix('#').and_then(|number| {
-            let code = match number.strip_prefix(['x', 'X']) {
-                Some(number) => u32::from_str_radix(number, 16),
-                None => number.parse(),
-            };
-            char::from_u32(code.ok()?).filter(|letter| *letter > '\u{1}')
-        });
+        let (name, rest) = part.split_once(';')?;
         out.push(match name {
             "amp" => '&',
             "lt" => '<',
             "gt" => '>',
             "quot" => '"',
             "apos" => '\'',
-            _ => number.unwrap_or(OPEN),
+            _ if name.starts_with('#') => character_reference(&name[1..])?,
+            _ if entity_name(name) => OPEN,
+            _ => return None,
         });
         out.push_str(rest);
     }
-    out
+    Some(out)
+}
+
+fn character_reference(number: &str) -> Option<char> {
+    let code = if let Some(hex) = number.strip_prefix('x') {
+        hex.bytes().all(|b| b.is_ascii_hexdigit()).then_some(())?;
+        u32::from_str_radix(hex, 16).ok()?
+    } else {
+        number.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+        number.parse().ok()?
+    };
+    match code {
+        0x9 | 0xa | 0xd | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x10000..=0x10ffff => {
+            char::from_u32(code)
+        }
+        _ => None,
+    }
+}
+
+fn entity_name(name: &str) -> bool {
+    fn start(c: char) -> bool {
+        matches!(c, ':' | '_' | 'A'..='Z' | 'a'..='z' | '\u{c0}'..='\u{d6}'
+            | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}'
+            | '\u{37f}'..='\u{1fff}' | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}'
+            | '\u{2c00}'..='\u{2fef}' | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}'
+            | '\u{fdf0}'..='\u{fffd}' | '\u{10000}'..='\u{effff}')
+    }
+    let mut chars = name.chars();
+    chars.next().is_some_and(start)
+        && chars.all(|c| {
+            start(c)
+                || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}'
+            | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+        })
 }
 
 #[cfg(test)]

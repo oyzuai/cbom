@@ -142,6 +142,14 @@ fn assignments<'t>(
             );
             continue;
         }
+        if ipsec && name.eq_ignore_ascii_case("also") {
+            reader.missed(
+                "also",
+                line,
+                "refers to another IPsec configuration section",
+            );
+            continue;
+        }
         if ipsec_setting && !connection {
             reader.missed(name, line, OTHER_SETTINGS);
             continue;
