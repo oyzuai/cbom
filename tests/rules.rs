@@ -777,6 +777,7 @@ fn a_shared_tls_place_keeps_unread_settings_open() {
         ("Shared.java", "import javax.net.ssl.SSLSocket;\nclass Shared { void configure(SSLSocket s, String[] defaults) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(defaults); } }\n"),
         ("shared.py", "import ssl\ndef configure(use_default, version):\n    return ssl.SSLContext(version) if use_default else ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)\n"),
         ("shared.c", "#include <openssl/ssl.h>\nvoid configure(SSL_CTX *c, int fallback) { SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION); SSL_CTX_set_min_proto_version(c, fallback); }\n"),
+        ("haproxy.cfg", "frontend f\n    bind :443 ssl ssl-min-ver TLSv1.2 ssl-min-ver \"${VERSION}\"\n"),
         ("Shared.cs", "using System.Net.Security;\nusing System.Security.Authentication;\nclass Shared { void Configure(SslClientAuthenticationOptions o, SslProtocols p) { o.EnabledSslProtocols = SslProtocols.Tls12; o.EnabledSslProtocols = p; } }\n"),
     ] {
         let input = files.write(name, source);
