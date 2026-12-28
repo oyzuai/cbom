@@ -69,6 +69,23 @@ fn compares_rebuilt_artifacts_by_identity_and_place() {
     assert!(markdown.contains("Gone&#44; or its file is"));
 }
 
+#[test]
+fn a_reread_standalone_file_is_known_to_still_exist() {
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("present-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let old = folder.join("old.sh");
+    let new = folder.join("renamed.sh");
+    fs::write(&old, "#!/bin/sh\nsha1sum input.txt\n").unwrap();
+    fs::write(&new, "#!/bin/sh\nprintf '%s\\n' input.txt\n").unwrap();
+    let old_bill = write("present-old", &run(&["scan", old.to_str().unwrap()]));
+    let new_bill = write("present-new", &run(&["scan", new.to_str().unwrap()]));
+    let report = json_of(&run(&["diff", &old_bill, &new_bill, "--format", "json"]));
+    assert_eq!(states(&report), [("SHA-1", "gone")], "{report}");
+    assert!(report["changes"][0]["reason"].is_null(), "{report}");
+    fs::remove_dir_all(folder).unwrap();
+}
+
 fn compare_fixtures(name: &str, old: &[&str], new: &[&str]) -> Value {
     let scans = [old, new].map(|names| {
         let paths: Vec<_> = names

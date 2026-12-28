@@ -140,7 +140,8 @@ struct Root<'a> {
     index: usize,
     key: RootKey,
     covered: bool,
-    legacy_file: bool,
+    legacy: bool,
+    is_file: bool,
     complete: bool,
     limited: bool,
     gaps: BTreeSet<String>,
@@ -168,7 +169,7 @@ impl Root<'_> {
             Coverage::Unread
         } else if self.complete
             || self.legacy_read.contains(path)
-            || self.legacy_file && self.covered && path == self.key.name
+            || self.legacy && self.covered && self.is_file && path == self.key.name
         {
             Coverage::Clear
         } else {
@@ -178,6 +179,12 @@ impl Root<'_> {
 
     fn ambiguous(&self, path: &str) -> bool {
         self.ambiguous.contains(path) || self.layers_limited && path.contains("!/(layer)")
+    }
+
+    fn present(&self, path: &str) -> bool {
+        self.presence.contains_key(path)
+            || self.legacy_read.contains(path)
+            || self.is_file && path == self.key.name
     }
 }
 
@@ -279,9 +286,8 @@ impl<'a> Scan<'a> {
                     key: key.clone(),
                     covered: state == Some("covered")
                         && properties(component, "not-read").next().is_none(),
-                    legacy_file: status.is_none()
-                        && legacy_status.is_none()
-                        && component["hashes"].is_array(),
+                    legacy: status.is_none() && legacy_status.is_none(),
+                    is_file: component["hashes"].is_array(),
                     complete: status == Some("complete"),
                     limited: status.or(legacy_status) == Some("limited"),
                     gaps: BTreeSet::new(),
@@ -922,10 +928,7 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
                     Some("The current version or occurrence list cannot prove this change."),
                 ),
                 Some(Coverage::Clear) => {
-                    let present = paired.is_some_and(|root| {
-                        root.presence.contains_key(&place.path)
-                            || root.legacy_read.contains(&place.path)
-                    });
+                    let present = paired.is_some_and(|root| root.present(&place.path));
                     ("gone", (!present).then_some("Gone, or its file is."))
                 }
             };
