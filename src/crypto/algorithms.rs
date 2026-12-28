@@ -356,6 +356,8 @@ const ALGORITHMS: &[Row] = &[
     // Of Windows, which chooses the algorithms.
     ("DPAPI", "other", None, None),
     ("DRBG", "drbg", None, None),
+    ("GHASH", "mac", None, None),
+    ("Jitterentropy RNG", "other", None, None),
     ("DSA", "signature", Some("DSA"), None),
     ("EC", "other", None, None),
     ("ECDH", "key-agree", Some("ECDH"), None),

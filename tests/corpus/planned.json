@@ -15,6 +15,7 @@
     {"name": "Python", "forms": "Wheels, sdists, zipapps, source ZIPs, PyInstaller programs", "artifact": "Python", "source": "Python"},
     {"name": "Rust", "forms": "Programs, libraries, crates, TLS provider selection", "artifact": "Rust", "source": "Rust"},
     {"name": "C, C++", "forms": "Programs, libraries, archives, source ZIPs", "artifact": "C and C++", "source": true},
+    {"name": "Linux kernel cryptography", "forms": "ELF programs", "artifact": null, "source": "Linux kernel cryptography"},
     {"name": "Swift, Objective-C", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": true},
     {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},
