@@ -13,7 +13,7 @@ use super::{
         key_exchange::{self, BuildSettings, Library},
         list, text,
     },
-    name, Cryptography, Evidence, File, Occurrence,
+    name, native, Cryptography, Evidence, File, Occurrence,
 };
 use aho_corasick::AhoCorasick;
 use object::{Object, ObjectSection, ObjectSegment};
@@ -78,8 +78,17 @@ impl<'a> Build<'a> {
         })
     }
 
-    /// Build information lives in a named section or in mapped program data.
     fn texts(file: &File<'a>) -> Option<Self> {
+        if !native::is_fat(file.bytes) {
+            return Self::of_program(file);
+        }
+        // Go builds each of them by itself, usually from the same source.
+        let mut parts = native::processors(file.bytes)?.into_iter();
+        parts.find_map(|bytes| Self::of_program(&File { bytes, ..*file }))
+    }
+
+    /// Build information lives in a named section or in mapped program data.
+    fn of_program(file: &File<'a>) -> Option<Self> {
         let object = object::File::parse(file.bytes).ok()?;
         let section = object
             .section_by_name(".go.buildinfo")

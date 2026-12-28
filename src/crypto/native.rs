@@ -161,26 +161,30 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     Ok(())
 }
 
-fn is_fat(bytes: &[u8]) -> bool {
+pub(super) fn is_fat(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe]) || bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbf])
 }
 
-/// A file of macOS can have the same program for several processors.
-fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> crate::Look {
+/// The programs in a file of macOS that has one for each of several processors.
+pub(super) fn processors(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     fn parts<'a, Arch: FatArch>(bytes: &'a [u8], all: &[Arch]) -> Option<Vec<&'a [u8]>> {
         let parts = all.iter().map(|part| part.data(bytes).ok());
         parts.take(MAX_PROCESSORS + 1).collect()
     }
-    let parts = match file.bytes[3] {
-        0xbe => MachOFatFile32::parse(file.bytes)
+    let parts = match bytes.get(3)? {
+        0xbe => MachOFatFile32::parse(bytes)
             .ok()
-            .and_then(|fat| parts(file.bytes, fat.arches())),
-        _ => MachOFatFile64::parse(file.bytes)
+            .and_then(|fat| parts(bytes, fat.arches())),
+        _ => MachOFatFile64::parse(bytes)
             .ok()
-            .and_then(|fat| parts(file.bytes, fat.arches())),
+            .and_then(|fat| parts(bytes, fat.arches())),
     };
-    let parts = parts.filter(|parts| (1..=MAX_PROCESSORS).contains(&parts.len()));
-    for bytes in parts.ok_or(BROKEN)? {
+    parts.filter(|parts| (1..=MAX_PROCESSORS).contains(&parts.len()))
+}
+
+/// A file of macOS can have the same program for several processors.
+fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> crate::Look {
+    for bytes in processors(file.bytes).ok_or(BROKEN)? {
         file.budget.spend(bytes.len()).ok_or(crate::SPENT)?;
         if is_fat(bytes) {
             return Err(BROKEN.into());

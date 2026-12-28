@@ -356,11 +356,10 @@ impl Finding {
         // What is set takes the place of what a program does by itself.
         let (groups, from) = if !self.set_groups.is_empty() {
             (&self.set_groups, "config")
-        } else if self
-            .key_exchange_defaults
-            .values()
-            .any(|entry| entry["status"] == knowledge::key_exchange::BUILD)
-        {
+        } else if self.key_exchange_defaults.values().any(|entry| {
+            let status = entry["status"].as_str().unwrap_or_default();
+            status.starts_with(knowledge::key_exchange::BUILD)
+        }) {
             (&self.groups, "build")
         } else {
             (&self.groups, "default")

@@ -82,6 +82,27 @@ fn go_build_information_survives_an_absent_elf_section_table() {
 }
 
 #[test]
+fn go_build_information_is_read_in_a_program_for_several_processors() {
+    let program = go_program();
+    let size = u32::try_from(program.len()).unwrap();
+    let start = 4096_u32;
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2];
+    // The first has no build information, and the second is the program.
+    for (processor, at, size) in [(0x0100_000c, 1024, 16), (0x0100_0007, start, size)] {
+        for field in [processor, 3_u32, at, size, 4] {
+            bytes.extend(field.to_be_bytes());
+        }
+    }
+    bytes.resize(start as usize, 0);
+    bytes.extend(&program);
+    let answer = scan(&bytes, "go-tls");
+    let offered = &tls(&answer)["key_exchange_defaults"][0];
+    assert_eq!(offered["version"], "1.27.5", "{answer}");
+    assert_eq!(offered["groups"].as_array().unwrap().len(), 7);
+    assert!(!answer.to_string().contains("doesn't say which Go built it"));
+}
+
+#[test]
 fn go_tls_without_a_readable_version_reports_the_earlier_groups() {
     let mut bytes = go_program();
     let marker = b"\xff Go buildinf:";
