@@ -1,5 +1,7 @@
 //! The code in ASP.NET pages. Markup is kept out of the .NET name resolver.
 
+use std::borrow::Cow;
+
 use super::{
     basic,
     declare::{self, Unit},
@@ -13,6 +15,7 @@ use crate::{
 const WEB: &str = "has an ASP.NET block or attribute that is not read";
 const RAZOR: &str = "has a Razor block, directive or attribute that is not read";
 const LANGUAGE: &str = "has ASP.NET code whose language is missing, unknown or conflicting";
+const PAGE_LIMIT: &str = "has more ASP.NET code than is read of one page";
 const MAX_PIECES: usize = 1 << 14;
 const MAX_TOKENS: usize = 1 << 19;
 
@@ -65,7 +68,7 @@ impl<'a> Web<'a> {
     fn push(&mut self, text: &'a str, line: u32, form: Form, budget: &Budget) -> Result<()> {
         budget.spend(text.len() + 32).ok_or(SPENT)?;
         if self.pieces.len() >= MAX_PIECES {
-            return Err(SPENT);
+            return Err(PAGE_LIMIT);
         }
         if !text.trim().is_empty() {
             self.pieces.push(Piece { text, line, form });
@@ -86,6 +89,7 @@ impl<'a> Web<'a> {
 struct Text<'a> {
     rest: &'a str,
     line: u32,
+    for_kernel: bool,
 }
 
 impl<'a> Text<'a> {
@@ -93,6 +97,7 @@ impl<'a> Text<'a> {
         Self {
             rest: text.trim_start_matches('\u{feff}'),
             line: 1,
+            for_kernel: false,
         }
     }
 
@@ -181,9 +186,8 @@ fn tag_end(text: &str, budget: &Budget) -> Result<Option<usize>> {
     Ok(None)
 }
 
-fn web<'a>(text: &'a str, handler: bool, budget: &Budget) -> Result<Web<'a>> {
+fn web<'a>(text: &'a str, handler: bool, budget: &Budget, code: &mut Web<'a>) -> Result<()> {
     let mut stream = Text::new(text);
-    let mut code = Web::default();
     while !stream.rest.is_empty() {
         budget.spend(1).ok_or(SPENT)?;
         let line = stream.line;
@@ -321,7 +325,7 @@ fn web<'a>(text: &'a str, handler: bool, budget: &Budget) -> Result<Web<'a>> {
             stream.take(next);
         }
     }
-    Ok(code)
+    Ok(())
 }
 
 fn token(what: What) -> Token {
@@ -348,7 +352,7 @@ impl Code {
     fn check_size(&self) -> Result<()> {
         (self.imports.len() + self.members.len() + self.render.len() <= MAX_TOKENS)
             .then_some(())
-            .ok_or(SPENT)
+            .ok_or(PAGE_LIMIT)
     }
 
     fn push(&mut self, form: Form, tokens: Vec<Token>, gap: Option<&'static str>) -> Result<()> {
@@ -392,9 +396,15 @@ fn csharp(
     line: u32,
     words: &mut Words,
     budget: &Budget,
+    for_kernel: bool,
 ) -> Result<(Vec<Token>, Option<&'static str>)> {
     budget.spend(text.len() + 1).ok_or(SPENT)?;
-    let (mut out, gap) = tokens::tokens(text, words, budget)?;
+    let (mut out, gap) = if for_kernel {
+        let (out, whole) = tokens::for_kernel(text, words);
+        (out, (!whole).then_some(tokens::NOT_WHOLE))
+    } else {
+        tokens::tokens(text, words, budget)?
+    };
     for token in &mut out {
         token.line += line - 1;
     }
@@ -410,20 +420,15 @@ pub(in crate::crypto) fn kernel(
     use super::DotnetSource;
 
     if matches!(source, DotnetSource::Razor) {
-        // Fences select branches for the C# resolver. The kernel scan searches
-        // outside that selection whenever it can't split the page reliably.
-        if text
-            .split(['\r', '\n'])
-            .any(|line| line.trim_start().starts_with('#'))
-        {
-            return Ok(false);
-        }
+        let text = super::source::lines(Cow::Borrowed(text));
+        let mut stream = Text::new(&text);
+        stream.for_kernel = true;
         let mut words = Words::default();
-        let code = match razor_code(text, &mut words, file.budget) {
-            Ok(code) if code.gap.is_none() => code,
-            Err(SPENT) => return Err(SPENT),
-            _ => return Ok(false),
-        };
+        let mut code = Code::default();
+        let read = razor_code(stream, &mut words, file.budget, &mut code);
+        if read == Err(SPENT) {
+            return Err(SPENT);
+        }
         let words = &words;
         let tokens = [code.imports, code.members, code.render]
             .into_iter()
@@ -433,33 +438,65 @@ pub(in crate::crypto) fn kernel(
                     .chain(std::iter::once(kernel::Token::End))
             });
         kernel::look(into, file, tokens, 0)?;
-        return Ok(true);
+        return Ok(read.is_ok() && code.gap.is_none());
     }
 
+    let mut page = Web::default();
+    let read = web(
+        text,
+        matches!(source, DotnetSource::Handler),
+        file.budget,
+        &mut page,
+    );
+    if read == Err(SPENT) {
+        return Err(SPENT);
+    }
     let Web {
         pieces,
         language,
         gap,
-    } = match web(text, matches!(source, DotnetSource::Handler), file.budget) {
-        Ok(web) => web,
-        Err(SPENT) => return Err(SPENT),
-        Err(_) => return Ok(false),
-    };
-    if gap.is_some() || language.is_none() && pieces.iter().any(|piece| piece.form != Form::Import)
-    {
-        return Ok(false);
-    }
-    let extension = if language == Some(Language::Basic) {
-        "vb"
+    } = page;
+    let mut pieces = pieces
+        .into_iter()
+        .filter(|piece| piece.form != Form::Import)
+        .peekable();
+    let whole = read.is_ok() && gap.is_none() && (language.is_some() || pieces.peek().is_none());
+    let pieces = pieces.map(|piece| piece.text);
+    let read = if language == Some(Language::Basic) {
+        kernel::look_text(into, file, pieces, Some("vb"))?
     } else {
-        "cs"
+        kernel_csharp(into, file, pieces)?
     };
-    kernel::look_text(
+    Ok(whole && read)
+}
+
+pub(in crate::crypto) fn kernel_csharp<'a>(
+    into: &mut Cryptography,
+    file: &File,
+    pieces: impl IntoIterator<Item = &'a str>,
+) -> Result<bool> {
+    let mut words = Words::default();
+    let mut code = Vec::new();
+    let mut whole = true;
+    for piece in pieces {
+        let piece = super::source::lines(Cow::Borrowed(piece));
+        let (tokens, read) = tokens::for_kernel(&piece, &mut words);
+        code.extend(tokens);
+        code.push(token(What::End));
+        whole &= read;
+        if code.len() > tokens::MAX_TOKENS {
+            whole = false;
+            break;
+        }
+    }
+    kernel::look(
         into,
         file,
-        pieces.into_iter().map(|piece| piece.text),
-        Some(extension),
-    )
+        code.into_iter()
+            .map(|token| kernel_token(token.what, &words)),
+        0,
+    )?;
+    Ok(whole)
 }
 
 fn kernel_token(what: What, words: &Words) -> kernel::Token<'_> {
@@ -473,6 +510,7 @@ fn kernel_token(what: What, words: &Words) -> kernel::Token<'_> {
         What::Sign(sign) => match sign {
             b'=' => Token::Sign("="),
             b'.' => Token::Sign("."),
+            tokens::ARROW => Token::Sign("=>"),
             tokens::SCOPE => Token::Sign("::"),
             b'(' => Token::Sign("("),
             b')' => Token::Sign(")"),
@@ -499,17 +537,26 @@ pub(super) fn read(
 ) -> Result<(Unit, bool)> {
     let page = words.number(&super::short(&format!("<Page:{path}>")));
     if razor {
-        let code = razor_code(text, words, budget)?;
+        let mut code = Code::default();
+        razor_code(Text::new(text), words, budget, &mut code).map_err(as_razor)?;
         return Ok((
             code.finish(page, words, budget, false).map_err(as_razor)?,
             false,
         ));
     }
+    let mut web_code = Web::default();
+    web(text, handler, budget, &mut web_code).map_err(|reason| {
+        if reason == PAGE_LIMIT {
+            SPENT
+        } else {
+            reason
+        }
+    })?;
     let Web {
         pieces,
         language,
         gap,
-    } = web(text, handler, budget)?;
+    } = web_code;
     let basic = language == Some(Language::Basic);
     let mut code = Code {
         gap,
@@ -552,7 +599,8 @@ pub(super) fn read(
         return Ok((unit, true));
     }
     for piece in pieces {
-        let (mut tokens, gap) = csharp(piece.text, piece.line, words, budget).map_err(as_web)?;
+        let (mut tokens, gap) =
+            csharp(piece.text, piece.line, words, budget, false).map_err(as_web)?;
         if piece.form == Form::Import {
             let mut import = vec![word(USING)];
             import.append(&mut tokens);
@@ -568,7 +616,7 @@ pub(super) fn read(
 }
 
 fn as_web(reason: &'static str) -> &'static str {
-    if reason == SPENT {
+    if matches!(reason, SPENT | PAGE_LIMIT) {
         SPENT
     } else {
         WEB
@@ -576,7 +624,7 @@ fn as_web(reason: &'static str) -> &'static str {
 }
 
 fn as_razor(reason: &'static str) -> &'static str {
-    if reason == SPENT {
+    if matches!(reason, SPENT | PAGE_LIMIT) {
         SPENT
     } else {
         RAZOR
@@ -590,14 +638,18 @@ fn fence(
     budget: &Budget,
 ) -> Result<(Vec<Token>, Option<&'static str>)> {
     let (at, tokens, gap) =
-        tokens::fenced(text.rest, text.line, end, words, budget).map_err(as_razor)?;
+        tokens::fenced(text.rest, text.line, end, words, budget, text.for_kernel)
+            .map_err(as_razor)?;
     text.take(at);
     Ok((tokens, gap))
 }
 
-fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
-    let mut stream = Text::new(text);
-    let mut code = Code::default();
+fn razor_code(
+    mut stream: Text<'_>,
+    words: &mut Words,
+    budget: &Budget,
+    code: &mut Code,
+) -> Result<()> {
     let mut before = None;
     let mut tags = Vec::new();
     let mut flows = Vec::<Flow>::new();
@@ -626,7 +678,7 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                 .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '{'))
             {
                 stream.take(stream.rest.len() - rest.len() + 4);
-                razor_flow(&mut stream, "else", line, words, budget, &mut code)?;
+                razor_flow(&mut stream, "else", line, words, budget, code)?;
                 flows.push(Flow::code(tags.len()));
             }
         } else if stream.rest.starts_with("@*") {
@@ -641,7 +693,7 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
             text_until = stream.rest.len() - end;
         } else if stream.rest.starts_with("@{") {
             if flows.len() >= 64 {
-                return Err(SPENT);
+                return Err(PAGE_LIMIT);
             }
             stream.take(2);
             code.render.push(sign(b'{'));
@@ -681,9 +733,14 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                 {
                     let line_end = remainder.find('\n').unwrap_or(remainder.len());
                     let directive = remainder[..line_end].trim();
-                    let (mut tokens, gap) =
-                        csharp(directive.trim_end_matches(';'), line, words, budget)
-                            .map_err(as_razor)?;
+                    let (mut tokens, gap) = csharp(
+                        directive.trim_end_matches(';'),
+                        line,
+                        words,
+                        budget,
+                        stream.for_kernel,
+                    )
+                    .map_err(as_razor)?;
                     // Attributes that are code can then have it under any name.
                     if is_renamed(&tokens, words) {
                         code.gap.get_or_insert(RAZOR);
@@ -710,9 +767,14 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                 }
                 "inject" => {
                     let line_end = remainder.find('\n').unwrap_or(remainder.len());
-                    let (mut tokens, gap) =
-                        csharp(remainder[..line_end].trim(), line, words, budget)
-                            .map_err(as_razor)?;
+                    let (mut tokens, gap) = csharp(
+                        remainder[..line_end].trim(),
+                        line,
+                        words,
+                        budget,
+                        stream.for_kernel,
+                    )
+                    .map_err(as_razor)?;
                     if tokens.len() < 2
                         || !matches!(tokens.last().map(|token| token.what), Some(What::Name(_)))
                     {
@@ -736,10 +798,10 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                 }
                 "if" | "for" | "foreach" | "while" | "lock" | "using" | "section" => {
                     if flows.len() >= 64 {
-                        return Err(SPENT);
+                        return Err(PAGE_LIMIT);
                     }
                     stream.take(name.len());
-                    razor_flow(&mut stream, name, line, words, budget, &mut code)?;
+                    razor_flow(&mut stream, name, line, words, budget, code)?;
                     flows.push(Flow {
                         tags: tags.len(),
                         is_section: name == "section",
@@ -774,7 +836,8 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                         if !stream.rest.starts_with('@') {
                             let expr = stream.until(end).ok_or(RAZOR)?;
                             let (tokens, gap) =
-                                csharp(expr, line, words, budget).map_err(as_razor)?;
+                                csharp(expr, line, words, budget, stream.for_kernel)
+                                    .map_err(as_razor)?;
                             code.push(Form::Expression, tokens, gap)?;
                         }
                     } else {
@@ -812,7 +875,7 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                         }
                     } else if !tail.ends_with('/') && !void_tag(name) {
                         if tags.len() >= 256 {
-                            return Err(SPENT);
+                            return Err(PAGE_LIMIT);
                         }
                         tags.push(name);
                     }
@@ -840,10 +903,10 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
                     && stream.rest[head.len()..].trim_start().starts_with('(')
                 {
                     if flows.len() >= 64 {
-                        return Err(SPENT);
+                        return Err(PAGE_LIMIT);
                     }
                     stream.take(head.len());
-                    razor_flow(&mut stream, head, line, words, budget, &mut code)?;
+                    razor_flow(&mut stream, head, line, words, budget, code)?;
                     flows.push(Flow::code(tags.len()));
                     before = None;
                     continue;
@@ -883,7 +946,7 @@ fn razor_code(text: &str, words: &mut Words, budget: &Budget) -> Result<Code> {
     if !flows.is_empty() {
         code.gap.get_or_insert(RAZOR);
     }
-    Ok(code)
+    Ok(())
 }
 
 /// Code that markup can stand in, or a section, which is markup up to its bracket.
@@ -1037,7 +1100,8 @@ fn implicit(
             return Err(RAZOR);
         }
         let line = stream.line;
-        let (tokens, _) = csharp(stream.take(end), line, words, budget).map_err(as_razor)?;
+        let (tokens, _) =
+            csharp(stream.take(end), line, words, budget, stream.for_kernel).map_err(as_razor)?;
         out.extend(tokens);
         // `Model!.Name`, `Model?[0]`
         while let Some((signs, open, close)) = match stream.rest.as_bytes() {
@@ -1061,7 +1125,7 @@ fn implicit(
                 line: stream.line,
             });
             if out.len() > MAX_TOKENS {
-                return Err(SPENT);
+                return Err(PAGE_LIMIT);
             }
         }
         if stream.rest.starts_with("!.") || stream.rest.starts_with("!?.") {
@@ -1079,11 +1143,17 @@ fn implicit(
         {
             break;
         }
-        let (tokens, _) =
-            csharp(stream.take(dot.len()), stream.line, words, budget).map_err(as_razor)?;
+        let (tokens, _) = csharp(
+            stream.take(dot.len()),
+            stream.line,
+            words,
+            budget,
+            stream.for_kernel,
+        )
+        .map_err(as_razor)?;
         out.extend(tokens);
         if out.len() > MAX_TOKENS {
-            return Err(SPENT);
+            return Err(PAGE_LIMIT);
         }
     }
     Ok((out, gap))

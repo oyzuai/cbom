@@ -103,16 +103,29 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     let name = file.name().to_ascii_lowercase();
     let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
     let extension = name.rsplit_once('.').map_or("", |(_, extension)| extension);
-    let read = match DotnetSource::of(name) {
+    let source = DotnetSource::of(name);
+    let text = if source.is_some() || matches!(extension, "vbs" | "bas") {
+        text.trim_start_matches('\u{feff}')
+    } else {
+        text.as_ref()
+    };
+    let read = match source {
         Some(page @ (DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor)) => {
-            pages::kernel(into, file, &text, page)?
+            pages::kernel(into, file, text, page)?
         }
+        Some(DotnetSource::Csharp) => pages::kernel_csharp(into, file, [text])?,
         Some(DotnetSource::OtherPage) => false,
-        _ => look_text(into, file, [text.as_ref()], Some(extension))?,
+        _ => look_text(into, file, [text], Some(extension))?,
     };
     if !read {
-        file.budget.spend(text.len()).ok_or(SPENT)?;
-        look_text(into, file, [text.as_ref()], None)?;
+        into.missed(
+            file.path,
+            "has .NET source whose code boundaries could not be read",
+        );
+        for extension in [Some("cs"), None] {
+            file.budget.spend(text.len()).ok_or(SPENT)?;
+            look_text(into, file, [text], extension)?;
+        }
     }
     Ok(())
 }
@@ -148,12 +161,11 @@ where
     let unmasked = extension.is_none();
     let extension = extension.unwrap_or_default();
     let rust = extension == "rs";
-    let csharp = extension == "cs";
     let visual_basic = matches!(extension, "vb" | "vbs" | "bas");
     let shell = matches!(
         extension,
         "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
-    ) || !unmasked && !visual_basic && !csharp && text.starts_with("#!");
+    ) || !unmasked && !visual_basic && text.starts_with("#!");
     let sql = extension == "sql";
     // In these a quote closes on its own line. In the others a text can go on.
     let one_line = matches!(
@@ -186,55 +198,30 @@ where
             | "py"
             | "lua"
     );
-    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut line_start = true;
-    let mut conditional = 0_usize;
+    let mut rest = text;
     std::iter::from_fn(move || loop {
         if status.get() != Ok(true) {
             return None;
         }
         let bytes = rest.as_bytes();
-        let Some(&byte) = bytes.first() else {
-            if conditional != 0 {
-                status.set(Ok(false));
-            }
-            return None;
-        };
+        let byte = *bytes.first()?;
         if matches!(byte, b'\n' | b'\r') {
             rest = &rest[1..];
-            line_start = true;
             return Some(End);
         }
         if byte.is_ascii_whitespace() {
             rest = &rest[1..];
             continue;
         }
-        if !unmasked && !visual_basic && !csharp {
+        if !unmasked && !visual_basic {
             if let Some(after) = rest
                 .strip_prefix("\\\r\n")
                 .or_else(|| rest.strip_prefix("\\\n"))
             {
                 rest = after;
-                line_start = true;
                 continue;
             }
         }
-        if csharp && line_start {
-            if let Some(directive) = csharp_directive(rest) {
-                match directive {
-                    "if" => conditional += 1,
-                    "else" | "elif" | "endif" if conditional == 0 => {
-                        status.set(Ok(false));
-                        return None;
-                    }
-                    "endif" => conditional -= 1,
-                    _ => {}
-                }
-                rest = end_of_line(rest);
-                continue;
-            }
-        }
-        line_start = false;
         if !unmasked
             && (rest.starts_with("//") && !shell && !visual_basic
                 || rest.starts_with("--") && sql
@@ -248,18 +235,10 @@ where
             .strip_prefix("/*")
             .filter(|_| !unmasked && !shell && !visual_basic)
         {
-            if csharp {
-                let Some(after) = csharp_comment(body, conditional > 0) else {
-                    status.set(Ok(false));
-                    return None;
-                };
-                rest = after;
-            } else {
-                rest = after_comment(body, rust);
-            }
+            rest = after_comment(body, rust);
             continue;
         }
-        if !unmasked && !visual_basic && !csharp {
+        if !unmasked && !visual_basic {
             if let Some(after) = raw_text(rest, rust) {
                 rest = after;
                 return Some(Other);
@@ -273,19 +252,6 @@ where
             rest = after;
             return Some(Text(body));
         }
-        if csharp {
-            match csharp_text(rest, conditional > 0) {
-                Ok(Some((body, after))) => {
-                    rest = after;
-                    return Some(Text(body));
-                }
-                Err(()) => {
-                    status.set(Ok(false));
-                    return None;
-                }
-                Ok(None) => {}
-            }
-        }
         if byte == b'\'' && rust && rust_lifetime(bytes) {
             rest = &rest[1..];
             continue;
@@ -296,10 +262,6 @@ where
             let end = match closing_quote(&bytes[start..], byte, start, ends) {
                 Ok(end) => end,
                 Err(looked) => {
-                    if csharp {
-                        status.set(Ok(false));
-                        return None;
-                    }
                     if budget.spend(looked).is_none() {
                         status.set(Err(SPENT));
                     }
@@ -362,76 +324,6 @@ where
 
 fn end_of_line(text: &str) -> &str {
     text.find(['\n', '\r']).map_or("", |end| &text[end..])
-}
-
-fn csharp_directive(line: &str) -> Option<&str> {
-    let gap = [' ', '\t', '\x0b', '\x0c'];
-    let text = line
-        .trim_start_matches(gap)
-        .strip_prefix('#')?
-        .trim_start_matches(gap);
-    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .next()
-}
-
-fn csharp_boundary(text: &str) -> bool {
-    matches!(csharp_directive(text), Some("else" | "elif" | "endif"))
-}
-
-fn csharp_comment(mut text: &str, in_conditional: bool) -> Option<&str> {
-    if !in_conditional {
-        return text.split_once("*/").map(|(_, after)| after);
-    }
-    while let Some(next) = text.find(['*', '\n', '\r']) {
-        let (mark, after) = text[next..].split_at(1);
-        if mark == "*" {
-            if let Some(after) = after.strip_prefix('/') {
-                return Some(after);
-            }
-        } else if csharp_boundary(after) {
-            return None;
-        }
-        text = after;
-    }
-    None
-}
-
-fn csharp_text(rest: &str, in_conditional: bool) -> Result<Option<(&str, &str)>, ()> {
-    let verbatim = ["@\"", "@$\""]
-        .iter()
-        .find(|prefix| rest.starts_with(**prefix));
-    let opening = if let Some(prefix) = verbatim {
-        prefix.len()
-    } else {
-        let quotes = rest.bytes().take_while(|&byte| byte == b'"').count();
-        if quotes < 3 {
-            return Ok(None);
-        }
-        quotes
-    };
-    let text = &rest[opening..];
-    let mut at = 0;
-    while let Some(next) = text[at..].find(['"', '\n', '\r']) {
-        at += next;
-        if text.as_bytes()[at] != b'"' {
-            at += 1;
-            if in_conditional && csharp_boundary(&text[at..]) {
-                return Err(());
-            }
-        } else if verbatim.is_some() {
-            if text.as_bytes().get(at + 1) != Some(&b'"') {
-                return Ok(Some((&text[..at], &text[at + 1..])));
-            }
-            at += 2;
-        } else {
-            let quotes = text[at..].bytes().take_while(|&byte| byte == b'"').count();
-            if quotes >= opening {
-                return Ok(Some((text[..at].trim(), &text[at + quotes..])));
-            }
-            at += quotes;
-        }
-    }
-    Err(())
 }
 
 /// Where the text ends, or how far it was looked for.

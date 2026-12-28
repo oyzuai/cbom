@@ -233,11 +233,13 @@ The findings keep the kernel name alongside the algorithm names used in the bill
 - Python follows the family given to `socket.socket` and the address tuple passed
   to `bind` on the same socket. An unresolved address or a socket whose bind
   could not be followed is reported as partially read.
-- Visual Basic and C# source follow their own string and comment rules. In
-  Razor and Web Forms, the same check reads the page's code. If the code and
-  surrounding text cannot be separated, the check searches the whole file.
-  A socket whose Linux family is visible and whose algorithm depends on the
-  address passed at run time is reported as partially read.
+- Visual Basic and C# source follow their own string and comment rules. C#
+  interpolation expressions and code from possible conditional branches are
+  searched. In Razor and Web Forms, the same check reads the page's code.
+  Where the boundary between code and text is uncertain, the check searches
+  the whole file and reports partial coverage. A socket whose Linux family is
+  visible and whose algorithm depends on the address passed at run time is
+  reported as partially read.
 - ELF data can contain a populated `sockaddr_alg`. The reader checks the address
   family and the positions of the type and name in the Linux UAPI layout. A call
   to `socket` and separate strings naming a compatible type and algorithm also

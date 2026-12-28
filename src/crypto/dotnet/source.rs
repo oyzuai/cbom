@@ -409,7 +409,7 @@ fn decoded(bytes: &[u8]) -> Option<Cow<'_, str>> {
 
 /// The same with every line ended in one way. C# knows five more, and what is behind
 /// one of these isn't a part of a `//` comment any more.
-fn lines(text: Cow<'_, str>) -> Cow<'_, str> {
+pub(super) fn lines(text: Cow<'_, str>) -> Cow<'_, str> {
     const OTHERS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
     let mut pairs = text.as_bytes().windows(2);
     let is_alone = pairs.any(|pair| pair[0] == b'\r' && pair[1] != b'\n');
