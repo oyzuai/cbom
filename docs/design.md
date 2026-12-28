@@ -554,6 +554,12 @@ their names. Which side of an `#ifdef` is built can't be known, so both are read
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched.
 
+For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
+`_ex` forms, a resolved digest is attributed to a signature only when the key
+argument directly constructs an RSA or EC key through a recognized OpenSSL
+factory. Keys passed through variables, opaque calls and other expressions leave
+the operation unresolved. This covers the HMAC form of DigestSign as well.
+
 `native/system.rs` adds tables for the following system libraries:
 
 | Library | What is read | What is reported as unread |

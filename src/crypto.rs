@@ -198,16 +198,141 @@ pub(crate) fn use_bit(word: &str) -> u8 {
     }
 }
 
+pub(crate) const TLS_VERSIONS: &[&str] = &[
+    "SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3", "DTLS 1.0", "DTLS 1.2",
+    "DTLS 1.3",
+];
+
+pub(crate) fn tls_version(word: &str) -> Option<u8> {
+    let word = match word {
+        "1.0" => "TLS 1.0",
+        "1.1" => "TLS 1.1",
+        "1.2" => "TLS 1.2",
+        "1.3" => "TLS 1.3",
+        _ => word,
+    };
+    TLS_VERSIONS
+        .iter()
+        .position(|known| *known == word)
+        .map(|index| index as u8)
+}
+
+/// The versions stated by one call or setting, before runtime defaults apply.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TlsVersions {
+    #[default]
+    Unseen,
+    List(u16),
+    Bounds {
+        min: Option<u8>,
+        max: Option<u8>,
+    },
+    Conflict,
+}
+
+impl TlsVersions {
+    fn list(versions: impl IntoIterator<Item = &'static str>) -> Self {
+        let mut bits = 0;
+        for word in versions {
+            let Some(version) = tls_version(word) else {
+                return Self::Unseen;
+            };
+            bits |= 1 << version;
+        }
+        if bits == 0 {
+            Self::Unseen
+        } else {
+            Self::List(bits)
+        }
+    }
+
+    fn bound(version: &'static str, minimum: bool) -> Self {
+        let version = tls_version(version);
+        if minimum {
+            Self::Bounds {
+                min: version,
+                max: None,
+            }
+        } else {
+            Self::Bounds {
+                min: None,
+                max: version,
+            }
+        }
+    }
+
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unseen, facts) | (facts, Self::Unseen) => facts,
+            (first, second) if first == second => first,
+            _ => Self::Conflict,
+        }
+    }
+
+    pub(crate) fn answer(self, wanted: u8) -> Option<bool> {
+        let same_protocol = |other: u8| (wanted < 6) == (other < 6);
+        match self {
+            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
+                Some(bits & (1 << wanted) != 0)
+            }
+            Self::Bounds { min, max }
+                if min
+                    .into_iter()
+                    .chain(max)
+                    .all(|v| usize::from(v) < TLS_VERSIONS.len() && same_protocol(v))
+                    && !matches!((min, max), (Some(min), Some(max)) if min > max) =>
+            {
+                if min.is_some_and(|min| wanted < min) || max.is_some_and(|max| wanted > max) {
+                    Some(false)
+                } else if min.is_some() || max == Some(wanted) {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn render(self) -> Option<Value> {
+        let word = |version: u8| TLS_VERSIONS.get(usize::from(version)).copied();
+        match self {
+            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
+                Some(json!({"list": TLS_VERSIONS.iter().enumerate()
+                .filter_map(|(index, name)| (bits & (1 << index) != 0).then_some(name))
+                .collect::<Vec<_>>()}))
+            }
+            Self::Bounds { min, max } => {
+                let mut out = serde_json::Map::new();
+                for (key, version) in [("min", min), ("max", max)] {
+                    if let Some(version) = version.and_then(word) {
+                        out.insert(key.to_owned(), json!(version));
+                    }
+                }
+                (!out.is_empty()).then_some(Value::Object(out))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
 struct PlaceFacts {
     checks: Checks,
     uses: u8,
+    #[serde(default, skip_serializing_if = "tls_unseen")]
+    versions: TlsVersions,
+}
+
+fn tls_unseen(versions: &TlsVersions) -> bool {
+    *versions == TlsVersions::Unseen
 }
 
 impl PlaceFacts {
     fn merge(&mut self, other: Self) {
         self.checks = self.checks.max(other.checks);
         self.uses |= other.uses;
+        self.versions = self.versions.merge(other.versions);
     }
 }
 
@@ -228,7 +353,10 @@ fn places<'de, D: serde::Deserializer<'de>>(
         .map(|((place, work), facts)| {
             let facts = match facts {
                 SavedFacts::Current(facts) => facts,
-                SavedFacts::Old(checks) => PlaceFacts { checks, uses: 0 },
+                SavedFacts::Old(checks) => PlaceFacts {
+                    checks,
+                    ..PlaceFacts::default()
+                },
             };
             ((place, work.0), facts)
         })
@@ -263,7 +391,15 @@ struct Places {
 impl Places {
     /// `kept` counts what all places take. `false` if this one is too much.
     fn add(&mut self, place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
-        self.add_with_work(place, Box::default(), PlaceFacts { checks, uses: 0 }, kept)
+        self.add_with_work(
+            place,
+            Box::default(),
+            PlaceFacts {
+                checks,
+                ..PlaceFacts::default()
+            },
+            kept,
+        )
     }
 
     fn size(place: &Occurrence, work: &[(&'static str, WorkValue)]) -> usize {
@@ -330,6 +466,9 @@ impl Places {
             }
             if let Some(word) = facts.checks.word() {
                 out["certificate_check"] = json!(word);
+            }
+            if let Some(versions) = facts.versions.render() {
+                out["versions"] = versions;
             }
             if facts.uses != 0 {
                 out["uses"] = json!(USES
@@ -622,6 +761,20 @@ impl Cryptography {
         )
     }
 
+    fn found_versions(&mut self, place: Occurrence, versions: TlsVersions) -> &mut Finding {
+        self.add_place(
+            algorithms::tls(),
+            None,
+            place,
+            &BTreeSet::new(),
+            PlaceFacts {
+                versions,
+                ..PlaceFacts::default()
+            },
+            Box::default(),
+        )
+    }
+
     /// The same for one that only the code of these protocols uses.
     fn found_in(
         &mut self,
@@ -695,7 +848,10 @@ impl Cryptography {
             function,
             place,
             protocols,
-            PlaceFacts { checks, uses: 0 },
+            PlaceFacts {
+                checks,
+                ..PlaceFacts::default()
+            },
             work,
         )
     }

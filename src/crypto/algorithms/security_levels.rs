@@ -86,7 +86,7 @@ pub(crate) fn of(finding: &Value) -> Details {
     }
 }
 
-pub(super) fn ffdhe_strength(group: &str) -> Option<u16> {
+pub(crate) fn ffdhe_strength(group: &str) -> Option<u16> {
     // SP 800-56A Rev. 3 Appendix D, Table 26 (maximum of each supported range).
     Some(match group {
         "ffdhe2048" => 112,

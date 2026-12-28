@@ -9,7 +9,8 @@ use super::{
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
         settings::{self, Place, Start},
-        shortened, Cryptography, Evidence, Occurrence, WorkParameters, WorkValue, MAX_NAME,
+        shortened, Cryptography, Evidence, Occurrence, TlsVersions, WorkParameters, WorkValue,
+        MAX_NAME,
     },
     checks::{is_client, is_unchecked, Told},
     commands::{self, Settings, Takes},
@@ -17,7 +18,7 @@ use super::{
     derives::Derives,
     flow::{is_table, picks, random_call, takes_range, Program, Term, Terms},
     libraries::{self, Arg, Means},
-    module::{Asks, At, Module, Node, ScopeKind},
+    module::{Asks, At, Module, Node, ScopeKind, Set},
     parser::Pass,
 };
 use crate::Budget;
@@ -178,6 +179,7 @@ impl Asker<'_, '_> {
                 let symbol = name.to_owned();
                 self.checked(checks, &symbol, Evidence::Config);
             }
+            self.set_tls_version(set);
         }
         let mut paddings = Vec::new();
         for (number, call) in module.calls.iter().enumerate() {
@@ -232,6 +234,46 @@ impl Asker<'_, '_> {
                     self.imported(&path);
                 }
             }
+        }
+    }
+
+    fn set_tls_version(&mut self, set: &Set) {
+        let Some(name) = set.name.map(|name| self.program.names.text(name)) else {
+            return;
+        };
+        let minimum = match name {
+            "minimum_version" => true,
+            "maximum_version" => false,
+            _ => return,
+        };
+        let objects = self.program.terms(self.module, set.object);
+        let known = matches!(objects.as_slice(), [Term::Library { path, .. }] if matches!(
+            self.program.names.text(*path),
+            "ssl.SSLContext()" | "ssl.create_default_context()" | "ssl._create_unverified_context()"
+        ));
+        let values = self.program.terms(self.module, set.value);
+        if let [Term::Library { path, .. }] = values.as_slice() {
+            let path = self.program.names.text(*path);
+            if path.starts_with("ssl.TLSVersion.") {
+                if known {
+                    if let Some((Means::Tls(Some(version)), length)) = libraries::look_up(path) {
+                        if length == path.len() {
+                            let symbol = path.to_owned();
+                            let place = self.occurrence(&symbol, Evidence::OwnCall);
+                            self.into
+                                .found_versions(place, TlsVersions::bound(version, minimum))
+                                .versions
+                                .insert(version);
+                            return;
+                        }
+                    }
+                }
+                self.missed("sets a TLS version on a context that could not be read");
+                return;
+            }
+        }
+        if known {
+            self.missed("sets a TLS version that could not be read");
         }
     }
 

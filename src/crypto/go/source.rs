@@ -619,7 +619,12 @@ struct Found {
     work: WorkParameters,
 }
 
-type SignatureUse = (&'static str, Option<Algorithm>, Cow<'static, str>);
+type SignatureUse = (
+    &'static str,
+    Option<Algorithm>,
+    Cow<'static, str>,
+    Option<&'static str>,
+);
 
 /// A name of another package, and the first token behind it.
 struct Reference<'a> {
@@ -1070,7 +1075,7 @@ impl<'a> Source<'a> {
                 }
                 _ => {}
             }
-            if let Some((scheme, digest, symbol)) = self
+            if let Some((scheme, digest, symbol, function)) = self
                 .signature_at(at, certificates.last() == Some(&brackets.len()), file)
                 .ok_or(SPENT)?
             {
@@ -1078,7 +1083,7 @@ impl<'a> Source<'a> {
                     let found = Found {
                         at,
                         algorithm: algorithm.for_signature(),
-                        function: None,
+                        function: function.filter(|_| algorithm.primitive == Some("signature")),
                         checks: Checks::Unseen,
                         is_open: false,
                         symbol: symbol.clone(),
@@ -1205,11 +1210,11 @@ impl<'a> Source<'a> {
     ) -> Option<Option<SignatureUse>> {
         if self.is(at + 3, b'(') {
             if let Some(method) = self.qualified(at, "crypto/rsa") {
-                let (scheme, index) = match method {
-                    "SignPKCS1v15" => ("RSASSA-PKCS1", 2),
-                    "VerifyPKCS1v15" => ("RSASSA-PKCS1", 1),
-                    "SignPSS" => ("RSASSA-PSS", 2),
-                    "VerifyPSS" => ("RSASSA-PSS", 1),
+                let (scheme, index, function) = match method {
+                    "SignPKCS1v15" => ("RSASSA-PKCS1", 2, "sign"),
+                    "VerifyPKCS1v15" => ("RSASSA-PKCS1", 1, "verify"),
+                    "SignPSS" => ("RSASSA-PSS", 2, "sign"),
+                    "VerifyPSS" => ("RSASSA-PSS", 1, "verify"),
                     _ => return Some(None),
                 };
                 let args = self.arguments(at + 3, file)?;
@@ -1228,6 +1233,7 @@ impl<'a> Source<'a> {
                     scheme,
                     digest,
                     format!("crypto/rsa.{method}").into(),
+                    Some(function),
                 )));
             }
         }
@@ -1257,6 +1263,7 @@ impl<'a> Source<'a> {
                     scheme,
                     hash(digest),
                     format!("crypto/x509.{member}").into(),
+                    None,
                 )));
             }
         }

@@ -13,7 +13,8 @@ use super::{
         address::{self, ADDRESS},
         algorithms::{curve, hash, named, size, tls},
         checks::{Checks, MAYBE},
-        ended, marks, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
+        ended, marks, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters,
+        WorkValue,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
@@ -1536,14 +1537,21 @@ impl<'a> Reader<'a, '_> {
             return self.curl(at, caller);
         }
         if sets_version(word) {
-            for value in self.argument(at + 1, 1)? {
+            let values = self.argument(at + 1, 1)?;
+            let single = values.len() == 1;
+            for value in values {
                 let version = match value {
                     Value::Name(name) => version(name),
                     Value::Number(number) => super::names::version(number),
                     Value::Text(_) | Value::Or => None,
                 };
                 if let Some(version) = version {
-                    let finding = self.into.found(tls(), None, place(word));
+                    let facts = if single && self.openssl && plain && !self.local.contains(word) {
+                        TlsVersions::bound(version, word.contains("_set_min_"))
+                    } else {
+                        TlsVersions::Unseen
+                    };
+                    let finding = self.into.found_versions(place(word), facts);
                     finding.versions.insert(version);
                 }
             }
@@ -1596,7 +1604,39 @@ impl<'a> Reader<'a, '_> {
                 _ => None,
             };
             if let Some(digest) = digest {
-                self.into.found(digest.for_signature(), None, place(word));
+                let key_index = if word.ends_with("_ex") { 5 } else { 4 };
+                let key = self.written(at + 1, key_index)?;
+                self.file.budget.spend(key.len())?;
+                let asymmetric = match key {
+                    [Token {
+                        kind: Word(make), ..
+                    }, Token {
+                        kind: Sign(b'('), ..
+                    }, ..]
+                        if !self.local.contains(make)
+                            && behind(key, 1) == key.len()
+                            && key.last().is_some_and(|token| token.kind == Sign(b')')) =>
+                    {
+                        match *make {
+                            "EVP_RSA_gen" | "EVP_EC_gen" => true,
+                            "EVP_PKEY_Q_keygen" => matches!(
+                                self.written_in(key, 1, 2)?,
+                                [Token {
+                                    kind: Text("RSA" | "EC"),
+                                    ..
+                                }]
+                            ),
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                let digest = if asymmetric {
+                    digest.for_signature()
+                } else {
+                    digest
+                };
+                self.into.found(digest, None, place(word));
             }
             // The key and the signature scheme can still be elsewhere.
         }
@@ -2165,9 +2205,18 @@ impl<'a> Reader<'a, '_> {
 
     /// An argument as it is written, or nothing if a statement ends in it.
     fn written(&self, open: usize, wanted: usize) -> Option<&'a [Token<'a>]> {
+        self.written_in(self.all, open, wanted)
+    }
+
+    fn written_in(
+        &self,
+        all: &'a [Token<'a>],
+        open: usize,
+        wanted: usize,
+    ) -> Option<&'a [Token<'a>]> {
         let (mut depth, mut index, mut start) = (0_usize, 0, open + 1);
-        let mut end = self.all.len();
-        for (at, token) in self.all.iter().enumerate().skip(open) {
+        let mut end = all.len();
+        for (at, token) in all.iter().enumerate().skip(open) {
             self.file.budget.spend(8)?;
             match token.kind {
                 Sign(b'(' | b'[' | b'{') => depth += 1,
@@ -2187,7 +2236,7 @@ impl<'a> Reader<'a, '_> {
                 _ => {}
             }
         }
-        Some(self.all.get(start..end).unwrap_or_default())
+        Some(all.get(start..end).unwrap_or_default())
     }
 
     fn is_single(&self, mut tokens: &[Token], depth: usize) -> Option<bool> {

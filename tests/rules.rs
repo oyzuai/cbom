@@ -720,7 +720,11 @@ func verify(k *rsa.PublicKey, d, s []byte) error {
 }
 "#,
     );
-    let scan = program().arg("scan").arg(go).output().unwrap();
+    let scan = program()
+        .args(["scan", "--source"])
+        .arg(go)
+        .output()
+        .unwrap();
     assert!(scan.status.success(), "{scan:?}");
     let document: Value = serde_json::from_slice(&scan.stdout).unwrap();
     let asset = document["components"]
@@ -728,7 +732,7 @@ func verify(k *rsa.PublicKey, d, s []byte) error {
         .unwrap()
         .iter()
         .find(|asset| asset["name"] == "RSASSA-PKCS1")
-        .unwrap();
+        .unwrap_or_else(|| panic!("{document}"));
     assert_eq!(
         asset["cryptoProperties"]["algorithmProperties"]["cryptoFunctions"],
         json!(["sign", "verify"]),

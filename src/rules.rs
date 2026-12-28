@@ -1,6 +1,9 @@
 //! Opt-in build rules over what the scanner or a saved CycloneDX document says.
 
-use crate::{crypto, cyclonedx, path_text, terminal_name, Budget};
+use crate::{
+    crypto::{self, tls_version, TlsVersions, TLS_VERSIONS},
+    cyclonedx, path_text, terminal_name, Budget,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -17,10 +20,7 @@ const MAX_RULES: usize = 128;
 const WORK: usize =
     MAX_RULES.saturating_mul(cyclonedx::DOCUMENT_BYTES + 256 * cyclonedx::DOCUMENT_TOKENS);
 const EXAMPLES: usize = 5;
-const VERSIONS: &[&str] = &[
-    "SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3", "DTLS 1.0", "DTLS 1.2",
-    "DTLS 1.3",
-];
+const OPEN_USE: u8 = 1 << 7;
 const MODES: &[&str] = &[
     "cbc", "ccm", "cfb", "ctr", "cts", "eax", "ecb", "gcm", "gcm-siv", "ocb", "ofb", "siv", "xts",
 ];
@@ -197,9 +197,13 @@ fn rsa(name: &str) -> bool {
 }
 
 fn variant(base: &str, name: &str) -> bool {
-    let Some(suffix) = name.strip_prefix(base) else {
+    let Some(prefix) = name
+        .get(..base.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(base))
+    else {
         return false;
     };
+    let suffix = &name[prefix.len()..];
     if suffix.is_empty() {
         return true;
     }
@@ -225,12 +229,11 @@ fn algorithm_matches(wanted: &str, name: &str) -> bool {
 }
 
 fn key_bits(parameter: &str) -> Option<u32> {
-    parameter
-        .strip_prefix("ffdhe")
-        .unwrap_or(parameter)
-        .parse()
-        .ok()
-        .filter(|size| *size != 0)
+    let digits = parameter.strip_prefix("ffdhe").unwrap_or(parameter);
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|size| *size != 0)
 }
 
 fn known(value: Option<&str>, field: &str, words: &[&str]) -> Result<(), String> {
@@ -268,7 +271,7 @@ impl Rule {
         known(
             self.protocol_version.as_deref(),
             "protocol_version",
-            VERSIONS,
+            TLS_VERSIONS,
         )?;
         known(
             self.use_as.as_deref(),
@@ -396,51 +399,47 @@ impl Answer {
 #[derive(Default)]
 struct Asset<'a> {
     name: Option<&'a str>,
-    primitive: Option<&'a str>,
     family: Option<&'a str>,
     mode: Option<&'a str>,
     curve: Option<&'a str>,
     bits: Option<u32>,
     level: Option<u64>,
-    versions: u16,
+    reported_version: Option<u8>,
     functions: u8,
+    rsa_signature: bool,
     protocol: Option<bool>,
     combined: bool,
 }
 
 fn functions(list: &Value) -> u8 {
-    list.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .fold(0, |mask, word| mask | crypto::use_bit(word))
+    list.as_array().into_iter().flatten().fold(0, |mask, word| {
+        let bit = word.as_str().map_or(0, crypto::use_bit);
+        mask | if bit == 0 { OPEN_USE } else { bit }
+    })
 }
 
-fn version(word: &str) -> u16 {
-    VERSIONS
-        .iter()
-        .position(|known| *known == word)
-        .map_or(0, |index| 1 << index)
-}
-
-fn recorded_version(kind: &str, value: &str) -> u16 {
-    let known = version(value);
-    if known != 0 {
-        return known;
+fn place_versions(value: &Value) -> Option<TlsVersions> {
+    let fields = value.as_object()?;
+    if let Some(list) = fields.get("list") {
+        if fields.len() != 1 {
+            return None;
+        }
+        let mut bits = 0;
+        for word in list.as_array()? {
+            bits |= 1 << tls_version(word.as_str()?)?;
+        }
+        return (bits != 0).then_some(TlsVersions::List(bits));
     }
-    let offset = match (kind, value) {
-        ("ssl" | "tls", "2.0") => 0,
-        ("ssl" | "tls", "3.0") => 1,
-        ("tls", "1.0") => 2,
-        ("tls", "1.1") => 3,
-        ("tls", "1.2") => 4,
-        ("tls", "1.3") => 5,
-        ("dtls", "1.0") => 6,
-        ("dtls", "1.2") => 7,
-        ("dtls", "1.3") => 8,
-        _ => return 0,
-    };
-    1 << offset
+    let (mut min, mut max) = (None, None);
+    for (key, word) in fields {
+        let version = tls_version(word.as_str()?)?;
+        match key.as_str() {
+            "min" => min = Some(version),
+            "max" => max = Some(version),
+            _ => return None,
+        }
+    }
+    (min.is_some() || max.is_some()).then_some(TlsVersions::Bounds { min, max })
 }
 
 fn properties<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a str> {
@@ -460,26 +459,74 @@ fn only<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     words.all(|word| word == first).then_some(first)
 }
 
+fn catalog_name(name: &str) -> Option<crypto::RuleAlgorithm> {
+    if name.len() > 128 {
+        return None;
+    }
+    crypto::rule_catalog()
+        .filter(|item| variant(item.name, name))
+        .max_by_key(|item| item.name.len())
+}
+
+fn known_size(item: crypto::RuleAlgorithm, parameter: &str) -> Option<u32> {
+    if item.name == "DH" {
+        if parameter.starts_with("ffdhe") {
+            return crypto::security_levels::ffdhe_strength(parameter)
+                .and_then(|_| key_bits(parameter));
+        }
+        return key_bits(parameter);
+    }
+    if rsa(item.name)
+        || matches!(
+            item.primitive,
+            Some("block-cipher" | "stream-cipher" | "ae" | "key-wrap")
+        )
+        || item.name == "DSA"
+    {
+        return key_bits(parameter).filter(|_| !parameter.starts_with("ffdhe"));
+    }
+    None
+}
+
+fn saved_size(item: crypto::RuleAlgorithm, name: &str, parameter: Option<&str>) -> Option<u32> {
+    let sized = name
+        .get(item.name.len()..)?
+        .strip_prefix('-')
+        .and_then(|suffix| {
+            let candidate = suffix.split_once('-').map_or(suffix, |(mode, size)| {
+                if MODES.iter().any(|word| word.eq_ignore_ascii_case(mode)) {
+                    size
+                } else {
+                    suffix
+                }
+            });
+            known_size(item, candidate)
+        });
+    match parameter {
+        Some(parameter) => known_size(item, parameter)
+            .filter(|recorded| sized.is_none_or(|named| named == *recorded)),
+        None => sized.or_else(|| known_size(item, item.parameter?)),
+    }
+}
+
 impl<'a> Asset<'a> {
     fn live(finding: &'a Value) -> Self {
         let parameter = finding["parameter"].as_str();
         Self {
             name: finding["name"].as_str(),
-            primitive: finding["primitive"].as_str(),
             family: finding["family"].as_str(),
             mode: finding["mode"].as_str(),
             curve: parameter.filter(|word| crypto::rule_curve(word)),
-            bits: parameter.and_then(key_bits),
+            bits: finding["name"]
+                .as_str()
+                .and_then(catalog_name)
+                .and_then(|item| known_size(item, parameter?)),
             level: crypto::security_levels::of(finding)
                 .classical()
                 .map(u64::from),
-            versions: finding["versions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .fold(0, |bits, word| bits | recorded_version("tls", word)),
+            reported_version: None,
             functions: 0,
+            rsa_signature: false,
             protocol: Some(finding["kind"] == "protocol"),
             combined: finding["seen"].as_u64().is_some_and(|seen| seen > 1),
         }
@@ -490,10 +537,20 @@ impl<'a> Asset<'a> {
         let algorithm = &crypto["algorithmProperties"];
         let protocol = &crypto["protocolProperties"];
         let protocol_name = protocol["type"].as_str().unwrap_or_default();
-        let name = match protocol_name {
+        let reported = component["name"].as_str().filter(|name| name.len() <= 128);
+        let alias = reported.and_then(|name| match name.to_ascii_uppercase().as_str() {
+            "SHA1WITHRSA" | "SHA-1WITHRSA" => Some(("SHA-1", true)),
+            "SHA1" => Some(("SHA-1", false)),
+            "DESEDE" => Some(("3DES", false)),
+            "ARCFOUR" => Some(("RC4", false)),
+            _ => None,
+        });
+        let candidate = match protocol_name {
             "tls" | "ssl" | "dtls" => Some("TLS"),
-            _ => component["name"].as_str().filter(|name| name.len() <= 128),
+            _ => alias.map(|(name, _)| name).or(reported),
         };
+        let item = candidate.and_then(catalog_name);
+        let name = candidate.filter(|_| item.is_some());
         let parameter = algorithm["parameterSetIdentifier"].as_str();
         let protocol_type = match crypto["assetType"].as_str() {
             Some("protocol") => Some(true),
@@ -503,11 +560,20 @@ impl<'a> Asset<'a> {
         };
         Self {
             name,
-            primitive: algorithm["primitive"].as_str(),
-            family: algorithm["algorithmFamily"].as_str(),
-            mode: algorithm["mode"]
-                .as_str()
-                .filter(|mode| MODES.contains(mode)),
+            family: item.and_then(|item| {
+                let family = item.family?;
+                algorithm["algorithmFamily"]
+                    .as_str()
+                    .is_none_or(|recorded| recorded == family)
+                    .then_some(family)
+            }),
+            mode: item.and_then(|item| {
+                let mode = algorithm["mode"].as_str();
+                match (item.mode, mode) {
+                    (Some(known), Some(mode)) if known != mode => None,
+                    (known, mode) => known.or(mode.filter(|mode| MODES.contains(mode))),
+                }
+            }),
             curve: algorithm["ellipticCurve"]
                 .as_str()
                 .or(parameter)
@@ -520,14 +586,26 @@ impl<'a> Asset<'a> {
                         _ => None,
                     }
                 }),
-            bits: parameter.and_then(key_bits),
-            level: algorithm["classicalSecurityLevel"].as_u64(),
-            versions: properties(component, "oyzu-cbom:version-allowed")
-                .fold(0, |bits, word| bits | recorded_version(protocol_name, word))
-                | protocol["version"]
-                    .as_str()
-                    .map_or(0, |word| recorded_version(protocol_name, word)),
-            functions: functions(&algorithm["cryptoFunctions"]),
+            bits: item.and_then(|item| saved_size(item, name?, parameter)),
+            level: algorithm["classicalSecurityLevel"]
+                .as_u64()
+                .filter(|level| *level != 0),
+            reported_version: protocol["version"].as_str().and_then(|word| {
+                let full = match (protocol_name, word) {
+                    ("ssl" | "tls", "2.0") => "SSL 2.0",
+                    ("ssl" | "tls", "3.0") => "SSL 3.0",
+                    ("dtls", "1.0") => "DTLS 1.0",
+                    ("dtls", "1.2") => "DTLS 1.2",
+                    ("dtls", "1.3") => "DTLS 1.3",
+                    _ => word,
+                };
+                tls_version(full)
+            }),
+            functions: functions(&algorithm["cryptoFunctions"])
+                | alias
+                    .filter(|(_, signature)| *signature)
+                    .map_or(0, |_| crypto::use_bit("signature")),
+            rsa_signature: alias.is_some_and(|(_, signature)| signature),
             protocol: protocol_type,
             combined: component["evidence"]["occurrences"]
                 .as_array()
@@ -548,18 +626,20 @@ struct Place<'a> {
     check: Option<&'a str>,
     password: bool,
     uses: Option<u8>,
+    versions: TlsVersions,
 }
 
 impl<'a> Place<'a> {
     fn live(place: &'a Value) -> Self {
         Self {
-            path: place["location"].as_str(),
+            path: place["location"].as_str().filter(|path| !path.is_empty()),
             line: place["line"].as_u64(),
             evidence: place["evidence"].as_str(),
             ships: place["ships"].as_str(),
             check: place["certificate_check"].as_str(),
             password: place["password_stretching"]["scheme"].is_string(),
             uses: place["uses"].as_array().map(|_| functions(&place["uses"])),
+            versions: place_versions(&place["versions"]).unwrap_or_default(),
         }
     }
 
@@ -571,13 +651,14 @@ impl<'a> Place<'a> {
             .filter(|word| EVIDENCE.contains(word))
             .or(asset_place.evidence);
         Self {
-            path: place["location"].as_str(),
+            path: place["location"].as_str().filter(|path| !path.is_empty()),
             line: place["line"].as_u64(),
             evidence,
             ships: facts.ships.or(asset_place.ships),
             check: facts.check.or(asset_place.check),
             password: facts.password,
             uses: facts.uses.or(asset_place.uses),
+            versions: facts.versions,
         }
     }
 }
@@ -595,11 +676,44 @@ fn equal(wanted: &str, value: &str) -> bool {
 
 impl Rule {
     fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, built_in: bool) -> Answer {
-        let mut scope = test(self.algorithm.as_deref(), asset.name, algorithm_matches).and(test(
-            self.family.as_deref(),
-            asset.family,
-            equal,
-        ));
+        let asks_algorithm = self.algorithm.is_some()
+            || self.family.is_some()
+            || self.min_bits.is_some()
+            || self.min_level.is_some()
+            || self.mode.is_some()
+            || self.curve.is_some()
+            || self.use_as.is_some();
+        if asks_algorithm && asset.name.is_none() {
+            return Answer::Unknown;
+        }
+        if matches!(asset.name, Some("PBES1" | "PBES2"))
+            && (self.family.is_some()
+                || self.algorithm.as_deref().is_some_and(|name| {
+                    !matches!(name, "PBES1" | "PBES2")
+                        && crypto::rule_catalog().any(|item| {
+                            item.name == name
+                                && matches!(
+                                    item.primitive,
+                                    Some(
+                                        "hash"
+                                            | "block-cipher"
+                                            | "stream-cipher"
+                                            | "ae"
+                                            | "mac"
+                                            | "kdf"
+                                    )
+                                )
+                        })
+                }))
+        {
+            // A scheme name leaves its constituent algorithms open.
+            return Answer::Unknown;
+        }
+        let mut scope = test(self.algorithm.as_deref(), asset.name, |wanted, name| {
+            algorithm_matches(wanted, name)
+                || asset.rsa_signature && algorithm_matches(wanted, "RSASSA-PKCS1")
+        })
+        .and(test(self.family.as_deref(), asset.family, equal));
         let is_tls_rule = self.protocol_version.is_some() || self.certificate_check.is_some();
         if is_tls_rule {
             scope = scope.and(Answer::known(asset.protocol.and_then(|protocol| {
@@ -613,42 +727,52 @@ impl Rule {
         if scope == Answer::Kept {
             return scope;
         }
+        let evidence = place.evidence.filter(|word| EVIDENCE.contains(word));
         if built_in
-            && !place
-                .evidence
-                .is_some_and(|word| EVIDENCE.contains(&word) && word != "library-name")
+            && (evidence == Some("library-name") || evidence.is_none() && place.path.is_none())
         {
             return Answer::Unknown;
         }
-        let local = self.path.is_some() || self.evidence.is_some() || self.ships.is_some();
-        let aggregated = asset.combined && local;
         let use_as = self.use_as.as_deref().map(|wanted| {
             let usage = crypto::use_bit(wanted);
             if wanted == "password" && place.password {
                 return Some(true);
             }
-            let mut uses = place.uses.unwrap_or(0);
-            if place.evidence == Some("certificate")
-                && (asset.primitive == Some("hash") || matches!(asset.name, Some("SHA-1" | "MD5")))
-            {
-                uses = uses & !crypto::use_bit("hash") | crypto::use_bit("signature");
+            let uses = place.uses.unwrap_or(0)
+                | if asset.rsa_signature {
+                    crypto::use_bit("signature")
+                } else {
+                    0
+                };
+            if uses & usage != 0 {
+                return Some(true);
             }
-            if uses == 0 || wanted == "signature" && uses == crypto::use_bit("hash") {
+            if uses == 0
+                || uses & OPEN_USE != 0
+                || wanted == "signature" && uses == crypto::use_bit("hash")
+            {
                 // A digest alone doesn't show where the resulting bytes go.
                 return None;
             }
-            if wanted == "password" && uses & usage == 0 {
+            if wanted == "password" {
                 return None;
             }
-            Some(uses & usage != 0)
+            Some(false)
         });
         let version = self.protocol_version.as_deref().map(|wanted| {
-            (asset.versions != 0 && !aggregated).then(|| asset.versions & version(wanted) != 0)
+            let wanted = tls_version(wanted)?;
+            if place.versions == TlsVersions::Unseen
+                && !asset.combined
+                && asset.reported_version == Some(wanted)
+            {
+                return Some(true);
+            }
+            place.versions.answer(wanted)
         });
         let check = place
             .check
             .filter(|word| matches!(*word, "on" | "off" | "hostname-off"));
-        scope
+        let answer = scope
             .and(test(self.min_bits, asset.bits, |limit, bits| bits < limit))
             .and(test(
                 self.min_level.map(u64::from),
@@ -662,11 +786,7 @@ impl Rule {
                     suffix.is_empty() || prefix.ends_with('/') || suffix.starts_with(['/', '!'])
                 })
             }))
-            .and(test(
-                self.evidence.as_deref(),
-                place.evidence.filter(|word| EVIDENCE.contains(word)),
-                equal,
-            ))
+            .and(test(self.evidence.as_deref(), evidence, equal))
             .and(test(
                 self.ships.as_deref(),
                 place
@@ -680,7 +800,12 @@ impl Rule {
                 |wanted, check| wanted == check || wanted == "off" && check == "hostname-off",
             ))
             .and(use_as.map_or(Answer::Broken, Answer::known))
-            .and(version.map_or(Answer::Broken, Answer::known))
+            .and(version.map_or(Answer::Broken, Answer::known));
+        if built_in && evidence.is_none() && answer == Answer::Kept {
+            Answer::Unknown
+        } else {
+            answer
+        }
     }
 }
 
@@ -922,6 +1047,7 @@ impl Evaluation<'_> {
         let mut places = BTreeMap::<u64, Place<'static>>::new();
         for field in [
             "oyzu-cbom:occurrence-use",
+            "oyzu-cbom:occurrence-versions",
             "oyzu-cbom:occurrence-ships",
             "oyzu-cbom:occurrence-certificate-check",
             "oyzu-cbom:password-stretching",
@@ -941,6 +1067,11 @@ impl Evaluation<'_> {
                 match field {
                     "oyzu-cbom:occurrence-use" if value["uses"].is_array() => {
                         place.uses = Some(place.uses.unwrap_or(0) | functions(&value["uses"]));
+                    }
+                    "oyzu-cbom:occurrence-versions" => {
+                        place.versions = place.versions.merge(
+                            place_versions(&value["versions"]).unwrap_or(TlsVersions::Conflict),
+                        );
                     }
                     "oyzu-cbom:occurrence-ships" => {
                         place.ships = ["yes", "dependency", "not-found", "unknown"]
