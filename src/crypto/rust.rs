@@ -535,6 +535,9 @@ impl<'a> Reader<'a> {
             }
             has_names = self.names(program, &mut whole, &mut things, into);
             for mark in &marks {
+                if marks::presence_only(mark.name) {
+                    continue;
+                }
                 let Some(address) = program.address(mark.at) else {
                     continue;
                 };
@@ -820,14 +823,26 @@ impl<'a> Reader<'a> {
         if self.kept > MAX_NAMES {
             into.missed(self.file.path, MORE_PLACES);
         }
-        let all: Vec<_> = self.out.keys().copied().collect();
-        // ChaCha20 is only used with Poly1305, or by itself.
-        let has = |name: &str| all.iter().any(|a| a.name == name);
-        if has("ChaCha") && has("Poly1305") && !has("XSalsa20-Poly1305") {
-            let aead = named("ChaCha20-Poly1305").expect("it has a row");
+        let has = |name: &str| self.out.keys().any(|algorithm| algorithm.name == name);
+        let chacha = has("ChaCha")
+            || has(marks::STREAM) && self.out.keys().any(|one| marks::is_chacha(one.name));
+        if let Some(aead) = marks::stream_with_poly1305(
+            chacha,
+            has("Poly1305"),
+            has("Salsa20") || has("XSalsa20-Poly1305"),
+        )
+        .and_then(named)
+        {
             if !self.out.contains_key(&aead) {
-                let places = self.out.remove(&named("Poly1305").expect("it has a row"));
-                self.out.insert(aead, places.unwrap_or_default());
+                let mut places = self
+                    .out
+                    .remove(&named("Poly1305").expect("it has a row"))
+                    .unwrap_or_default();
+                for (function, place) in &mut places {
+                    *function = None;
+                    place.evidence = Evidence::Linked;
+                }
+                self.out.insert(aead, places);
             }
         }
         let mut less = Vec::new();
@@ -1037,6 +1052,7 @@ fn says_more(one: &Algorithm, other: &Algorithm) -> bool {
                 }
                 "Blowfish" => one.name == "bcrypt",
                 "ChaCha" => one.name.starts_with("ChaCha20"),
+                marks::STREAM => marks::stream_family(one.name),
                 "ChaCha20" => one.name.ends_with("ChaCha20-Poly1305"),
                 "DES" => one.name == "3DES",
                 "ECDSA" => !known && one.name.starts_with("ECDSA"),

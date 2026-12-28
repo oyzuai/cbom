@@ -107,6 +107,10 @@ impl Cryptography {
         (!self.is_source).then(|| Self {
             packages: self.packages.clone(),
             names_all: self.names_all,
+            unread_paths: self
+                .unread_paths
+                .as_ref()
+                .map(|_| super::UnreadPaths::new()),
             ..Self::default()
         })
     }
@@ -155,6 +159,7 @@ impl Cryptography {
             is_source,
             names_all,
             short_coverage_paths: _,
+            unread_paths,
             go,
             dotnet,
             shared,
@@ -167,6 +172,7 @@ impl Cryptography {
             || self.is_source
             || self.names_all != names_all
             || self.packages != packages
+            || self.unread_paths.is_some() != unread_paths.is_some()
             || self.kept.checked_add(kept)? > MAX_KEPT
             || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
             || self.keys.len() + keys.len() > MAX_KEYS
@@ -176,6 +182,9 @@ impl Cryptography {
             || self.nodes.len() + nodes.len() >= super::node::runtime::MOST
         {
             return None;
+        }
+        if let Some((into, paths)) = self.unread_paths.as_mut().zip(unread_paths) {
+            into.absorb(paths);
         }
         let mut duplicate = self.java.absorb(java)?;
         duplicate += self.native.absorb(native)?;

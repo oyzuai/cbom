@@ -7,6 +7,7 @@ mod seeds;
 
 use libfuzzer_sys::fuzz_target;
 use oyzu_cbom::{
+    compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
     join, rules::Rules, sarif, text, walk,
@@ -45,6 +46,7 @@ extern "C" fn getrandom(buffer: *mut u8, length: usize, _flags: u32) -> isize {
 
 struct Target {
     rules: bool,
+    comparison: bool,
     /// The name of a file, and whether it is of a checkout.
     names: Vec<(String, bool)>,
     /// The names for a checkout, where the target reads two files.
@@ -61,6 +63,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     if target["pairs"].is_array() {
         return Target {
             rules,
+            comparison: false,
             names: names.into_iter().map(|name| (name, false)).collect(),
             pairs: Some(source),
             layers,
@@ -70,6 +73,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let source = source.into_iter().map(|name| (name, true));
     Target {
         rules,
+        comparison: target["name"] == "compare",
         names: names.chain(source).collect(),
         pairs: None,
         layers,
@@ -159,6 +163,18 @@ fn answer(data: &[u8]) -> Option<[String; 3]> {
             |report| serde_json::to_string(&report).unwrap(),
         );
         return Some([parsed, checked, String::new()]);
+    }
+    if TARGET.comparison {
+        let result = compare::parse(rest).and_then(|bill| {
+            let empty = serde_json::json!({"bomFormat":"CycloneDX", "specVersion":"1.7"});
+            let same = compare::compare(&bill, &bill)?;
+            Ok([
+                same.json().to_string(),
+                compare::compare(&bill, &empty)?.json().to_string(),
+                same.text(true),
+            ])
+        });
+        return Some(result.unwrap_or_else(|error| [error, String::new(), String::new()]));
     }
     let (name, is_source) = &TARGET.names[usize::from(*first) % TARGET.names.len()];
     let Some(sources) = &TARGET.pairs else {

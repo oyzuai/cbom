@@ -18,20 +18,53 @@ fn layer_answers_match_the_serial_walker() {
     for name in ["image.tar.zst", "image-layers.tar.zst"] {
         let path = corpus.join(name);
         let limits = Limits::default();
-        let mut serial = Cryptography::new([]);
+        let mut serial = Cryptography::new([]).tracking_paths();
         let old = walk::artifact(&path, name, &mut [&mut serial], limits);
         assert!(old["images"]
             .as_array()
             .is_some_and(|images| !images.is_empty()));
 
-        let mut layers = Cryptography::new([]);
+        let mut layers = Cryptography::new([]).tracking_paths();
         let new = walk::artifact_layers(&path, name, &mut layers, limits);
         assert_eq!(
             serde_json::to_vec(&old).unwrap(),
             serde_json::to_vec(&new).unwrap(),
             "{name}"
         );
+        let unread = serial.unread_paths();
+        assert!(unread.is_array());
+        assert_eq!(unread, layers.unread_paths(), "{name}");
     }
+}
+
+#[test]
+fn unread_paths_survive_parallel_and_kept_layers() {
+    let name = "docker-1.tar";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/built/compare")
+        .join(name);
+    let limits = Limits::default();
+    let mut serial = Cryptography::new([]).tracking_paths();
+    walk::artifact(&path, name, &mut [&mut serial], limits);
+    let mut layers = Cryptography::new([]).tracking_paths();
+    walk::artifact_layers(&path, name, &mut layers, limits);
+    let unread = serial.unread_paths();
+    assert!(
+        unread
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path.as_str().unwrap().ends_with("/partial.sh")),
+        "{unread}"
+    );
+    assert_eq!(unread, layers.unread_paths());
+
+    let scratch = Scratch::new();
+    let folder = scratch.0.join("compare");
+    let cold = scan(&path, Some(&folder));
+    let warm = scan(&path, Some(&folder));
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("layers from --kept"));
+    assert_eq!(without_reuse(&cold.stdout), without_reuse(&warm.stdout));
 }
 
 struct Scratch(PathBuf);

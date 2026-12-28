@@ -1426,7 +1426,7 @@ fn csharp_code_of_an_algorithm_is_known_by_its_numbers() {
         ("ulong[] a = { 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 16840607885511220156 };", "SHA-512"),
         ("int[] a = { unchecked((int)0xd76aa478), -389564586, 606105819, -1044525330 };", "MD5"),
         ("int[] a = { 1 - 680876936, 1 - 389564586, 606105819, 1 - 1044525330 };", "MD5"),
-        ("string a = $\"expand 32-byte k{b}\";", "ChaCha"),
+        ("string a = $\"expand 32-byte k{b}\";", "ChaCha20 or Salsa20"),
         ("int[] a = { 680876936, 389564586, 606105819, 1044525330 };", ""),
     ] {
         let found = found_by_line(&read(&format!("class A {{ {text} }}")));
