@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use std::{
     io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -89,6 +89,7 @@ const MORE: &str = "is an archive with something between or behind its files tha
 const MAX_PATH: usize = 4 << 10;
 /// The contents of a link are the path it leads to.
 const MAX_LINK: u64 = 4 << 10;
+const MAX_ARCHIVE_DEPTH: usize = 16;
 
 /// Show one artifact, a file or a folder, to the detectors. `name` begins every
 /// location in the answer.
@@ -217,10 +218,11 @@ impl Readers<'_, '_> {
 fn run_mode(
     name: &str,
     detectors: Readers<'_, '_>,
-    limits: Limits,
+    mut limits: Limits,
     cache: Option<Arc<Kept>>,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Option<(Value, usize)> {
+    limits.depth = limits.depth.min(MAX_ARCHIVE_DEPTH);
     let retry = Arc::new(Reached::default());
     let parallel = matches!(detectors, Readers::Layered(_));
     let initial = limits.work.min(FIRST_WORK);
@@ -611,6 +613,23 @@ impl Walk<'_, '_> {
     /// An artifact is a file or a folder. A link isn't followed: what it leads
     /// to is either a file of the artifact too or not part of it.
     fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
+        let mut pending = Vec::new();
+        self.top_entry(path, name, root, &mut pending)?;
+        while let Some((path, name)) = pending.pop() {
+            self.guarded(&name, "could not be read", |walk| {
+                walk.top_entry(&path, &name, root, &mut pending)
+            });
+        }
+        Ok(())
+    }
+
+    fn top_entry(
+        &mut self,
+        path: &Path,
+        name: &str,
+        root: &Path,
+        pending: &mut Vec<(PathBuf, String)>,
+    ) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
         if kind.is_dir() {
             let entries = std::fs::read_dir(path)?.map(|entry| {
@@ -624,10 +643,9 @@ impl Walk<'_, '_> {
                     .then_with(|| a.file_name().cmp(&b.file_name()))
             });
             let slash = if name.ends_with('/') { "" } else { "/" };
-            for (entry_name, entry) in entries {
+            for (entry_name, entry) in entries.into_iter().rev() {
                 let inner = format!("{name}{slash}{entry_name}");
-                let read = |walk: &mut Self| walk.top(&entry.path(), &inner, root);
-                self.guarded(&inner, "could not be read", read);
+                pending.push((entry.path(), inner));
             }
         } else if kind.is_file() {
             let mut file = open(path)?;
