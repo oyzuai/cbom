@@ -339,4 +339,5 @@ cp "$out/planted.jar" "$work/root/lib/app.jar"
 python3 -I "$here/image.py" "$work/root" "$work/image.tar"
 pack "$work/image.tar" image.tar
 bash "$here/packages.sh" "$out"
+python3 -I "$here/linux-kernel.py"
 du -sh "$out"; ls -la "$out"

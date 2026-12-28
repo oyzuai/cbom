@@ -841,11 +841,15 @@ fn row(name: &str) -> Option<&'static Row> {
 
 /// Whether more letters follow right behind a name that ends in small letters or
 /// digits. Rust and Go write texts without an end, so the next one follows, as in
-/// `crypto_sign_openis_used`.
+/// `crypto_sign_openis_used`. A program that compares with `X25519DiffieHellman`
+/// can hold its first 16 letters alone, and those run on, too.
 pub(super) fn runs_on(name: &str) -> bool {
     row(name).is_some_and(|(start, ..)| {
-        start.ends_with(|last: char| last.is_ascii_lowercase() || last.is_ascii_digit())
-            && name[start.len()..].starts_with(|next: char| next.is_ascii_lowercase())
+        let rest = &name[start.len()..];
+        rest.strip_prefix("DiffieHell")
+            .is_some_and(|rest| !rest.starts_with("man"))
+            || start.ends_with(|last: char| last.is_ascii_lowercase() || last.is_ascii_digit())
+                && rest.starts_with(|next: char| next.is_ascii_lowercase())
     })
 }
 
@@ -1302,6 +1306,11 @@ mod tests {
         for (name, expected) in [
             ("crypto_sign_openis_used_elsewhere", true),
             ("crypto_sign_open", false),
+            ("X25519", false),
+            ("X25519_keypair", false),
+            ("X25519Kyber768Draft00", false),
+            ("X25519DiffieHellman", false),
+            ("X25519DiffieHellgnutls_hmac_init", true),
             ("crypto_sign_open_detached", false),
             ("crypto_auth_hmacsha512256", false),
             ("AES_cbc_encrypt", false),
