@@ -347,6 +347,7 @@ const PLATFORM: &[&str] = &[
     "javax/net/ssl/SSLServerSocketFactory",
     "javax/net/ssl/SSLSocket",
     "javax/net/ssl/SSLSocketFactory",
+    "javax/security/auth/kerberos/KerberosKey",
     "javax/security/sasl/Sasl",
     "javax/security/sasl/SaslClient",
     "javax/security/sasl/SaslServer",
@@ -419,6 +420,17 @@ const OTHER_CALLS: &[(&str, &[&str])] = &[
     ),
     ("org/ietf/jgss/GSSManager", &["createContext"]),
 ];
+
+/// A type of the platform whose meaning is known here.
+fn is_platform_name(path: &str) -> bool {
+    PLATFORM.contains(&path)
+        || OTHER_CALLS.iter().any(|(class, _)| *class == path)
+        || libraries::has_methods(path)
+        || library_type(path)
+        || external_type(path)
+        || is_to_connect(path)
+        || commands::STARTERS.contains(&path)
+}
 
 fn is_other_call(path: &str, name: &str) -> bool {
     OTHER_CALLS
@@ -628,13 +640,18 @@ impl<'a> Index<'a> {
                 all.classes.insert(class.path, (file, at));
             }
             // The files still have bodies to read. Their types use platform meanings.
-            if platform_type(&unit.package) {
-                continue;
-            }
+            let on_platform = platform_type(&unit.package);
             for (alias, kind) in &unit.aliases {
                 let path = format!("{}{}", unit.package, program.name(*alias));
+                // The platform has no aliases, so another name for one of its types stays one.
+                if on_platform && is_platform_name(&path) {
+                    continue;
+                }
                 let path = program.number(&path);
                 all.aliases.insert(path, ((file, 0), kind.name));
+            }
+            if on_platform {
+                continue;
             }
             for (at, field) in (0..).zip(&unit.fields) {
                 all.fields
