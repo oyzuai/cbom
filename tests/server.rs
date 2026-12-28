@@ -201,7 +201,7 @@ fn two_absolute_timeouts_stop_the_remaining_offers() {
         let mut closing = None;
         while Instant::now() < deadline {
             match listener.accept() {
-                Ok((mut socket, _)) => {
+                Ok((socket, _)) => {
                     arrivals.push(Instant::now());
                     socket.set_nonblocking(true).unwrap();
                     sockets.push((socket, 0usize));
@@ -351,4 +351,148 @@ fn a_failed_report_write_has_its_own_exit_status() {
     ]);
     assert_eq!(result.status.code(), Some(1));
     assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn a_late_forbidden_literal_prevents_earlier_targets_from_connecting() {
+    let listener = peer();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    invalid(
+        &["--allow-private", &endpoint, "100.100.100.200"],
+        "forbidden address",
+    );
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn cleartext_certificate_evidence_links_the_service_and_offer() {
+    use std::{
+        io::{Read, Write},
+        time::Duration,
+    };
+
+    fn length(value: usize) -> [u8; 3] {
+        let [_, a, b, c] = (value as u32).to_be_bytes();
+        [a, b, c]
+    }
+
+    fn message(flight: &mut Vec<u8>, kind: u8, data: &[u8]) {
+        flight.push(kind);
+        flight.extend(length(data.len()));
+        flight.extend(data);
+    }
+
+    const DER: &[u8] = include_bytes!("corpus/built/chrome-p256/rsa-inventory.der");
+    let listener = peer();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let worker = std::thread::spawn(move || {
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < end =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(error) => panic!("no TLS connection: {error}"),
+            }
+        };
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut header = [0; 5];
+        socket.read_exact(&mut header).unwrap();
+        let mut client_hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+        socket.read_exact(&mut client_hello).unwrap();
+
+        // The flight exercises framing. The certificate is real OpenSSL output.
+        let mut flight = Vec::new();
+        let mut hello = vec![3, 3];
+        hello.extend([0; 32]);
+        hello.extend([0, 0xc0, 0x2f, 0]);
+        message(&mut flight, 2, &hello);
+        let mut chain = length(DER.len() + 3).to_vec();
+        chain.extend(length(DER.len()));
+        chain.extend(DER);
+        message(&mut flight, 11, &chain);
+        let mut exchange = vec![3, 0, 29, 32];
+        exchange.extend([1; 32]);
+        exchange.extend([8, 4, 0, 1, 99]);
+        message(&mut flight, 12, &exchange);
+        message(&mut flight, 14, &[]);
+        let mut record = vec![22, 3, 3];
+        record.extend((flight.len() as u16).to_be_bytes());
+        record.extend(flight);
+        socket.write_all(&record).unwrap();
+
+        let mut alerts = Vec::new();
+        socket.read_to_end(&mut alerts).unwrap();
+        assert_eq!(alerts, [21, 3, 3, 0, 2, 1, 90, 21, 3, 3, 0, 2, 1, 0]);
+    });
+    let output = server(&["--allow-private", "--max-offers", "1", &endpoint]);
+    worker.join().unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let bill: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut registry = jsonschema::Registry::new();
+    for (name, schema) in [
+        (
+            "cryptography-defs",
+            include_bytes!("schemas/cryptography-defs.schema.json").as_slice(),
+        ),
+        (
+            "spdx",
+            include_bytes!("schemas/spdx.schema.json").as_slice(),
+        ),
+        (
+            "jsf-0.82",
+            include_bytes!("schemas/jsf-0.82.schema.json").as_slice(),
+        ),
+    ] {
+        let resource = serde_json::from_slice(schema).unwrap();
+        registry = registry
+            .add(
+                format!("http://cyclonedx.org/schema/{name}.schema.json"),
+                resource,
+            )
+            .unwrap();
+    }
+    let registry = registry.prepare().unwrap();
+    let schema = serde_json::from_slice(include_bytes!("schemas/bom-1.7.schema.json")).unwrap();
+    let validator = jsonschema::options()
+        .with_registry(&registry)
+        .build(&schema)
+        .unwrap();
+    assert_eq!(
+        validator
+            .iter_errors(&bill)
+            .next()
+            .map(|error| error.to_string()),
+        None
+    );
+    let assets = bill["components"].as_array().unwrap();
+    assert!(assets.len() >= 4, "{assets:?}");
+    let reference = &bill["services"][0]["bom-ref"];
+    for asset in assets {
+        let properties = asset["properties"].as_array().unwrap();
+        assert!(properties
+            .iter()
+            .any(|p| p["name"] == "oyzu-cbom:evidence" && p["value"] == "server"));
+        let observation: serde_json::Value = properties
+            .iter()
+            .find(|p| p["name"] == "oyzu-cbom:server-observation")
+            .map(|p| serde_json::from_str(p["value"].as_str().unwrap()).unwrap())
+            .unwrap_or_else(|| panic!("missing service and offer for {}", asset["name"]));
+        assert_eq!(&observation["service"], reference);
+        assert_eq!(observation["offer"], 1);
+    }
+    assert!(bill["compositions"][0]["aggregate"] == "incomplete");
+    let json = String::from_utf8(output.stdout).unwrap();
+    assert!(!json.contains("subjectName") && !json.contains("issuerName"));
 }
