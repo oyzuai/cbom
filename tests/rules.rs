@@ -388,7 +388,8 @@ fn nist_all_classical_tls_groups_and_a_mixed_list() {
 }
 
 fn offered_group_place(line: u64) -> Value {
-    json!({"location":"nginx.conf","line":line,"symbol":"ssl_ecdh_curve","additionalContext":"config"})
+    json!({"location":"nginx.conf","line":line,"symbol":"ssl_ecdh_curve",
+        "additionalContext":"config from column 3"})
 }
 
 fn offered_x25519(lines: &[u64]) -> Value {
@@ -567,8 +568,11 @@ fn unlinked_or_omitted_tls_group_places_stay_unknown() {
             );
         }
     }
+    let note = "nginx.conf:3 (ssl_ecdh_curve): names a group that is not known";
+    let detail = json!({"count":1,"example":"nginx.conf:3 (ssl_ecdh_curve)","note":note});
     let coverage = json!({"name":"server","type":"application","properties":[
-        {"name":"oyzu-cbom:not-read","value":"nginx.conf:3 (ssl_ecdh_curve): names a group that is not known"}
+        {"name":"oyzu-cbom:not-read","value":note},
+        {"name":"oyzu-cbom:not-read-detail","value":detail.to_string()}
     ]});
     let report = check_offered_tls(
         &files,
@@ -681,8 +685,8 @@ fn live_and_saved_reports_use_the_same_tls_offer() {
         rules::Rules,
         sarif,
     };
-    let place =
-        json!({"location":"nginx.conf","line":3,"symbol":"ssl_ecdh_curve","evidence":"config"});
+    let place = json!({"location":"nginx.conf","line":3,"symbol":"ssl_ecdh_curve",
+            "caller":"column 3","evidence":"config"});
     let findings = json!({
         "detectors": [{"name":"cryptography","state":"covered"}],
         "findings": {"cryptography":[

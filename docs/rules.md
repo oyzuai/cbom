@@ -181,8 +181,8 @@ X25519 or secp256k1 outside its claims.
 | `eddsa-transition` | EdDSA at 128 or more bits. Deprecation from 2031, disallowance from 2036. | A generic EdDSA finding can lack a parameter set and strength. | [IR 8547, October 2026, Table 2](https://doi.org/10.6028/NIST.IR.8547) |
 | `ffdh-transition` | Standalone finite-field key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM may lack the group or strength. The scanner has no separate finite-field MQV identifier. | [IR 8547, October 2026, Table 4](https://doi.org/10.6028/NIST.IR.8547) |
 | `ecdh-transition` | Standalone elliptic-curve key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM cannot show the group negotiated or the security properties of a hybrid combiner. The scanner has no separate elliptic-curve MQV identifier. | [IR 8547, October 2026, Table 4 and section 3.2.1](https://doi.org/10.6028/NIST.IR.8547) |
-| `tls-key-exchange-transition` | A complete explicit TLS group list with only recognized classical groups in scope. Deprecation from 2031, disallowance from 2036. | A hybrid or an unresolved list member leaves the answer open, as do defaults and lists supplied at runtime. | [IR 8547, October 2026, Table 4 and section 4.2](https://doi.org/10.6028/NIST.IR.8547) |
-| `tdea-encryption` | TDEA encryption from January 1, 2024. | Most readers cannot determine cipher direction. The inventory also cannot identify exceptions in other NIST guidance. This row uses the date that applies to both two-key and three-key TDEA. | [SP 800-131A Rev. 2, March 2019, Table 1](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+| `tls-key-exchange-transition` | A complete explicit TLS group list with only recognized classical groups in scope. Deprecation from 2031, disallowance from 2036. | A mixed list or an unresolved member leaves the answer open, as do defaults and lists supplied at runtime. | [IR 8547, October 2026, Table 4 and section 4.2](https://doi.org/10.6028/NIST.IR.8547) |
+| `tdea-encryption` | The rule starts on January 1, 2024, the cutoff for three-key TDEA encryption. Two-key TDEA encryption was already disallowed. | Most readers cannot determine cipher direction. The inventory also cannot identify exceptions in other NIST guidance. | [SP 800-131A Rev. 2, March 2019, Table 1](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
 | `sha1-generation` | SHA-1 signature generation. | A digest, a stored signature, or an asset-wide operation over several places leaves generation open. The inventory cannot identify protocol-specific exceptions. | [SP 800-131A Rev. 2, March 2019, Table 8](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
 
 A named hybrid such as `X25519MLKEM768` combines X25519 and ML-KEM-768.
@@ -196,7 +196,13 @@ program call still gets its own answer.
 An incompletely read list leaves the answer unknown at every setting
 the coverage note could refer to.
 A custom ECDH or FFDH family rule can match an offered classical group
-when no rule in force already judges the classical TLS offer.
+when no TLS list rule in force already matches the same setting.
+
+A kept result for a hybrid-only or ML-KEM-only offer and a mixed-offer
+explanation require a CBOM with the explicit offered groups and their
+setting locations. An occurrence that records only a complete classical
+list can still break the TLS transition rule. An occurrence that lacks
+both kinds of evidence leaves the list unknown.
 
 The three recognized TLS hybrids have equivalent compact and expanded
 spellings, for example `X25519MLKEM768` and `X25519 + ML-KEM-768`.

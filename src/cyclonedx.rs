@@ -356,6 +356,12 @@ pub fn coverage(record: &Value) -> Vec<Value> {
             .filter_map(Value::as_str)
             .map(|part| property("not-read", part)),
     );
+    if let Some(gaps) = record["details"]["coverage_gaps"].as_array() {
+        out.extend(
+            gaps.iter()
+                .map(|gap| property("not-read-detail", &gap.to_string())),
+        );
+    }
     let covers = record["covers"].as_array().into_iter().flatten();
     out.extend(
         covers

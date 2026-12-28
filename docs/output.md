@@ -269,6 +269,10 @@ the version names found across places. SARIF includes an occurrence's version
 object in the result's `tls_versions` property. A scan writes occurrence facts
 whether or not it evaluates rules.
 
+When a scan records configured groups, `oyzu-cbom:not-read-detail` carries
+the coverage note, its count, and its original example as separate fields
+in a JSON string. The display note stays in `oyzu-cbom:not-read`.
+
 Compared with v0.2.0, occurrence facts also appear in a scan that runs without
 rules. Their addition can change the CycloneDX serial number. Enabling rules
 does not change the CycloneDX document for the same scan.

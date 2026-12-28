@@ -1525,11 +1525,23 @@ impl Detector for Cryptography {
     }
 
     fn details(&mut self) -> Value {
-        if self.library_report.is_empty() {
-            Value::Null
-        } else {
-            json!({"libraries": std::mem::take(&mut self.library_report)})
+        let mut details = Value::Null;
+        if !self.library_report.is_empty() {
+            details["libraries"] = json!(std::mem::take(&mut self.library_report));
         }
+        if !self.unread.is_empty()
+            && self
+                .findings
+                .values()
+                .any(|finding| !finding.set_groups.is_empty())
+        {
+            let notes = lines(&self.unread, self.short_coverage_paths);
+            let gaps: Vec<_> = self.unread.values().zip(notes).map(|((count, example), note)| {
+                json!({"count": count, "example": example, "note": note})
+            }).collect();
+            details["coverage_gaps"] = json!(gaps);
+        }
+        details
     }
 }
 

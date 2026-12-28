@@ -845,12 +845,26 @@ struct Place<'a> {
     uses: Option<u16>,
     versions: TlsVersions,
     offer: Option<TlsOffer>,
+    tls_rule_applies: bool,
     invalid: bool,
     fields: u8,
     aggregate: bool,
 }
 
 impl<'a> Place<'a> {
+    fn for_asset(component: &'a Value, asset: &Asset<'_>) -> Self {
+        if asset.combined {
+            return Self::default();
+        }
+        Self {
+            evidence: only(properties(component, "oyzu-cbom:evidence")),
+            ships: only(properties(component, "oyzu-cbom:ships")),
+            check: only(properties(component, "oyzu-cbom:certificate-check")),
+            uses: Some(asset.functions),
+            ..Self::default()
+        }
+    }
+
     fn live(place: &'a Value) -> Self {
         Self {
             path: place["location"].as_str().filter(|path| !path.is_empty()),
@@ -908,13 +922,7 @@ impl Rule {
         matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
     }
 
-    fn ask(
-        &self,
-        asset: &Asset<'_>,
-        place: &Place<'_>,
-        library_unknown: bool,
-        tls_row: bool,
-    ) -> Answer {
+    fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
         if place.invalid {
             return Answer::Unknown;
         }
@@ -996,9 +1004,9 @@ impl Rule {
             return scope;
         }
         let offer_scope = match offer {
-            Some(TlsOffer::Classical) if tls_row => Answer::Kept,
+            Some(TlsOffer::Classical) if place.tls_rule_applies => Answer::Kept,
             Some(TlsOffer::Modern) => Answer::Kept,
-            Some(TlsOffer::Mixed | TlsOffer::Open) => Answer::Unknown,
+            Some(TlsOffer::Mixed | TlsOffer::Ambiguous | TlsOffer::Open) => Answer::Unknown,
             Some(TlsOffer::Classical) | None => Answer::Broken,
         };
         let evidence = place.evidence.filter(|word| EVIDENCE.contains(word));
@@ -1059,7 +1067,7 @@ impl Rule {
                 return match offer {
                     TlsOffer::Classical => Some(true),
                     TlsOffer::Modern => Some(false),
-                    TlsOffer::Mixed | TlsOffer::Open => None,
+                    TlsOffer::Mixed | TlsOffer::Ambiguous | TlsOffer::Open => None,
                 };
             }
             (uses & crypto::use_bit("tls-classical-groups") != 0
@@ -1136,8 +1144,6 @@ struct Row<'a> {
     broken_at: Vec<String>,
     scheduled_at: Vec<String>,
     unknown_at: Vec<String>,
-    #[serde(skip)]
-    tls_row: bool,
 }
 
 #[derive(Serialize)]
@@ -1261,10 +1267,6 @@ struct Evaluation<'a> {
 
 impl<'a> Evaluation<'a> {
     fn new(rules: &'a Rules, record_occurrences: bool) -> Self {
-        let active_tls_row = rules
-            .rules
-            .iter()
-            .any(|rule| rule.tls_classical_groups.is_some() && rule.active(rules.date()));
         Self {
             rules,
             report: Report {
@@ -1280,13 +1282,6 @@ impl<'a> Evaluation<'a> {
                         disallowed_from: rule.disallowed_from.map(|date| date.to_string()),
                         deprecated: rule.deprecated_from.map(|from| rules.date() >= from),
                         active: rule.disallowed_from.map(|_| rule.active(rules.date())),
-                        // Rows scheduled together also share the TLS list decision.
-                        tls_row: active_tls_row
-                            || !rule.active(rules.date())
-                                && rules.rules.iter().any(|other| {
-                                    other.tls_classical_groups.is_some()
-                                        && other.disallowed_from == rule.disallowed_from
-                                }),
                         ..Row::default()
                     })
                     .collect(),
@@ -1351,7 +1346,7 @@ impl<'a> Evaluation<'a> {
             {
                 continue;
             }
-            let answer = rule.ask(asset, place, self.rules.library_unknown, row.tls_row);
+            let answer = rule.ask(asset, place, self.rules.library_unknown);
             let (count, places) = match (answer, row.active) {
                 (Answer::Kept, _) => {
                     row.kept = row.kept.saturating_add(observations);
@@ -1380,6 +1375,9 @@ impl<'a> Evaluation<'a> {
                         ),
                         Some(TlsOffer::Open) => {
                             path.push_str(" (cannot tell which TLS groups belong to this setting)")
+                        }
+                        Some(TlsOffer::Ambiguous) => {
+                            path.push_str(" (more than one setting could share this location)")
                         }
                         _ => {}
                     }
@@ -1457,15 +1455,20 @@ impl Rules {
         let metadata = document["metadata"]
             .get("component")
             .map_or(&[][..], std::slice::from_ref);
-        let offers = if self
+        let mut offers = if self
             .rules
             .iter()
             .any(|rule| rule.tls_classical_groups.is_some() || rule.exchange_family())
         {
-            OfferIndex::read(components.iter().chain(metadata), &|n| evaluation.spend(n))?
+            OfferIndex::read(
+                components.iter().chain(metadata),
+                list(document, "dependencies")?,
+                &|n| evaluation.spend(n),
+            )?
         } else {
             OfferIndex::default()
         };
+        evaluation.mark_tls_rules(components.iter().chain(metadata), &mut offers)?;
         let supports_crypto = matches!(document["specVersion"].as_str(), Some("1.6" | "1.7"));
         let own = supports_crypto
             && document["metadata"]["tools"]["components"]
@@ -1550,6 +1553,7 @@ enum TlsOffer {
     Classical,
     Modern,
     Mixed,
+    Ambiguous,
     Open,
 }
 
@@ -1608,7 +1612,6 @@ fn configured(occurrence: &Value, aggregate_config: bool) -> bool {
 }
 
 type OfferKey<'a> = (&'a str, u64, &'a str, &'a str);
-type SettingLocation<'a> = (&'a str, u64, &'a str);
 
 fn offer_path(place: &Value) -> Option<&str> {
     place["location"]
@@ -1627,19 +1630,33 @@ fn offer_key(place: &Value) -> Option<OfferKey<'_>> {
     ))
 }
 
-fn unread_setting(note: &str) -> Option<(&str, &str)> {
-    let (location, _) = note.split_once("): ")?;
-    location.rsplit_once(" (")
+fn setting_example((path, line, symbol, _): OfferKey<'_>) -> String {
+    format!("{path}:{line} ({symbol})")
 }
 
-fn unread_site(note: &str) -> Option<SettingLocation<'_>> {
-    let (place, symbol) = unread_setting(note)?;
-    let (path, line) = place.rsplit_once(':')?;
-    Some((path, line.parse().ok()?, symbol))
+fn non_tls_gap(note: &str) -> bool {
+    [
+        "uses a .NET signature whose hash could not be read",
+        "is a cryptography library, and the algorithms it offers are not listed",
+    ]
+    .into_iter()
+    .any(|reason| {
+        note.strip_suffix(reason)
+            .is_some_and(|before| before.is_empty() || before.ends_with(": "))
+    })
+}
+
+fn distinguished_setting(context: &str) -> bool {
+    context
+        .strip_prefix("config from column ")
+        .and_then(|rest| rest.split(|letter: char| !letter.is_ascii_digit()).next())
+        .and_then(|column| column.parse::<u64>().ok())
+        .is_some_and(|column| column > 0)
 }
 
 #[derive(Default)]
-struct OfferedSet {
+struct OfferedSet<'a> {
+    reference: Option<&'a str>,
     allowed: u32,
     named: u32,
     open: bool,
@@ -1649,12 +1666,15 @@ struct OfferedSet {
 struct OfferIndex<'a> {
     sites: BTreeMap<OfferKey<'a>, (usize, u32)>,
     paths: BTreeSet<&'a str>,
-    sets: Vec<OfferedSet>,
+    sets: Vec<OfferedSet<'a>>,
     allowed: u32,
     unplaced: u32,
     path_open: bool,
-    unread: BTreeSet<SettingLocation<'a>>,
-    grouped_unread: bool,
+    unread_examples: BTreeSet<String>,
+    cited_by_unread: BTreeSet<&'a str>,
+    unscoped_unread: bool,
+    scoped_unread: bool,
+    judged: BTreeSet<OfferKey<'a>>,
 }
 
 fn visit_components<'a>(
@@ -1671,6 +1691,7 @@ fn visit_components<'a>(
 impl<'a> OfferIndex<'a> {
     fn read(
         components: impl Iterator<Item = &'a Value> + Clone,
+        dependencies: &'a [Value],
         spend: &impl Fn(usize) -> Result<(), String>,
     ) -> Result<Self, String> {
         let mut index = Self::default();
@@ -1679,17 +1700,19 @@ impl<'a> OfferIndex<'a> {
             if !tls_component(component) {
                 return Ok(());
             }
-            let mut allowed = properties(component, ALLOWED_GROUP).peekable();
+            let mut allowed = property_values(component, ALLOWED_GROUP).peekable();
             if allowed.peek().is_none() {
                 return Ok(());
             }
             let mut set = OfferedSet {
+                reference: component["bom-ref"].as_str(),
                 open: properties(component, MORE_OCCURRENCES).next().is_some(),
                 ..OfferedSet::default()
             };
-            for name in allowed {
-                spend(16 + name.len())?;
-                let bit = group_bit(name);
+            for value in allowed {
+                let name = value.as_str();
+                spend(16 + name.map_or(0, str::len))?;
+                let bit = name.map_or(0, group_bit);
                 set.allowed |= bit;
                 set.open |= bit == 0;
             }
@@ -1740,29 +1763,9 @@ impl<'a> OfferIndex<'a> {
         if index.sets.is_empty() {
             return Ok(index);
         }
+        index.read_gaps(components.clone(), dependencies, spend)?;
         visit_components(components, &mut |component| {
             spend(16)?;
-            for note in properties(component, "oyzu-cbom:not-read") {
-                spend(note.len())?;
-                if note
-                    .split_once(" times, such as in ")
-                    .or_else(|| note.split_once(" times: "))
-                    .is_some_and(|(count, _)| count.parse::<u64>().is_ok_and(|count| count > 1))
-                {
-                    // The example cannot locate any of the other notes with this reason.
-                    index.grouped_unread = true;
-                } else if let Some(at) = unread_site(note).filter(|&(path, line, symbol)| {
-                    index
-                        .sites
-                        .range((path, line, symbol, "")..)
-                        .next()
-                        .is_some_and(|(&(file, row, name, _), _)| {
-                            (file, row, name) == (path, line, symbol)
-                        })
-                }) {
-                    index.unread.insert(at);
-                }
-            }
             if component["type"] != "cryptographic-asset" || tls_component(component) {
                 return Ok(());
             }
@@ -1801,6 +1804,97 @@ impl<'a> OfferIndex<'a> {
         Ok(index)
     }
 
+    fn read_gaps(
+        &mut self,
+        components: impl IntoIterator<Item = &'a Value>,
+        dependencies: &'a [Value],
+        spend: &impl Fn(usize) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut owners = BTreeSet::new();
+        let mut locators = None;
+        visit_components(components, &mut |component| {
+            spend(16)?;
+            let mut localized = BTreeMap::new();
+            for value in property_values(component, "oyzu-cbom:not-read-detail") {
+                let Some(text) = value.as_str().filter(|text| text.len() <= 16 * 1024) else {
+                    continue;
+                };
+                spend(text.len())?;
+                let Ok(Unique(detail)) = serde_json::from_str(text) else {
+                    continue;
+                };
+                let Some(note) = detail["note"].as_str() else {
+                    continue;
+                };
+                let example = detail["example"].as_str().filter(|_| detail["count"] == 1);
+                let example = if let Some(example) = example {
+                    if locators.is_none() {
+                        let mut addresses = BTreeSet::new();
+                        for &key in self.sites.keys() {
+                            spend(32 + key.0.len() + key.2.len())?;
+                            addresses.insert(setting_example(key));
+                        }
+                        locators = Some(addresses);
+                    }
+                    locators
+                        .as_ref()
+                        .filter(|sites| sites.contains(example))
+                        .map(|_| example.to_owned())
+                } else {
+                    None
+                };
+                localized
+                    .entry(note.to_owned())
+                    .and_modify(|known| *known = None)
+                    .or_insert(example);
+            }
+            for value in property_values(component, "oyzu-cbom:not-read") {
+                let note = value.as_str().unwrap_or_default();
+                spend(16 + note.len())?;
+                if non_tls_gap(note) {
+                    continue;
+                }
+                if let Some(Some(example)) = localized.get(note) {
+                    self.unread_examples.insert(example.clone());
+                } else if let Some(owner) = component["bom-ref"].as_str() {
+                    spend(owner.len())?;
+                    owners.insert(owner);
+                } else {
+                    self.unscoped_unread = true;
+                }
+            }
+            Ok(())
+        })?;
+        self.scoped_unread = !owners.is_empty();
+        let mut resolved = BTreeSet::new();
+        for dependency in dependencies {
+            spend(16)?;
+            let Some(owner) = dependency["ref"]
+                .as_str()
+                .filter(|owner| owners.contains(owner))
+            else {
+                continue;
+            };
+            let Some(uses) = dependency["dependsOn"].as_array() else {
+                continue;
+            };
+            for value in uses
+                .iter()
+                .chain(dependency["provides"].as_array().into_iter().flatten())
+            {
+                let Some(reference) = value.as_str() else {
+                    self.unscoped_unread = true;
+                    continue;
+                };
+                spend(16 + reference.len())?;
+                self.cited_by_unread.insert(reference);
+            }
+            resolved.insert(owner);
+        }
+        self.unscoped_unread |= !owners.is_subset(&resolved);
+        Ok(())
+    }
+
     fn may_be_setting(&self, occurrence: &Value) -> bool {
         self.path_open || offer_path(occurrence).is_none_or(|path| self.paths.contains(path))
     }
@@ -1830,8 +1924,13 @@ impl<'a> OfferIndex<'a> {
                 || set.named != set.allowed
                 || set.allowed & self.unplaced != 0
                 || *groups == 0
-                || self.unread.contains(&(key.0, key.1, key.2))
-                || self.grouped_unread
+                || self.unscoped_unread
+                || self.scoped_unread
+                    && set
+                        .reference
+                        .is_none_or(|reference| self.cited_by_unread.contains(reference))
+                || !self.unread_examples.is_empty()
+                    && self.unread_examples.contains(&setting_example(*key))
             {
                 return Some(TlsOffer::Open);
             }
@@ -1840,7 +1939,8 @@ impl<'a> OfferIndex<'a> {
                     match (groups & CLASSICAL_MASK != 0, groups & !CLASSICAL_MASK != 0) {
                         (true, false) => TlsOffer::Classical,
                         (false, true) => TlsOffer::Modern,
-                        (true, true) => TlsOffer::Mixed,
+                        (true, true) if distinguished_setting(key.3) => TlsOffer::Mixed,
+                        (true, true) => TlsOffer::Ambiguous,
                         (false, false) => TlsOffer::Open,
                     },
                 );
@@ -1851,6 +1951,59 @@ impl<'a> OfferIndex<'a> {
 }
 
 impl Evaluation<'_> {
+    fn mark_tls_rules<'a>(
+        &self,
+        components: impl IntoIterator<Item = &'a Value>,
+        offers: &mut OfferIndex<'a>,
+    ) -> Result<(), String> {
+        if offers.sites.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<_> = self
+            .rules
+            .rules
+            .iter()
+            .filter(|rule| rule.tls_classical_groups.is_some() && rule.active(self.rules.date()))
+            .collect();
+        if rows.is_empty() {
+            return Ok(());
+        }
+        visit_components(components, &mut |component| {
+            self.spend(16)?;
+            if !tls_component(component)
+                || property_values(component, ALLOWED_GROUP).next().is_none()
+            {
+                return Ok(());
+            }
+            let asset = Asset::saved(component);
+            let defaults = Place::for_asset(component, &asset);
+            let occurrences = list(&component["evidence"], "occurrences")?;
+            let (facts, _) = self.place_facts(component, occurrences.len())?;
+            for (index, occurrence) in occurrences.iter().enumerate() {
+                self.spend(16)?;
+                let Some(key) = offer_key(occurrence) else {
+                    continue;
+                };
+                let mut place = Place::saved(
+                    occurrence,
+                    &defaults,
+                    facts.get(&(index as u64)).copied().unwrap_or_default(),
+                );
+                place.offer = offers.at(true, 0, occurrence, place.evidence);
+                if !matches!(place.offer, Some(TlsOffer::Classical)) {
+                    continue;
+                }
+                self.spend(rows.len() * (256 + key.0.len().min(513)))?;
+                if rows.iter().any(|row| {
+                    row.ask(&asset, &place, self.rules.library_unknown) == Answer::Broken
+                }) {
+                    offers.judged.insert(key);
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn tls_groups(&mut self, component: &Value) -> Result<(), String> {
         let protocol = &component["cryptoProperties"]["protocolProperties"];
         if !self.rules.report_tls_groups || protocol["type"] != "tls" {
@@ -1935,7 +2088,7 @@ impl Evaluation<'_> {
     }
 
     fn place_facts(
-        &mut self,
+        &self,
         component: &Value,
         count: usize,
     ) -> Result<(BTreeMap<u64, Place<'static>>, usize), String> {
@@ -2065,23 +2218,13 @@ impl Evaluation<'_> {
             } else {
                 (
                     tls_component(component)
-                        && properties(component, ALLOWED_GROUP).next().is_some(),
+                        && property_values(component, ALLOWED_GROUP).next().is_some(),
                     component["name"].as_str().map_or(0, group_bit),
                 )
             };
             let places = list(&component["evidence"], "occurrences")?;
             let check = only(properties(component, "oyzu-cbom:certificate-check"));
-            let mut asset_place = if asset.combined {
-                Place::default()
-            } else {
-                Place {
-                    evidence: only(properties(component, "oyzu-cbom:evidence")),
-                    ships: only(properties(component, "oyzu-cbom:ships")),
-                    check,
-                    uses: Some(asset.functions),
-                    ..Place::default()
-                }
-            };
+            let mut asset_place = Place::for_asset(component, &asset);
             if places.is_empty() {
                 asset_place.offer = offers.at(tls_offer, group, &Value::Null, asset_place.evidence);
                 self.observe(&asset, &asset_place, fallback)?;
@@ -2095,6 +2238,8 @@ impl Evaluation<'_> {
                 let facts = facts.get(&(index as u64)).copied().unwrap_or_default();
                 let mut observed = Place::saved(place, &asset_place, facts);
                 observed.offer = offers.at(tls_offer, group, place, observed.evidence);
+                observed.tls_rule_applies =
+                    offer_key(place).is_some_and(|key| offers.judged.contains(&key));
                 let matched = self.observe_count(&asset, &observed, fallback, 1)?;
                 if let Some(rule) = matched.filter(|_| self.record_occurrences) {
                     broken.push((index, rule));
