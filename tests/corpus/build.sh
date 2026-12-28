@@ -229,6 +229,7 @@ tool webpack --mode production --target node --entry ./index.js --output-library
 cp "$work/webpack/node-webpack.js" "$out"
 tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
 cp "$node_src/web.ts" "$node_src/page.html" "$out"
+python3 "$here/cipher-marks.py"
 # One program as it is written, and as it is shipped with its source map.
 packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$here/src/joined/node" .
 mkdir -p "$work/shipped/node_modules"

@@ -1,9 +1,8 @@
 use oyzu_cbom::{
+    compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, path_text, printable,
-    rules::Rules,
-    sarif, terminal_name, text,
+    join, path_text, printable, sarif, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -17,12 +16,14 @@ use std::{
 };
 
 struct Options {
+    diff: bool,
     check: bool,
     rules: Option<PathBuf>,
     strict: bool,
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
     kept: Option<PathBuf>,
+    baseline: Option<PathBuf>,
     format: Option<Format>,
     output: Option<PathBuf>,
 }
@@ -33,15 +34,21 @@ enum Format {
     Sarif,
     Text,
     Json,
+    Markdown,
 }
 
 fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--rules RULES [--strict]]
-                    [--format cyclonedx|sarif|text|json] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--output FILE] [ARTIFACT...]
+       {TOOL} scan --rules RULES [--strict] [--format FORMAT] [ARTIFACT...]
        {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
+       {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
+
+Scan writes cyclonedx, sarif or text. With --baseline it can also write json or
+markdown, and those and text then say what changed since OLD. Diff compares two
+CycloneDX files and writes text if no format is given.
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
@@ -49,7 +56,7 @@ the checkout that the artifact was built from, and what is in the source and
 doesn't ship. Without an artifact, the source is read by itself. With no format
 or output file specified, a terminal gets text and redirected output gets
 CycloneDX. With a document format, unread parts also go to standard error.
-Without rules, a completed scan exits with 0 even when nothing could be read.
+Having read nothing is an answer too, so the program ends with 0 then as well.
 
 --rules takes broken-today or a rules file. Exit 3 means a rule was broken.
 --strict also exits 4 for unknown answers or parts that weren't read.
@@ -64,20 +71,11 @@ in your own profile because ownership isn't checked. Clean up entries yourself."
 
 /// `None` asks for the usage.
 fn options() -> Result<Option<Options>, String> {
-    let mut options = Options {
-        check: false,
-        rules: None,
-        strict: false,
-        paths: Vec::new(),
-        source: None,
-        kept: None,
-        format: None,
-        output: None,
-    };
     let mut arguments = std::env::args_os().skip(1);
-    match arguments.next() {
-        Some(command) if command == "scan" => {}
-        Some(command) if command == "check" => options.check = true,
+    let (diff, check) = match arguments.next() {
+        Some(command) if command == "scan" => (false, false),
+        Some(command) if command == "diff" => (true, false),
+        Some(command) if command == "check" => (false, true),
         Some(asks) if asks == "--help" || asks == "-h" => return Ok(None),
         Some(version) if version == "--version" => {
             println!("{TOOL} {}", env!("CARGO_PKG_VERSION"));
@@ -85,7 +83,19 @@ fn options() -> Result<Option<Options>, String> {
         }
         Some(other) => return Err(format!("{} is not a command", other.to_string_lossy())),
         None => return Err("say what to do".to_owned()),
-    }
+    };
+    let mut options = Options {
+        diff,
+        check,
+        rules: None,
+        strict: false,
+        paths: Vec::new(),
+        source: None,
+        kept: None,
+        baseline: None,
+        format: None,
+        output: None,
+    };
     let mut only_paths = false;
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
@@ -95,30 +105,45 @@ fn options() -> Result<Option<Options>, String> {
             Some("--format") => {
                 let format = arguments.next();
                 options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
-                    Some("cyclonedx") => Format::CycloneDx,
+                    Some("cyclonedx") if !diff => Format::CycloneDx,
                     Some("sarif") => Format::Sarif,
                     Some("text") => Format::Text,
                     Some("json") => Format::Json,
-                    _ => return Err("--format takes cyclonedx, sarif, text, or json".to_owned()),
+                    Some("markdown") => Format::Markdown,
+                    _ if diff => {
+                        return Err("--format takes text, json, markdown, or sarif".to_owned())
+                    }
+                    _ => {
+                        return Err(
+                            "--format takes cyclonedx, sarif, or text, and json or markdown with --baseline"
+                                .to_owned(),
+                        )
+                    }
                 });
             }
-            Some("--rules") => {
+            Some("--rules") if !diff => {
                 if options.rules.is_some() {
                     return Err("give --rules once".to_owned());
                 }
                 let rules = arguments.next().ok_or("--rules takes a set name or file")?;
                 options.rules = Some(rules.into());
             }
-            Some("--strict") => options.strict = true,
+            Some("--strict") if !diff => options.strict = true,
             Some("--output" | "-o") => {
                 let file = arguments.next().ok_or("--output takes a file name")?;
                 options.output = Some(file.into());
             }
-            Some("--source") => {
+            Some("--source") if !diff => {
                 let folder = arguments.next().ok_or("--source takes a folder")?;
                 options.source = Some(folder.into());
             }
-            Some("--kept") => {
+            Some("--baseline") if !diff => {
+                let file = arguments
+                    .next()
+                    .ok_or("--baseline takes a CycloneDX file")?;
+                options.baseline = Some(file.into());
+            }
+            Some("--kept") if !diff => {
                 let folder = arguments.next().ok_or("--kept takes a folder name")?;
                 options.kept = Some(folder.into());
             }
@@ -128,24 +153,43 @@ fn options() -> Result<Option<Options>, String> {
             _ => options.paths.push(argument.into()),
         }
     }
-    if options.check {
+    if check {
         if options.paths.len() != 1
             || options.rules.is_none()
             || options.source.is_some()
             || options.kept.is_some()
+            || options.baseline.is_some()
             || options.output.is_some()
-            || matches!(options.format, Some(Format::CycloneDx | Format::Sarif))
+            || matches!(
+                options.format,
+                Some(Format::CycloneDx | Format::Sarif | Format::Markdown)
+            )
         {
             return Err(
                 "check takes one CBOM, --rules, and optionally --strict and --format text|json"
                     .to_owned(),
             );
         }
-    } else if options.paths.is_empty() && options.source.is_none() {
-        return Err("name at least one artifact, or --source with a folder".to_owned());
+        return Ok(Some(options));
     }
-    if options.rules.is_none() && (options.strict || options.format == Some(Format::Json)) {
-        return Err("--strict and --format json require --rules".to_owned());
+    if options.rules.is_some() && options.baseline.is_some() {
+        return Err("--rules and --baseline select different reports".to_owned());
+    }
+    if options.strict && options.rules.is_none() {
+        return Err("--strict requires --rules".to_owned());
+    }
+    if diff && options.paths.len() != 2 {
+        return Err("diff takes two CycloneDX files, OLD and NEW".to_owned());
+    }
+    if !diff
+        && options.baseline.is_none()
+        && (options.format == Some(Format::Markdown)
+            || options.format == Some(Format::Json) && options.rules.is_none())
+    {
+        return Err("json needs --rules or --baseline, and markdown needs --baseline".to_owned());
+    }
+    if options.paths.is_empty() && options.source.is_none() {
+        return Err("name at least one artifact, or --source with a folder".to_owned());
     }
     Ok(Some(options))
 }
@@ -178,7 +222,21 @@ struct Scanned {
 }
 
 fn run(options: &Options) -> Result<u8, String> {
-    let mut stdout = io::stdout();
+    let read =
+        |path: &Path| compare::read(path).map_err(|error| format!("{}: {error}", path.display()));
+    if options.diff {
+        let old = read(&options.paths[0])?;
+        let new = read(&options.paths[1])?;
+        let report = compare::compare(&old, &new)?;
+        let bytes = match options.format.unwrap_or(Format::Text) {
+            Format::Sarif => json_bytes(&sarif::diff(&report))?,
+            Format::CycloneDx | Format::Json => json_bytes(&report.json())?,
+            Format::Text => report.text(false).into_bytes(),
+            Format::Markdown => report.text(true).into_bytes(),
+        };
+        write(options, &bytes)?;
+        return Ok(0);
+    }
     let rules = options.rules.as_deref().map(Rules::load).transpose()?;
     if options.check {
         let rules = rules.as_ref().ok_or("check requires --rules")?;
@@ -188,11 +246,17 @@ fn run(options: &Options) -> Result<u8, String> {
         } else {
             report.text().into_bytes()
         };
-        stdout
-            .write_all(&bytes)
-            .map_err(|error| error.to_string())?;
+        write(options, &bytes)?;
         return Ok(report.status());
     }
+    let baseline = options.baseline.as_deref().map(read).transpose()?;
+    if baseline
+        .as_ref()
+        .is_some_and(|bill| !compare::is_native(bill))
+    {
+        return Err("--baseline requires a CycloneDX scan written by oyzu-cbom".to_owned());
+    }
+    let stdout = io::stdout();
     let terminal = options.output.is_none() && stdout.is_terminal();
     let format = options.format.unwrap_or(if terminal {
         Format::Text
@@ -218,23 +282,44 @@ fn run(options: &Options) -> Result<u8, String> {
     if reused != 0 {
         eprintln!("{TOOL}: reused {reused} image layers from --kept");
     }
-    let cbom = (rules.is_some() || format == Format::CycloneDx)
-        .then(|| bill_with_reuse(&artifacts, reused));
-    let mut report = rules
+    let mut bill = if baseline.is_some() || rules.is_some() || format == Format::CycloneDx {
+        cyclonedx::bill(&artifacts)
+    } else {
+        Value::Null
+    };
+    let report = baseline
         .as_ref()
-        .zip(cbom.as_ref())
-        .map(|(rules, document)| match format {
-            Format::Sarif => rules.check_document_for_sarif(document, options.strict),
-            _ => rules.check_document(document, options.strict),
+        .map(|old| compare::compare(old, &bill))
+        .transpose()?;
+    if let Some(report) = &report {
+        for warning in &report.warnings {
+            eprintln!("Cannot fully compare: {}", terminal_name(warning));
+        }
+        for scan in &scanned {
+            summary(&scan.name, &scan.answer);
+        }
+    }
+    let mut checked = rules
+        .as_ref()
+        .map(|rules| match format {
+            Format::Sarif => rules.check_document_for_sarif(&bill, options.strict),
+            _ => rules.check_document(&bill, options.strict),
         })
         .transpose()?;
-    let status = report.as_ref().map_or(0, |report| report.status());
-    if let Some(report) = report.as_ref().filter(|_| format != Format::Json) {
+    let status = checked.as_ref().map_or(0, |report| report.status());
+    if let Some(report) = checked.as_ref().filter(|_| format != Format::Json) {
         eprint!("{}", report.text());
     }
-    let bytes = match format {
-        Format::Json => json_bytes(report.as_ref().ok_or("--format json requires --rules")?)?,
-        Format::Text => {
+    let bytes = match (format, &report) {
+        (Format::Text | Format::Markdown, Some(report)) => {
+            report.text(format == Format::Markdown).into_bytes()
+        }
+        (Format::Json, Some(report)) => json_bytes(&report.json())?,
+        (Format::Json, None) => {
+            json_bytes(checked.as_ref().ok_or("json needs --rules or --baseline")?)?
+        }
+        (Format::Markdown, None) => return Err("markdown needs --baseline".to_owned()),
+        (Format::Text, None) => {
             // Windows consoles do not all interpret ANSI styling.
             let colour = terminal
                 && !cfg!(windows)
@@ -242,13 +327,14 @@ fn run(options: &Options) -> Result<u8, String> {
                 && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
             text::report(&artifacts, colour).into_bytes()
         }
-        Format::CycloneDx => cyclonedx::encode(&cbom.expect("the CycloneDX bill was built"))?,
-        Format::Sarif => {
+        (Format::Sarif, _) => {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
-            let mut document = sarif::log_with_report(
-                &artifacts.iter().zip(paths).collect::<Vec<_>>(),
-                report.as_mut(),
-            );
+            let paths = artifacts.iter().zip(paths).collect::<Vec<_>>();
+            let mut document = if checked.is_some() {
+                sarif::log_with_report(&paths, checked.as_mut())
+            } else {
+                sarif::log_with_baseline(&paths, report.as_ref())
+            };
             if reused != 0 {
                 document["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
                 #[cfg(windows)]
@@ -258,36 +344,44 @@ fn run(options: &Options) -> Result<u8, String> {
             }
             json_bytes(&document)?
         }
+        (Format::CycloneDx, _) => {
+            if let Some(report) = &report {
+                report.annotate(&mut bill);
+            }
+            if reused != 0 {
+                let properties =
+                    vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+                #[cfg(windows)]
+                let properties = {
+                    let mut properties = properties;
+                    properties
+                        .push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
+                    properties
+                };
+                bill["properties"] = json!(properties);
+            }
+            json_bytes(&bill)?
+        }
     };
+    write(options, &bytes)?;
+    Ok(status)
+}
+
+fn json_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn write(options: &Options, bytes: &[u8]) -> Result<(), String> {
     match &options.output {
         Some(file) => {
             std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", path_text(file)))
         }
-        None => stdout.write_all(&bytes).map_err(|error| error.to_string()),
-    }?;
-    Ok(status)
-}
-
-fn bill_with_reuse(artifacts: &[Artifact<'_>], reused: usize) -> Value {
-    let mut document = cyclonedx::bill(artifacts);
-    if reused != 0 {
-        let properties =
-            vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
-        #[cfg(windows)]
-        let properties = {
-            let mut properties = properties;
-            properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
-            properties
-        };
-        document["properties"] = json!(properties);
+        None => io::stdout()
+            .write_all(bytes)
+            .map_err(|error| error.to_string()),
     }
-    document
-}
-
-fn json_bytes(value: &impl serde::Serialize) -> Result<Vec<u8>, String> {
-    let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    bytes.push(b'\n');
-    Ok(bytes)
 }
 
 fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
@@ -307,10 +401,15 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
         };
+        let track = options.baseline.is_some() || format == Format::CycloneDx;
+        if track {
+            detector = detector.tracking_paths();
+        }
         if options.source.is_some() {
             detector = detector.naming_all();
         }
-        if format == Format::Text {
+        let is_text = format == Format::Text && options.baseline.is_none();
+        if is_text {
             detector = detector.shortening_coverage_paths();
         }
         let (mut answer, reused) = if is_source {
@@ -327,6 +426,9 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
                 cache.as_ref(),
             )
         };
+        if track {
+            answer["unread_paths"] = detector.unread_paths();
+        }
         if answer["artifact_sha256"].is_null() && !path.is_dir() && !holds_a_key(&answer) {
             answer["artifact_sha256"] = json!(digest(&path).map_err(failed)?);
         }
@@ -334,9 +436,9 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path_text(&path)));
         }
-        if format == Format::Text {
+        if is_text {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
-        } else {
+        } else if options.baseline.is_none() {
             summary(&name, &answer);
         }
         scanned.push(Scanned {

@@ -5,10 +5,13 @@
 //! what it didn't do.
 
 use crate::{
+    compare::Report,
     crypto::{chrome_p256 as chrome, security_levels},
-    cyclonedx::{checking, findings, record, shipping, shown, Artifact},
+    cyclonedx::{
+        checking, findings, occurrence_ref, record, reference_of, shipping, shown, Artifact,
+    },
     image::Layers,
-    rules::{Report, Rules},
+    rules::{Report as RulesReport, Rules},
     TOOL,
 };
 use serde_json::{json, Value};
@@ -50,13 +53,31 @@ pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&R
 
 pub fn log_with_report(
     artifacts: &[(&Artifact, Option<&str>)],
-    mut checks: Option<&mut Report<'_>>,
+    checks: Option<&mut RulesReport<'_>>,
+) -> Value {
+    report(artifacts, None, checks)
+}
+
+pub fn log_with_baseline(
+    artifacts: &[(&Artifact, Option<&str>)],
+    baseline: Option<&Report>,
+) -> Value {
+    report(artifacts, baseline, None)
+}
+
+fn report(
+    artifacts: &[(&Artifact, Option<&str>)],
+    baseline: Option<&Report>,
+    mut checks: Option<&mut RulesReport<'_>>,
 ) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
     let mut left_out = 0;
     let mut prints: BTreeMap<String, usize> = BTreeMap::new();
-    for (artifact, path) in artifacts {
+    if let Some(baseline) = baseline {
+        notifications.extend(baseline.warnings.iter().map(|text| warning(text)));
+    }
+    for (root, (artifact, path)) in artifacts.iter().enumerate() {
         let location = |place: &str| {
             let place = from_here(place, artifact.name, *path);
             location(&place, path.is_some_and(is_absolute))
@@ -67,7 +88,10 @@ pub fn log_with_report(
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
             let description = finding["description"].as_str();
             let id = format!("{kind}/{name}");
-            for place in shown(finding["occurrences"].as_array().into_iter().flatten()) {
+            let reference = baseline.map(|_| reference_of(finding, root + 1));
+            for (index, place) in
+                shown(finding["occurrences"].as_array().into_iter().flatten()).enumerate()
+            {
                 if results.len() == MAX_RESULTS {
                     left_out += 1;
                     continue;
@@ -158,6 +182,15 @@ pub fn log_with_report(
                         }
                     }
                 }
+                if let Some((baseline, reference)) = baseline.zip(reference.as_deref()) {
+                    let reference = occurrence_ref(root + 1, index, reference, place);
+                    if let Some(state) = baseline.state(&reference) {
+                        mark_baseline(&mut result, state);
+                    }
+                    if let Some(reason) = baseline.reason(&reference) {
+                        result["properties"]["comparisonReason"] = json!(reason);
+                    }
+                }
                 if let Some(public) = public {
                     result["fingerprints"] = json!({"spkiSha256": public});
                 }
@@ -240,6 +273,10 @@ pub fn log_with_report(
             let mut properties = json!(counts);
             properties["date"] = json!(chrome::DATE);
             properties["sourceRead"] = json!(chrome::READ);
+            if baseline.is_some() {
+                properties["comparisonState"] = json!("uncertain");
+                properties["comparisonReason"] = json!("This per-file summary counts certificates and CA keys. CycloneDX records the plan roles on certificate assets, without the per-file counts or CA-key identities needed to compare this summary.");
+            }
             results.push(json!({"ruleId": chrome::RULE, "level": "note",
                 "message": {"text": format!("{summary}. {}", chrome::PLAN)}, "locations": [at],
                 "partialFingerprints": {"primaryLocationLineHash": print}, "properties": properties}));
@@ -256,12 +293,69 @@ pub fn log_with_report(
             notifications.push(json!({"level":"error", "message":{"text":text}}));
         }
     }
+    document(rules.into_values().collect(), notifications, results)
+}
+
+fn document(rules: Vec<Value>, notifications: Vec<Value>, results: Vec<Value>) -> Value {
     json!({"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": TOOL, "version": env!("CARGO_PKG_VERSION"),
-                "rules": rules.into_values().collect::<Vec<_>>()}},
+                "rules": rules}},
             "invocations": [{"executionSuccessful": true,
                 "toolExecutionNotifications": notifications}],
             "results": results}]})
+}
+
+fn warning(text: &str) -> Value {
+    json!({"level":"warning", "message":{"text":plain(text)}})
+}
+
+pub fn diff(report: &Report) -> Value {
+    let mut notifications: Vec<_> = report.warnings.iter().map(|text| warning(text)).collect();
+    let mut results = Vec::new();
+    let mut rules = BTreeMap::new();
+    for change in report.changes().iter().take(MAX_RESULTS) {
+        let state = change["state"].as_str().unwrap_or_default();
+        let name = change["algorithm"].as_str().unwrap_or_default();
+        let kind = change["kind"].as_str().unwrap_or("cryptography");
+        let id = format!("{kind}/{name}");
+        rules
+            .entry(id.clone())
+            .or_insert_with(|| json!({"id":id, "name":name}));
+        let mut result = json!({"ruleId":id, "level":"note",
+            "message":{"text":plain(&format!("{name}: {state}"))}});
+        if let Some(path) = change["location"].as_str() {
+            let mut at = location(path, false);
+            if let Some(line) = change["line"].as_u64().filter(|line| *line > 0) {
+                at["physicalLocation"]["region"] = json!({"startLine":line});
+            }
+            result["locations"] = json!([at]);
+        }
+        mark_baseline(&mut result, state);
+        if let Some(reason) = change["reason"].as_str() {
+            result["properties"]["comparisonReason"] = json!(reason);
+        }
+        results.push(result);
+    }
+    if report.changes().len() > MAX_RESULTS {
+        notifications.push(warning(&format!(
+            "{} more places are not in this list, which is full.",
+            report.changes().len() - MAX_RESULTS
+        )));
+    }
+    document(rules.into_values().collect(), notifications, results)
+}
+
+fn mark_baseline(result: &mut Value, state: &str) {
+    result["properties"]["comparisonState"] = json!(state);
+    if let Some(baseline_state) = match state {
+        "new" => Some("new"),
+        "new-place" => Some("updated"),
+        "stayed" => Some("unchanged"),
+        "gone" => Some("absent"),
+        _ => None,
+    } {
+        result["baselineState"] = json!(baseline_state);
+    }
 }
 
 /// Cross-signed copies can have different certificate fingerprints and the same key.
