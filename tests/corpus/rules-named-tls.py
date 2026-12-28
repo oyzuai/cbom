@@ -1,7 +1,7 @@
 """Scan published files, check their saved CBOMs, and optionally compare a base build.
 
 From the repository root, run:
-    python tests/corpus/rules-named-tls.py ./target/debug/oyzu-cbom [BASE_BINARY]
+python tests/corpus/rules-named-tls.py ./target/debug/oyzu-cbom [BASE_BINARY]
 
 The checked-in JAR and DLL were made by compilers. To rebuild just the fixtures
 with OpenJDK 25.0.2 and .NET SDK 10.0.100, run these from the repository root:
@@ -26,7 +26,6 @@ class Shared {
 }
 JAVA
 javac -g:none --release 17 target/named-tls-proof/no-lines/Shared.java
-./target/debug/oyzu-cbom scan --rules broken-today target/named-tls-proof/no-lines/Shared.class
 
 dotnet new classlib --framework net10.0 --no-restore -n TlsAuthentication -o target/named-tls-proof/auth
 cat > target/named-tls-proof/auth/Class1.cs <<'CS'
@@ -39,7 +38,7 @@ public static class TlsExample {
 }
 CS
 dotnet build target/named-tls-proof/auth/TlsAuthentication.csproj -c Release
-./target/debug/oyzu-cbom scan --rules broken-today target/named-tls-proof/auth/bin/Release/net10.0/TlsAuthentication.dll
+python tests/corpus/rules-named-tls.py ./target/debug/oyzu-cbom --compiler-fixtures
 """
 
 import argparse
@@ -124,10 +123,11 @@ def real_files(binary):
             assert by_rule(live)[version]["broken"] > 0, (path, live)
 
 
-def compare(base, head):
+def compare(base, head, allowed_losses=()):
     files = subprocess.check_output(["git", "ls-files", "-z", "tests/corpus"], cwd=ROOT)
     totals = {scope: [Counter(), Counter()] for scope in ("built", "other corpus files")}
     losses = []
+    acknowledged = set()
     for name in files.decode().split("\0"):
         if not name:
             continue
@@ -139,20 +139,50 @@ def compare(base, head):
             for answer in ANSWERS:
                 counts[answer] += sum(row[answer] for row in rows.values())
         for rule, row in before.items():
-            if row["broken"] + row["kept"] > after[rule]["broken"] + after[rule]["kept"]:
-                losses.append((name, rule, {key: row[key] for key in ANSWERS},
-                               {key: after[rule][key] for key in ANSWERS}))
+            current = after[rule]
+            for key in ANSWERS:
+                if row[key] != current[key]:
+                    print(f"{name} {rule} {key} {row[key]} -> {current[key]}")
+            if row["broken"] > current["broken"]:
+                loss = (name, rule, row["broken"], current["broken"])
+                if loss in allowed_losses:
+                    acknowledged.add(loss)
+                    print(f"{name} {rule} reason {allowed_losses[loss]}")
+                else:
+                    losses.append(loss)
     for scope, (before, after) in totals.items():
         print(scope, "before", dict(before), "after", dict(after))
     assert not losses, losses
+    assert acknowledged == set(allowed_losses), set(allowed_losses) - acknowledged
+
+
+def compiler_fixtures(binary):
+    java = by_rule(scan(binary, OUT / "no-lines" / "Shared.class", "broken-today"))["tls10"]
+    assert java["kept"] == 0 and java["broken"] == 0, java
+    assert any("Shared.class" in word for word in java["unknown_at"]), java
+    dotnet = by_rule(scan(
+        binary,
+        OUT / "auth" / "bin" / "Release" / "net10.0" / "TlsAuthentication.dll",
+        "broken-today",
+    ))["tls10"]
+    assert dotnet["broken"] == 1, dotnet
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("head", type=Path)
     parser.add_argument("base", nargs="?", type=Path)
+    parser.add_argument("--compiler-fixtures", action="store_true")
+    parser.add_argument("--allow-losses", type=Path, help="JSON rows [file, rule, before, after, reason]")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     if args.base:
-        compare(args.base.resolve(), args.head.resolve())
+        exceptions = {}
+        if args.allow_losses:
+            for name, rule, before, after, reason in json.loads(args.allow_losses.read_text(encoding="utf-8")):
+                assert reason.strip() and (name, rule, before, after) not in exceptions
+                exceptions[name, rule, before, after] = reason
+        compare(args.base.resolve(), args.head.resolve(), exceptions)
     real_files(args.head.resolve())
+    if args.compiler_fixtures:
+        compiler_fixtures(args.head.resolve())

@@ -7240,7 +7240,8 @@
     {
       "stack": "C#",
       "source": "csharp",
-      "artifact": "joined.dll"
+        "artifact": "joined.dll",
+        "partial_binary": true
     },
     {
       "stack": "Go",
