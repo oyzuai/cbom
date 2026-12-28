@@ -376,7 +376,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             None => into.missed(file.path, "has a method that could not be followed"),
         }
     }
-    legacy.finish(into, file.path);
+    legacy.finish(into, file).ok_or(SPENT)?;
     let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);

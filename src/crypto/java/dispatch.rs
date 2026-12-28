@@ -22,11 +22,17 @@ const LEGACY: &str = "uses Groovy call-site arrays whose calls are not read";
 pub(super) const DYNAMIC: &str = "has a dynamic call whose target could not be read";
 const CODE: &str = "runs code that it is given when it runs";
 const RESOURCE: &str = "loads code from a resource when it runs";
+const CALL_SITE_ARRAY: &str = "org/codehaus/groovy/runtime/callsite/CallSiteArray";
+const NAME_WRITER: &str = "([Ljava/lang/String;)V";
 
 #[derive(Default)]
-pub(super) struct Legacy {
+pub(super) struct Legacy<'a> {
     calls: bool,
-    names: Option<LegacyNames>,
+    array: bool,
+    open: bool,
+    direct: Option<LegacyNames>,
+    writers: BTreeMap<&'a str, LegacyNames>,
+    inputs: BTreeSet<&'a str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,30 +43,107 @@ enum LegacyNames {
     Code,
 }
 
-impl Legacy {
-    pub(super) fn see(&mut self, class: &Class, method: &Member, flow: &Flow) -> Option<()> {
-        if let Some(names) = flow.puts.get(&Source::Parameter(0)).filter(|_| {
-            self.names != Some(LegacyNames::Code)
-                && method.is_static()
-                && method.kind == "([Ljava/lang/String;)V"
-        }) {
-            self.names = self.names.max(Some(legacy(class, names)?));
+impl<'a> Legacy<'a> {
+    pub(super) fn see(
+        &mut self,
+        class: &Class<'a>,
+        method: &Member<'a>,
+        flow: &Flow<'a>,
+    ) -> Option<()> {
+        if method.is_static() && method.kind == NAME_WRITER {
+            if let Some(names) = flow.puts.get(&Source::Parameter(0)) {
+                class.budget.spend(1 + method.name.len())?;
+                self.writers.insert(method.name, legacy(class, names)?);
+            }
         }
         Some(())
     }
 
-    pub(super) fn finish(&self, into: &mut Cryptography, path: &str) {
-        if self.calls {
-            if self.names == Some(LegacyNames::Code) {
-                into.missed(path, CODE);
-            }
-            if self.names == Some(LegacyNames::Lookup) {
-                into.missed(path, super::LOOKED_UP);
-            }
-            if self.names != Some(LegacyNames::Plain) {
-                into.missed(path, LEGACY);
+    fn array(
+        &mut self,
+        class: &Class<'a>,
+        flow: &Flow<'a>,
+        at: u32,
+        names: &Value<'a>,
+    ) -> Option<()> {
+        self.array = true;
+        let Value::One(source @ (Source::Made(_) | Source::Parameter(_))) = names else {
+            self.open = true;
+            return Some(());
+        };
+        let items = match source {
+            Source::Made(array) => flow.items.get(array),
+            _ => flow.puts.get(source),
+        };
+        if let Some(values) = items {
+            self.direct = self.direct.max(Some(legacy(class, values)?));
+        }
+        let mut linked = false;
+        for (_, call) in flow.calls.range(..at) {
+            class.budget.spend(1)?;
+            for value in &call.arguments {
+                class.budget.spend(value.sources().count())?;
+                if !value.sources().any(|part| &part == source) {
+                    continue;
+                }
+                if call.owner == class.name
+                    && call.kind == NAME_WRITER
+                    && call.arguments.as_slice() == std::slice::from_ref(names)
+                {
+                    class.budget.spend(1 + call.name.len())?;
+                    self.inputs.insert(call.name);
+                    linked = true;
+                } else {
+                    self.open = true;
+                }
             }
         }
+        if !linked {
+            let direct = match source {
+                Source::Made(array) => {
+                    let placed = flow.placed.range((*array, 0)..=(*array, i32::MAX));
+                    let mut count = 0;
+                    for ((_, index), _) in placed {
+                        class.budget.spend(1)?;
+                        if *index != count {
+                            break;
+                        }
+                        count += 1;
+                    }
+                    flow.array_lengths.get(array).copied().flatten() == Some(count as usize)
+                        && !flow.scattered.contains(array)
+                }
+                _ => false,
+            };
+            self.open |= !direct;
+            if direct && items.is_none() {
+                self.direct = self.direct.max(Some(LegacyNames::Plain));
+            }
+        }
+        Some(())
+    }
+
+    pub(super) fn finish(&self, into: &mut Cryptography, file: &File) -> Option<()> {
+        if !self.calls {
+            return Some(());
+        }
+        let mut open = self.open || !self.array;
+        let mut names = self.direct;
+        for input in &self.inputs {
+            file.budget.spend(1)?;
+            let writer = self.writers.get(input).copied();
+            open |= writer.is_none();
+            names = names.max(writer);
+        }
+        match names {
+            Some(LegacyNames::Code) => into.missed(file.path, CODE),
+            Some(LegacyNames::Lookup) => into.missed(file.path, super::LOOKED_UP),
+            _ => {}
+        }
+        if open || names != Some(LegacyNames::Plain) {
+            into.missed(file.path, LEGACY);
+        }
+        Some(())
     }
 }
 
@@ -114,6 +197,13 @@ fn reflective(name: &str) -> bool {
         )
 }
 
+fn property_selector(name: &str) -> bool {
+    matches!(
+        name,
+        "putAt" | "setProperty" | "setProperties" | "setAttribute"
+    )
+}
+
 fn code_selector(method: &str) -> bool {
     matches!(
         method,
@@ -130,6 +220,9 @@ fn legacy_clue(class: &Class, method: &str) -> Option<LegacyNames> {
         Some(super::LOOKED_UP) => return Some(LegacyNames::Lookup),
         Some(_) => return Some(LegacyNames::Calls),
         None => {}
+    }
+    if property_selector(method) && reflection_context(class)? {
+        return Some(LegacyNames::Calls);
     }
     let (address, command, algorithm) = candidates(method);
     let address = address || method == "text";
@@ -323,7 +416,7 @@ impl<'a> Calls<'a> {
         class: &Class<'a>,
         member: &Member<'a>,
         flow: &Flow<'a>,
-        legacy: &mut Legacy,
+        legacy: &mut Legacy<'a>,
     ) -> Option<Self> {
         let budget = file.budget;
         budget.spend(flow.calls.len())?;
@@ -347,6 +440,11 @@ impl<'a> Calls<'a> {
             is_static: member.is_static(),
         };
         for (&at, call) in &flow.calls {
+            if let (CALL_SITE_ARRAY, "<init>", [_, _, names]) =
+                (call.owner, call.name, call.arguments.as_slice())
+            {
+                legacy.array(class, flow, at, names)?;
+            }
             if call.owner == "org/codehaus/groovy/runtime/callsite/CallSite"
                 && call.name.starts_with("call")
             {
@@ -393,6 +491,16 @@ impl<'a> Calls<'a> {
                 method.clojure(&calls, at, call, reflector, &escaped)
             } else if call.owner == ADAPTER {
                 method.adapter(&calls, at, call, &escaped)
+            } else if property_selector(call.name)
+                && (invoker(call.owner)
+                    || call.owner == "org/codehaus/groovy/runtime/DefaultGroovyMethods")
+            {
+                let arguments = if meta_class(call.owner) {
+                    call.arguments.get(1..).unwrap_or_default()
+                } else {
+                    &call.arguments
+                };
+                method.property_call(&calls, arguments)
             } else if invoker(call.owner) && method_selector(call.name) {
                 if forwards_meta(class, member, flow, call) {
                     continue;
@@ -551,14 +659,21 @@ impl<'a> Method<'a, '_> {
             };
             return self.wrapped(calls, call.index, args, escaped);
         }
-        if is_constructor && self.named_options(arguments)? {
-            return Some(Outcome::Open(CHOSEN));
+        if is_constructor {
+            if let Some(reason) = self.properties(owner, arguments, false)? {
+                return Some(Outcome::Open(reason));
+            }
         }
-        if matches!(target, "putAt" | "setProperty")
-            && arguments.len() == 2
-            && arguments.first().and_then(text).is_some_and(named_property)
-        {
-            return Some(Outcome::Open(CHOSEN));
+        if property_selector(target) {
+            let outcome = if owner.is_some_and(invoker) || arguments.len() > 2 {
+                self.property_call(calls, arguments)?
+            } else {
+                self.properties(owner, arguments, true)?
+                    .map_or(Outcome::Other, Outcome::Open)
+            };
+            if !matches!(outcome, Outcome::Other) {
+                return Some(outcome);
+            }
         }
         if is_static && method_lookup(target) {
             self.budget.spend(self.class.methods.len())?;
@@ -935,12 +1050,14 @@ impl<'a> Method<'a, '_> {
         } else {
             Vec::new()
         };
+        if site.allocation.is_some() || property_selector(target) {
+            if let Some(reason) = self.properties(owner, &args, site.allocation.is_none())? {
+                return Some(Outcome::Open(reason));
+            }
+        }
         let Some(owner) = owner else {
             return self.unresolved(None, target, &args);
         };
-        if site.allocation.is_some() && self.named_options(&args)? {
-            return Some(Outcome::Open(CHOSEN));
-        }
         self.budget.spend(1 + owner.len())?;
         let owner = name(owner);
         let kinds = self.argument_kinds(calls, &owner, target, &args, std::iter::repeat(OBJECT));
@@ -956,9 +1073,38 @@ impl<'a> Method<'a, '_> {
         self.make(owner, target, site.index, &kinds, back, args)
     }
 
-    fn named_options(&self, arguments: &[Value<'a>]) -> Option<bool> {
+    fn property_call(&self, calls: &Calls, arguments: &[Value<'a>]) -> Option<Outcome<'a>> {
+        let [receiver, args @ ..] = arguments else {
+            return Some(Outcome::Other);
+        };
+        let owner = self.owner(calls, receiver, OBJECT);
+        Some(
+            self.properties(owner, args, true)?
+                .map_or(Outcome::Other, Outcome::Open),
+        )
+    }
+
+    fn properties(
+        &self,
+        owner: Option<&str>,
+        arguments: &[Value<'a>],
+        direct: bool,
+    ) -> Option<Option<&'static str>> {
+        let mut unknown = false;
+        if direct {
+            if let Some(selector) = arguments.first() {
+                self.budget.spend(selector.sources().count())?;
+                unknown = selector.sources().any(dynamic_property);
+            }
+        }
         for value in arguments {
             self.budget.spend(1)?;
+            if direct {
+                self.budget.spend(value.sources().count())?;
+                if value.sources().any(property_name) {
+                    return Some(Some(CHOSEN));
+                }
+            }
             let Value::One(Source::Made(at)) = value else {
                 continue;
             };
@@ -971,14 +1117,34 @@ impl<'a> Method<'a, '_> {
             let [Value::One(Source::Made(array))] = map.arguments.as_slice() else {
                 continue;
             };
+            if direct && arguments.first() == Some(value) {
+                unknown = false;
+            }
             for ((_, index), key) in self.flow.placed.range((*array, 0)..=(*array, i32::MAX)) {
                 self.budget.spend(1)?;
-                if index % 2 == 0 && text(key).is_some_and(named_property) {
-                    return Some(true);
+                if index % 2 == 0 {
+                    self.budget.spend(key.sources().count())?;
+                    if key.sources().any(property_name) {
+                        return Some(Some(CHOSEN));
+                    }
+                    unknown |= key.sources().any(dynamic_property);
                 }
             }
+            unknown |= self.flow.scattered.contains(array);
         }
-        Some(false)
+        if unknown {
+            let relevant = match owner {
+                Some(owner) => super::cryptographic_class(owner),
+                None => reflection_context(self.class)?,
+            };
+            if relevant {
+                return match self.unknown_selector(owner)? {
+                    Outcome::Open(reason) => Some(Some(reason)),
+                    _ => Some(None),
+                };
+            }
+        }
+        Some(None)
     }
 
     fn carrier(&self, value: &Value, escaped: &BTreeSet<u32>) -> Option<Vec<Value<'a>>> {
@@ -1183,6 +1349,24 @@ fn text<'a>(value: &Value<'a>) -> Option<&'a str> {
 
 fn named_property(name: &str) -> bool {
     matches!(name, "enabledProtocols" | "protocols")
+}
+
+fn property_name(source: Source) -> bool {
+    matches!(source, Source::Text(name) if named_property(name))
+}
+
+fn dynamic_property(source: Source) -> bool {
+    !matches!(
+        source,
+        Source::Text(_) | Source::Number(_) | Source::Nothing
+    )
+}
+
+fn meta_class(owner: &str) -> bool {
+    matches!(
+        owner,
+        "groovy/lang/MetaClass" | "groovy/lang/MetaClassImpl" | "groovy/lang/MetaObjectProtocol"
+    )
 }
 
 fn candidates(method: &str) -> (bool, bool, bool) {

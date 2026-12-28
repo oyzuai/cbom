@@ -226,6 +226,9 @@ with all its meanings, and the class is reported as one where it is chosen.
   receiver of a later call. With an unknown receiver, a name such as
   `setEnabledProtocols` is enough to report a gap. An ordinary name such as
   `get` needs a clue in its arguments or a class that has the method.
+  For reflection and runtime code loading, the reader uses the receiver type
+  or namespace. When the receiver type is erased, it looks for supporting
+  names and types in the same class.
   Legacy Groovy call-site arrays with recognizable names are reported as unread.
   A name that depends on a `StringContext` library call
   or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
