@@ -30,4 +30,4 @@ only called supported once planted artifacts show it.
 | 20 | Generators used for secrets in Java, Kotlin, C#, Go, C and C++. Zig's `DefaultPrng` is also open | Projects that generate credentials or give random values to cryptography libraries | Open |
 | 21 | Newer post-quantum and stateful algorithms and hybrid key exchange in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | People planning post-quantum migration | Java and Kotlin first. The other languages follow |
 
-The [optional live server check](servers.md) is a proposal. Implementation starts with TLS, then adds SSH.
+The [live server check](servers.md) supports TLS. SSH is planned next.

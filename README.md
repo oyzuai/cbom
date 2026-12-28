@@ -36,8 +36,8 @@ product uses, or to find the dependency that still calls MD5.
   which finds end up in the build.
 - **It shows who is asking.** Your code, a dependency, a config file, or a library that
   is there and that nothing seems to use: every find says which, and where.
-- **It works anywhere.** One program with no account, no network access and no build step. It
-  never runs what it scans.
+- **It works anywhere.** One program with no account and no build step. A scan never uses
+  the network and never runs what it reads.
 - **It tells you what it couldn't read.** Parts it couldn't open or make sense of are listed
   next to the finds, and [COVERAGE.md](COVERAGE.md) names the gaps we know of.
 
@@ -117,6 +117,20 @@ oyzu-cbom scan --format sarif --output crypto.sarif ./server
 How much it finds in each differs. [COVERAGE.md](COVERAGE.md) has the numbers, and they
 aren't typed in by hand: the tests plant known cryptography in a real artifact of each kind,
 scan it, and write down what was found and what was missed.
+
+## Ask a server
+
+Use `oyzu-cbom server NAME[:PORT]` to ask a TLS server you own or have permission
+to test. Only this command connects to anything, and only to the targets you
+name. Use `--format text` for a terminal report or `--format cyclonedx --output
+server.cdx.json` for a server CBOM. A report shows what each reply selected,
+which versions a server explicitly refused, and what the check couldn't tell.
+
+By default it sends older TLS hellos as well as modern ones. Use `--no-legacy`
+to send only the four modern offers. Use `--allow-private` for eligible private
+and loopback addresses. The check stops before authentication and reads only
+certificates sent in the clear. See [server checks](docs/servers.md) for the
+offers, limits, and exit codes.
 
 ## In CI
 

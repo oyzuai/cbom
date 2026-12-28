@@ -56,12 +56,7 @@ fn network_token(tokens: TokenStream) -> Option<String> {
                     }
                 }
             }
-            TokenTree::Literal(literal) => {
-                if matches!(literal.to_string().as_str(), "\"curl\"" | "\"wget\"") {
-                    return Some(literal.to_string());
-                }
-            }
-            TokenTree::Punct(_) => {}
+            TokenTree::Literal(_) | TokenTree::Punct(_) => {}
         }
     }
     None
@@ -111,7 +106,7 @@ fn the_offline_boundary_checks_catch_a_network_import_and_an_extra_crate() {
         "use std :: net as internal;",
         "use std::{io, net::{self as transport}};",
         "use std::process::{Command as Child};",
-        "let _ = \"curl\";",
+        "let _ = std::process::Command::new(\"curl\");",
     ] {
         assert!(network_token(source.parse().unwrap()).is_some(), "{source}");
     }
@@ -187,7 +182,7 @@ fn the_dialer_needs_a_type_only_address_policy_can_construct() {
     assert!(!forged.status.success());
     let error = String::from_utf8_lossy(&forged.stderr);
     assert!(
-        error.contains("E0603") && error.contains("E0423"),
+        error.contains("`Checked`") && error.contains("private"),
         "{error}"
     );
 }

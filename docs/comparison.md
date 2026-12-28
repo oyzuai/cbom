@@ -18,8 +18,9 @@ December 27, 2026, with the versions [listed below](#the-tools).
 - **You want to know which libraries could do cryptography, used or not.** `qnsqy-cbom`.
 - **You want one document with all of your dependencies too.** `cdxgen`, which makes a full SBOM.
 - **You want to hold a list against rules, or look for passwords and tokens.** CBOMkit.
-- **You want to test live servers.** OQS Scanner, KVANT and pqaudit can. `oyzu-cbom` never uses
-  the network.
+- **You want to test live servers.** `oyzu-cbom server` samples TLS at the addresses you
+  name, reports early selections and cleartext certificates, and stops before authentication.
+  OQS Scanner, KVANT and pqaudit test more. File scans stay offline.
 
 ## Finished products
 
@@ -245,7 +246,7 @@ December 27, 2026. A product may do more than that page says.
 | [Encryption Consulting CBOM Secure](https://www.encryptionconsulting.com/cryptographic-discovery-inventory/cbom-generation/) | Cloud, hardware, network, files, databases and code, with more than 20 sensors |
 
 If you need a view of running systems, networks and cloud accounts, look here. `oyzu-cbom`
-only reads files.
+reads files and asks individual TLS servers when you name them.
 
 ## The rest of the field
 

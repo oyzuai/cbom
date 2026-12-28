@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="510" viewBox="0 0 1100 510" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
-  <title id="title">Proposed server check and offline scan</title>
+  <title id="title">TLS server check and offline scan</title>
   <desc id="desc">The server command takes explicit targets and resolves each name once. Failed lookups produce not reached entries. A forbidden address stops the run before any target connection. Each usable target has one pinned address. The command opens one bounded socket at a time, within the IP and run limits. Byte readers produce findings and gaps in a separate server bill and text report. Scan reads files offline.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
@@ -36,7 +36,7 @@
     <text x="303" y="182">At most 32 addresses</text>
     <text x="303" y="201">Stop at 4 timed-out workers</text>
     <text x="519" y="163">Check all usable answers</text>
-    <text x="519" y="182">Private needs permission</text>
+    <text x="519" y="182">Pin one checked address</text>
     <text x="519" y="201">Forbidden stops the run</text>
     <text x="741" y="163">1 socket · 5 s per attempt</text>
     <text x="741" y="182">At least 250 ms between</text>
@@ -44,7 +44,6 @@
     <text x="741" y="218">1,300,000 bytes per IP</text>
     <text x="982" y="163">Up to 7 TLS attempts</text>
     <text x="982" y="182">Up to 4 TLS with no legacy</text>
-    <text x="982" y="201">Or 1 SSH attempt</text>
     <text x="741" y="362">No socket access</text>
     <text x="471" y="362">Findings and gaps, by endpoint</text>
   </g>

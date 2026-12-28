@@ -7,6 +7,7 @@ leaves no cache behind for others.
 | Check | What stops a merge | To run it yourself |
 | --- | --- | --- |
 | Rust, scripts | A test, a lint or the format fails | `cargo test`, `cargo clippy --all-targets`, `cargo fmt --check` |
+| Offline commands | Linux detects a network call or lookup from an offline command, or a file scan changes in a network namespace | `bash tests/server-offline.sh target/release/oyzu-cbom` after `cargo build --release --locked` |
 | Fuzzing | A file that was made to break a reader breaks it, holds it up or fills the memory ([how to run it](fuzzing.md)) | `fuzz/run.py build` and `fuzz/run.py quick` |
 | Dependencies and licences | Any known vulnerability, a licence not in [deny.toml](../deny.toml), a source other than crates.io, a library in a release without the text of its licence | `cargo deny check` and `release/notices.py` |
 | Secrets | A key or password anywhere in the history | `gitleaks git .` |

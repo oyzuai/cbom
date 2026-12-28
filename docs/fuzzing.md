@@ -13,7 +13,8 @@ file is a find if the tool
 [`fuzz/targets.json`](../fuzz/targets.json) has a target for each family of readers. It
 says what files are called, which decides who reads them, what the fuzzer begins with, and
 the words it can put in. `join` reads a checkout and what was built from it. `compare`
-reads CycloneDX JSON and exercises scan comparison. `whole` takes
+reads CycloneDX JSON and exercises scan comparison. `server-tls` reads TLS
+records and presented certificates from bytes without opening a socket. `whole` takes
 any name. A test fails if a reader is in no target.
 
 ## Run it
