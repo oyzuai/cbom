@@ -146,7 +146,7 @@ it is, and has a reader for each:
   are native ones, with calls and a signature that only Apple's systems have (see
   below).
 - *Certificates and keys* (`crypto/material.rs`): as files, in key stores, and as
-  text inside any other file. Only the kind of a private key is ever kept.
+  text inside any other file. They are indexed by public key when it can be read.
   For the Chrome plan, the X.509 reader takes the CA flag from basic constraints,
   the key identifiers from SKI and AKI, and the allowed purposes from EKU. It
   checks the lengths of the signature and those extensions. Unread fields are
@@ -321,6 +321,48 @@ another, so a helper in another file that is given the algorithm is reported as 
 that chooses it when it runs. A library that isn't in the table is only seen when its
 own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
 packed with bzip2 are reported as not read.
+
+### Generators used for secrets
+
+![How the readers report a generator used for a secret](secret-generators.svg)
+
+The readers use the same argument values they already follow for cryptography. A
+generator finding needs a known call and a result that reaches a selected destination.
+The destination can be an assignment such as `reset_token`, a return from a function
+such as `generateOtp`, or a password, key, salt or IV argument of a known cryptography
+call. Bare `key`, `code` and `session` names are too broad, and so is `sessionId`:
+browsers number calls and page histories with it. A name beginning with
+`test_` or `test` followed by a capital letter is treated as a test function.
+Secret names also include qualified forms such as `csrf_token`, `apiKey`,
+`temporaryPassword`, `otpCode` and `jwt_secret`. The reader allows fixed pieces
+around one generator result. An unresolved piece, including a result from a
+secure generator, prevents a finding for the combined value.
+In Python, one draw out of few is no secret: what `choice`, `choices` or `sample`
+give back as it is (a word from a list), and a number from a range of up to 100 (a pin
+of a board, a number to guess). Put together with `join`, the draws count.
+
+| Reader | Forms it follows |
+| --- | --- |
+| Python | `randint`, `random`, `randrange`, `getrandbits`, `randbytes`, `choice`, `choices`, and `sample` on the `random` module or a known `Random` instance. The reader follows resolved aliases, literal `getattr`, a local return, `str`, f-strings, simple `%` and `format` fields, and `join` with a known iterable result or comprehension value. `SystemRandom` is excluded by its resolved type. |
+| JavaScript and TypeScript | The built-in `Math.random`, including aliases, optional calls and known bracket names. The reader follows local assignments and simple wrapper returns, addition and multiplication with known parts, `Math.floor`, `ceil`, `round` and `trunc`, `String`, `Number` and `parseInt`, and templates and concatenation. It follows `toString`, `slice`, `substring`, `substr`, `padStart`, `padEnd`, `toUpperCase`, `toLowerCase`, and `replace` with fixed arguments. Known text can be indexed or read with `charAt`, and the character can be appended to a local name with `+=`. |
+| PHP | The global `rand` and `mt_rand`, including resolved imports and callable strings, through local assignments and explicit returns. The reader follows `md5`, `sha1`, `hash`, `substr`, `str_pad`, `strval`, `dechex`, `base64_encode`, `uniqid` and `.`. A character picked from known text can be appended to a local name with `.=`. A namespace fallback alone does not establish the global function. |
+| Ruby | `Kernel.rand`, `Random.rand`, calls on a known `Random` instance, and bare `rand` where the file resolves it to the built-in. The reader follows local assignments, explicit or simple implicit returns, `to_s`, `rjust` and interpolation. Block results from `Array.new` and `map` are outside this check. |
+
+Python, PHP and Ruby report `MT19937`. JavaScript and TypeScript report `Math.random`,
+whose implementation is up to the runtime. The finding says the generator's documentation
+does not recommend it for secrets. CycloneDX has `oyzu-cbom:generator-for-secrets` set to
+`false` and leaves out the primitive. The documentation for each generator explains why.
+
+- [Python 3.12 `random` warning](https://docs.python.org/3.12/library/random.html#:~:text=The%20pseudo%2Drandom%20generators%20of%20this%20module%20should%20not%20be%20used%20for%20security%20purposes)
+- [ECMAScript `Math.random` security note on MDN](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random#:~:text=does%20not%20provide%20cryptographically%20secure%20random%20numbers)
+- [PHP `mt_rand` caution](https://www.php.net/manual/en/function.mt-rand.php#:~:text=This%20function%20does%20not%20generate%20cryptographically%20secure%20values) and [PHP `rand` caution](https://www.php.net/manual/en/function.rand.php#:~:text=This%20function%20does%20not%20generate%20cryptographically%20secure%20values)
+- [Ruby 3.4 `Random` security note](https://docs.ruby-lang.org/en/3.4/Random.html#:~:text=As%20this%20algorithm%20is%20not%20for%20cryptographical%20use)
+
+Silence does not mean there is no such generator use. An unresolved value, an
+unrecognized destination, or a name removed by a minifier can leave no generator
+finding. Runtime rebinding, unrecognized transforms and flows through other files are
+outside this check. The generator check leaves coverage unchanged. The readers still
+report their usual coverage notes for cryptography and hashing calls.
 
 ![A Python file becomes a table of what each name can be. After the last file, a question is followed back through modules, parameters and fields to a library or a text](python-names.svg)
 
@@ -611,6 +653,61 @@ and upgrade metadata still leave an unread reason.
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Key identity
+
+![Certificate and key readers pass public fields to the SPKI encoder. Its digest joins certificates and key entries. Keys without public fields use their locations.](key-identity.svg)
+
+The material reader writes public fields as DER SubjectPublicKeyInfo (SPKI) and
+takes their SHA-256. It takes the RSA modulus and public exponent from PKCS #1
+and PKCS #8. For DSA it uses the public integer in the older encoding. For DSA
+and DH in PKCS #8 it computes the public integer from the group and exponent,
+with a modulus limit and a charge to the file's work budget. For EC it takes
+the point from SEC 1 or PKCS #8, and for OpenSSH and PuTTY PPK v2/v3 it reads
+the public fields outside the private payload. RFC 5958 private keys can also
+carry an explicit public field.
+
+When the file holds only private values, as with PKCS #8 Ed25519 and EC without
+its point, the key is indexed by its file and entry. The same applies to each
+locked private key in a Java key store and to symmetric keys named by settings.
+The scanner reports unread public records, wholly encrypted key blocks, unknown
+formats, and files that exceed its limits as incomplete. Key identities never
+use private or symmetric key fields or passwords as hash input.
+
+**Library attribution** (`src/crypto/libraries.rs`) matches the detector's
+existing findings to metadata in the scope of the finding. A nested
+`node_modules` gets its own scope, as do the classes in a JAR and the Go or
+Rust modules listed in one program. A namespace shared by multiple candidate
+versions leaves the precise version unresolved. The occurrence evidence
+continues to come from the language reader.
+
+- npm and Composer use the name and version in package JSON. Maven uses
+  matching Maven coordinates in `META-INF/maven/**/pom.properties`. A known
+  Bouncy Castle bundle manifest can supply its bundle version. Python reads
+  distribution headers in `.dist-info/METADATA`. Ruby reads the version
+  object in the gem's metadata, and a Rust registry archive can name
+  itself in `Cargo.toml`.
+- Go's build information and Rust's cargo-auditable list describe one binary.
+  A Go replacement and a Cargo non-registry source leave the package URL
+  open. A source `go.mod` uses a same-module replacement version when one is
+  written and leaves the version open for a directory replacement. The .NET
+  assembly table and OpenSSL-family version texts are claims about
+  an individual program or library. A libssl link can use a unique
+  OpenSSL libcrypto version from the same directory in the same layer.
+- Declarations are read from literal dependency sections in `package.json`,
+  `requirements.txt`, `pyproject.toml`, `pom.xml`, Gradle build files,
+  `go.mod`, `Cargo.toml`, `.csproj`, `packages.config`, `composer.json`,
+  `Gemfile`, and `pubspec.yaml`. This inventory uses the project root and
+  its declared workspace members. Manifests from installed dependencies
+  supply package identity. A use below a manifest that is not a part of the
+  project gets no version from the project's manifest. Maven's
+  `dependencyManagement` supplies version configuration. Declarations can carry requirements, exact
+  versions, or references to versions set elsewhere. Version catalogs,
+  inherited versions supplied by a build tool, and build expressions are
+  outside this reading. Cargo dependency tables, workspace references,
+  and Poetry alternatives can be read without running a resolver. A
+  Cargo declaration can use the version of a unique compatible registry
+  package in its lockfile. A declaration alone supplies no algorithm.
 
 ## Bills inside bills
 

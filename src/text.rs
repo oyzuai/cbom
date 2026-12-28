@@ -4,8 +4,8 @@ use crate::{
     cyclonedx::{findings, record, Artifact},
     terminal_name,
 };
-use serde_json::Value;
-use std::borrow::Cow;
+use serde_json::{json, Value};
+use std::{borrow::Cow, collections::BTreeMap};
 
 const COLUMNS: usize = 80;
 const MAX_ROWS: usize = 5;
@@ -112,11 +112,7 @@ impl Report {
             Self::finding,
             true,
         );
-        for (kind, title) in [
-            ("protocol", "Protocols"),
-            ("certificate", "Certificates"),
-            ("key", "Keys"),
-        ] {
+        for (kind, title) in [("protocol", "Protocols"), ("certificate", "Certificates")] {
             self.section(
                 title,
                 findings(answer).filter(|finding| finding["kind"] == kind),
@@ -124,6 +120,8 @@ impl Report {
                 kind != "certificate",
             );
         }
+        let keys = keys_by_name(answer);
+        self.section("Keys", keys.iter(), Self::finding, true);
         if artifact.is_source {
             self.section(
                 "Not found in what ships",
@@ -186,7 +184,10 @@ impl Report {
     fn finding(&mut self, finding: &Value) {
         let name = label(finding);
         match finding["kind"].as_str() {
-            Some("key") => self.line(&format!("  {name}"), false),
+            Some("key") => match finding["keys"].as_str() {
+                Some(count) => self.line(&format!("  {name} | {count}"), false),
+                _ => self.line(&format!("  {name}"), false),
+            },
             Some("certificate") => {
                 let end = finding["not_after"]
                     .as_str()
@@ -304,6 +305,29 @@ fn missing_places(finding: &Value) -> u64 {
     finding["ships"]["not-found"].as_u64().unwrap_or_default()
 }
 
+/// How many different keys there are of each name. One that is only known as the
+/// other half of a key or certificate is told with that.
+fn keys_by_name(answer: &Value) -> Vec<Value> {
+    let mut rows: BTreeMap<&str, (&Value, u64, bool)> = BTreeMap::new();
+    for key in findings(answer).filter(|finding| finding["kind"] == "key" && finding["seen"] != 0) {
+        let (_, count, is_certain) = rows.entry(name(key)).or_insert((key, 0, true));
+        *count += 1;
+        // One that doesn't say which key it is can be a copy of another.
+        *is_certain &= key["public_fingerprint"].is_string();
+    }
+    rows.into_values()
+        .map(|(first, count, is_certain)| {
+            let mut row = first.clone();
+            row["keys"] = match (count, is_certain) {
+                (1, _) => Value::Null,
+                (_, true) => json!(format!("{count} keys")),
+                (_, false) => json!(format!("up to {count} keys")),
+            };
+            row
+        })
+        .collect()
+}
+
 fn name(finding: &Value) -> &str {
     finding["name"].as_str().unwrap_or("unknown")
 }
@@ -347,6 +371,7 @@ fn order(finding: &Value) -> (bool, bool, &str) {
             .as_str()
             .is_some_and(|mode| mode.eq_ignore_ascii_case("ecb"))
         || words.any(|word| word == "ECB")
+        || finding["type"] == "private-key"
         || small_key;
     (!direct, !focus, name)
 }
