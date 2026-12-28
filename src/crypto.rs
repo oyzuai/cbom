@@ -983,7 +983,7 @@ impl Detector for Cryptography {
                 | Kind::RustSource
                 | Kind::GoSource
                 | Kind::JavaSource
-                | Kind::DotnetSource(dotnet::DotnetSource::Csharp)
+                | Kind::DotnetSource(_)
         ) || matches!(kind, Kind::Settings(format) if format.is_code())
         {
             linux_kernel::source_code::raw(self, file)?;
