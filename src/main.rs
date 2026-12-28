@@ -2,7 +2,9 @@ use oyzu_cbom::{
     compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, path_text, printable, sarif, terminal_name, text,
+    join, path_text, printable,
+    rules::Rules,
+    sarif, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
