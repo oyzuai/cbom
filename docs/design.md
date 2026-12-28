@@ -1108,6 +1108,36 @@ in an image.
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
 
+## Comparing scans
+
+![Two bills are compared by call identity and by what each scan could read](compare.svg)
+
+`src/compare.rs` reads bounded CycloneDX JSON. Both `diff` and `scan --baseline`
+use the same comparison. Each CLI scan records a bounded list of unread files and
+directories as `oyzu-cbom:unread-path` properties on the artifact. The
+`oyzu-cbom:unread-paths` property says whether the list is complete. The scanner
+merges the paths from parallel image layers and preserves them in `--kept`.
+The scan records the reader version and puts the
+artifact and caller into each occurrence reference, leaving the human description
+in `additionalContext`.
+
+The comparison first groups occurrences by asset name and type, artifact and
+archive ancestry, caller and symbol. Single roots of the same kind pair across
+renames. The comparison removes package versions and image layer digests from
+paths. It pairs occurrences within a group by normalized path and counts repeated
+occurrences. Ambiguous paths shared by layers cannot prove a change. Lines and
+artifact digests are display data. A complete gap list can prove absence when
+neither the file nor a parent is listed. For older oyzu-cbom bills it uses the
+available coverage and caller text. For other tools it reads nested cryptographic assets
+by name and reports the limits of that comparison. See [Reading the output](output.md#comparing-scans)
+for the result states.
+
+Two things can still look gone when they were not read. A place can have a name from
+another file, such as the source name of a class from its outer class. If that file is
+unread, the place goes by another name. A disk with several APFS volumes names each
+volume in its paths and a disk with one does not, so the paths of the two differ. For
+the first, the warnings name the unread file.
+
 ## Choices
 
 - Built files are read instead of source code, because they are what runs: they

@@ -314,6 +314,15 @@
     "words": ["ustar\u0000", "PK\u0003\u0004"]
   },
   {
+    "name": "compare",
+    "runs": 2500,
+    "reads": ["compare"],
+    "names": ["scan.cdx.json"],
+    "seeds": ["tests/corpus/built/compare-*.zip"],
+    "words": ["CycloneDX", "cryptographic-asset", "evidence", "occurrences", "bom-ref",
+      "oyzu-cbom:unread-path", "additionalContext"]
+  },
+  {
     "name": "whole",
     "runs": 5000,
     "reads": ["walk", "text"],

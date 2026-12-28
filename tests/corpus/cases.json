@@ -1481,6 +1481,22 @@
         "evidence": "config"
       }
     ],
+    "compare-old": [
+      {"name": "SHA-256", "kind": "digest", "in": "keep.sh"},
+      {"name": "SHA-1", "kind": "digest", "in": "gone.sh"},
+      {"name": "SHA-512", "kind": "digest", "in": "missing.sh"}
+    ],
+    "compare-new": [
+      {"name": "SHA-256", "kind": "digest", "in": "keep.sh"},
+      {"name": "SHA-256", "kind": "digest", "in": "extra.sh"},
+      {"name": "SHA-384", "kind": "digest", "in": "extra.sh"}
+    ],
+    "compare-packages": [
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-1", "kind": "digest", "in": "partial-1.0.zip"},
+      {"name": "SHA-512", "kind": "digest", "in": "partial-2.0.zip"}
+    ],
     "shell": [
       {
         "name": "TLS",
@@ -6242,6 +6258,35 @@
       "unread": [
         "a variable or template chooses which"
       ]
+    },
+    {
+      "artifact": "compare-1.0.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP before changes",
+      "planted": ["compare-old"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare-2.0.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP after changes",
+      "planted": ["compare-new"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare-clean.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP with clean scripts",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare",
+      "stack": "Shell archives",
+      "shape": "Debian, wheel and image pairs",
+      "planted": ["compare-packages"],
+      "coverage": "partial",
+      "unread": ["runs a command that is only known when it runs"]
     },
     {
       "artifact": "schema.sql",
