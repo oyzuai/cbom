@@ -252,6 +252,27 @@ There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`
 of `Cipher`. One that means something to several of them, as `RSA` does, is listed
 with all its meanings, and the class is reported as one where it is chosen.
 
+  The class reader also follows Scala objects, fields and captured lambda
+  arguments. String builders and `StringConcatFactory` can join known pieces of
+  a name. Groovy's `IndyInterface` and runtime adapters supply names of methods,
+  constructors and properties. The reader follows the pieces of a Groovy
+  interpolated string in order. Clojure's `Reflector` supplies a receiver, a
+  member name and sometimes an argument array. Resolved targets go to the
+  ordinary JVM call reader. A constructor or a JCA factory can identify the
+  receiver of a later call. With an unknown receiver, a name such as
+  `setEnabledProtocols` is enough to report a gap. An ordinary name such as
+  `get` needs a clue in its arguments or a class that has the method.
+  For reflection and runtime code loading, the reader uses the receiver type
+  or namespace. When the receiver type is erased, it looks for supporting
+  names and types in the same class.
+  Legacy Groovy call-site arrays with recognizable names are reported as unread.
+  A name that depends on a `StringContext` library call
+  or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
+  reported as unread, including Clojure source shipped in a jar on its own.
+  Scala's `Source.fromURL` and process helpers, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are outside the address and command readers. A Scala
+  structural method lookup with a cryptographic name is reported as open.
+
 Java opens an address with TLS if it starts with `https:`, and names nothing of
 cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java
 itself and in well known libraries, and the address is followed to them like a name is,
@@ -785,6 +806,77 @@ and upgrade metadata still leave an unread reason.
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Key exchanges a library offers
+
+![An artifact identifies a library and version. The finding names the upstream offer and choices the reader can see.](library-defaults.svg)
+
+The [defaults table](../knowledge/key-exchange-defaults.json) records what the
+makers ship. A range lists every checked tag, with its first and last tag
+included. The listed files have the same Git blob IDs at every tag in that
+range. The source links point to the tag read for the row. For an unchecked
+release, the reader looks backward in the same release line and names the
+checked release it used. A new line or a release before its first checked
+version has no list. SunJSSE lines are major versions. Other lines use the
+major and minor versions.
+Distribution patches, policies on the machine, and choices made at runtime can
+change what a program offers. A library offers groups to its peer, which also
+has to agree on a group.
+
+The Go reader follows build information with either inline text or the string
+pointers used by older linkers. If the named section is missing it looks for
+the header in mapped program data. A Go TLS program with no readable version
+gets the earlier Go groups with that qualification. The module version
+identifies `x/crypto/ssh`, and the Go toolchain version controls the hybrid
+group in the releases that gate it at build time. Replaced modules have no
+upstream list. The SSH finding qualifies the list because it cannot follow the
+program's `Config.KeyExchanges`.
+
+Recognized GODEBUG settings filter the Go TLS list. In amd64 and arm64 code
+the reader looks for individual stores or paired stores to the three words
+of `CurvePreferences`. It checks the type in the function or a direct caller,
+and skips a slice whose length it can see is zero. It names group assignments
+and partial stores separately alongside the default and in the unread-parts
+report. Unread functions and unsupported processors leave the choice
+uncertain without a function name. The reader cannot trace the object across
+indirect calls, reflection, or arbitrary runtime code.
+
+For ELF programs that name `libssl.so.3`, the native reader looks for the
+library in the same directory. The version text can come from the library
+itself or from one sibling `libcrypto.so.3`. A Debian package's control
+record is another source for the version.
+When no `libssl.so.3` was read, the program uses that of the machine it runs
+on. The reader recognizes the group setter macros when the control code is
+known. It leaves the default out if a program passes an unread group choice.
+
+Java classes identify the Java API they use. Every bundled JDK's `release`
+file identifies its own SunJSSE list. With several JDKs, the finding says
+that it cannot tell which one runs the classes. A class that calls
+`SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
+property takes precedence. The reader also recognizes that property in
+`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
+reader or reports that the program's choice was not followed.
+
+For rustls, a crate path in the program gives the crate version, and linked
+crate evidence can identify ring or AWS-LC. The reader follows an implicit
+builder or a named built-in provider constructor passed to a builder in the
+same function. When names are missing, or a provider mutation or install
+leaves the choice open, a single identifiable provider still gets its
+upstream list with that qualification. The AWS-LC entries whose order depends
+on `prefer-post-quantum` describe both orders. An unknown version or an
+ambiguous provider gives no list.
+
+The OpenSSH reader uses the portable release banner in `ssh`, `sshd` or
+`sshd-session`. It uses the client or server list from that release and
+leaves it out when the corresponding settings name `KexAlgorithms`.
+The 8.0 and 8.1 rows describe builds with the full OpenSSL group set.
+OpenSSH 9.0 puts the NTRU Prime and X25519 hybrid first. The ML-KEM and
+X25519 hybrid joins the list in 9.9 and comes first in 10.0.
+
+The TLS or SSH finding names the version and the file that supplied it. For a
+verified release, the record also has the upstream group list and protocol
+versions. Go's hybrid TLS groups in the table are available with TLS 1.3.
+The SSH name `mlkem768x25519-sha256` is reported as spelled by SSH.
 
 ## Key identity
 

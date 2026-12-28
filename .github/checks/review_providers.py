@@ -57,14 +57,9 @@ class Provider:
     exchange: str
     endpoint: str
     variables: dict
-    context_tokens: int
+    # Rates are in microdollars per token at standard prices.
     input_rate: int
     output_rate: int
-
-    def reservation(self, input_bytes=None):
-        # Rates are in microdollars per token at standard prices.
-        tokens = self.context_tokens if input_bytes is None else min(input_bytes, self.context_tokens)
-        return ATTEMPTS * (tokens * self.input_rate + MAX_OUTPUT * self.output_rate)
 
 
 CLAUDE = Provider(
@@ -72,13 +67,13 @@ CLAUDE = Provider(
     "https://api.anthropic.com/v1/oauth/token", "https://api.anthropic.com/v1/messages",
     {"federation_rule_id": "ANTHROPIC_FEDERATION_RULE_ID", "organization_id": "ANTHROPIC_ORGANIZATION_ID",
      "service_account_id": "ANTHROPIC_SERVICE_ACCOUNT_ID", "workspace_id": "ANTHROPIC_WORKSPACE_ID"},
-    context_tokens=1_000_000, input_rate=4, output_rate=20,
+    input_rate=4, output_rate=20,
 )
 OPENAI = Provider(
     "OpenAI", "gpt-6.2-sol", "https://api.openai.com/v1",
     "https://auth.openai.com/oauth/token", "https://api.openai.com/v1/responses",
     {"identity_provider_id": "OPENAI_IDENTITY_PROVIDER_ID", "service_account_id": "OPENAI_SERVICE_ACCOUNT_ID"},
-    context_tokens=1_050_000, input_rate=2, output_rate=10,
+    input_rate=2, output_rate=10,
 )
 PROVIDERS = (CLAUDE, OPENAI)
 
@@ -215,13 +210,6 @@ def request_body(provider, instructions, text):
             "text": {"format": fmt | {"name": "pull_request_review", "strict": True}}}
 
 
-def reservations(text, instructions):
-    input_bytes = len(text.encode("utf-8")) + len(instructions.encode("utf-8"))
-    # Count the response schema and fixed request framing along with the model's input.
-    return {provider.name: provider.reservation(input_bytes + len(json.dumps(request_body(provider, "", ""))))
-            for provider in PROVIDERS}
-
-
 def check_findings(value):
     if not isinstance(value, dict) or set(value) != {"findings"}:
         raise ValueError
@@ -266,6 +254,23 @@ def answer(provider, data):
     return check_findings(json.loads(texts[0])), None
 
 
+def log_usage(provider, usage, log):
+    if isinstance(usage, dict):
+        inputs = usage.get("input_tokens")
+        outputs = usage.get("output_tokens")
+        # Claude reports cached input separately. OpenAI includes it in input_tokens.
+        cached = usage.get("cache_creation_input_tokens", 0) if provider.name == "Claude" else 0
+        read = usage.get("cache_read_input_tokens", 0) if provider.name == "Claude" else 0
+        if all(type(count) is int and 0 <= count <= 2_000_000 for count in (inputs, outputs, cached, read)):
+            inputs += cached + read
+            outputs = (outputs + 999) // 1000 * 1000
+            cost = inputs * provider.input_rate + outputs * provider.output_rate
+            cents = (cost + 9_999) // 10_000
+            log(f"{provider.name} tokens: {inputs} input, {outputs} output, cost {cents}c")
+            return
+    log(f"{provider.name} tokens: use unknown")
+
+
 def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_delay=RETRY_DELAY_SECONDS):
     reasons = []
     for provider in options:
@@ -280,17 +285,9 @@ def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_de
             for attempt in range(ATTEMPTS):
                 status, result = json_request(provider.endpoint, body, token=token, headers=headers,
                                               timeout=ATTEMPT_SECONDS)
+                log_usage(provider, result.get("usage"), log)
                 try:
                     if status == 200:
-                        usage = result.get("usage")
-                        if isinstance(usage, dict):
-                            keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
-                                    "cache_read_input_tokens")
-                            counts = [usage.get(key, 0) for key in keys]
-                            if all(type(count) is int and 0 <= count <= 2_000_000 for count in counts):
-                                inputs, outputs, cached, read = counts
-                                outputs = (outputs + 999) // 1000 * 1000
-                                log(f"{provider.name} tokens: {inputs + cached + read} input, {outputs} output")
                         findings, reason = answer(provider, result)
                         if findings is not None:
                             return Answer(provider.name, findings)
@@ -302,5 +299,8 @@ def ask(options, instructions, text, env, log, *, oidc=github_identity, retry_de
                     break
                 if attempt + 1 < ATTEMPTS:
                     sleep(retry_delay)
-        reasons.append(f"{provider.name} {reason}")
+        if provider.name == "Claude" and reason == MONTHLY:
+            reasons.append("Claude's monthly limit is reached")
+        else:
+            reasons.append(f"{provider.name} {reason}")
     return Answer(reason=". ".join(reasons) if reasons else CONFIG)

@@ -1,9 +1,11 @@
 {
   "Languages": [
-    {"name": "Go", "forms": "Programs, source ZIPs", "artifact": "Go", "source": "Go"},
+    {"name": "Go", "forms": "Programs, source ZIPs, TLS defaults from build information", "artifact": "Go", "source": "Go"},
     {"name": "Java", "forms": "Classes, jar, war, ear, source ZIPs", "artifact": "Java", "source": "Java"},
     {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": "Kotlin"},
-    {"name": "Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},
+    {"name": "Scala", "forms": "Jars with JVM classes", "artifact": "Scala", "source": true},
+    {"name": "Groovy", "forms": "Jars with JVM classes, including the two call-site formats", "artifact": "Groovy", "source": true},
+    {"name": "Clojure", "forms": "Jars with ahead-of-time JVM classes", "artifact": "Clojure", "source": true},
     {"name": "C#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "C#"},
     {"name": "F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "F#"},
     {"name": "Classic .NET Framework, C#", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "C#"},
@@ -11,7 +13,7 @@
     {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
     {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, source ZIPs, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
     {"name": "Python", "forms": "Wheels, sdists, zipapps, source ZIPs, PyInstaller programs", "artifact": "Python", "source": "Python"},
-    {"name": "Rust", "forms": "Programs, libraries, crates", "artifact": "Rust", "source": "Rust"},
+    {"name": "Rust", "forms": "Programs, libraries, crates, TLS provider selection", "artifact": "Rust", "source": "Rust"},
     {"name": "C, C++", "forms": "Programs, libraries, archives, source ZIPs", "artifact": "C and C++", "source": true},
     {"name": "Swift, Objective-C", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": true},
     {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},

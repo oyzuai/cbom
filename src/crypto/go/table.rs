@@ -1,6 +1,6 @@
 //! What is known about Go, from `knowledge/go.json`: the functions of the
 //! standard library, golang.org/x/crypto and a few packages that bring their
-//! own implementation, and what TLS offers when nobody chooses.
+//! own implementation.
 
 use crate::crypto::knowledge::{checked, list, parsed, text};
 use serde_json::Value;
@@ -59,39 +59,6 @@ pub(super) static PACKAGES: Pairs = LazyLock::new(|| pairs("packages"));
 pub(super) static NOTHING: Names = LazyLock::new(|| {
     let all = KNOWLEDGE["nothing"].as_object().expect("this has reasons");
     all.values().flat_map(list).map(text).collect()
-});
-
-/// A key exchange that TLS offers when the program doesn't choose.
-pub(super) struct Offer {
-    pub(super) group: Name,
-    /// The first and the last Go that does, such as 24 for Go 1.24.
-    from: Option<u64>,
-    until: Option<u64>,
-    /// Settings that leave it out, such as `tlsmlkem=0`.
-    unless: Vec<Name>,
-}
-
-impl Offer {
-    /// A program that doesn't say its version could be of any before those
-    /// that added something.
-    pub(super) fn is_made(&self, minor: Option<u32>, is_set: impl Fn(&str) -> bool) -> bool {
-        let minor = u64::from(minor.unwrap_or(0));
-        self.from.is_none_or(|from| minor >= from)
-            && self.until.is_none_or(|until| minor <= until)
-            && !self.unless.iter().any(|setting| is_set(setting))
-    }
-}
-
-pub(super) static OFFERS: LazyLock<Vec<Offer>> = LazyLock::new(|| {
-    let offers = list(&KNOWLEDGE["offers"]);
-    offers
-        .map(|offer| Offer {
-            group: text(&offer["group"]),
-            from: offer["from"].as_u64(),
-            until: offer["until"].as_u64(),
-            unless: list(&offer["unless"]).map(text).collect(),
-        })
-        .collect()
 });
 
 /// A release of Go 1, in the order they come out.
@@ -215,16 +182,8 @@ mod tests {
         let parts = KNOWLEDGE.as_object().unwrap().keys();
         let parts: Vec<_> = parts.map(String::as_str).collect();
         let expected =
-            "ciphers curves functions modes nothing offers only_called packages registered ssh tls";
+            "ciphers curves functions modes nothing only_called packages registered ssh tls";
         assert_eq!(parts.join(" "), expected);
-        for offer in list(&KNOWLEDGE["offers"]) {
-            for part in offer.as_object().unwrap().keys() {
-                assert!(
-                    ["group", "from", "until", "unless"].contains(&&**part),
-                    "{part}"
-                );
-            }
-        }
         for part in ["functions", "modes", "ciphers", "curves", "packages"] {
             let mut seen = std::collections::BTreeSet::new();
             for (name, ..) in rows(part) {
