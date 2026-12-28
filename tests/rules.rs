@@ -458,17 +458,48 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     // v0.2.0 did not record occurrence use. Adding it also changes the serial.
     assert_ne!(normalized["serialNumber"], old["serialNumber"]);
     normalized["serialNumber"] = old["serialNumber"].clone();
+    let comparison = normalized["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("properties")
+        .unwrap();
+    let version = &comparison[0]["value"];
+    assert!(version.as_str().is_some_and(|version| !version.is_empty()));
+    assert_eq!(
+        comparison,
+        json!([{"name": "oyzu-cbom:reader-version", "value": version}])
+    );
     let mut use_facts = 0;
+    let mut path_statuses = 0;
+    let mut occurrence_refs = 0;
     for asset in normalized["components"].as_array_mut().unwrap() {
         if let Some(properties) = asset["properties"].as_array_mut() {
             properties.retain(|property| {
+                if property["name"] == "oyzu-cbom:unread-paths" {
+                    assert_eq!(property["value"], "complete");
+                    path_statuses += 1;
+                    return false;
+                }
                 let use_fact = property["name"] == "oyzu-cbom:occurrence-use";
                 use_facts += usize::from(use_fact);
                 !use_fact
             });
         }
+        if let Some(places) = asset
+            .get_mut("evidence")
+            .and_then(|evidence| evidence["occurrences"].as_array_mut())
+        {
+            for place in places {
+                let reference = place.as_object_mut().unwrap().remove("bom-ref").unwrap();
+                assert!(reference
+                    .as_str()
+                    .is_some_and(|reference| reference.starts_with("occurrence:1:")));
+                occurrence_refs += 1;
+            }
+        }
     }
     assert!(use_facts > 0);
+    assert_eq!((path_statuses, occurrence_refs), (1, 2));
     assert_eq!(
         serde_json::to_string_pretty(&normalized).unwrap() + "\n",
         expected
