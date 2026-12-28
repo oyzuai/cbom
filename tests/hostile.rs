@@ -3402,6 +3402,41 @@ fn what_a_checkout_has_is_not_said_to_be_used() {
     }
 }
 
+#[test]
+fn a_country_is_not_a_kind_of_key() {
+    // Asks for a kind of key that is only known when it runs, so that the names in
+    // the same archive are told as what it can be.
+    let mut open = made::Class::default();
+    let kind = "(Ljava/lang/String;)V";
+    let mut code = vec![0x2a];
+    code.extend(open.call("java/security/KeyPairGenerator", "getInstance", kind));
+    code.push(0xb1);
+    let open = open.build_with("a/Open", kind, 4, &[], &[code]);
+    let names = |texts: &str| {
+        let mut class = made::Class::default();
+        let mut code = Vec::new();
+        for text in texts.split(' ') {
+            code.extend(class.load(text));
+            code.push(0x57);
+        }
+        code.push(0xb1);
+        class.build("a/Names", &[code])
+    };
+    let countries = "US FR BG SI HR BA DE JP RU TW EE LV AZ LT UZ LK PH BY UA MD PE BO CL PY";
+    for (texts, expected) in [
+        (format!("{countries} EC"), false),
+        (format!("{countries} RSA"), true),
+        ("RSA DSA DH EC".to_owned(), true),
+    ] {
+        let jar = zip(&[("a/Open.class", &open), ("a/Names.class", &names(&texts))]);
+        let answer = scan("a.jar", &jar, Limits::default());
+        let name = texts.rsplit(' ').next().unwrap();
+        assert_eq!(finds(&answer, name), expected, "{texts}: {answer}");
+        // What it chooses isn't known either way.
+        assert!(unread(&answer).contains("chosen when it runs"), "{answer}");
+    }
+}
+
 /// The answer for one file of Java in a checkout.
 fn java_source(text: &str) -> Value {
     let mut detector = Cryptography::of_source([]);

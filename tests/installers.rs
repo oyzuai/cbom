@@ -780,6 +780,13 @@ fn a_script_cannot_hide_a_file() {
     // It asks for a dictionary of 4 GiB.
     let large = [&[93, 0xff, 0xff, 0xff, 0xff][..], &[0; 99]].concat();
     is_reported("a.exe", &installer(size, &large), "takes more memory");
+    // All of it is no longer than its header, with or without a sum at the end.
+    for (all, settings) in [(27, 4), (28, 0), (31, 12)] {
+        let mut short = nsis(&[], b"\0");
+        short[0] = settings;
+        short[24..28].copy_from_slice(&u32::to_le_bytes(all));
+        is_reported("a.exe", &short, "damaged");
+    }
 }
 
 /// The header of a program can say anything of what is attached to it.
