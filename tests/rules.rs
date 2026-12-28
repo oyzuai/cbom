@@ -604,26 +604,31 @@ fn saved_report(document: Value) -> Value {
 fn named_tls_versions_break_rules_at_the_setting() {
     let files = Files::new("named-tls");
     let mut answers = Vec::new();
-    for (name, source, tls11) in [
+    for (name, source, tls10, tls11) in [
         (
             "legacy.py",
             "import ssl\ncontext = ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n",
+            "broken",
             "kept",
         ),
-        ("httpd.conf", "SSLProtocol TLSv1 TLSv1.1\n", "broken"),
+        ("httpd.conf", "SSLProtocol TLSv1 TLSv1.1\n", "kept", "broken"),
+        ("httpd.conf", "SSLProtocol TLSv1\n", "broken", "kept"),
         (
             "Legacy.java",
             "import javax.net.ssl.SSLSocket;\nclass Legacy { void configure(SSLSocket s) { s.setEnabledProtocols(new String[]{\"TLSv1\"}); } }\n",
+            "broken",
             "kept",
         ),
         (
             "Legacy.cs",
             "using System.Net.Security;\nusing System.Security.Authentication;\nclass Legacy { void Configure(SslClientAuthenticationOptions o) { o.EnabledSslProtocols = SslProtocols.Tls; } }\n",
+            "broken",
             "unknown",
         ),
         (
             "legacy.c",
             "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(TLSv1_method()); }\n",
+            "broken",
             "kept",
         ),
     ] {
@@ -632,7 +637,7 @@ fn named_tls_versions_break_rules_at_the_setting() {
         assert_eq!(saved, live, "{name}");
         answers.push((
             name,
-            rule(&live, "tls10")["broken"] == 1,
+            rule(&live, "tls10")[tls10].as_u64().unwrap() > 0,
             rule(&live, "tls11")[tls11].as_u64().unwrap() > 0,
             live["status"] == 3,
         ));
