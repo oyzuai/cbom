@@ -34,6 +34,11 @@ pub(super) const KEYED: &str =
     "does cryptography, and what it is given or its own default decides which";
 pub(super) const BROKEN: &str = "could not be read to its end, since it is not written correctly";
 pub(super) const TOO_MUCH: &str = "has more settings than are read of one file";
+pub(super) const MAX_BLOCKS: usize = 128;
+
+pub(super) fn setting_value(value: &str) -> &str {
+    value.trim().trim_matches(['"', '\'']).trim()
+}
 pub(super) const OFFERED: &str = "names cryptography that is only used if the other side offers it";
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
@@ -213,7 +218,7 @@ impl Reader<'_, '_> {
 
     /// What a setting asks for. Whatever it is, it was read after this.
     pub(super) fn setting(&mut self, setting: &Setting) {
-        let value = setting.value.trim().trim_matches(['"', '\'']).trim();
+        let value = setting_value(setting.value);
         let low = low(setting.name);
         if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
             return;
@@ -228,8 +233,7 @@ impl Reader<'_, '_> {
             }
         }
         // Names are looked up in tables, which takes more than reading them.
-        let work = value.len().saturating_mul(16);
-        if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
+        if !self.value_fits(value) {
             if names_any(setting.name) || names_any(value) {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
             }
@@ -297,6 +301,15 @@ impl Reader<'_, '_> {
             }
         }
         self.rest(&one);
+    }
+
+    pub(super) fn value_fits(&self, value: &str) -> bool {
+        value.len() <= MAX_VALUE
+            && self
+                .file
+                .budget
+                .spend(value.len().saturating_mul(16))
+                .is_some()
     }
 
     /// Reads what options for Java set in a value, as in `JAVA_OPTS`, and gives

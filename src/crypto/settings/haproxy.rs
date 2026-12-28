@@ -3,7 +3,10 @@
 
 use super::{
     super::{tls_version, TlsVersions},
-    meaning::{alone, is_open, names_any, Reader, Setting, BROKEN, CHOSEN, KEYED, OPEN, UNKNOWN},
+    meaning::{
+        alone, is_open, names_any, Reader, Setting, BROKEN, CHOSEN, KEYED, OPEN, OPEN_NAMED,
+        UNKNOWN,
+    },
     names,
 };
 
@@ -43,6 +46,61 @@ const HOW: &[&str] = &[
 
 /// Options that have their value in the next word.
 const WITH_VALUE: &[&str] = &[
+    "accept-netscaler-cip",
+    "agent-addr",
+    "agent-inter",
+    "agent-port",
+    "agent-send",
+    "backlog",
+    "check-proto",
+    "downinter",
+    "error-limit",
+    "fall",
+    "fastinter",
+    "guid",
+    "guid-prefix",
+    "hash-key",
+    "init-addr",
+    "interface",
+    "inter",
+    "level",
+    "log-bufsize",
+    "log-proto",
+    "max-reuse",
+    "maxconn",
+    "maxqueue",
+    "minconn",
+    "mode",
+    "mss",
+    "namespace",
+    "nbconn",
+    "nice",
+    "observe",
+    "on-error",
+    "on-marked-down",
+    "on-marked-up",
+    "pool-conn-name",
+    "pool-low-conn",
+    "pool-max-conn",
+    "pool-purge-delay",
+    "process",
+    "proxy-v2-options",
+    "quic-cc-algo",
+    "redir",
+    "resolve-net",
+    "resolve-opts",
+    "resolve-prefer",
+    "resolvers",
+    "rise",
+    "shard",
+    "shards",
+    "slowstart",
+    "socks4",
+    "source",
+    "thread",
+    "track",
+    "weight",
+    "ws",
     "addr",
     "alpn",
     "ca-file",
@@ -191,12 +249,17 @@ fn words(row: &str) -> Option<Vec<String>> {
                 let is_long = letters.next_if_eq(&'{').is_some();
                 let is_part = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
                 while letters.next_if(is_part).is_some() {}
+                let split = is_long
+                    && letters.next_if_eq(&'[').is_some()
+                    && letters.next_if_eq(&'*').is_some()
+                    && letters.next_if_eq(&']').is_some();
                 if is_long {
                     // `${NAME-default}`
                     while letters.next_if(|c| !matches!(c, '}' | '"')).is_some() {}
                     letters.next_if_eq(&'}');
                 }
-                word.get_or_insert_default().push(OPEN);
+                word.get_or_insert_default()
+                    .push(if split { OPEN_NAMED } else { OPEN });
             }
             ('"' | '\'', None) => {
                 word.get_or_insert_default();
@@ -227,8 +290,11 @@ fn setting(reader: &mut Reader, name: &str, shown: &str, value: &str, line: u32)
 fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
     let first = values.first().map_or("", String::as_str);
     let from = |start: usize| values.get(start..).unwrap_or_default();
+    let split = values.iter().any(|word| word.contains(OPEN_NAMED));
     match name {
-        "ssl-default-bind-options" | "ssl-default-server-options" => options(reader, values, line),
+        "ssl-default-bind-options" | "ssl-default-server-options" => {
+            options(reader, values, line, split)
+        }
         _ if name.starts_with("ssl-default-") => {
             setting(reader, name, name, &values.join(" "), line);
         }
@@ -254,13 +320,13 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
                     .versions
                     .insert("1.3");
             }
-            options(reader, from(1), line);
+            options(reader, from(1), line, split);
         }
         // Their own name and address come first.
-        "server" => options(reader, from(2), line),
-        "server-template" => options(reader, from(3), line),
-        "default-server" | "ssl-f-use" => options(reader, values, line),
-        "tcp-check" | "http-check" if first == "connect" => options(reader, from(1), line),
+        "server" => options(reader, from(2), line, split),
+        "server-template" => options(reader, from(3), line, split),
+        "default-server" | "ssl-f-use" => options(reader, values, line, split),
+        "tcp-check" | "http-check" if first == "connect" => options(reader, from(1), line, split),
         "option" if first == "ssl-hello-chk" => {
             reader.tls("ssl-hello-chk", line).versions.insert("SSL 3.0");
         }
@@ -296,9 +362,10 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
 }
 
 /// What `bind` and `server` have behind their address.
-fn options(reader: &mut Reader, words: &[String], line: u32) {
+fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
     let (mut min, mut max, mut forced) = (None, None, None);
-    let (mut min_open, mut max_open, mut open) = (false, false, false);
+    let (mut min_open, mut max_open, mut open) = (false, false, split);
+    let mut named = 0_u16;
     let (mut excluded, mut tls) = (0, None);
     let mut symbol = None;
     let option_version = |word| match word {
@@ -332,6 +399,9 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
                     "TLSv1.3" => Some("1.3"),
                     _ => None,
                 };
+                if let Some(version) = version.and_then(tls_version) {
+                    named |= 1 << version;
+                }
                 if word == "ssl-min-ver" {
                     (min, min_open) = (version.or(min), version.is_none());
                 } else {
@@ -346,6 +416,9 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
             _ if is_open(word) => open = true,
             _ => {
                 if let Some(version) = word.strip_prefix("force-").and_then(option_version) {
+                    if let Some(index) = tls_version(version) {
+                        named |= 1 << index;
+                    }
                     (min, max, forced) = (Some(version), Some(version), Some(version));
                     (min_open, max_open) = (false, false);
                     symbol.get_or_insert(word);
@@ -364,11 +437,7 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
     if min_open || max_open || open {
         reader.missed(symbol, line, CHOSEN);
         reader
-            .tls_versions(
-                symbol,
-                line,
-                TlsVersions::named(min.into_iter().chain(max)).open(),
-            )
+            .tls_versions(symbol, line, TlsVersions::Open(named))
             .versions
             .extend(min.into_iter().chain(max));
     } else if min.is_some() || max.is_some() || excluded != 0 {

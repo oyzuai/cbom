@@ -3,13 +3,13 @@
 use super::{
     super::{algorithms::ssh, tls_version, Evidence, TlsBounds},
     meaning::{
-        alone, is_crypto, is_open, low, names_any, ssh_list, Reader, Setting, CHOSEN, OPEN,
-        OPEN_NAMED, UNKNOWN,
+        alone, is_crypto, is_open, low, names_any, setting_value, ssh_list, Reader, Setting,
+        CHOSEN, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN,
     },
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, VecDeque},
 };
 
 /// The names that OpenSSL's own commands have in its settings.
@@ -28,18 +28,50 @@ const COMMANDS: &[&str] = &[
 
 /// `[section]` and `name = value`, as OpenSSL and MySQL write them.
 pub(super) fn openssl(reader: &mut Reader, text: &str) {
+    const MAX_SECTIONS: usize = 4096;
+    const MAX_COMMANDS: usize = 8192;
     let rows = joined(text);
-    let sections: HashSet<&str> = rows
-        .iter()
-        .filter_map(|(_, row)| row.trim().strip_prefix('[')?.split(']').next())
-        .map(str::trim)
-        .collect();
-    let mut section = "";
-    let mut bounds: BTreeMap<&str, TlsBounds> = BTreeMap::new();
+    let mut sections = HashMap::new();
+    let mut headers = VecDeque::new();
+    let mut last = HashMap::new();
+    let mut section = 0;
+    let mut limit = None;
     for (line, row) in &rows {
         let row = row.trim();
         if let Some((name, _)) = row.strip_prefix('[').and_then(|tail| tail.split_once(']')) {
-            section = name.trim();
+            let next = sections.len() + 1;
+            section = *sections.entry(name.trim()).or_insert(next);
+            if section > MAX_SECTIONS || headers.len() == MAX_COMMANDS {
+                limit = Some(*line);
+                break;
+            }
+            headers.push_back((*line, section));
+        } else if let Some((name, _)) = row.split_once('=') {
+            let name = name.trim();
+            if !name.starts_with(['#', ';', '.', '['])
+                && matches!(
+                    &*low(command_name(name)),
+                    "protocol" | "minprotocol" | "maxprotocol"
+                )
+            {
+                last.insert((section, name), *line);
+                if last.len() > MAX_COMMANDS {
+                    limit = Some(*line);
+                    break;
+                }
+            }
+        }
+    }
+    let mut section = 0;
+    let mut bounds: BTreeMap<usize, TlsBounds> = BTreeMap::new();
+    for (line, row) in &rows {
+        if limit == Some(*line) {
+            reader.missed("", *line, TOO_MUCH);
+            break;
+        }
+        let row = row.trim();
+        if let Some((_, id)) = headers.pop_front_if(|(header, _)| header == line) {
+            section = id;
             continue;
         }
         // OpenSSL has the first, with or without `=`, and MySQL the others.
@@ -62,23 +94,30 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             }
             continue;
         };
-        let name = name.trim();
-        // `1.commonName` has a number so that there can be several.
-        let name = name.split_once('.').map_or(name, |(number, rest)| {
-            match number.bytes().all(|byte| byte.is_ascii_digit()) {
-                true => rest,
-                false => name,
-            }
-        });
-        let value = uncommented(value).trim();
-        if sections.contains(value) {
+        let written_name = name.trim();
+        let name = command_name(written_name);
+        let value = setting_value(uncommented(value));
+        if sections.contains_key(value)
+            || last
+                .get(&(section, written_name))
+                .is_some_and(|end| line != end)
+        {
             continue;
         }
         let value = variables(value);
         let key = low(name);
         if matches!(&*key, "minprotocol" | "maxprotocol") {
+            if !reader.value_fits(&value) {
+                reader.missed(name, *line, TOO_MUCH);
+                bounds.entry(section).or_default().add(
+                    key == "minprotocol",
+                    None,
+                    reader.place(name, *line, Evidence::Config),
+                );
+                continue;
+            }
             let version = super::names::version(&value, true);
-            if version.is_none() {
+            if version.is_none() && !value.eq_ignore_ascii_case("none") {
                 reader.missed(name, *line, if is_open(&value) { CHOSEN } else { UNKNOWN });
             }
             bounds.entry(section).or_default().add(
@@ -89,17 +128,20 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             continue;
         }
         if key == "protocol" && !sections.is_empty() {
-            if let Some(excluded) = protocol_exclusions(&value) {
-                if excluded != 0 || bounds.contains_key(section) {
-                    let pair = bounds.entry(section).or_default();
-                    pair.excluded = excluded;
-                    if excluded != 0 && pair.place.is_none() {
-                        pair.place = Some(reader.place(name, *line, Evidence::Config));
-                    }
-                }
-            } else if let Some(pair) = bounds.get_mut(section) {
+            let pair = bounds.entry(section).or_default();
+            if !reader.value_fits(&value) {
                 pair.excluded = 0;
+                reader.missed(name, *line, TOO_MUCH);
+                continue;
             }
+            if let Some((excluded, enabled)) = protocol_edits(&value, pair.excluded, pair.enabled) {
+                (pair.excluded, pair.enabled) = (excluded, enabled);
+                if (excluded != 0 || enabled != 0) && pair.place.is_none() {
+                    pair.place = Some(reader.place(name, *line, Evidence::Config));
+                }
+                continue;
+            }
+            pair.excluded = 0;
         }
         let is_command = COMMANDS.contains(&&*key);
         reader.setting(&Setting {
@@ -114,26 +156,42 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         });
     }
     for pair in bounds.into_values() {
-        pair.tell(reader.into);
+        pair.tell(reader.into, limit.is_some());
     }
 }
 
-fn protocol_exclusions(value: &str) -> Option<u16> {
-    let mut excluded = 0;
+fn command_name(name: &str) -> &str {
+    name.split_once('.').map_or(name, |(prefix, rest)| {
+        if prefix.bytes().all(|byte| byte.is_ascii_digit()) || COMMANDS.contains(&&*low(rest)) {
+            rest
+        } else {
+            name
+        }
+    })
+}
+
+fn protocol_edits(value: &str, mut excluded: u16, mut enabled: u16) -> Option<(u16, u16)> {
     for word in value.split(',').map(str::trim) {
         let version = word.trim_start_matches(['+', '-']);
         if version.eq_ignore_ascii_case("all") {
-            excluded = 0;
+            if word.starts_with('-') {
+                excluded = 0b1111_1110;
+                enabled = 0;
+            } else {
+                excluded = 0;
+            }
             continue;
         }
         let bit = 1 << tls_version(super::names::version(version, false)?)?;
         if word.starts_with('-') {
             excluded |= bit;
+            enabled &= !bit;
         } else {
             excluded &= !bit;
+            enabled |= bit;
         }
     }
-    Some(excluded)
+    Some((excluded, enabled))
 }
 
 /// The value without what is said about it behind a `#`.

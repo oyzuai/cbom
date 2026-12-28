@@ -80,7 +80,8 @@ what a server can negotiate. Each version at that setting has one of three answe
   leaves higher versions open, and a maximum alone leaves lower versions open.
   Versions between two named bounds also stay open.
 
-Bounds can be paired when they belong to the same object or section. If
+Bounds can be paired when the reader can establish that they belong to the
+same object on the same path, or to the same configuration section. If
 different settings share a report location, explicit allowances survive and
 the other versions stay open. Defaults and aggregate version summaries from
 older scans also leave unspecified versions open. If the report limits how many
@@ -92,8 +93,9 @@ TLS methods select a single version. A complete array passed to Java's
 `setEnabledProtocols` or `SSLParameters.setProtocols` gives the whole list.
 In Apache, `SSLProtocol` and `SSLProxyProtocol` start with an empty list. A bare
 name replaces it. A `+` adds a version and a `-` removes one. Positive `all` adds
-the library's set, so versions it might contain stay open. Apache and nginx
-use the last directive of each kind in a known scope.
+the library's set, so versions it might contain stay open. Apache settings
+can replace earlier settings for the same configuration. nginx accumulates
+protocol lists of the same kind within a block.
 A .NET setter or `SslStream` authentication overload with a known protocol mask
 gives the whole list. A zero mask leaves the choice to the operating system.
 [Python ssl](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLSv1),

@@ -420,6 +420,7 @@ struct TlsBounds {
     place: Option<Occurrence>,
     names: BTreeSet<&'static str>,
     excluded: u16,
+    enabled: u16,
 }
 
 impl TlsBounds {
@@ -437,7 +438,7 @@ impl TlsBounds {
         self.names.extend(version);
     }
 
-    fn tell(self, into: &mut Cryptography) {
+    fn tell(self, into: &mut Cryptography, incomplete: bool) {
         let Some(place) = self.place else { return };
         let fact = match (self.min, self.max) {
             (Some(TlsVersions::Bounds { min, .. }), Some(TlsVersions::Bounds { max, .. })) => {
@@ -447,9 +448,29 @@ impl TlsBounds {
             (Some(one), None) | (None, Some(one)) => one,
             (None, None) => TlsVersions::Open(0),
         };
-        into.found_versions(place, fact.with_exclusions(self.excluded))
-            .versions
-            .extend(self.names);
+        let fact = if incomplete {
+            TlsVersions::Open(fact.explicit() | self.enabled)
+        } else if self.enabled == 0 {
+            fact.with_exclusions(self.excluded)
+        } else {
+            let excluded = (0..TLS_VERSIONS.len() as u8)
+                .filter(|&version| fact.answer(version) == Some(false))
+                .fold(self.excluded, |bits, version| bits | (1 << version));
+            let named = (fact.explicit() | self.enabled) & !excluded;
+            if excluded == 0 {
+                TlsVersions::Open(named)
+            } else {
+                TlsVersions::Restricted { named, excluded }
+            }
+        };
+        let finding = into.found_versions(place, fact);
+        finding.versions.extend(self.names);
+        finding.versions.extend(
+            TLS_VERSIONS
+                .iter()
+                .enumerate()
+                .filter_map(|(index, word)| (self.enabled & (1 << index) != 0).then_some(*word)),
+        );
     }
 }
 

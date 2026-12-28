@@ -1,4 +1,4 @@
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{fs, path::PathBuf, process::Command};
 
 fn program() -> Command {
@@ -497,16 +497,12 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     assert_eq!(sarif.status.code(), Some(3), "{sarif:?}");
     let report: Value = serde_json::from_slice(&sarif.stdout).unwrap();
     let results = report["runs"][0]["results"].as_array().unwrap();
-    assert!(
-        results
-            .iter()
-            .any(|result| result["level"] == "error" && result["ruleId"] == "algorithm/RC4")
-    );
-    assert!(
-        results
-            .iter()
-            .any(|result| result["level"] == "note" && result["ruleId"] == "algorithm/MD5")
-    );
+    assert!(results
+        .iter()
+        .any(|result| result["level"] == "error" && result["ruleId"] == "algorithm/RC4"));
+    assert!(results
+        .iter()
+        .any(|result| result["level"] == "note" && result["ruleId"] == "algorithm/MD5"));
 }
 
 #[test]
@@ -884,7 +880,7 @@ fn shared_tls_lists_keep_each_named_version() {
     for (name, source, kept) in [
         (
             "nginx.conf",
-            "server { ssl_protocols TLSv1.2; ssl_protocols TLSv1; }\n",
+            "server {\n ssl_protocols TLSv1;\n ssl_protocols TLSv1.2;\n}\n",
             1,
         ),
         (
@@ -902,6 +898,7 @@ fn shared_tls_lists_keep_each_named_version() {
         let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
         assert_eq!(saved, live, "{name}");
         assert_eq!(rule(&live, "tls10")["broken"], 1, "{name}: {live}");
+        assert_eq!(rule(&live, "tls10")["kept"], 0, "{name}: {live}");
         assert_eq!(rule(&live, "tls11")["kept"], kept, "{name}: {live}");
     }
 }

@@ -4472,7 +4472,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 place.symbol = format!("{}.{name}", of.name);
                 let flags = if super::is_tls_protocol_setting(&member) {
                     last.filter(|value| value.constant_number).and(number)
-                } else if resolved && count < 4 && !given.is_named {
+                } else if resolved && count < 4 {
                     Some(0)
                 } else if resolved {
                     given.ssl_protocols(self.all.words, name, overload)

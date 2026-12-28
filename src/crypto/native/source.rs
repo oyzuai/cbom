@@ -13,8 +13,8 @@ use super::{
         address::{self, ADDRESS},
         algorithms::{curve, hash, named, size, tls},
         checks::{Checks, MAYBE},
-        ended, marks, Cryptography, Evidence, File, Occurrence, TlsBounds, TlsVersions,
-        WorkParameters, WorkValue,
+        ended, marks, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters,
+        WorkValue,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
@@ -23,7 +23,7 @@ use super::{
 use crate::{shortened, Budget};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -454,7 +454,6 @@ enum Scope {
 
 /// The braces that are open somewhere, from the innermost out.
 struct Inside {
-    start: usize,
     scope: Scope,
     outer: Around,
     depth: usize,
@@ -576,7 +575,6 @@ fn read_as(
         cpp_depth: 0,
         cpp_imports: Vec::new(),
         openssl: false,
-        tls_bounds: BTreeMap::new(),
         reasons,
         ends: None,
         comparisons: None,
@@ -588,9 +586,6 @@ fn read_as(
         .go()
         .and_then(|()| linux_kernel::read(reader.into, file, &all))
         .filter(|()| all.len() < MAX_TOKENS);
-    for bounds in std::mem::take(&mut reader.tls_bounds).into_values() {
-        bounds.tell(reader.into);
-    }
     let (reasons, chooses) = (reader.reasons, reader.chooses);
     tables(into, file, &all);
     if chooses {
@@ -801,7 +796,6 @@ struct Reader<'a, 'b> {
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
-    tls_bounds: BTreeMap<(usize, &'a str, bool), TlsBounds>,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
@@ -885,7 +879,7 @@ impl<'a> Reader<'a, '_> {
                         matches &= count(b'{') == count(b'}');
                         for inside in start + 1..end {
                             self.pasted(inside);
-                            self.word(inside, None, None, true)?;
+                            self.word(inside, None, true)?;
                         }
                     }
                     if head == at {
@@ -916,7 +910,6 @@ impl<'a> Reader<'a, '_> {
                         scope => scope,
                     };
                     around = Some(Rc::new(Inside {
-                        start: at,
                         depth: depth + 1,
                         braces: braces(&around) + usize::from(!matches!(scope, Scope::Nothing)),
                         function: match &scope {
@@ -977,12 +970,7 @@ impl<'a> Reader<'a, '_> {
                     if !runs {
                         self.is_unclear |= function(word).is_some() || is_macro_of_openssl(word);
                     }
-                    self.word(
-                        at,
-                        caller.as_deref(),
-                        innermost.map(|inside| inside.start),
-                        runs,
-                    )?;
+                    self.word(at, caller.as_deref(), runs)?;
                 }
                 _ => {}
             }
@@ -1329,13 +1317,7 @@ impl<'a> Reader<'a, '_> {
     }
 
     /// A word that can be a call, or name a function.
-    fn word(
-        &mut self,
-        at: usize,
-        caller: Option<&str>,
-        scope: Option<usize>,
-        runs: bool,
-    ) -> Option<()> {
+    fn word(&mut self, at: usize, caller: Option<&str>, runs: bool) -> Option<()> {
         let Word(word) = self.all[at].kind else {
             return Some(());
         };
@@ -1588,31 +1570,11 @@ impl<'a> Reader<'a, '_> {
             if let Some(minimum) = bound {
                 let mut versions = versions;
                 let version = if single { versions.next() } else { None };
-                let receiver = match self.written(at + 1, 0) {
-                    Some(
-                        [Token {
-                            kind: Word(name), ..
-                        }],
-                    ) if self
-                        .values
-                        .get(name)
-                        .is_none_or(|assignments| assignments.len() <= 1)
-                        && !self.changed.contains(name) =>
-                    {
-                        Some(*name)
-                    }
-                    _ => None,
-                };
-                if let Some((scope, receiver)) = scope.zip(receiver) {
-                    self.tls_bounds
-                        .entry((scope, receiver, word.starts_with("SSL_CTX_")))
-                        .or_default()
-                        .add(minimum, version, place(word));
-                } else {
-                    let mut bounds = TlsBounds::default();
-                    bounds.add(minimum, version, place(word));
-                    bounds.tell(self.into);
-                }
+                let fact = version.map_or(TlsVersions::Open(0), |v| TlsVersions::bound(v, minimum));
+                self.into
+                    .found_versions(place(word), fact)
+                    .versions
+                    .extend(version);
                 if version.is_none() {
                     self.reasons
                         .insert("sets a TLS version that could not be read");
