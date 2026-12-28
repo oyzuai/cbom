@@ -3654,7 +3654,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 } else if resolved && count < 4 && !given.is_named {
                     Some(0)
                 } else if resolved {
-                    given.ssl_protocols(&self.all.words, name, overload)
+                    given.ssl_protocols(self.all.words, name, overload)
                 } else {
                     None
                 };
