@@ -577,7 +577,9 @@ impl<'a> Source<'a> {
                 }
                 Kind::Sign(b'*') => {
                     // Every name is looked for in all of them.
-                    if path.first().is_some_and(|first| tls::is_crate(first)) {
+                    if path.first().is_some_and(|first| tls::is_crate(first))
+                        && !tls::is_harmless(path)
+                    {
                         self.open = Some(tls::GLOB);
                     }
                     if path

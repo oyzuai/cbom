@@ -202,10 +202,12 @@ impl<'a> Types<'a> {
         self.fields.get(&(owner, field)).copied().flatten()
     }
 
-    pub(super) fn generated(&self, source: &Source, path: &str) -> bool {
+    pub(super) fn generated(&self, source: &Source, path: &str) -> Result<bool, &'static str> {
         let Some((prefix, ty)) = path.rsplit_once("::") else {
-            return false;
+            return Ok(false);
         };
+        let blocks = self.locals.get(ty).map_or(0, Vec::len);
+        source.budget.spend(path.len() + blocks).ok_or(SPENT)?;
         // Only a type that the file itself has in that module is its own.
         let module = prefix.rsplit("::").next();
         if self.locals.get(ty).is_some_and(|blocks| {
@@ -213,13 +215,13 @@ impl<'a> Types<'a> {
                 matches!(super::before(source, block.start), Some(Kind::Word(word)) if Some(word) == module)
             })
         }) {
-            return false;
+            return Ok(false);
         }
         let client = ty.as_bytes().ends_with(&bytes!(b"Client"))
             && prefix.as_bytes().ends_with(&bytes!(b"_client"));
-        client
+        Ok(client
             || (ty.starts_with(char::is_uppercase)
-                && prefix.split("::").any(|part| self.generated.contains(part)))
+                && prefix.split("::").any(|part| self.generated.contains(part))))
     }
 
     pub(super) fn shadows(
@@ -244,9 +246,10 @@ impl<'a> Types<'a> {
         else {
             return Ok(false);
         };
+        // Both in one block is a stand-in for a build that leaves the library out.
         Ok(!imports
             .iter()
-            .any(|import| import.around.contains(&at) && import.around.len() < local))
+            .any(|import| import.around.contains(&at) && import.around.len() <= local))
     }
 
     pub(super) fn ty(
@@ -270,7 +273,7 @@ impl<'a> Types<'a> {
             if let Some((role, None)) = target(&path) {
                 return Ok(Some(Ty::Library(role)));
             }
-            if self.generated(source, &path) {
+            if self.generated(source, &path)? {
                 return Ok(Some(Ty::Library(Target::Tonic)));
             }
         }
@@ -425,6 +428,27 @@ pub(super) fn is_end(source: &Source, mut at: usize) -> bool {
 
 fn body(source: &Source, at: usize) -> usize {
     source.until(at, |kind| matches!(kind, Kind::Sign(b'{' | b';')))
+}
+
+/// The braces of an `if`, a `while` or a `for`, after what it goes by.
+pub(super) fn block(source: &Source, pairs: &[usize], mut at: usize) -> usize {
+    let limit = source.tokens.len().min(at + MAX_INSIDE);
+    while at < limit {
+        if source.budget.spend(1).is_none() {
+            break;
+        }
+        match source.kind(at) {
+            Some(Kind::Sign(b'(')) => at = source.close(at).unwrap_or(at),
+            // Braces that others follow belong to the expression.
+            Some(Kind::Sign(b'{')) => match source.kind(pairs[at] + 1) {
+                Some(Kind::Sign(b'{' | b'.' | b'?')) => at = pairs[at],
+                _ => return at,
+            },
+            _ => {}
+        }
+        at += 1;
+    }
+    at
 }
 
 pub(super) fn closure_end(source: &Source, pairs: &[usize], mut at: usize) -> usize {
