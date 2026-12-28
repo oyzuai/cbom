@@ -1065,17 +1065,21 @@ impl Asker<'_, '_> {
                     self.found(algorithm, function, path, evidence);
                 }
             }
-            Means::Tls(_) if is_unchecked(path) => self.checked(Checks::Off, path, own),
-            // What it is given says more, and is told already.
-            Means::Tls(None)
-                if call.is_some_and(|call| {
-                    is_client(path) && self.program.checks(call, path).checks != Checks::Unseen
-                }) => {}
             Means::Tls(version) => {
+                let unchecked = is_unchecked(path);
+                if unchecked {
+                    self.checked(Checks::Off, path, own);
+                }
                 if let Some(facts) = call.and_then(|call| self.tls_method(path, call)) {
                     let place = self.occurrence(path, own);
                     self.into.found_versions(place, facts);
-                } else {
+                } else if !unchecked
+                    && (version.is_some()
+                        || !call.is_some_and(|call| {
+                            is_client(path)
+                                && self.program.checks(call, path).checks != Checks::Unseen
+                        }))
+                {
                     self.place(tls(), None, path, own, version);
                 }
             }
@@ -1093,12 +1097,21 @@ impl Asker<'_, '_> {
     fn tls_method(&mut self, path: &str, call: (u32, u32)) -> Option<TlsVersions> {
         let argument = match path {
             "ssl.SSLContext" | "_ssl._SSLContext" => Arg(0, "protocol"),
+            "ssl._create_stdlib_context" | "ssl._create_unverified_context" => Arg(0, "protocol"),
             "ssl.wrap_socket" => Arg(5, "ssl_version"),
             "ssl.get_server_certificate" => Arg(1, "ssl_version"),
             "OpenSSL.SSL.Context" => Arg(0, "method"),
             _ => return None,
         };
         let values = self.arg(call, argument)?;
+        if values.as_slice() == [Term::Nothing]
+            && matches!(
+                path,
+                "ssl._create_stdlib_context" | "ssl._create_unverified_context"
+            )
+        {
+            return None;
+        }
         if let [Term::Library { path, from: None }] = values.as_slice() {
             let name = self.program.names.text(*path);
             if name.starts_with("ssl.PROTOCOL_") || name.starts_with("OpenSSL.SSL.") {

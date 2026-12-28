@@ -81,6 +81,7 @@ list. Each `+` or `-` then adds or removes its version. The rule only uses expli
 additions left in a directive with `all` or signed tokens. A .NET protocol setter
 with a known `SslProtocols` mask contributes the versions selected by its flags.
 An operating-system default leaves the answer open. [Python ssl](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLSv1),
+[CPython context wrappers](https://github.com/python/cpython/blob/v3.11.11/Lib/ssl.py#L728-L780),
 [OpenSSL methods](https://docs.openssl.org/3.5/man3/SSL_CTX_new/),
 [Java SSLSocket](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLSocket.html#setEnabledProtocols(java.lang.String%5B%5D)),
 [Java SSLParameters](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLParameters.html#setProtocols(java.lang.String%5B%5D)),
