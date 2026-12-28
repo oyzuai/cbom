@@ -87,9 +87,20 @@ fn unread(answer: &Value) -> String {
 #[test]
 fn mozilla_cose_manifest_is_signing_metadata() {
     let metadata = b"Manifest-Version: 1.0\n\nName: rules.json\nDigest-Algorithms: SHA1 SHA256\nSHA1-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nSHA256-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\n";
-    let signed_layout = zip(&[("META-INF/cose.manifest", metadata), ("rules.json", b"{}")]);
-    let answer = scan("extension.xpi", &signed_layout, Limits::default());
-    assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    let metadata = std::str::from_utf8(metadata).unwrap();
+    for row in [
+        "Name: rules.json",
+        "Name: rules\n .json",
+        "Name: ru\n les.\n json",
+    ] {
+        let manifest = metadata.replace("Name: rules.json", row);
+        let signed_layout = zip(&[
+            ("META-INF/cose.manifest", manifest.as_bytes()),
+            ("rules.json", b"{}"),
+        ]);
+        let answer = scan("extension.xpi", &signed_layout, Limits::default());
+        assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    }
 
     let settings = zip(&[("META-INF/tls-settings.txt", b"cipher = AES-256-GCM\n")]);
     let answer = scan("extension.xpi", &settings, Limits::default());
@@ -13352,6 +13363,120 @@ fn cipher_lists_of_other_shapes_keep_their_names() {
         for name in ["AES-CBC-128", "3DES-CBC"] {
             assert!(finds(&answer, name), "{name} in {text}: {answer}");
         }
-        assert_ne!(state(&answer), "covered", "{text}: {answer}");
+        assert!(!unread(&answer).contains("TLS list"), "{text}: {answer}");
     }
+}
+
+#[test]
+fn caddy_reports_groups_from_active_settings() {
+    let text = b"(unused) {
+ tls {
+  curves secp384r1
+ }
+}
+a.test {
+ import missing
+ reverse_proxy https://b.test {
+  transport http {
+   tls_curves x25519
+   tls_curves secp256r1
+  }
+ }
+}
+";
+    let answer = scan("Caddyfile", text, Limits::default());
+    assert!(finds(&answer, "ECDH-P-256"), "{answer}");
+    for name in ["X25519", "ECDH-P-384"] {
+        assert!(!finds(&answer, name), "{answer}");
+    }
+    assert!(unread(&answer).contains("Caddyfile:7 (import)"), "{answer}");
+}
+
+#[test]
+fn caddy_continuations_work_with_both_line_endings() {
+    for continued in ["curves \\\n  x25519", "curves x25519\\\n  secp256r1"] {
+        let lf = format!("a.test {{\n tls {{\n  {continued}\n }}\n}}\n");
+        let first = scan("Caddyfile", lf.as_bytes(), Limits::default());
+        let crlf = lf.replace('\n', "\r\n");
+        let second = scan("Caddyfile", crlf.as_bytes(), Limits::default());
+        assert!(finds(&first, "X25519"), "{first}");
+        assert_eq!(first["findings"], second["findings"], "{second}");
+        assert_eq!(unread(&first), unread(&second), "{second}");
+    }
+}
+
+#[test]
+fn openssl_checks_the_shape_of_group_lists() {
+    for value in [
+        "+X25519",
+        "X25519::P-256",
+        "X25519/",
+        "X25519,P-256",
+        "**X25519",
+    ] {
+        for (file, directive) in [
+            ("openssl.cnf", format!("Groups = {value}")),
+            (
+                "nginx.conf",
+                format!("server {{ ssl_conf_command Groups {value}; }}"),
+            ),
+            ("httpd.conf", format!("SSLOpenSSLConfCmd Groups {value}")),
+            ("stunnel.conf", format!("config = Groups:{value}")),
+        ] {
+            let answer = scan(file, directive.as_bytes(), Limits::default());
+            assert!(!finds(&answer, "X25519"), "{file}: {answer}");
+            assert!(!unread(&answer).is_empty(), "{file}: {answer}");
+        }
+    }
+    let answer = scan(
+        "openssl.cnf",
+        b"Groups = X25519:?-X25519 / *P-256",
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "X25519"), "{answer}");
+    assert!(finds(&answer, "ECDH-P-256"), "{answer}");
+}
+
+#[test]
+fn envoy_list_checks_stay_in_their_tls_object() {
+    let text = br#"
+settings: {tls_params: {cipher_suites: DES-CBC3-SHA}}
+typed_config:
+  common_tls_context:
+    tls_params:
+      cipher_suites: AES256-SHA
+      ecdh_curves: [X25519, 23]
+  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+---
+tls_params:
+  cipher_suites: AES128-SHA
+"#;
+    let answer = scan("settings.yaml", text, Limits::default());
+    for name in ["3DES-CBC", "AES-CBC-128", "X25519"] {
+        assert!(finds(&answer, name), "{name}: {answer}");
+    }
+    for name in ["AES-CBC-256", "ECDH-P-256"] {
+        assert!(!finds(&answer, name), "{name}: {answer}");
+    }
+    let reasons = unread(&answer);
+    assert!(
+        reasons.contains("settings.yaml:6") && reasons.contains("settings.yaml:7"),
+        "{answer}"
+    );
+    assert!(
+        !reasons.contains("settings.yaml:2") && !reasons.contains("settings.yaml:11"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn envoy_notes_only_the_unread_part_of_a_cipher_list() {
+    let answer = scan(
+        "envoy.yaml",
+        b"tls_params:\n  cipher_suites: [AES128-SHA, {name: DES-CBC3-SHA}]\n",
+        Limits::default(),
+    );
+    assert!(finds(&answer, "AES-CBC-128"), "{answer}");
+    assert!(!finds(&answer, "3DES-CBC"), "{answer}");
+    assert!(unread(&answer).contains("envoy.yaml:2"), "{answer}");
 }
