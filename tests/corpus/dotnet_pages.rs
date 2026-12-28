@@ -151,6 +151,27 @@ End Module"#,
 }
 
 #[test]
+fn visual_basic_keeps_the_value_of_suffixed_integers() {
+    let answer = read(
+        "Sample.vb",
+        r#"Imports System.Security.Cryptography
+Module Sample
+    Sub Read(salt As Byte())
+        Dim first = New Rfc2898DeriveBytes("example", salt, iterations:=10000%)
+        Dim second = New Rfc2898DeriveBytes("example", salt, iterations:=&H2710I)
+    End Sub
+End Module"#,
+    );
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    let iterations: Vec<_> = findings(&answer)
+        .iter()
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .filter_map(|place| place["password_stretching"]["iterations"].as_u64())
+        .collect();
+    assert_eq!(iterations, [10000, 10000], "{answer}");
+}
+
+#[test]
 fn visual_basic_reads_each_conditional_branch_in_context() {
     read_basic(
         r#"Imports System.Security.Cryptography
@@ -170,6 +191,30 @@ Module Sample
 End Module"#,
         "covered",
         &[5, 8, 11, 13],
+    );
+}
+
+#[test]
+fn visual_basic_resolves_conditional_imports_in_their_own_branch() {
+    read_basic(
+        r#"#If TRACE Then
+Imports Hash = System.Security.Cryptography.MD5
+#Else
+Imports Hash = App.MD5
+#End If
+Namespace App
+    Class MD5
+        Shared Sub Create()
+        End Sub
+    End Class
+End Namespace
+Module Sample
+    Sub Read()
+        Hash.Create()
+    End Sub
+End Module"#,
+        "covered",
+        &[14],
     );
 }
 
@@ -254,6 +299,35 @@ End Class"#,
         "covered",
         &[8, 8, 8],
     );
+}
+
+#[test]
+fn visual_basic_reads_the_companion_source_for_the_sdk_build() {
+    read_basic(
+        include_str!("src/dotnet/basic-forms/Forms.vb"),
+        "covered",
+        &[20, 23, 25, 30, 32, 32],
+    );
+}
+
+#[test]
+fn visual_basic_names_forms_it_cannot_resolve() {
+    for line in [
+        "Dim run = Function() As Object\n    Return Nothing\nEnd Function",
+        "If flag Then If flag Then MD5.Create() Else SHA256.Create()",
+        "Dim xs = From x In {1, 2} Select x",
+        "Dim xs = New System.Collections.Generic.List(Of Integer) From {1, 2}",
+    ] {
+        let source = format!(
+            "Imports System.Security.Cryptography\nClass C\nSub F(flag As Boolean)\n{line}\nEnd Sub\nSub G()\nSHA512.Create()\nEnd Sub\nEnd Class"
+        );
+        let answer = read("Sample.vb", &source);
+        assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+        assert!(
+            findings(&answer).iter().any(|row| row["name"] == "SHA-512"),
+            "{answer}"
+        );
+    }
 }
 
 #[test]

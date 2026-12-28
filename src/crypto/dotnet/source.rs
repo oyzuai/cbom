@@ -75,6 +75,7 @@ pub(super) const LIBRARIES: &[&str] = &[
 pub(in crate::crypto) struct Files {
     words: Words,
     sources: Vec<Source>,
+    basic_variants: Vec<(usize, Vec<Source>)>,
     /// The folders that have a project in them.
     projects: BTreeSet<String>,
     /// What holds for all files below a folder.
@@ -87,6 +88,7 @@ impl Files {
     pub(in crate::crypto) fn cacheable(&self) -> bool {
         self.words.is_pristine()
             && self.sources.is_empty()
+            && self.basic_variants.is_empty()
             && self.projects.is_empty()
             && self.globals.is_empty()
             && self.basic_names.is_pristine()
@@ -97,6 +99,7 @@ impl Files {
         let Self {
             words,
             sources,
+            basic_variants,
             projects,
             globals,
             basic_names,
@@ -104,6 +107,7 @@ impl Files {
         } = other;
         // C# and Visual Basic source shares the checkout's parser and word table.
         if !sources.is_empty()
+            || !basic_variants.is_empty()
             || !globals.is_empty()
             || !words.is_pristine()
             || !basic_names.is_pristine()
@@ -182,9 +186,9 @@ pub(in crate::crypto) fn read(
     let read = match source {
         DotnetSource::OtherPage => return Err("has ASP.NET source in a format that is not read"),
         DotnetSource::Csharp => {
-            declared(&text, &mut files.words, file.budget).map(|unit| (unit, false))
+            declared(&text, &mut files.words, file.budget).map(|unit| (vec![unit], false))
         }
-        DotnetSource::Basic => basic_unit(&text, files, file.budget).map(|unit| (unit, true)),
+        DotnetSource::Basic => basic_units(&text, files, file.budget).map(|units| (units, true)),
         DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor => pages::read(
             &text,
             file.path,
@@ -193,13 +197,49 @@ pub(in crate::crypto) fn read(
             &mut files.words,
             &mut files.basic_names,
             file.budget,
-        ),
+        )
+        .map(|(unit, basic)| (vec![unit], basic)),
     };
     let kept = files.words.kept + files.basic_names.kept - before;
     if is_new && !into.keep(kept) {
         return Err(MORE_PLACES);
     }
-    let (unit, basic) = read?;
+    let (units, basic) = read?;
+    let mut sources = Vec::new();
+    for (index, unit) in units.into_iter().enumerate() {
+        let Some(source) = source_of(
+            into,
+            file,
+            source,
+            unit,
+            basic,
+            if index == 0 && !is_new { kept } else { 0 },
+        )?
+        else {
+            continue;
+        };
+        sources.push(source);
+    }
+    let mut sources = sources.into_iter();
+    if let Some(first) = sources.next() {
+        let at = into.dotnet.sources.len();
+        into.dotnet.sources.push(first);
+        let rest: Vec<_> = sources.collect();
+        if !rest.is_empty() {
+            into.dotnet.basic_variants.push((at, rest));
+        }
+    }
+    Ok(())
+}
+
+fn source_of(
+    into: &mut Cryptography,
+    file: &File,
+    source: DotnetSource,
+    unit: Unit,
+    basic: bool,
+    kept: usize,
+) -> Result<Option<Source>, &'static str> {
     let words = &into.dotnet.words;
     let is_library = unit.kinds.iter().any(|kind| {
         let mut path = kind.path.iter().map(|word| words.text(*word));
@@ -213,7 +253,7 @@ pub(in crate::crypto) fn read(
         .collect();
     if is_library {
         into.missed(file.path, LIBRARY);
-        return Ok(());
+        return Ok(None);
     }
     if !native.is_empty() {
         let names: Vec<_> = native.into_iter().collect();
@@ -222,10 +262,10 @@ pub(in crate::crypto) fn read(
     if let Some(reason) = unit.left_out {
         into.missed(file.path, reason);
     }
-    if !into.keep(file.path.len() + if is_new { 0 } else { kept } + unit.size()) {
+    if !into.keep(file.path.len() + kept + unit.size()) {
         return Err(MORE_PLACES);
     }
-    into.dotnet.sources.push(Source {
+    Ok(Some(Source {
         path: file.path.to_owned(),
         unit,
         basic,
@@ -237,14 +277,39 @@ pub(in crate::crypto) fn read(
                 Razor::View
             },
         ),
-    });
-    Ok(())
+    }))
 }
 
-fn basic_unit(text: &str, files: &mut Files, budget: &Budget) -> Result<Unit, &'static str> {
+fn basic_units(text: &str, files: &mut Files, budget: &Budget) -> Result<Vec<Unit>, &'static str> {
+    let (variants, opaque, mut incomplete) = basic::variants(text, budget)?;
+    let conditional = incomplete || variants.len() > 1;
+    let mut units = Vec::new();
+    for parts in variants {
+        match basic_unit(&parts, opaque, files, budget) {
+            Ok((unit, recovered)) => {
+                incomplete |= conditional && recovered;
+                units.push(unit);
+            }
+            Err(why) if conditional && why != SPENT => incomplete = true,
+            Err(why) => return Err(why),
+        }
+    }
+    if incomplete {
+        units.first_mut().ok_or(basic::CONDITIONAL)?.left_out = Some(basic::CONDITIONAL);
+    }
+    Ok(units)
+}
+
+fn basic_unit(
+    parts: &[basic::Part<'_>],
+    opaque: bool,
+    files: &mut Files,
+    budget: &Budget,
+) -> Result<(Unit, bool), &'static str> {
     let mut lower = basic::Lower::new(&mut files.words, &mut files.basic_names, budget);
-    lower.fragment(text, 1, false)?;
+    lower.parts(parts, opaque, false)?;
     lower.whole()?;
+    let recovered = lower.recovered();
     let mut unit = super::declare::from_tokens(lower.out, lower.gap, lower.words, budget, true)
         .map_err(|why| {
             if why == NOT_WHOLE {
@@ -254,7 +319,7 @@ fn basic_unit(text: &str, files: &mut Files, budget: &Budget) -> Result<Unit, &'
             }
         })?;
     unit.usings.extend(lower.imports);
-    Ok(unit)
+    Ok((unit, recovered))
 }
 
 /// The text of a file, which older editors wrote in many ways. All of them have
@@ -665,7 +730,7 @@ impl Value {
 }
 
 struct Follower<'a> {
-    files: &'a [Source],
+    files: &'a [&'a Source],
     words: &'a Words,
     places: Vec<Place>,
     below: HashMap<(Node, Word), Node>,
@@ -708,6 +773,11 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     for source in all
         .sources
         .iter_mut()
+        .chain(
+            all.basic_variants
+                .iter_mut()
+                .flat_map(|(_, variants)| variants),
+        )
         .filter(|source| matches!(source.format, DotnetSource::Basic))
     {
         if let Some(project) = basic_project_of(&all.basic_projects, &source.path) {
@@ -723,41 +793,82 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             }
         }
     }
-    let has = |name| all.words.find(name).is_some();
-    let basic_commands = all.sources.iter().any(|source| source.basic) && has("Shell");
+    let mut sources: Vec<_> = all.sources.iter().collect();
+    let mut choices = vec![0; all.basic_variants.len()];
+    for _ in 0..basic::MAX_VARIANTS {
+        for (&choice, (at, variants)) in choices.iter().zip(&all.basic_variants) {
+            sources[*at] = if choice == 0 {
+                &all.sources[*at]
+            } else {
+                &variants[choice - 1]
+            };
+        }
+        follow_sources(
+            into,
+            &sources,
+            &mut all.words,
+            &all.projects,
+            &all.globals,
+            &all.basic_projects,
+        );
+        let Some(next) = choices
+            .iter()
+            .zip(&all.basic_variants)
+            .rposition(|(&choice, (_, variants))| choice < variants.len())
+        else {
+            return;
+        };
+        choices[next] += 1;
+        choices[next + 1..].fill(0);
+    }
+    for (at, _) in &all.basic_variants {
+        into.missed(&all.sources[*at].path, basic::CONDITIONAL);
+    }
+}
+
+fn follow_sources(
+    into: &mut Cryptography,
+    sources: &[&Source],
+    words: &mut Words,
+    projects: &BTreeSet<String>,
+    globals: &[(String, Using)],
+    basic_projects: &BTreeMap<String, BasicProject>,
+) {
+    let has = |name| words.find(name).is_some();
+    let basic_commands = sources.iter().any(|source| source.basic) && has("Shell");
     let is_started = basic_commands || has("Diagnostics") && (has(PROCESS) || has(STARTS));
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
     if basic_commands || has("CreateObject") {
-        all.words.number(INTERACTION);
-        let microsoft = place(&mut places, &mut below, ROOT, all.words.number("Microsoft"));
+        words.number(INTERACTION);
+        let microsoft = place(&mut places, &mut below, ROOT, words.number("Microsoft"));
         place(
             &mut places,
             &mut below,
             microsoft,
-            all.words.number("VisualBasic"),
+            words.number("VisualBasic"),
         );
     }
     if is_started {
-        all.words.number(STARTS);
+        words.number(STARTS);
         // `System.Diagnostics.Process.Start(…)`
-        let up = place(&mut places, &mut below, ROOT, all.words.number("System"));
-        place(&mut places, &mut below, up, all.words.number("Diagnostics"));
+        let up = place(&mut places, &mut below, ROOT, words.number("System"));
+        place(&mut places, &mut below, up, words.number("Diagnostics"));
     }
     for (at, known) in API.types.iter().enumerate() {
         let mut node = ROOT;
         for part in known.path.split('.') {
-            let word = all.words.number(part);
+            let word = words.number(part);
             node = place(&mut places, &mut below, node, word);
         }
         places[node as usize].known = Some(at);
     }
     // Names that are put together when they are looked for.
-    let sizes = all.sources.iter().map(|source| source.unit.size() as u64);
+    let sizes = sources.iter().map(|source| source.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
     let mut follower = Follower {
-        files: &all.sources,
-        words: &all.words,
+        files: sources,
+        words,
         places,
         below,
         nodes: Vec::new(),
@@ -781,12 +892,12 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         basic_unbound: Cell::new(false),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
-    follower.declare(&all.projects, &all.globals, &all.basic_projects);
-    let mut is_spent = vec![false; all.sources.len()];
-    let mut unbound = vec![false; all.sources.len()];
+    follower.declare(projects, globals, basic_projects);
+    let mut is_spent = vec![false; sources.len()];
+    let mut unbound = vec![false; sources.len()];
     follower.libraries(into);
     for step in [Follower::ciphers, Follower::uses] {
-        for (at, source) in all.sources.iter().enumerate() {
+        for (at, source) in sources.iter().enumerate() {
             follower.budget.begin(source.unit.size());
             follower.is_deep.set(false);
             follower.basic_unbound.set(false);
@@ -4010,6 +4121,18 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn basic_late(&mut self, of: &Type, name: &str) {
+        if of.arrays == 0
+            && self.all.files[self.file].basic
+            && matches!(of.is, Is::Outside(word) if self.all.words.text(word) == basic::GENERIC_PARAMETER)
+        {
+            if let Some(reader) = &mut self.reader {
+                reader.into.missed(
+                    &reader.place.location,
+                    "has a Visual Basic member on a type parameter that is not resolved",
+                );
+            }
+            return;
+        }
         if self.all.files[self.file].basic
             && of.is == Is::Outside(OBJECT)
             && of.arrays == 0

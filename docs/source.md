@@ -193,24 +193,37 @@ The Visual Basic reader (`src/crypto/dotnet/basic.rs`) lowers statements and
 declarations to the tokens used by the .NET source resolver. It ignores case,
 reads bracketed identifiers, explicit and implicit line continuations, `'` and
 `REM` comments, straight and curly string delimiters, doubled quotation marks,
-`&` concatenation and base-prefixed integers. For a qualified name it tries
+`&` concatenation, base-prefixed integers and numeric literal type characters.
+For a qualified name it tries
 the namespaces brought into scope by imports, including SDK defaults. It reads
 aliases and unconditional `Import Include` items in the nearest `.vbproj`.
 The project's root namespace is used for caller names in the join.
 
-It reads properties and their accessors, attributes on declarations and
-parameters, inheritance and interface lists, iterators, operator bodies and event
-accessors. The expression reader follows casts, `If(...)`, lambdas, initializers
-and the expressions in loop bounds, cases, locks and exception filters. It reads
-`Else If` as `ElseIf` and carries a `With` receiver into relative member accesses.
+It reads properties and their accessors, continued attributes on declarations,
+attribute lists on parameters, inheritance and interface lists, generic
+constraint declarations, enum declarations with an underlying integer type,
+iterators, operator bodies and event accessors. It follows casts, `If(...)`,
+single-line `If … Then … Else …` statements, block lambdas in arguments,
+initializers and expressions in array bounds, loops, cases, locks and exception
+filters. Array declarations, `ReDim`, `ReDim Preserve` and `Erase` are read.
+The reader also reads `Else If` as `ElseIf` and carries a `With` receiver into
+relative member accesses.
 It sends Visual Basic commands through the same command reader as C#.
+
+The source reader tries the branches of `#If`, `#ElseIf` and `#Else`
+with the surrounding lines in place. Each alternative uses its own imports
+and declarations. It keeps findings at their original lines and reports
+incomplete conditional code or branches beyond the limit of 16 alternatives.
+Visual Basic inside ASP.NET pages still reports conditional compilation as unread.
 
 When a block is malformed, the reader reports it and resumes at a subsequent
 declaration whose lexical boundary is known. Calls keep the path, member and
-line where they were written. Strings and XML text are never parsed as member
-declarations. Late binding, query expressions, XML literals, conditional
-compilation and expressions whose syntax or owner cannot be followed are reported
-as unread. MSBuild conditions and imported project files are not evaluated.
+line where they were written. Strings and XML text stay out of member
+declarations. Late binding, members on generic type parameters, query
+expressions, collection initializers with `From`, XML literals, interpolated
+strings, dictionary-style `!` access, block lambdas with an explicit return type
+and nested single-line `If` statements are reported as unread. Expressions whose syntax or owner cannot be followed
+also leave a gap. MSBuild conditions and imported project files are not evaluated.
 
 The page reader (`src/crypto/dotnet/pages.rs`) extracts statements and
 expressions from `<% %>`, `<%= %>`, `<%: %>` and `<%# %>`, including in

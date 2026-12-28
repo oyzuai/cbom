@@ -12,10 +12,13 @@ use std::{collections::BTreeMap, sync::LazyLock};
 const BROKEN: &str = "is not whole, so it could not be read as Visual Basic";
 const BLOCK: &str = "has a Visual Basic block that is not read";
 const OTHER: &str = "has a Visual Basic expression or declaration that is not read";
-const CONDITIONAL: &str = "has Visual Basic code under conditional compilation that is not read";
+pub(super) const CONDITIONAL: &str =
+    "has Visual Basic code under conditional compilation that is not read";
 pub(super) const PROJECT: &str = "has Visual Basic project settings or imports that are not read";
+pub(super) const GENERIC_PARAMETER: &str = "<Visual Basic type parameter>";
 const MAX_PARTS: usize = 1 << 18;
 const MAX_DEPTH: usize = 96;
+pub(super) const MAX_VARIANTS: usize = 16;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -179,7 +182,7 @@ enum Kind {
 }
 
 #[derive(Clone, Copy)]
-struct Part<'a> {
+pub(super) struct Part<'a> {
     text: &'a str,
     kind: Kind,
     line: u32,
@@ -264,27 +267,16 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 };
                 (kind, len)
             }
-            c if c.is_ascii_digit() => {
-                let mut end = word_end();
-                if text.as_bytes().get(end) == Some(&b'.')
-                    && text.as_bytes().get(end + 1).is_some_and(u8::is_ascii_digit)
-                {
-                    end += 1 + text[end + 1..].find(nd).unwrap_or(text.len() - end - 1);
-                }
-                (Kind::Number, end)
-            }
-            '&' if matches!(
-                text.as_bytes().get(1),
-                Some(b'h' | b'H' | b'o' | b'O' | b'b' | b'B')
-            ) && text
-                .as_bytes()
-                .get(2)
-                .is_some_and(|c| c.is_ascii_hexdigit() || *c == b'_') =>
+            c if c.is_ascii_digit()
+                || c == '.' && text.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+                || c == '&'
+                    && radix(text) != 10
+                    && text
+                        .as_bytes()
+                        .get(2)
+                        .is_some_and(|c| c.is_ascii_hexdigit() || *c == b'_') =>
             {
-                (
-                    Kind::Number,
-                    1 + text[1..].find(nd).unwrap_or(text.len() - 1),
-                )
+                (Kind::Number, numeric_end(text))
             }
             c if name(c) => {
                 let end = word_end();
@@ -322,6 +314,107 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
     Ok((out, false))
 }
 
+#[derive(Default)]
+struct Branch {
+    choice: Option<usize>,
+    arm: usize,
+    otherwise: bool,
+}
+
+/// The parser sees one choice at each active directive, with original line numbers.
+pub(super) fn variants<'a>(
+    text: &'a str,
+    budget: &Budget,
+) -> Result<(Vec<Vec<Part<'a>>>, bool, bool)> {
+    let (parts, opaque) = lex(text.trim_start_matches('\u{feff}'), 1, budget)?;
+    let lines = || parts.split(|part| part.kind == Kind::Break);
+    if !lines().any(|line| {
+        directive(line, "if")
+            || directive(line, "elseif")
+            || directive(line, "else")
+            || end_if(line)
+    }) {
+        return Ok((vec![parts], opaque, false));
+    }
+    let mut choices = Vec::new();
+    let mut variants = Vec::new();
+    while variants.len() < MAX_VARIANTS {
+        let mut selected = Vec::new();
+        let mut active = Vec::<(usize, usize)>::new();
+        let mut blocks = Vec::<Branch>::new();
+        for line in parts.split_inclusive(|part| part.kind == Kind::Break) {
+            let head = if line.last().is_some_and(|part| part.kind == Kind::Break) {
+                &line[..line.len() - 1]
+            } else {
+                line
+            };
+            budget.spend(line.len() + 1).ok_or(SPENT)?;
+            let enabled = blocks
+                .last()
+                .is_none_or(|branch| branch.choice.is_some_and(|at| active[at].0 == branch.arm));
+            if directive(head, "if") {
+                if head.len() < 4 || !head.last().is_some_and(|part| part.is("then")) {
+                    return Ok((vec![parts], opaque, true));
+                }
+                if blocks.len() == MAX_DEPTH {
+                    return Err(SPENT);
+                }
+                let choice = enabled.then(|| {
+                    let at = active.len();
+                    active.push((choices.get(at).copied().unwrap_or(0), 0));
+                    at
+                });
+                blocks.push(Branch {
+                    choice,
+                    ..Branch::default()
+                });
+            } else if directive(head, "elseif") || directive(head, "else") {
+                let Some(branch) = blocks.last_mut() else {
+                    return Ok((vec![parts], opaque, true));
+                };
+                let otherwise = directive(head, "else");
+                if branch.otherwise
+                    || otherwise && head.len() != 2
+                    || !otherwise
+                        && (head.len() < 4 || !head.last().is_some_and(|part| part.is("then")))
+                {
+                    return Ok((vec![parts], opaque, true));
+                }
+                branch.otherwise = otherwise;
+                branch.arm += 1;
+            } else if end_if(head) {
+                let Some(branch) = blocks.pop().filter(|_| head.len() == 3) else {
+                    return Ok((vec![parts], opaque, true));
+                };
+                if let Some(at) = branch.choice {
+                    active[at].1 = branch.arm + usize::from(!branch.otherwise);
+                }
+            } else if enabled {
+                budget.spend(std::mem::size_of_val(line)).ok_or(SPENT)?;
+                selected.extend_from_slice(line);
+            }
+        }
+        if !blocks.is_empty() {
+            return Ok((vec![parts], opaque, true));
+        }
+        variants.push(selected);
+        let Some(last) = active.iter().rposition(|(choice, max)| choice < max) else {
+            return Ok((variants, opaque, false));
+        };
+        choices = active[..=last].iter().map(|&(choice, _)| choice).collect();
+        choices[last] += 1;
+    }
+    Ok((variants, opaque, true))
+}
+
+fn directive(line: &[Part<'_>], name: &str) -> bool {
+    line.first().is_some_and(|part| part.is("#")) && line.get(1).is_some_and(|part| part.is(name))
+}
+
+fn end_if(line: &[Part<'_>]) -> bool {
+    directive(line, "end") && line.get(2).is_some_and(|part| part.is("if"))
+}
+
 fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
     use crate::crypto::settings::xml::{Event, Xml};
     let mut xml = Xml::new(text);
@@ -349,26 +442,111 @@ fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
     Ok(None)
 }
 
-fn number(text: &str) -> What {
-    if text.len() > 96 {
-        return What::Literal;
+fn radix(text: &str) -> u32 {
+    match text.as_bytes() {
+        [b'&', b'h' | b'H', ..] => 16,
+        [b'&', b'o' | b'O', ..] => 8,
+        [b'&', b'b' | b'B', ..] => 2,
+        _ => 10,
     }
-    let clean = text.replace('_', "").to_ascii_lowercase();
-    let (radix, digits) = match clean.get(..2) {
-        Some("&h") => (16, &clean[2..]),
-        Some("&o") => (8, &clean[2..]),
-        Some("&b") => (2, &clean[2..]),
-        _ => (10, clean.as_str()),
+}
+
+fn numeric_core(text: &str, radix: u32) -> usize {
+    let bytes = text.as_bytes();
+    let span = |start: usize| {
+        start
+            + bytes[start..]
+                .iter()
+                .take_while(|&&byte| byte == b'_' || char::from(byte).is_digit(radix))
+                .count()
     };
-    let digits = digits.trim_end_matches(['u', 'l', 'i', 's']);
-    u64::from_str_radix(digits, radix)
-        .map_or(What::Literal, |value| What::Number(value.cast_signed()))
+    let mut end = span(if radix == 10 { 0 } else { 2 });
+    if radix == 10 {
+        if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+            end = span(end + 1);
+        }
+        if matches!(bytes.get(end), Some(b'e' | b'E')) {
+            let signed = matches!(bytes.get(end + 1), Some(b'+' | b'-'));
+            let start = end + 1 + usize::from(signed);
+            if bytes.get(start).is_some_and(u8::is_ascii_digit) {
+                end = span(start);
+            }
+        }
+    }
+    end
+}
+
+fn numeric_end(text: &str) -> usize {
+    let radix = radix(text);
+    let end = numeric_core(text, radix);
+    let tail = &text[end..];
+    let suffix = match tail.as_bytes() {
+        [b'%', ..] => 1,
+        [b'&', ..] if !tail.starts_with("&=") => 1,
+        [b'!' | b'#' | b'@', ..] if radix == 10 => 1,
+        _ => tail
+            .chars()
+            .take_while(|&c| name(c))
+            .map(char::len_utf8)
+            .sum(),
+    };
+    end + suffix
+}
+
+fn number(text: &str) -> Result<What> {
+    let radix = radix(text);
+    let end = numeric_core(text, radix);
+    let suffix = text[end..].to_ascii_lowercase();
+    let digits = &text[if radix == 10 { 0 } else { 2 }..end];
+    let floating = radix == 10
+        && (matches!(suffix.as_str(), "!" | "#" | "@" | "f" | "r" | "d")
+            || digits.contains(['.', 'e', 'E']));
+    if floating {
+        if !matches!(suffix.as_str(), "" | "!" | "#" | "@" | "f" | "r" | "d") {
+            return Err(OTHER);
+        }
+    } else if !matches!(
+        suffix.as_str(),
+        "" | "%" | "&" | "s" | "i" | "l" | "us" | "ui" | "ul"
+    ) {
+        return Err(OTHER);
+    }
+    if digits.len() > 96 {
+        return Ok(What::Literal);
+    }
+    let digits = digits.replace('_', "");
+    if floating {
+        return digits
+            .parse::<f64>()
+            .map(|_| What::Literal)
+            .map_err(|_| OTHER);
+    }
+    let value = u64::from_str_radix(&digits, radix).map_err(|_| OTHER)?;
+    if radix != 10 {
+        let signed = match suffix.as_str() {
+            "s" => u16::try_from(value)
+                .ok()
+                .map(|value| i64::from(value.cast_signed())),
+            "i" | "%" => u32::try_from(value)
+                .ok()
+                .map(|value| i64::from(value.cast_signed())),
+            "l" | "&" => Some(value.cast_signed()),
+            "" => Some(u32::try_from(value).map_or_else(
+                |_| value.cast_signed(),
+                |value| i64::from(value.cast_signed()),
+            )),
+            _ => i64::try_from(value).ok(),
+        };
+        return Ok(signed.map_or(What::Literal, What::Number));
+    }
+    Ok(i64::try_from(value).map_or(What::Literal, What::Number))
 }
 
 #[derive(Clone, Copy)]
 enum Block {
     Space,
     Type(Word, bool, bool),
+    Enum,
     Property(usize),
     Method(usize),
     Lambda(&'static str),
@@ -385,6 +563,7 @@ pub(super) struct Lower<'a> {
     pub names: &'a mut Names,
     budget: &'a Budget,
     blocks: Vec<Block>,
+    generics: Vec<(usize, Word)>,
     rendering: bool,
     recovering: bool,
     recovered: bool,
@@ -402,6 +581,7 @@ impl<'a> Lower<'a> {
             names,
             budget,
             blocks: Vec::new(),
+            generics: Vec::new(),
             rendering: false,
             recovering: false,
             recovered: false,
@@ -446,10 +626,8 @@ impl<'a> Lower<'a> {
         }
         let fits = match *self.blocks.last().ok_or(BROKEN)? {
             Block::Space => keyword == "namespace",
-            Block::Type(..) => matches!(
-                keyword,
-                "class" | "module" | "structure" | "interface" | "enum"
-            ),
+            Block::Type(..) => matches!(keyword, "class" | "module" | "structure" | "interface"),
+            Block::Enum => keyword == "enum",
             Block::Property(_) => matches!(keyword, "property" | "event"),
             Block::Method(_) => matches!(
                 keyword,
@@ -471,6 +649,7 @@ impl<'a> Lower<'a> {
             return Err(BROKEN);
         }
         let closed = self.blocks.pop();
+        self.end_generics();
         if matches!(closed, Some(Block::Method(_))) {
             self.complete += 1;
         }
@@ -500,6 +679,7 @@ impl<'a> Lower<'a> {
             self.out.truncate(start);
             self.blocks.truncate(index);
         }
+        self.end_generics();
         self.pending_property = None;
         self.gap.get_or_insert(BLOCK);
         self.recovering = true;
@@ -525,10 +705,17 @@ impl<'a> Lower<'a> {
 
     pub fn fragment(&mut self, text: &str, line: u32, expression: bool) -> Result<()> {
         let (parts, opaque_end) = lex(text.trim_start_matches('\u{feff}'), line, self.budget)?;
+        self.parts(&parts, opaque_end, expression)
+    }
+
+    pub fn parts(&mut self, parts: &[Part<'_>], opaque_end: bool, expression: bool) -> Result<()> {
         let mut statement = Vec::new();
         let mut groups = Vec::new();
+        let mut lambdas = Vec::new();
+        let mut single_if = false;
         let mut conditional = 0_u32;
-        let can_recover = !self.rendering && !expression;
+        let can_recover =
+            !self.rendering && !expression && !matches!(self.blocks.last(), Some(Block::Lambda(_)));
         'lines: for line in parts.split(|part| part.kind == Kind::Break) {
             self.budget.spend(line.len() + 1).ok_or(SPENT)?;
             if line.first().is_some_and(|part| part.is("#")) {
@@ -539,6 +726,9 @@ impl<'a> Lower<'a> {
                     .as_deref()
                 {
                     Some("if") => {
+                        if conditional as usize == MAX_DEPTH {
+                            return Err(SPENT);
+                        }
                         conditional += 1;
                         self.gap.get_or_insert(CONDITIONAL);
                     }
@@ -558,10 +748,18 @@ impl<'a> Lower<'a> {
             if conditional > 0 {
                 continue;
             }
+            let lambda_end = lambdas.last().is_some_and(|kind| {
+                line.first().is_some_and(|part| part.is("end"))
+                    && line.get(1).is_some_and(|part| part.is(kind))
+            });
+            let in_lambda = !lambdas.is_empty();
+            if lambda_end {
+                lambdas.pop();
+            }
             if can_recover {
                 self.budget.spend(self.blocks.len()).ok_or(SPENT)?;
                 let head = member_head(line);
-                let end = ending(line);
+                let end = ending(line).filter(|_| !lambda_end);
                 let closes_type = matches!(
                     end,
                     Some("namespace" | "class" | "module" | "structure" | "interface" | "enum")
@@ -576,6 +774,8 @@ impl<'a> Lower<'a> {
                 {
                     statement.clear();
                     groups.clear();
+                    lambdas.clear();
+                    single_if = false;
                     self.recover();
                 }
                 if self.recovering {
@@ -621,11 +821,22 @@ impl<'a> Lower<'a> {
                     }
                     statement.clear();
                     groups.clear();
+                    lambdas.clear();
+                    single_if = false;
                     self.recover();
                     continue 'lines;
                 }
+                if part.is("then")
+                    && groups.is_empty()
+                    && statement
+                        .first()
+                        .is_some_and(|part: &Part<'_>| part.is("if"))
+                {
+                    single_if = true;
+                }
                 match part.text {
                     ":" if groups.is_empty()
+                        && !single_if
                         && !statement
                             .first()
                             .is_some_and(|head: &Part<'_>| head.is("imports") || head.is("<")) =>
@@ -641,6 +852,19 @@ impl<'a> Lower<'a> {
                 }
                 statement.push(part);
             }
+            if let Some(kind) = (!groups.is_empty()).then(|| lambda_head(line)).flatten() {
+                if lambdas.len() == MAX_DEPTH {
+                    return Err(SPENT);
+                }
+                lambdas.push(kind);
+            }
+            if (in_lambda || !lambdas.is_empty()) && !groups.is_empty() {
+                statement.push(Part {
+                    text: "\n",
+                    kind: Kind::Break,
+                    line: line.last().map_or(0, |part| part.line),
+                });
+            }
             let implicit = statement.last().is_some_and(|part| {
                 matches!(
                     part.text,
@@ -654,9 +878,15 @@ impl<'a> Lower<'a> {
             if !explicit && groups.is_empty() && !implicit {
                 self.read_statement(&statement, expression, can_recover)?;
                 statement.clear();
+                single_if = false;
             }
         }
-        if opaque_end || conditional != 0 || !groups.is_empty() || !statement.is_empty() {
+        if opaque_end
+            || conditional != 0
+            || !groups.is_empty()
+            || !statement.is_empty()
+            || !lambdas.is_empty()
+        {
             if !can_recover {
                 return Err(BROKEN);
             }
@@ -680,6 +910,10 @@ impl<'a> Lower<'a> {
             return Err(BROKEN);
         }
         Ok(())
+    }
+
+    pub fn recovered(&self) -> bool {
+        self.recovered
     }
 
     pub fn render(&mut self, text: &str, line: u32, expression: bool) -> Result<()> {
@@ -754,7 +988,7 @@ impl<'a> Lower<'a> {
                 .blocks
                 .iter()
                 .rev()
-                .any(|block| matches!(block, Block::Method(_)));
+                .any(|block| matches!(block, Block::Method(_) | Block::Lambda(_)));
         if !in_method {
             return self.declaration(parts);
         }
@@ -767,6 +1001,9 @@ impl<'a> Lower<'a> {
         let mut rest = self.attributes(parts)?;
         if rest.is_empty() {
             return Ok(());
+        }
+        if matches!(self.blocks.last(), Some(Block::Enum)) {
+            return self.enum_member(rest);
         }
         let pending = self.pending_property.take();
         let mut declaration_only = matches!(self.blocks.last(), Some(Block::Type(_, true, _)));
@@ -842,6 +1079,15 @@ impl<'a> Lower<'a> {
                 let next = *rest.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
                 let word = self.intern(next);
                 self.word(word, next.line);
+                if form == ENUM {
+                    if rest.get(2).is_some_and(|part| part.is("as")) && integral_type(&rest[3..]) {
+                        self.sign(b':', line);
+                        self.type_tokens(&rest[3..])?;
+                    } else if rest.len() > 2 {
+                        self.gap.get_or_insert(OTHER);
+                    }
+                    return self.open(Block::Enum, line);
+                }
                 if let Some(end) = generic_head(rest, 2) {
                     self.generic_names(&rest[4..end])?;
                     if end + 1 != rest.len() {
@@ -957,9 +1203,14 @@ impl<'a> Lower<'a> {
                 Ok(())
             }
             _ if first.named()
-                && rest
-                    .get(1)
-                    .is_some_and(|part| part.is("as") || part.is("=")) =>
+                && rest.get(1).is_some_and(|part| {
+                    part.is("as")
+                        || part.is("=")
+                        || part.is("(")
+                            && end_group(rest, 1)
+                                .and_then(|end| rest.get(end + 1))
+                                .is_some_and(|after| after.is("as") || after.is("="))
+                }) =>
             {
                 self.variable(rest, false)?;
                 self.complete += 1;
@@ -972,6 +1223,28 @@ impl<'a> Lower<'a> {
         }
     }
 
+    fn enum_member(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        let name = parts[0];
+        if !name.named() || parts.len() > 1 && (!parts[1].is("=") || parts.len() == 2) {
+            self.gap.get_or_insert(OTHER);
+            return Ok(());
+        }
+        let word = self.intern(name);
+        self.word(word, name.line);
+        if let Some(value) = parts.get(2..) {
+            if value
+                .windows(2)
+                .any(|pair| pair[0].named() && pair[1].is("("))
+            {
+                self.gap.get_or_insert(OTHER);
+            }
+            self.sign(b'=', name.line);
+            self.expression(value, true)?;
+        }
+        self.sign(b',', name.line);
+        Ok(())
+    }
+
     fn method(&mut self, parts: &[Part<'_>], declaration_only: bool, start: usize) -> Result<()> {
         let line = parts[0].line;
         let operator = parts[0].is("operator");
@@ -980,6 +1253,11 @@ impl<'a> Lower<'a> {
             .filter(|part| part.named() || operator)
             .ok_or(BROKEN)?;
         let generic = generic_head(parts, 2);
+        let before_generic = self.out.len();
+        if let Some(end) = generic {
+            self.generic_names(&parts[4..end])?;
+        }
+        let generic_tokens = self.out.split_off(before_generic);
         let params_at = generic.map_or(2, |end| end + 1);
         let (parameters, mut after) = match parts.get(params_at).filter(|part| part.is("(")) {
             Some(_) => {
@@ -1028,9 +1306,7 @@ impl<'a> Lower<'a> {
                 self.word(name, method.line);
             }
         }
-        if let Some(end) = generic {
-            self.generic_names(&parts[4..end])?;
-        }
+        self.out.extend(generic_tokens);
         self.sign(b'(', line);
         self.parameters(parameters)?;
         self.sign(b')', line);
@@ -1042,6 +1318,7 @@ impl<'a> Lower<'a> {
         }
         if declaration_only {
             self.sign(b';', line);
+            self.end_generics();
             Ok(())
         } else {
             self.open(Block::Method(start), line)
@@ -1049,7 +1326,7 @@ impl<'a> Lower<'a> {
     }
 
     fn parameters(&mut self, parameters: &[Part<'_>]) -> Result<()> {
-        for (index, mut parameter) in split(parameters, ",")
+        for (index, mut parameter) in parameter_groups(parameters)
             .filter(|part| !part.is_empty())
             .enumerate()
         {
@@ -1125,6 +1402,13 @@ impl<'a> Lower<'a> {
             if index > 0 {
                 self.sign(b',', line);
             }
+            let mut parameter = parameter;
+            if parameter
+                .first()
+                .is_some_and(|part| part.is("in") || part.is("out"))
+            {
+                parameter = &parameter[1..];
+            }
             let name = self.intern(
                 *parameter
                     .first()
@@ -1132,12 +1416,41 @@ impl<'a> Lower<'a> {
                     .ok_or(BROKEN)?,
             );
             self.word(name, line);
+            self.generics.push((self.blocks.len() + 1, name));
             if parameter.len() > 1 {
-                self.gap.get_or_insert(OTHER);
+                let Some(mut limits) = parameter.get(2..).filter(|_| parameter[1].is("as")) else {
+                    self.gap.get_or_insert(OTHER);
+                    continue;
+                };
+                if limits.first().is_some_and(|part| part.is("{"))
+                    && limits.last().is_some_and(|part| part.is("}"))
+                {
+                    limits = &limits[1..limits.len() - 1];
+                }
+                let start = self.out.len();
+                for limit in split(limits, ",") {
+                    self.type_tokens(limit)?;
+                }
+                self.out.truncate(start);
             }
         }
         self.sign(b'>', line);
         Ok(())
+    }
+
+    fn end_generics(&mut self) {
+        while self
+            .generics
+            .last()
+            .is_some_and(|&(depth, _)| depth > self.blocks.len())
+        {
+            self.generics.pop();
+        }
+    }
+
+    fn generic_parameter(&self, word: Word) -> Result<bool> {
+        self.budget.spend(self.generics.len()).ok_or(SPENT)?;
+        Ok(self.generics.iter().any(|&(_, name)| name == word))
     }
 
     fn type_tokens(&mut self, parts: &[Part<'_>]) -> Result<()> {
@@ -1173,7 +1486,17 @@ impl<'a> Lower<'a> {
                 }
                 "." | "," | "?" => self.sign(part.text.as_bytes()[0], line),
                 _ if part.named() => {
-                    let word = builtin(part).unwrap_or_else(|| self.intern(part));
+                    let mut word = builtin(part).unwrap_or_else(|| self.intern(part));
+                    if self.generic_parameter(word)?
+                        && !at
+                            .checked_sub(1)
+                            .is_some_and(|before| parts[before].is("."))
+                        && !parts.get(at + 1).is_some_and(|part| part.is("."))
+                        && !(parts.get(at + 1).is_some_and(|part| part.is("("))
+                            && parts.get(at + 2).is_some_and(|part| part.is("of")))
+                    {
+                        word = self.words.number(GENERIC_PARAMETER);
+                    }
                     if part.is("global") && parts.get(at + 1).is_some_and(|part| part.is(".")) {
                         self.word(GLOBAL, line);
                         self.sign(SCOPE, line);
@@ -1206,8 +1529,11 @@ impl<'a> Lower<'a> {
                     .get(index + 1)
                     .is_some_and(|part| part.is("new"))
             });
-            if let Some(as_at) = typed.filter(|_| construct.is_none()) {
-                self.type_tokens(&declaration[as_at + 1..assigns.unwrap_or(declaration.len())])?;
+            let written = typed
+                .filter(|_| construct.is_none())
+                .map(|as_at| &declaration[as_at + 1..assigns.unwrap_or(declaration.len())]);
+            if let Some(written) = written {
+                self.type_tokens(written)?;
             } else {
                 self.word(
                     if local && (construct.is_some() || assigns.is_some()) {
@@ -1218,26 +1544,73 @@ impl<'a> Lower<'a> {
                     line,
                 );
             }
-            if declaration.get(1).is_some_and(|part| part.is("(")) {
+            let after_name = typed.or(assigns).unwrap_or(declaration.len());
+            let bounds = if declaration.get(1).is_some_and(|part| part.is("(")) {
                 let end = end_group(declaration, 1).ok_or(BROKEN)?;
-                if end != 2 || typed.is_none() {
-                    self.gap.get_or_insert(OTHER);
-                }
+                let sizes = &declaration[2..end];
                 self.sign(b'[', line);
+                for _ in split(sizes, ",").skip(1) {
+                    self.sign(b',', line);
+                }
                 self.sign(b']', line);
+                (end + 1, sizes)
+            } else {
+                (1, &declaration[0..0])
+            };
+            if bounds.0 != after_name {
+                self.gap.get_or_insert(OTHER);
             }
             let word = self.intern(first);
             self.word(word, line);
+            let sized = bounds.1.iter().any(|part| !part.is(","));
+            if sized {
+                self.sign(b'=', line);
+                self.word(NEW, line);
+                if let Some(written) = written {
+                    self.type_tokens(written)?;
+                } else {
+                    self.word(OBJECT, line);
+                }
+                self.sign(b'[', line);
+                if !self.bounds(bounds.1, line)? {
+                    self.gap.get_or_insert(OTHER);
+                }
+                self.sign(b']', line);
+            }
             if let Some(start) = construct
                 .map(|at| at + 1)
                 .or_else(|| assigns.map(|at| at + 1))
             {
-                self.sign(b'=', line);
+                if sized {
+                    self.gap.get_or_insert(OTHER);
+                    self.sign(b';', line);
+                } else {
+                    self.sign(b'=', line);
+                }
                 self.expression(&declaration[start..], true)?;
             }
             self.sign(b';', line);
         }
         Ok(())
+    }
+
+    fn bounds(&mut self, parts: &[Part<'_>], line: u32) -> Result<bool> {
+        let mut complete = true;
+        for (index, bound) in split(parts, ",").enumerate() {
+            if index > 0 {
+                self.sign(b',', line);
+            }
+            let mut range = split(bound, "to");
+            let lower = range.next().ok_or(BROKEN)?;
+            complete &= !lower.is_empty();
+            self.expression(lower, true)?;
+            for (index, upper) in range.enumerate() {
+                complete &= index == 0 && !upper.is_empty();
+                self.sign(b',', line);
+                self.expression(upper, true)?;
+            }
+        }
+        Ok(complete)
     }
 
     fn body(&mut self, parts: &[Part<'_>]) -> Result<()> {
@@ -1286,10 +1659,28 @@ impl<'a> Lower<'a> {
                 if then + 1 < parts.len() {
                     let tail = &parts[then + 1..];
                     // Nested single-line If needs a full VB statement parser.
-                    if tail[0].is("if") || tail.iter().any(|part| part.is("else")) {
+                    if split(tail, ":")
+                        .any(|statement| statement.first().is_some_and(|part| part.is("if")))
+                    {
                         self.gap.get_or_insert(OTHER);
                     } else {
-                        self.body_at(tail, depth + 1)?;
+                        for (index, branch) in split(tail, "else").enumerate() {
+                            if index > 0 {
+                                if index > 1 {
+                                    self.gap.get_or_insert(OTHER);
+                                }
+                                self.close("if", line)?;
+                                self.word(ELSE, line);
+                                self.open(Block::Flow("if"), line)?;
+                            }
+                            for statement in split(branch, ":") {
+                                if statement.is_empty() {
+                                    self.gap.get_or_insert(OTHER);
+                                } else {
+                                    self.body_at(statement, depth + 1)?;
+                                }
+                            }
+                        }
                     }
                     if keyword == "if" {
                         self.close("if", line)?;
@@ -1448,7 +1839,42 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            "redim" | "erase" | "on" | "resume" | "error" => {
+            "redim" | "erase" => {
+                let resize = first.is("redim");
+                let start = if resize && parts.get(1).is_some_and(|part| part.is("preserve")) {
+                    2
+                } else {
+                    1
+                };
+                for target in split(&parts[start..], ",") {
+                    let mut place = target;
+                    if resize {
+                        if let Some(open) = last_group(target).filter(|&open| open > 0) {
+                            let sizes = &target[open + 1..target.len() - 1];
+                            self.sign(b'(', line);
+                            if !self.bounds(sizes, line)? {
+                                self.gap.get_or_insert(OTHER);
+                            }
+                            self.sign(b')', line);
+                            self.sign(b';', line);
+                            place = &target[..open];
+                        } else {
+                            self.gap.get_or_insert(OTHER);
+                        }
+                    }
+                    if place.is_empty() {
+                        self.gap.get_or_insert(OTHER);
+                    }
+                    self.expression(place, true)?;
+                    if !resize {
+                        self.sign(b'=', line);
+                        self.word(NULL, line);
+                    }
+                    self.sign(b';', line);
+                }
+                return Ok(());
+            }
+            "on" | "resume" | "error" => {
                 self.gap.get_or_insert(OTHER);
                 return Ok(());
             }
@@ -1607,7 +2033,24 @@ impl<'a> Lower<'a> {
                                     }
                                     self.sign(b')', line);
                                     self.sign(ARROW, line);
+                                    let kind = if keyword == "function" {
+                                        "function"
+                                    } else {
+                                        "sub"
+                                    };
                                     let tail = &parts[end + 1..];
+                                    if tail.first().is_some_and(|part| part.kind == Kind::Break) {
+                                        let close =
+                                            lambda_close(&tail[1..], kind, self.budget)? + 1;
+                                        self.open(Block::Lambda(kind), line)?;
+                                        self.parts(&tail[1..close], false, false)?;
+                                        if !matches!(self.blocks.pop(), Some(Block::Lambda(_))) {
+                                            return Err(BROKEN);
+                                        }
+                                        self.sign(b'}', tail[close].line);
+                                        resume = end + 1 + close + 2;
+                                        continue;
+                                    }
                                     let length = expression_tail(tail);
                                     if length > 0 {
                                         self.expression_at(
@@ -1616,12 +2059,7 @@ impl<'a> Lower<'a> {
                                             depth + 1,
                                         )?;
                                     } else if tail.is_empty() && parens == 0 {
-                                        let end = if keyword == "function" {
-                                            "function"
-                                        } else {
-                                            "sub"
-                                        };
-                                        self.open(Block::Lambda(end), line)?;
+                                        self.open(Block::Lambda(kind), line)?;
                                     } else {
                                         return Err(BROKEN);
                                     }
@@ -1678,7 +2116,11 @@ impl<'a> Lower<'a> {
                             continue;
                         }
                     }
-                    let word = self.intern(part);
+                    let mut word = self.intern(part);
+                    if constructing && !member && self.generic_parameter(word)? {
+                        self.gap.get_or_insert(OTHER);
+                        word = self.words.number(GENERIC_PARAMETER);
+                    }
                     self.word(word, line);
                     if constructing && !next.is_some_and(|part| part.is(".") || part.is("(")) {
                         self.empty_call(line);
@@ -1699,7 +2141,13 @@ impl<'a> Lower<'a> {
                     };
                     self.push(What::Text(word), line);
                 }
-                Kind::Number => self.push(number(part.text), line),
+                Kind::Number => match number(part.text) {
+                    Ok(value) => self.push(value, line),
+                    Err(reason) => {
+                        self.gap.get_or_insert(reason);
+                        self.push(What::Literal, line);
+                    }
+                },
                 Kind::Xml => {
                     self.gap
                         .get_or_insert("has a Visual Basic XML literal that is not read");
@@ -1852,6 +2300,19 @@ fn attribute_end(parts: &[Part<'_>]) -> Option<usize> {
     position(parts, ">")
 }
 
+fn parameter_groups<'a, 'p>(mut parts: &'a [Part<'p>]) -> impl Iterator<Item = &'a [Part<'p>]> {
+    std::iter::from_fn(move || {
+        if parts.is_empty() {
+            return None;
+        }
+        let tail = behind_attributes(parts);
+        let end = parts.len() - tail.len() + position(tail, ",").unwrap_or(tail.len());
+        let parameter = &parts[..end];
+        parts = parts.get(end + 1..).unwrap_or_default();
+        Some(parameter)
+    })
+}
+
 fn generic_head(parts: &[Part<'_>], at: usize) -> Option<usize> {
     if parts.get(at).is_some_and(|part| part.is("("))
         && parts.get(at + 1).is_some_and(|part| part.is("of"))
@@ -1884,6 +2345,53 @@ fn ending(parts: &[Part<'_>]) -> Option<&'static str> {
     .find(|word| what.is(word))
 }
 
+fn lambda_head(parts: &[Part<'_>]) -> Option<&'static str> {
+    let at = parts
+        .iter()
+        .rposition(|part| part.is("sub") || part.is("function"))?;
+    if at == 0
+        || !parts.get(at + 1).is_some_and(|part| part.is("("))
+        || parts[at - 1].is(".")
+        || parts[at - 1].is("?.")
+        || end_group(parts, at + 1)? + 1 != parts.len()
+    {
+        return None;
+    }
+    Some(if parts[at].is("sub") {
+        "sub"
+    } else {
+        "function"
+    })
+}
+
+fn lambda_close(parts: &[Part<'_>], kind: &str, budget: &Budget) -> Result<usize> {
+    let mut depth = 0;
+    let mut at = 0;
+    for line in parts.split_inclusive(|part| part.kind == Kind::Break) {
+        budget.spend(line.len()).ok_or(SPENT)?;
+        if line.first().is_some_and(|part| part.is("end"))
+            && line
+                .get(1)
+                .is_some_and(|part| part.is("sub") || part.is("function"))
+        {
+            if depth == 0 {
+                return line[1].is(kind).then_some(at).ok_or(BROKEN);
+            }
+            depth -= 1;
+        }
+        let head = if line.last().is_some_and(|part| part.kind == Kind::Break) {
+            &line[..line.len() - 1]
+        } else {
+            line
+        };
+        if lambda_head(head).is_some() {
+            depth += 1;
+        }
+        at += line.len();
+    }
+    Err(BROKEN)
+}
+
 fn builtin(part: Part<'_>) -> Option<Word> {
     if part.kind != Kind::Word {
         return None;
@@ -1897,6 +2405,30 @@ fn builtin(part: Part<'_>) -> Option<Word> {
         "string" => Some(STRING),
         _ => None,
     }
+}
+
+fn integral_type(parts: &[Part<'_>]) -> bool {
+    let name = match parts {
+        [name] => {
+            return [
+                "byte", "sbyte", "short", "ushort", "integer", "uinteger", "long", "ulong",
+            ]
+            .iter()
+            .any(|word| name.is(word))
+        }
+        [system, dot, name] if system.is("system") && dot.is(".") => name,
+        [global, first, system, second, name]
+            if global.is("global") && first.is(".") && system.is("system") && second.is(".") =>
+        {
+            name
+        }
+        _ => return false,
+    };
+    [
+        "byte", "sbyte", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+    ]
+    .iter()
+    .any(|word| name.is(word))
 }
 
 fn simple_name(parts: &[Part<'_>]) -> bool {
@@ -1923,6 +2455,25 @@ fn end_group(parts: &[Part<'_>], at: usize) -> Option<usize> {
             depth += 1;
         }
         if part.is(")") {
+            depth -= 1;
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+        None
+    })
+}
+
+fn last_group(parts: &[Part<'_>]) -> Option<usize> {
+    if !parts.last().is_some_and(|part| part.is(")")) {
+        return None;
+    }
+    let mut depth = 0;
+    parts.iter().enumerate().rev().find_map(|(at, part)| {
+        if part.is(")") {
+            depth += 1;
+        }
+        if part.is("(") {
             depth -= 1;
             if depth == 0 {
                 return Some(at);
