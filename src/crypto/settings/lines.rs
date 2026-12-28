@@ -156,7 +156,9 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
             | "pubkeyacceptedalgorithms"
             | "pubkeyacceptedkeytypes"
             | "casignaturealgorithms"
-            | "gssapikexalgorithms" => ssh_list(reader, name, value, line, Evidence::Config),
+            | "gssapikexalgorithms" => {
+                ssh_list(reader, name, value, line, Evidence::Config);
+            }
             "fingerprinthash" => match super::names::algorithms(value) {
                 Some(hash) => reader.set(&hash, name, line),
                 None => reader.missed(name, line, UNKNOWN),

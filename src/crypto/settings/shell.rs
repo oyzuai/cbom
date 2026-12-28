@@ -1751,8 +1751,12 @@ fn ssh_keygen(reader: &mut Reader, call: &Call) {
 /// `ssh -c aes256-ctr -o KexAlgorithms=...`
 fn connect(reader: &mut Reader, call: &Call) {
     reader.found(ssh(), None, &call.shown, call.line, Evidence::OwnCall);
+    let mut exchange = None;
     let mut list = |name: &str, value: &str| {
-        super::meaning::ssh_list(reader, name, value, call.line, Evidence::OwnCall);
+        let named = super::meaning::ssh_list(reader, name, value, call.line, Evidence::OwnCall);
+        if low(name) == "kexalgorithms" {
+            exchange = Some(exchange.unwrap_or(true) && named);
+        }
     };
     for (option, name) in [("-c", "Ciphers"), ("-m", "MACs")] {
         if let Some(value) = call.after(&[option]).filter(|_| call.name != "ssh-keyscan") {
@@ -1779,6 +1783,15 @@ fn connect(reader: &mut Reader, call: &Call) {
         ) {
             list(name, value);
         }
+    }
+    if exchange == Some(true) {
+        reader.found(
+            ssh(),
+            Some("key-exchange"),
+            &call.shown,
+            call.line,
+            Evidence::OwnCall,
+        );
     }
 }
 
