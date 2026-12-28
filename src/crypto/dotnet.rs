@@ -3,16 +3,20 @@
 
 mod addresses;
 mod api;
+mod basic;
 mod checks;
 mod commands;
 mod declare;
 mod derives;
 mod numbers;
+mod pages;
 mod runtime;
 mod source;
 mod tokens;
 
-pub(super) use source::{follow as finish, project, read as source, Files};
+pub(super) use source::{
+    basic_project, follow as finish, project, read as source, DotnetSource, Files,
+};
 
 use addresses::Shape;
 

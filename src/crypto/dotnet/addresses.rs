@@ -5,7 +5,7 @@
 
 use super::{
     super::address::{of, Address},
-    commands::{Kind, Notes, Text},
+    commands::{Kind, Notes, Text, INTERACTION},
     step_at, u32_at, Assembly, Member, MEMBER, METHOD,
 };
 use crate::{crypto::settings::Start, Budget};
@@ -378,6 +378,21 @@ const NOTED: &[&str] = &[
     "System.Text",
 ];
 
+fn is_vb_shell(member: &Member) -> bool {
+    member.namespace == "Microsoft.VisualBasic"
+        && member.kind == "Interaction"
+        && member.name == "Shell"
+}
+
+fn command_member(member: &Member) -> Option<(&str, &str)> {
+    if is_vb_shell(member) {
+        return Some((INTERACTION, &member.name));
+    }
+    NOTED
+        .contains(&&*member.namespace)
+        .then_some((&member.kind, &member.name))
+}
+
 /// Something in a file, by its number there.
 type At = (usize, usize);
 
@@ -691,7 +706,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let opens = |member: &Member| opened(&member.namespace, &member.kind, &member.name);
     let starts = |member: &Member| {
         let is_process = matches!(&*member.kind, "Process" | "ProcessStartInfo");
-        is_process && member.namespace == "System.Diagnostics"
+        (is_process && member.namespace == "System.Diagnostics") || is_vb_shell(member)
     };
     let mut members = assembly.members.values();
     let is_started = assembly.members.values().any(starts);
@@ -1186,10 +1201,9 @@ impl Run<'_, '_> {
                         }
                     }
                 }
-                let is_known = NOTED.contains(&&*member.namespace);
-                let text = match is_known && self.program.notes.is_on {
-                    true => self.noted((&member.kind, &member.name), shape, &given),
-                    false => Text::Open,
+                let text = match command_member(member) {
+                    Some(called) if self.program.notes.is_on => self.noted(called, shape, &given),
+                    _ => Text::Open,
                 };
                 let mut value = self.outside(at, token, member, shape, &given);
                 if member.namespace == super::CRYPTOGRAPHY && member.kind == "HashAlgorithmName" {
@@ -1237,16 +1251,15 @@ impl Run<'_, '_> {
         let Some(shape) = self.assembly.shapes.get(&method) else {
             return;
         };
-        let member = self.assembly.members.get(&method);
-        let member = member.filter(|member| NOTED.contains(&&*member.namespace));
+        let member = self.assembly.members.get(&method).and_then(command_member);
         let (kind, name) = match (member, self.assembly.generic.get(&method)) {
-            (Some(member), _) => (&*member.kind, &*member.name),
+            (Some(called), _) => called,
             (None, Some((kind, name))) => (&**kind, &**name),
             (None, None) => return,
         };
         let object = self.stack.last().filter(|_| shape.has_object).cloned();
         let name = match (kind, name) {
-            ("Process", "Start") => name,
+            ("Process", "Start") | (INTERACTION, "Shell") => name,
             // `more.ForEach(words.Add)`
             _ if name.starts_with("Add") && object.is_some() => "Insert",
             _ => return,

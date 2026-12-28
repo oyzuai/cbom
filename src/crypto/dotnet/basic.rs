@@ -1,0 +1,1969 @@
+//! Visual Basic statements and declarations, lowered to the .NET source reader's tokens.
+
+use super::{
+    api::API,
+    declare::{Using, Written},
+    source::LIBRARIES,
+    tokens::*,
+};
+use crate::{Budget, SPENT};
+use std::{collections::BTreeMap, sync::LazyLock};
+
+const BROKEN: &str = "is not whole, so it could not be read as Visual Basic";
+const BLOCK: &str = "has a Visual Basic block that is not read";
+const OTHER: &str = "has a Visual Basic expression or declaration that is not read";
+const CONDITIONAL: &str = "has Visual Basic code under conditional compilation that is not read";
+pub(super) const PROJECT: &str = "has Visual Basic project settings or imports that are not read";
+const MAX_PARTS: usize = 1 << 18;
+const MAX_DEPTH: usize = 96;
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+/// Spelling alone never proves ownership. Use the spelling of the platform
+/// metadata where it exists, then let the normal name resolver bind the name.
+static PLATFORM: LazyLock<BTreeMap<String, &'static str>> = LazyLock::new(|| {
+    let mut all = BTreeMap::new();
+    let mut add = |word: &'static str| {
+        all.entry(word.to_lowercase())
+            .and_modify(|old: &mut &'static str| *old = (*old).min(word))
+            .or_insert(word);
+    };
+    for of in &API.types {
+        for part in of.path.split('.') {
+            add(part);
+        }
+        for member in of.members.keys().chain(of.constants.keys()) {
+            add(member
+                .strip_prefix("get_")
+                .or_else(|| member.strip_prefix("set_"))
+                .unwrap_or(member));
+        }
+    }
+    for path in LIBRARIES {
+        for part in path.split('.') {
+            add(part);
+        }
+    }
+    for word in [
+        "System",
+        "Diagnostics",
+        "Process",
+        "ProcessStartInfo",
+        "Start",
+        "ArgumentList",
+        "FileName",
+        "Arguments",
+        "Dispose",
+        "ToString",
+        "GetType",
+        "GetHashCode",
+        "Equals",
+        "ReferenceEquals",
+        "Microsoft",
+        "VisualBasic",
+        "Interaction",
+        "Shell",
+        "CreateObject",
+    ] {
+        add(word);
+    }
+    all
+});
+
+#[derive(Default)]
+pub(super) struct Names {
+    local: BTreeMap<String, Word>,
+    pub kept: usize,
+}
+
+impl Names {
+    pub fn is_pristine(&self) -> bool {
+        self.local.is_empty()
+    }
+
+    pub fn word(&mut self, words: &mut Words, text: &str) -> Word {
+        let text = super::short(text);
+        let folded = text.to_lowercase();
+        if let Some(&word) = self.local.get(&folded) {
+            return word;
+        }
+        let spelling = PLATFORM.get(&folded).copied().unwrap_or(&text);
+        let mut word = words.number(spelling);
+        if !is_free(word) {
+            word = words.number(&format!("@{spelling}"));
+        }
+        if !PLATFORM.contains_key(&folded) {
+            self.kept += folded.len() + 64;
+            self.local.insert(folded, word);
+        }
+        word
+    }
+}
+
+/// Any of these can start and end a text, whatever the other end is.
+const QUOTES: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{ff02}'];
+
+fn name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn identifier(text: &str) -> Option<&str> {
+    let inside = text
+        .strip_prefix('[')
+        .and_then(|text| text.strip_suffix(']'))
+        .unwrap_or(text);
+    (inside.starts_with(|c: char| c.is_alphabetic() || c == '_') && inside.chars().all(name))
+        .then_some(inside)
+}
+
+pub(super) fn path(
+    text: &str,
+    words: &mut Words,
+    names: &mut Names,
+    budget: &Budget,
+) -> Result<Vec<Word>> {
+    let mut out = Vec::new();
+    for part in text.split('.') {
+        budget.spend(part.len() + 16).ok_or(SPENT)?;
+        let part = identifier(part.trim()).ok_or(OTHER)?;
+        if out.is_empty() && part.eq_ignore_ascii_case("global") {
+            continue;
+        }
+        out.push(names.word(words, part));
+    }
+    if out.is_empty() || out.len() > MAX_DEPTH {
+        return Err(OTHER);
+    }
+    Ok(out)
+}
+
+pub(super) fn import(
+    text: &str,
+    words: &mut Words,
+    names: &mut Names,
+    budget: &Budget,
+) -> Result<Option<Using>> {
+    let text = text.trim();
+    if text
+        .get(..6)
+        .is_some_and(|start| start.eq_ignore_ascii_case("<xmlns"))
+        && text.ends_with('>')
+    {
+        return Ok(None);
+    }
+    let (alias, target) = text
+        .split_once('=')
+        .map_or((None, text), |(alias, target)| {
+            (Some(alias.trim()), target.trim())
+        });
+    let written = Written {
+        path: path(target, words, names, budget)?,
+        ..Written::default()
+    };
+    Ok(Some(match alias {
+        Some(alias) => Using::Alias(names.word(words, identifier(alias).ok_or(OTHER)?), written),
+        None => Using::Basic(written),
+    }))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Word,
+    Escaped,
+    Text,
+    Xml,
+    Number,
+    Sign,
+    Break,
+    Broken,
+}
+
+#[derive(Clone, Copy)]
+struct Part<'a> {
+    text: &'a str,
+    kind: Kind,
+    line: u32,
+}
+
+impl Part<'_> {
+    fn is(self, word: &str) -> bool {
+        self.kind != Kind::Escaped && self.text.eq_ignore_ascii_case(word)
+    }
+
+    fn named(self) -> bool {
+        matches!(self.kind, Kind::Word | Kind::Escaped)
+    }
+}
+
+fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Part<'a>>, bool)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while !text.is_empty() {
+        if out.len() == MAX_PARTS {
+            return Err(SPENT);
+        }
+        let first = text.chars().next().ok_or(BROKEN)?;
+        let nd = |c: char| !name(c);
+        let word_end = || text.find(nd).unwrap_or(text.len());
+        if first == '<'
+            && text[1..].starts_with(char::is_alphabetic)
+            && out
+                .last()
+                .is_some_and(|part: &Part<'_>| part.is("(") || part.is(","))
+        {
+            budget.spend(out.len() - start).ok_or(SPENT)?;
+        }
+        let (kind, len) = match first {
+            '\n' => (Kind::Break, 1),
+            c if c.is_whitespace() => {
+                text = &text[c.len_utf8()..];
+                continue;
+            }
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{ff07}' => {
+                text = &text[text.find('\n').unwrap_or(text.len())..];
+                continue;
+            }
+            '<' if text[1..].starts_with(char::is_alphabetic)
+                && out.last().is_some_and(|part: &Part<'_>| {
+                    part.is("=")
+                        || part.is("return")
+                        || (part.is("(") || part.is(","))
+                            && !member_head(&out[start..])
+                            && !out.get(start).is_some_and(|head| head.is("<"))
+                }) =>
+            {
+                let Some(len) = xml_literal(text, budget)? else {
+                    return Ok((out, true));
+                };
+                (Kind::Xml, len)
+            }
+            quote if QUOTES.contains(&quote) => {
+                let mut at = quote.len_utf8();
+                loop {
+                    let Some(end) = text[at..].find(QUOTES) else {
+                        return Ok((out, true));
+                    };
+                    at += end;
+                    at += text[at..].chars().next().ok_or(BROKEN)?.len_utf8();
+                    let next = text[at..].chars().next();
+                    if let Some(next) = next.filter(|next| QUOTES.contains(next)) {
+                        at += next.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                (Kind::Text, at)
+            }
+            '[' => {
+                let end = text.find([']', '\n']).unwrap_or(text.len());
+                let len = end + usize::from(text.as_bytes().get(end) == Some(&b']'));
+                let kind = if identifier(&text[..len]).is_some() {
+                    Kind::Escaped
+                } else {
+                    Kind::Broken
+                };
+                (kind, len)
+            }
+            c if c.is_ascii_digit() => {
+                let mut end = word_end();
+                if text.as_bytes().get(end) == Some(&b'.')
+                    && text.as_bytes().get(end + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    end += 1 + text[end + 1..].find(nd).unwrap_or(text.len() - end - 1);
+                }
+                (Kind::Number, end)
+            }
+            '&' if matches!(
+                text.as_bytes().get(1),
+                Some(b'h' | b'H' | b'o' | b'O' | b'b' | b'B')
+            ) && text
+                .as_bytes()
+                .get(2)
+                .is_some_and(|c| c.is_ascii_hexdigit() || *c == b'_') =>
+            {
+                (
+                    Kind::Number,
+                    1 + text[1..].find(nd).unwrap_or(text.len() - 1),
+                )
+            }
+            c if name(c) => {
+                let end = word_end();
+                if text[..end].eq_ignore_ascii_case("rem")
+                    && (text[end..].is_empty() || text[end..].starts_with(char::is_whitespace))
+                    && !out.last().is_some_and(|part: &Part<'_>| part.is("."))
+                {
+                    text = &text[text.find('\n').unwrap_or(text.len())..];
+                    continue;
+                }
+                (Kind::Word, end)
+            }
+            _ => {
+                let len = ["?.", ":=", "<>", "<=", ">=", "&=", "+=", "-=", "<<", ">>"]
+                    .iter()
+                    .find(|sign| text.starts_with(**sign))
+                    .map_or(first.len_utf8(), |sign| sign.len());
+                (Kind::Sign, len)
+            }
+        };
+        budget.spend(len + 8).ok_or(SPENT)?;
+        out.push(Part {
+            text: &text[..len],
+            kind,
+            line,
+        });
+        text = &text[len..];
+        if kind == Kind::Break {
+            start = out.len();
+        }
+        line += out.last().map_or(0, |part| {
+            part.text.bytes().filter(|&byte| byte == b'\n').count() as u32
+        });
+    }
+    Ok((out, false))
+}
+
+fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
+    use crate::crypto::settings::xml::{Event, Xml};
+    let mut xml = Xml::new(text);
+    let mut open = 0_usize;
+    let mut previous = text.len();
+    while let Some(event) = xml.next() {
+        let remaining = xml.remaining();
+        budget.spend(previous - remaining + 8).ok_or(SPENT)?;
+        previous = remaining;
+        match event {
+            Ok(Event::Open { .. }) => open += 1,
+            Ok(Event::Text(..)) => {}
+            Ok(Event::Close) => {
+                open = open.checked_sub(1).ok_or(BROKEN)?;
+                if open == 0 {
+                    return Ok(Some(text.len() - remaining));
+                }
+            }
+            Err(()) => return Ok(None),
+        }
+        if open > MAX_DEPTH {
+            return Err(SPENT);
+        }
+    }
+    Ok(None)
+}
+
+fn number(text: &str) -> What {
+    if text.len() > 96 {
+        return What::Literal;
+    }
+    let clean = text.replace('_', "").to_ascii_lowercase();
+    let (radix, digits) = match clean.get(..2) {
+        Some("&h") => (16, &clean[2..]),
+        Some("&o") => (8, &clean[2..]),
+        Some("&b") => (2, &clean[2..]),
+        _ => (10, clean.as_str()),
+    };
+    let digits = digits.trim_end_matches(['u', 'l', 'i', 's']);
+    u64::from_str_radix(digits, radix)
+        .map_or(What::Literal, |value| What::Number(value.cast_signed()))
+}
+
+#[derive(Clone, Copy)]
+enum Block {
+    Space,
+    Type(Word, bool, bool),
+    Property(usize),
+    Method(usize),
+    Lambda(&'static str),
+    Using,
+    With(Word),
+    Flow(&'static str),
+}
+
+pub(super) struct Lower<'a> {
+    pub out: Vec<Token>,
+    pub imports: Vec<Using>,
+    pub gap: Option<&'static str>,
+    pub words: &'a mut Words,
+    pub names: &'a mut Names,
+    budget: &'a Budget,
+    blocks: Vec<Block>,
+    rendering: bool,
+    recovering: bool,
+    recovered: bool,
+    complete: usize,
+    pending_property: Option<usize>,
+}
+
+impl<'a> Lower<'a> {
+    pub fn new(words: &'a mut Words, names: &'a mut Names, budget: &'a Budget) -> Self {
+        Self {
+            out: Vec::new(),
+            imports: Vec::new(),
+            gap: None,
+            words,
+            names,
+            budget,
+            blocks: Vec::new(),
+            rendering: false,
+            recovering: false,
+            recovered: false,
+            complete: 0,
+            pending_property: None,
+        }
+    }
+
+    pub fn push(&mut self, what: What, line: u32) {
+        self.out.push(Token { what, line });
+    }
+
+    fn sign(&mut self, sign: u8, line: u32) {
+        self.push(What::Sign(sign), line);
+    }
+
+    fn word(&mut self, word: Word, line: u32) {
+        self.push(What::Name(word), line);
+    }
+
+    fn intern(&mut self, part: Part<'_>) -> Word {
+        let text = part.text;
+        if part.kind == Kind::Escaped {
+            return self.names.word(self.words, &text[1..text.len() - 1]);
+        }
+        self.names.word(self.words, text)
+    }
+
+    fn open(&mut self, what: Block, line: u32) -> Result<()> {
+        if self.blocks.len() == MAX_DEPTH {
+            return Err(SPENT);
+        }
+        self.blocks.push(what);
+        self.sign(b'{', line);
+        Ok(())
+    }
+
+    fn close(&mut self, keyword: &str, line: u32) -> Result<()> {
+        if keyword == "select" && matches!(self.blocks.last(), Some(Block::Flow("case"))) {
+            self.blocks.pop();
+            self.sign(b'}', line);
+        }
+        let fits = match *self.blocks.last().ok_or(BROKEN)? {
+            Block::Space => keyword == "namespace",
+            Block::Type(..) => matches!(
+                keyword,
+                "class" | "module" | "structure" | "interface" | "enum"
+            ),
+            Block::Property(_) => matches!(keyword, "property" | "event"),
+            Block::Method(_) => matches!(
+                keyword,
+                "sub"
+                    | "function"
+                    | "get"
+                    | "set"
+                    | "operator"
+                    | "addhandler"
+                    | "removehandler"
+                    | "raiseevent"
+            ),
+            Block::Lambda(end) => keyword == end,
+            Block::Using => keyword == "using",
+            Block::With(_) => keyword == "with",
+            Block::Flow(flow) => keyword == flow,
+        };
+        if !fits {
+            return Err(BROKEN);
+        }
+        let closed = self.blocks.pop();
+        if matches!(closed, Some(Block::Method(_))) {
+            self.complete += 1;
+        }
+        self.sign(b'}', line);
+        if matches!(closed, Some(Block::Lambda(_))) {
+            self.sign(b';', line);
+        }
+        Ok(())
+    }
+
+    fn has_method(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, Block::Method(_)))
+    }
+
+    fn recover(&mut self) {
+        if let Some((index, start)) =
+            self.blocks
+                .iter()
+                .enumerate()
+                .find_map(|(index, block)| match block {
+                    Block::Property(start) | Block::Method(start) => Some((index, *start)),
+                    _ => None,
+                })
+        {
+            self.out.truncate(start);
+            self.blocks.truncate(index);
+        }
+        self.pending_property = None;
+        self.gap.get_or_insert(BLOCK);
+        self.recovering = true;
+        self.recovered = true;
+    }
+
+    fn read_statement(
+        &mut self,
+        parts: &[Part<'_>],
+        expression: bool,
+        can_recover: bool,
+    ) -> Result<()> {
+        let start = self.out.len();
+        match self.statement(parts, expression) {
+            Err(BROKEN) if can_recover => {
+                self.out.truncate(start);
+                self.recover();
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    pub fn fragment(&mut self, text: &str, line: u32, expression: bool) -> Result<()> {
+        let (parts, opaque_end) = lex(text.trim_start_matches('\u{feff}'), line, self.budget)?;
+        let mut statement = Vec::new();
+        let mut groups = Vec::new();
+        let mut conditional = 0_u32;
+        let can_recover = !self.rendering && !expression;
+        'lines: for line in parts.split(|part| part.kind == Kind::Break) {
+            self.budget.spend(line.len() + 1).ok_or(SPENT)?;
+            if line.first().is_some_and(|part| part.is("#")) {
+                let mut words = line.iter().skip(1);
+                match words
+                    .next()
+                    .map(|part| part.text.to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("if") => {
+                        conditional += 1;
+                        self.gap.get_or_insert(CONDITIONAL);
+                    }
+                    Some("end") if words.next().is_some_and(|part| part.is("if")) => {
+                        conditional = conditional.checked_sub(1).ok_or(BROKEN)?;
+                    }
+                    Some(
+                        "else" | "elseif" | "const" | "region" | "end" | "externalsource"
+                        | "externalchecksum",
+                    ) => {}
+                    _ => {
+                        self.gap.get_or_insert(OTHER);
+                    }
+                }
+                continue;
+            }
+            if conditional > 0 {
+                continue;
+            }
+            if can_recover {
+                self.budget.spend(self.blocks.len()).ok_or(SPENT)?;
+                let head = member_head(line);
+                let end = ending(line);
+                let closes_type = matches!(
+                    end,
+                    Some("namespace" | "class" | "module" | "structure" | "interface" | "enum")
+                );
+                // `<Serializable> _` goes on with what it is about.
+                let waits = head && groups.is_empty() && {
+                    self.budget.spend(statement.len()).ok_or(SPENT)?;
+                    behind_attributes(&statement).is_empty()
+                };
+                if !statement.is_empty() && (head && !waits || end.is_some())
+                    || (head || closes_type) && self.has_method()
+                {
+                    statement.clear();
+                    groups.clear();
+                    self.recover();
+                }
+                if self.recovering {
+                    match end {
+                        Some(
+                            "namespace" | "class" | "module" | "structure" | "interface" | "enum",
+                        ) => {
+                            self.recovering = false;
+                        }
+                        Some("sub" | "function" | "property" | "operator" | "event") => {
+                            self.recovering = false;
+                            continue;
+                        }
+                        _ if head => self.recovering = false,
+                        _ => continue,
+                    }
+                }
+            }
+            let mut line = line;
+            let explicit = line.last().is_some_and(|part| part.is("_"));
+            if explicit {
+                line = &line[..line.len() - 1];
+            }
+            for &part in line {
+                let malformed = match part.text {
+                    "(" => {
+                        groups.push(")");
+                        false
+                    }
+                    "{" => {
+                        groups.push("}");
+                        false
+                    }
+                    ")" | "}" => groups.pop() != Some(part.text),
+                    _ => part.kind == Kind::Broken,
+                };
+                if groups.len() > MAX_DEPTH {
+                    return Err(SPENT);
+                }
+                if malformed {
+                    if !can_recover {
+                        return Err(BROKEN);
+                    }
+                    statement.clear();
+                    groups.clear();
+                    self.recover();
+                    continue 'lines;
+                }
+                match part.text {
+                    ":" if groups.is_empty()
+                        && !statement
+                            .first()
+                            .is_some_and(|head: &Part<'_>| head.is("imports") || head.is("<")) =>
+                    {
+                        self.read_statement(&statement, expression, can_recover)?;
+                        statement.clear();
+                        if self.recovering {
+                            continue 'lines;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                statement.push(part);
+            }
+            let implicit = statement.last().is_some_and(|part| {
+                matches!(
+                    part.text,
+                    "." | "?." | "," | "=" | "+" | "-" | "&" | "*" | "/" | "<>" | ">=" | "<="
+                ) || [
+                    "and", "or", "andalso", "orelse", "xor", "mod", "is", "isnot",
+                ]
+                .iter()
+                .any(|word| part.is(word))
+            });
+            if !explicit && groups.is_empty() && !implicit {
+                self.read_statement(&statement, expression, can_recover)?;
+                statement.clear();
+            }
+        }
+        if opaque_end || conditional != 0 || !groups.is_empty() || !statement.is_empty() {
+            if !can_recover {
+                return Err(BROKEN);
+            }
+            self.recover();
+        }
+        Ok(())
+    }
+
+    pub fn whole(&mut self) -> Result<()> {
+        if !self.blocks.is_empty() {
+            if self.rendering || self.complete == 0 {
+                return Err(BROKEN);
+            }
+            self.recover();
+            while self.blocks.pop().is_some() {
+                let line = self.out.last().map_or(1, |token| token.line);
+                self.sign(b'}', line);
+            }
+        }
+        if self.recovered && self.complete == 0 {
+            return Err(BROKEN);
+        }
+        Ok(())
+    }
+
+    pub fn render(&mut self, text: &str, line: u32, expression: bool) -> Result<()> {
+        self.rendering = true;
+        self.fragment(text, line, expression)
+    }
+
+    fn statement(&mut self, parts: &[Part<'_>], expression: bool) -> Result<()> {
+        let Some(first) = parts.first().copied() else {
+            return Ok(());
+        };
+        let line = first.line;
+        self.budget.spend(parts.len() * 12 + 8).ok_or(SPENT)?;
+        if self.out.len() > MAX_PARTS * 4 {
+            return Err(SPENT);
+        }
+        if expression {
+            self.expression(parts, true)?;
+            self.sign(b';', line);
+            return Ok(());
+        }
+        let lower = first.text.to_ascii_lowercase();
+        match lower.as_str() {
+            "imports" => {
+                for group in split(&parts[1..], ",") {
+                    if group.first().is_some_and(|part| part.is("<")) {
+                        let xml = group.get(1).is_some_and(|part| part.is("xmlns"))
+                            && group.last().is_some_and(|part| part.is(">"));
+                        if !xml {
+                            self.gap.get_or_insert(OTHER);
+                        }
+                        continue;
+                    }
+                    let text: String = group.iter().map(|part| part.text).collect();
+                    match import(&text, self.words, self.names, self.budget) {
+                        Ok(Some(import)) => self.imports.push(import),
+                        Ok(None) => {}
+                        Err(SPENT) => return Err(SPENT),
+                        Err(_) => {
+                            self.gap.get_or_insert(OTHER);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            "option" => {
+                if parts
+                    .get(1)
+                    .is_some_and(|part| part.is("infer") || part.is("explicit"))
+                    && parts.get(2).is_some_and(|part| part.is("off"))
+                {
+                    self.gap.get_or_insert(OTHER);
+                }
+                return Ok(());
+            }
+            "end" if parts.len() == 2 => {
+                return self.close(&parts[1].text.to_ascii_lowercase(), line);
+            }
+            "namespace" => {
+                self.word(NAMESPACE, line);
+                if parts.get(1).is_some_and(|part| part.is("global")) {
+                    self.gap.get_or_insert(OTHER);
+                }
+                self.expression(&parts[1..], false)?;
+                return self.open(Block::Space, line);
+            }
+            _ => {}
+        }
+        self.budget.spend(self.blocks.len()).ok_or(SPENT)?;
+        let in_method = self.rendering
+            || self
+                .blocks
+                .iter()
+                .rev()
+                .any(|block| matches!(block, Block::Method(_)));
+        if !in_method {
+            return self.declaration(parts);
+        }
+        self.body(parts)
+    }
+
+    fn declaration(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        let start = self.out.len();
+        let line = parts[0].line;
+        let mut rest = self.attributes(parts)?;
+        if rest.is_empty() {
+            return Ok(());
+        }
+        let pending = self.pending_property.take();
+        let mut declaration_only = matches!(self.blocks.last(), Some(Block::Type(_, true, _)));
+        let before_modifiers = self.out.len();
+        while let Some(first) = rest.first().copied().filter(|part| part.kind == Kind::Word) {
+            let modifier = match first.text.to_ascii_lowercase().as_str() {
+                "public" => PUBLIC,
+                "friend" => INTERNAL,
+                "private" => PRIVATE,
+                "protected" => PROTECTED,
+                "shared" => STATIC,
+                "partial" => PARTIAL,
+                "readonly" => READONLY,
+                "overridable" => VIRTUAL,
+                "overrides" => OVERRIDE,
+                "async" => ASYNC,
+                "mustinherit" => ABSTRACT,
+                "notinheritable" => SEALED,
+                "mustoverride" => {
+                    declaration_only = true;
+                    ABSTRACT
+                }
+                "shadows" | "overloads" | "notoverridable" | "iterator" | "default"
+                | "writeonly" | "custom" | "widening" | "narrowing" | "withevents" => EMPTY,
+                _ => break,
+            };
+            if modifier != EMPTY {
+                self.word(modifier, first.line);
+            }
+            rest = &rest[1..];
+        }
+        let first = *rest.first().ok_or(BROKEN)?;
+        let keyword = first.text.to_ascii_lowercase();
+        let accessor = match keyword.as_str() {
+            "get" => Some(GET),
+            "set" => Some(SET),
+            "addhandler" => Some(ADD),
+            "removehandler" => Some(REMOVE),
+            "raiseevent" => Some(RAISE),
+            _ => None,
+        };
+        if let Some(accessor) = accessor {
+            if let Some(property) = pending {
+                let modifiers = self.out.split_off(before_modifiers);
+                if self
+                    .out
+                    .pop()
+                    .is_none_or(|token| token.what != What::Sign(b';'))
+                {
+                    return Err(BROKEN);
+                }
+                self.open(Block::Property(property), line)?;
+                self.out.extend(modifiers);
+            } else if !matches!(self.blocks.last(), Some(Block::Property(_))) {
+                return Err(BROKEN);
+            }
+            self.word(accessor, line);
+            return self.open(Block::Method(start), line);
+        }
+        match keyword.as_str() {
+            "module" | "class" | "interface" | "structure" | "enum" => {
+                let form = match first.text.to_ascii_lowercase().as_str() {
+                    "interface" => INTERFACE,
+                    "structure" => STRUCT,
+                    "enum" => ENUM,
+                    "module" => {
+                        self.word(STATIC, line);
+                        CLASS
+                    }
+                    _ => CLASS,
+                };
+                self.word(form, line);
+                let next = *rest.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
+                let word = self.intern(next);
+                self.word(word, next.line);
+                if let Some(end) = generic_head(rest, 2) {
+                    self.generic_names(&rest[4..end])?;
+                    if end + 1 != rest.len() {
+                        self.gap.get_or_insert(OTHER);
+                    }
+                } else if rest.len() > 2 {
+                    self.gap.get_or_insert(OTHER);
+                }
+                self.open(Block::Type(word, form == INTERFACE, false), line)
+            }
+            "sub" | "function" | "operator" => self.method(rest, declaration_only, start),
+            "delegate"
+                if rest
+                    .get(1)
+                    .is_some_and(|part| part.is("sub") || part.is("function")) =>
+            {
+                self.word(DELEGATE, line);
+                self.method(&rest[1..], true, start)
+            }
+            "inherits" | "implements" => {
+                let Some(Block::Type(_, _, has_bases)) = self.blocks.last_mut() else {
+                    return Err(BROKEN);
+                };
+                if self
+                    .out
+                    .last()
+                    .is_none_or(|token| token.what != What::Sign(b'{'))
+                {
+                    return Err(BROKEN);
+                }
+                let separator = if *has_bases { b',' } else { b':' };
+                *has_bases = true;
+                self.out.pop();
+                self.sign(separator, line);
+                for (index, of) in split(&rest[1..], ",").enumerate() {
+                    if index > 0 {
+                        self.sign(b',', line);
+                    }
+                    self.type_tokens(of)?;
+                }
+                self.sign(b'{', line);
+                Ok(())
+            }
+            "declare" | "delegate" => {
+                self.gap.get_or_insert(OTHER);
+                Ok(())
+            }
+            "property" | "event" => {
+                let property = *rest.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
+                let indexer = if rest.get(2).is_some_and(|part| part.is("(")) {
+                    Some(end_group(rest, 2).ok_or(BROKEN)?)
+                } else {
+                    None
+                };
+                let type_at = indexer.map_or(2, |end| end + 1);
+                let of = rest.get(type_at + 1..).filter(|_| rest[type_at].is("as"));
+                if keyword == "event" {
+                    self.word(EVENT, line);
+                }
+                let Some(of) = of else {
+                    if keyword != "event" {
+                        return Err(BROKEN);
+                    }
+                    self.word(OBJECT, line);
+                    let name = self.intern(property);
+                    self.word(name, property.line);
+                    self.sign(b';', line);
+                    return Ok(());
+                };
+                let is_new = of.first().is_some_and(|part| part.is("new"));
+                let initializer = position(of, "=");
+                let end = [initializer, position(of, "implements")]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(of.len());
+                if is_new {
+                    let limit = of.iter().position(|part| part.is("(")).unwrap_or(of.len());
+                    self.type_tokens(&of[1..limit])?;
+                } else {
+                    self.type_tokens(&of[..end])?;
+                }
+                if let Some(end) = indexer.filter(|&end| keyword == "property" && end > 3) {
+                    self.word(THIS, property.line);
+                    self.sign(b'[', line);
+                    self.parameters(&rest[3..end])?;
+                    self.sign(b']', line);
+                } else {
+                    let name = self.intern(property);
+                    self.word(name, property.line);
+                }
+                if is_new || initializer.is_some() {
+                    self.sign(b'=', line);
+                    let value = if is_new {
+                        &of[..end]
+                    } else {
+                        &of[initializer.ok_or(BROKEN)? + 1..]
+                    };
+                    self.expression(value, true)?;
+                    self.complete += 1;
+                } else if !declaration_only {
+                    self.pending_property = Some(start);
+                }
+                self.sign(b';', line);
+                Ok(())
+            }
+            "dim" | "const" => {
+                if first.is("const") {
+                    self.word(CONST, line);
+                }
+                self.variable(&rest[1..], false)?;
+                self.complete += 1;
+                Ok(())
+            }
+            _ if first.named()
+                && rest
+                    .get(1)
+                    .is_some_and(|part| part.is("as") || part.is("=")) =>
+            {
+                self.variable(rest, false)?;
+                self.complete += 1;
+                Ok(())
+            }
+            _ => {
+                self.gap.get_or_insert(OTHER);
+                Ok(())
+            }
+        }
+    }
+
+    fn method(&mut self, parts: &[Part<'_>], declaration_only: bool, start: usize) -> Result<()> {
+        let line = parts[0].line;
+        let operator = parts[0].is("operator");
+        let method = *parts
+            .get(1)
+            .filter(|part| part.named() || operator)
+            .ok_or(BROKEN)?;
+        let generic = generic_head(parts, 2);
+        let params_at = generic.map_or(2, |end| end + 1);
+        let (parameters, mut after) = match parts.get(params_at).filter(|part| part.is("(")) {
+            Some(_) => {
+                let end = end_group(parts, params_at).ok_or(BROKEN)?;
+                (&parts[params_at + 1..end], &parts[end + 1..])
+            }
+            None => (&parts[0..0], &parts[params_at..]),
+        };
+        let is_constructor = parts[0].is("sub") && method.is("new");
+        if is_constructor {
+            let owner = self
+                .blocks
+                .iter()
+                .rev()
+                .find_map(|block| match block {
+                    Block::Type(name, ..) => Some(*name),
+                    _ => None,
+                })
+                .ok_or(BROKEN)?;
+            self.word(owner, line);
+        } else {
+            if (parts[0].is("function") || operator)
+                && after.first().is_some_and(|part| part.is("as"))
+            {
+                let end = after
+                    .iter()
+                    .position(|part| part.is("handles") || part.is("implements"))
+                    .unwrap_or(after.len());
+                self.type_tokens(&after[1..end])?;
+                after = &after[end..];
+            } else {
+                self.word(
+                    if parts[0].is("function") {
+                        OBJECT
+                    } else {
+                        VOID
+                    },
+                    line,
+                );
+            }
+            if operator {
+                self.word(OPERATOR, line);
+                self.sign(b'+', line);
+            } else {
+                let name = self.intern(method);
+                self.word(name, method.line);
+            }
+        }
+        if let Some(end) = generic {
+            self.generic_names(&parts[4..end])?;
+        }
+        self.sign(b'(', line);
+        self.parameters(parameters)?;
+        self.sign(b')', line);
+        if after
+            .first()
+            .is_some_and(|part| !part.is("handles") && !part.is("implements"))
+        {
+            self.gap.get_or_insert(OTHER);
+        }
+        if declaration_only {
+            self.sign(b';', line);
+            Ok(())
+        } else {
+            self.open(Block::Method(start), line)
+        }
+    }
+
+    fn parameters(&mut self, parameters: &[Part<'_>]) -> Result<()> {
+        for (index, mut parameter) in split(parameters, ",")
+            .filter(|part| !part.is_empty())
+            .enumerate()
+        {
+            let line = parameter[0].line;
+            if index > 0 {
+                self.sign(b',', line);
+            }
+            parameter = self.attributes(parameter)?;
+            while let Some(first) = parameter.first() {
+                let prefix = if first.is("byref") {
+                    Some(REF)
+                } else if first.is("paramarray") {
+                    Some(PARAMS)
+                } else {
+                    None
+                };
+                if let Some(word) = prefix {
+                    self.word(word, first.line);
+                } else if !first.is("byval") && !first.is("optional") {
+                    break;
+                }
+                parameter = &parameter[1..];
+            }
+            let name = *parameter
+                .first()
+                .filter(|part| part.named())
+                .ok_or(BROKEN)?;
+            let ty = position(parameter, "as");
+            let default = position(parameter, "=").unwrap_or(parameter.len());
+            if let Some(ty) = ty.filter(|ty| *ty < default) {
+                self.type_tokens(&parameter[ty + 1..default])?;
+            } else {
+                self.word(OBJECT, line);
+            }
+            if parameter.get(1).is_some_and(|part| part.is("(")) {
+                self.sign(b'[', line);
+                self.sign(b']', line);
+            }
+            let name_word = self.intern(name);
+            self.word(name_word, name.line);
+            if default < parameter.len() {
+                self.sign(b'=', line);
+                self.expression(&parameter[default + 1..], true)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn attributes<'b, 'p>(&mut self, mut parts: &'b [Part<'p>]) -> Result<&'b [Part<'p>]> {
+        while parts.first().is_some_and(|part| part.is("<")) {
+            let end = attribute_end(parts).ok_or(BROKEN)?;
+            let line = parts[0].line;
+            self.sign(b'[', line);
+            if parts.get(1).is_some_and(|part| part.is("assembly"))
+                && parts.get(2).is_some_and(|part| part.is(":"))
+            {
+                self.word(ASSEMBLY, line);
+                self.sign(b':', line);
+                self.expression(&parts[3..end], true)?;
+            } else {
+                self.expression(&parts[1..end], true)?;
+            }
+            self.sign(b']', line);
+            parts = &parts[end + 1..];
+        }
+        Ok(parts)
+    }
+
+    fn generic_names(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        let line = parts.first().ok_or(BROKEN)?.line;
+        self.sign(b'<', line);
+        for (index, parameter) in split(parts, ",").enumerate() {
+            if index > 0 {
+                self.sign(b',', line);
+            }
+            let name = self.intern(
+                *parameter
+                    .first()
+                    .filter(|part| part.named())
+                    .ok_or(BROKEN)?,
+            );
+            self.word(name, line);
+            if parameter.len() > 1 {
+                self.gap.get_or_insert(OTHER);
+            }
+        }
+        self.sign(b'>', line);
+        Ok(())
+    }
+
+    fn type_tokens(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        if parts.is_empty() {
+            return Err(BROKEN);
+        }
+        let mut at = 0;
+        let mut generics = 0;
+        while let Some(&part) = parts.get(at) {
+            let line = part.line;
+            if part.is("(") && parts.get(at + 1).is_some_and(|part| part.is("of")) {
+                self.sign(b'<', line);
+                generics += 1;
+                at += 2;
+                continue;
+            }
+            match part.text {
+                ")" if generics > 0 => {
+                    self.sign(b'>', line);
+                    generics -= 1;
+                }
+                "(" => {
+                    let end = end_group(parts, at).ok_or(BROKEN)?;
+                    if parts[at + 1..end].iter().any(|part| !part.is(",")) {
+                        self.gap.get_or_insert(OTHER);
+                    }
+                    self.sign(b'[', line);
+                    for _ in parts[at + 1..end].iter().filter(|part| part.is(",")) {
+                        self.sign(b',', line);
+                    }
+                    self.sign(b']', line);
+                    at = end;
+                }
+                "." | "," | "?" => self.sign(part.text.as_bytes()[0], line),
+                _ if part.named() => {
+                    let word = builtin(part).unwrap_or_else(|| self.intern(part));
+                    if part.is("global") && parts.get(at + 1).is_some_and(|part| part.is(".")) {
+                        self.word(GLOBAL, line);
+                        self.sign(SCOPE, line);
+                        at += 1;
+                    } else {
+                        self.word(word, line);
+                    }
+                }
+                _ => {
+                    self.gap.get_or_insert(OTHER);
+                }
+            }
+            at += 1;
+        }
+        Ok(())
+    }
+
+    fn variable(&mut self, parts: &[Part<'_>], local: bool) -> Result<()> {
+        for declaration in split(parts, ",") {
+            let first = *declaration
+                .first()
+                .filter(|part| part.named())
+                .ok_or(BROKEN)?;
+            let line = first.line;
+            let assigns = position(declaration, "=");
+            let typed =
+                position(declaration, "as").filter(|at| assigns.is_none_or(|end| *at < end));
+            let construct = typed.filter(|index| {
+                declaration
+                    .get(index + 1)
+                    .is_some_and(|part| part.is("new"))
+            });
+            if let Some(as_at) = typed.filter(|_| construct.is_none()) {
+                self.type_tokens(&declaration[as_at + 1..assigns.unwrap_or(declaration.len())])?;
+            } else {
+                self.word(
+                    if local && (construct.is_some() || assigns.is_some()) {
+                        VAR
+                    } else {
+                        OBJECT
+                    },
+                    line,
+                );
+            }
+            if declaration.get(1).is_some_and(|part| part.is("(")) {
+                let end = end_group(declaration, 1).ok_or(BROKEN)?;
+                if end != 2 || typed.is_none() {
+                    self.gap.get_or_insert(OTHER);
+                }
+                self.sign(b'[', line);
+                self.sign(b']', line);
+            }
+            let word = self.intern(first);
+            self.word(word, line);
+            if let Some(start) = construct
+                .map(|at| at + 1)
+                .or_else(|| assigns.map(|at| at + 1))
+            {
+                self.sign(b'=', line);
+                self.expression(&declaration[start..], true)?;
+            }
+            self.sign(b';', line);
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, parts: &[Part<'_>]) -> Result<()> {
+        self.body_at(parts, 0)
+    }
+
+    fn body_at(&mut self, parts: &[Part<'_>], depth: usize) -> Result<()> {
+        if depth == MAX_DEPTH {
+            return Err(SPENT);
+        }
+        let first = parts[0];
+        let line = first.line;
+        let keyword = first.text.to_ascii_lowercase();
+        match keyword.as_str() {
+            "dim" | "const" | "static" => return self.variable(&parts[1..], true),
+            "using" => {
+                self.open(Block::Using, line)?;
+                if position(parts, "=").is_some() || position(parts, "as").is_some() {
+                    return self.variable(&parts[1..], true);
+                }
+            }
+            "with" => {
+                let name = self.words.number(&format!("<With{}>", self.blocks.len()));
+                self.open(Block::With(name), line)?;
+                self.word(VAR, line);
+                self.word(name, line);
+                self.sign(b'=', line);
+            }
+            "if" | "elseif" | "else"
+                if keyword != "else" || parts.get(1).is_some_and(|part| part.is("if")) =>
+            {
+                let then = position(parts, "then").ok_or(BROKEN)?;
+                if keyword != "if" {
+                    self.close("if", line)?;
+                    self.word(ELSE, line);
+                }
+                let start = if keyword == "else" { 2 } else { 1 };
+                if start >= then {
+                    return Err(BROKEN);
+                }
+                self.word(IF, line);
+                self.sign(b'(', line);
+                self.expression(&parts[start..then], true)?;
+                self.sign(b')', line);
+                self.open(Block::Flow("if"), line)?;
+                if then + 1 < parts.len() {
+                    let tail = &parts[then + 1..];
+                    // Nested single-line If needs a full VB statement parser.
+                    if tail[0].is("if") || tail.iter().any(|part| part.is("else")) {
+                        self.gap.get_or_insert(OTHER);
+                    } else {
+                        self.body_at(tail, depth + 1)?;
+                    }
+                    if keyword == "if" {
+                        self.close("if", line)?;
+                    }
+                }
+                return Ok(());
+            }
+            "else" | "catch" | "finally" => {
+                let closes = if keyword == "else" { "if" } else { "try" };
+                self.close(closes, line)?;
+                self.word(
+                    match keyword.as_str() {
+                        "else" => ELSE,
+                        "catch" => CATCH,
+                        _ => FINALLY,
+                    },
+                    line,
+                );
+                if keyword == "catch" && parts.len() > 1 {
+                    let when = position(parts, "when").unwrap_or(parts.len());
+                    if when > 1 {
+                        let name = *parts.get(1).filter(|part| part.named()).ok_or(BROKEN)?;
+                        self.sign(b'(', line);
+                        if parts.get(2).is_some_and(|part| part.is("as")) {
+                            self.type_tokens(&parts[3..when])?;
+                        } else {
+                            self.word(OBJECT, line);
+                        }
+                        let name = self.intern(name);
+                        self.word(name, line);
+                        self.sign(b')', line);
+                    }
+                    if when < parts.len() {
+                        self.word(WHEN, line);
+                        self.sign(b'(', line);
+                        self.expression(&parts[when + 1..], true)?;
+                        self.sign(b')', line);
+                    }
+                }
+                self.open(Block::Flow(closes), line)?;
+                if keyword == "else" && parts.len() > 1 {
+                    self.body_at(&parts[1..], depth + 1)?;
+                }
+                return Ok(());
+            }
+            "try" => {
+                self.word(TRY, line);
+                return self.open(Block::Flow("try"), line);
+            }
+            "while" => {
+                self.word(WHILE, line);
+                self.sign(b'(', line);
+                self.expression(&parts[1..], true)?;
+                self.sign(b')', line);
+                return self.open(Block::Flow("while"), line);
+            }
+            "for" if parts.get(1).is_some_and(|part| part.is("each")) => {
+                let in_at = position(parts, "in").ok_or(BROKEN)?;
+                let name = *parts.get(2).filter(|part| part.named()).ok_or(BROKEN)?;
+                self.word(FOREACH, line);
+                self.sign(b'(', line);
+                if parts.get(3).is_some_and(|part| part.is("as")) && in_at > 4 {
+                    self.type_tokens(&parts[4..in_at])?;
+                } else {
+                    self.word(VAR, line);
+                }
+                let name = self.intern(name);
+                self.word(name, line);
+                self.word(IN, line);
+                self.expression(&parts[in_at + 1..], true)?;
+                self.sign(b')', line);
+                return self.open(Block::Flow("next"), line);
+            }
+            "for" => {
+                let to = position(parts, "to").filter(|to| *to > 1).ok_or(BROKEN)?;
+                let step = position(parts, "step").unwrap_or(parts.len());
+                if step <= to {
+                    return Err(BROKEN);
+                }
+                self.open(Block::Flow("next"), line)?;
+                self.variable(&parts[1..to], true)?;
+                self.expression(&parts[to + 1..step], true)?;
+                self.sign(b';', line);
+                if step < parts.len() {
+                    self.expression(&parts[step + 1..], true)?;
+                    self.sign(b';', line);
+                }
+                return Ok(());
+            }
+            "select" | "synclock" | "do" => {
+                let (word, closing, start) = match keyword.as_str() {
+                    "select" if parts.get(1).is_some_and(|part| part.is("case")) => {
+                        (SWITCH, "select", 2)
+                    }
+                    "select" => return Err(BROKEN),
+                    "synclock" => (LOCK, "synclock", 1),
+                    _ => (
+                        DO,
+                        "loop",
+                        if parts
+                            .get(1)
+                            .is_some_and(|part| part.is("while") || part.is("until"))
+                        {
+                            2
+                        } else {
+                            1
+                        },
+                    ),
+                };
+                self.word(word, line);
+                if parts.len() > start {
+                    self.sign(b'(', line);
+                    self.expression(&parts[start..], true)?;
+                    self.sign(b')', line);
+                }
+                return self.open(Block::Flow(closing), line);
+            }
+            "next" => {
+                for _ in split(&parts[1..], ",") {
+                    self.close("next", line)?;
+                }
+                return Ok(());
+            }
+            "loop" => {
+                self.close("loop", line)?;
+                if parts
+                    .get(1)
+                    .is_some_and(|part| part.is("while") || part.is("until"))
+                {
+                    self.expression(&parts[2..], true)?;
+                    self.sign(b';', line);
+                }
+                return Ok(());
+            }
+            "case" => {
+                if matches!(self.blocks.last(), Some(Block::Flow("case"))) {
+                    self.close("case", line)?;
+                }
+                if !matches!(self.blocks.last(), Some(Block::Flow("select"))) {
+                    return Err(BROKEN);
+                }
+                self.open(Block::Flow("case"), line)?;
+                for piece in split(&parts[1..], ",") {
+                    if piece.first().is_some_and(|part| part.is("else")) {
+                        continue;
+                    }
+                    for bound in split(piece, "to") {
+                        let expr = if bound.first().is_some_and(|part| part.is("is")) {
+                            bound.get(2..).ok_or(BROKEN)?
+                        } else {
+                            bound
+                        };
+                        self.expression(expr, true)?;
+                        self.sign(b';', line);
+                    }
+                }
+                return Ok(());
+            }
+            "redim" | "erase" | "on" | "resume" | "error" => {
+                self.gap.get_or_insert(OTHER);
+                return Ok(());
+            }
+            "addhandler" | "removehandler" | "raiseevent" => {}
+            "return" | "throw" => self.word(if first.is("return") { RETURN } else { THROW }, line),
+            "yield" => {
+                self.word(YIELD, line);
+                self.word(RETURN, line);
+            }
+            "exit" | "continue" | "goto" => {
+                self.sign(b';', line);
+                return Ok(());
+            }
+            "call" => {}
+            _ => {
+                let assignment = position(parts, "=");
+                self.expression(parts, assignment.is_none())?;
+                if assignment.is_none() && simple_name(parts) {
+                    self.empty_call(line);
+                }
+                self.sign(b';', line);
+                return Ok(());
+            }
+        }
+        self.expression(&parts[1..], true)?;
+        if keyword == "call" && simple_name(&parts[1..]) {
+            self.empty_call(line);
+        }
+        self.sign(b';', line);
+        Ok(())
+    }
+
+    fn empty_call(&mut self, line: u32) {
+        self.sign(b'(', line);
+        self.sign(b')', line);
+    }
+
+    fn expression(&mut self, parts: &[Part<'_>], value: bool) -> Result<()> {
+        self.expression_at(parts, value, 0)
+    }
+
+    fn expression_at(&mut self, parts: &[Part<'_>], value: bool, depth: usize) -> Result<()> {
+        if depth == MAX_DEPTH {
+            return Err(SPENT);
+        }
+        self.budget.spend(parts.len() + 4).ok_or(SPENT)?;
+        if parts.windows(7).any(|path| {
+            path.iter()
+                .zip(["my", ".", "computer", ".", "network", ".", "downloadfile"])
+                .all(|(part, word)| part.is(word))
+        }) {
+            self.gap
+                .get_or_insert("has a Visual Basic project service call that is not read");
+        }
+        // An XML literal can contain VB expressions of its own.
+        if parts.windows(2).enumerate().any(|(at, pair)| {
+            pair[0].is("<")
+                && (pair[1].named() || pair[1].is("?") || pair[1].is("!"))
+                && (at == 0
+                    || parts[at - 1].is("=")
+                    || parts[at - 1].is("(")
+                    || parts[at - 1].is(","))
+        }) {
+            self.gap.get_or_insert(OTHER);
+            self.word(NULL, parts[0].line);
+            return Ok(());
+        }
+        let mut generic = Vec::new();
+        let mut parens = 0_u32;
+        let mut constructing = false;
+        let mut assigned = false;
+        let mut resume = 0;
+        let mut initializer = false;
+        let mut braces = Vec::new();
+        for (at, &part) in parts.iter().enumerate() {
+            if at < resume {
+                continue;
+            }
+            let line = part.line;
+            let previous = at.checked_sub(1).and_then(|at| parts.get(at));
+            let next = parts.get(at + 1);
+            let member = previous.is_some_and(|part| part.is(".") || part.is("?."));
+            match part.kind {
+                Kind::Word | Kind::Escaped => {
+                    if previous.is_some_and(|part| part.is("(")) && part.is("of") {
+                        continue;
+                    }
+                    if !member && part.kind == Kind::Word {
+                        let keyword = part.text.to_ascii_lowercase();
+                        if next.is_some_and(|part| part.is("(")) {
+                            match keyword.as_str() {
+                                "ctype" | "directcast" | "trycast" | "if" => {
+                                    let end = end_group(parts, at + 1).ok_or(BROKEN)?;
+                                    let mut args = split(&parts[at + 2..end], ",");
+                                    let first = args
+                                        .next()
+                                        .filter(|part| !part.is_empty())
+                                        .ok_or(BROKEN)?;
+                                    let second = args
+                                        .next()
+                                        .filter(|part| !part.is_empty())
+                                        .ok_or(BROKEN)?;
+                                    let third = args.next();
+                                    if args.next().is_some() || keyword != "if" && third.is_some() {
+                                        return Err(BROKEN);
+                                    }
+                                    self.sign(b'(', line);
+                                    if keyword == "if" {
+                                        self.expression_at(first, true, depth + 1)?;
+                                        self.sign(
+                                            if third.is_some() { b'?' } else { OTHERWISE },
+                                            line,
+                                        );
+                                        self.expression_at(second, true, depth + 1)?;
+                                        if let Some(third) = third {
+                                            self.sign(b':', line);
+                                            self.expression_at(third, true, depth + 1)?;
+                                        }
+                                    } else {
+                                        self.sign(b'(', line);
+                                        self.type_tokens(second)?;
+                                        self.sign(b')', line);
+                                        self.sign(b'(', line);
+                                        self.expression_at(first, true, depth + 1)?;
+                                        self.sign(b')', line);
+                                    }
+                                    self.sign(b')', line);
+                                    resume = end + 1;
+                                    continue;
+                                }
+                                "function" | "sub" => {
+                                    let end = end_group(parts, at + 1).ok_or(BROKEN)?;
+                                    self.sign(b'(', line);
+                                    let params = &parts[at + 2..end];
+                                    for (index, param) in split(params, ",")
+                                        .filter(|part| !part.is_empty())
+                                        .enumerate()
+                                    {
+                                        if index > 0 {
+                                            self.sign(b',', line);
+                                        }
+                                        if position(param, "as").is_some() {
+                                            self.parameters(param)?;
+                                        } else {
+                                            let name = *param
+                                                .iter()
+                                                .find(|part| {
+                                                    part.named()
+                                                        && !part.is("byval")
+                                                        && !part.is("byref")
+                                                })
+                                                .ok_or(BROKEN)?;
+                                            let name = self.intern(name);
+                                            self.word(name, line);
+                                        }
+                                    }
+                                    self.sign(b')', line);
+                                    self.sign(ARROW, line);
+                                    let tail = &parts[end + 1..];
+                                    let length = expression_tail(tail);
+                                    if length > 0 {
+                                        self.expression_at(
+                                            &tail[..length],
+                                            keyword == "function",
+                                            depth + 1,
+                                        )?;
+                                    } else if tail.is_empty() && parens == 0 {
+                                        let end = if keyword == "function" {
+                                            "function"
+                                        } else {
+                                            "sub"
+                                        };
+                                        self.open(Block::Lambda(end), line)?;
+                                    } else {
+                                        return Err(BROKEN);
+                                    }
+                                    resume = end + 1 + length;
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+                        let language = match keyword.as_str() {
+                            "new" => {
+                                constructing = true;
+                                Some(NEW)
+                            }
+                            "nothing" => Some(NULL),
+                            "me" | "myclass" => Some(THIS),
+                            "mybase" => Some(BASE),
+                            "true" => Some(TRUE),
+                            "false" => Some(FALSE),
+                            "await" => Some(AWAIT),
+                            "nameof" => Some(NAMEOF),
+                            "gettype" => Some(TYPEOF),
+                            "global" if next.is_some_and(|part| part.is(".")) => Some(GLOBAL),
+                            "with" if next.is_some_and(|part| part.is("{")) => {
+                                initializer = true;
+                                continue;
+                            }
+                            "addressof" => continue,
+                            "and" | "or" | "andalso" | "orelse" | "xor" | "not" | "mod" | "is"
+                            | "isnot" => {
+                                let sign = match part.text.to_ascii_lowercase().as_str() {
+                                    "and" => b'&',
+                                    "or" => b'|',
+                                    "andalso" => BOTH,
+                                    "orelse" => EITHER,
+                                    "xor" => b'^',
+                                    "not" => b'!',
+                                    "mod" => b'%',
+                                    "is" => SAME,
+                                    _ => OTHER_SIGN,
+                                };
+                                self.sign(sign, line);
+                                continue;
+                            }
+                            "ctype" | "directcast" | "trycast" | "if" | "function" | "sub"
+                            | "as" | "from" | "select" | "by" | "handles" | "then" | "to" => {
+                                self.gap.get_or_insert(OTHER);
+                                None
+                            }
+                            _ => builtin(part),
+                        };
+                        if let Some(word) = language {
+                            self.word(word, line);
+                            continue;
+                        }
+                    }
+                    let word = self.intern(part);
+                    self.word(word, line);
+                    if constructing && !next.is_some_and(|part| part.is(".") || part.is("(")) {
+                        self.empty_call(line);
+                        constructing = false;
+                    }
+                }
+                Kind::Text => {
+                    self.budget.spend(part.text.len()).ok_or(SPENT)?;
+                    let inner = &part.text[part.text.chars().next().ok_or(BROKEN)?.len_utf8()
+                        ..part.text.len()
+                            - part.text.chars().next_back().ok_or(BROKEN)?.len_utf8()];
+                    let word = if inner.len() <= 4096 {
+                        self.words
+                            .number(&inner.replace(QUOTES, "\"").replace("\"\"", "\""))
+                    } else {
+                        self.gap.get_or_insert(OTHER);
+                        LONG
+                    };
+                    self.push(What::Text(word), line);
+                }
+                Kind::Number => self.push(number(part.text), line),
+                Kind::Xml => {
+                    self.gap
+                        .get_or_insert("has a Visual Basic XML literal that is not read");
+                    self.word(NULL, line);
+                }
+                Kind::Sign => {
+                    let sign = match part.text {
+                        "(" if next.is_some_and(|part| part.is("of")) => {
+                            parens += 1;
+                            generic.push(parens);
+                            b'<'
+                        }
+                        "(" => {
+                            parens += 1;
+                            constructing = false;
+                            b'('
+                        }
+                        ")" => {
+                            let closes = generic.last() == Some(&parens);
+                            parens = parens.checked_sub(1).ok_or(BROKEN)?;
+                            if closes {
+                                generic.pop();
+                                b'>'
+                            } else {
+                                b')'
+                            }
+                        }
+                        "{" => {
+                            braces.push(initializer.then_some(parens));
+                            initializer = false;
+                            b'{'
+                        }
+                        "}" => {
+                            braces.pop();
+                            b'}'
+                        }
+                        "." if braces.last() == Some(&Some(parens))
+                            && previous.is_some_and(|part| part.is("{") || part.is(",")) =>
+                        {
+                            continue;
+                        }
+                        "." if previous.is_some_and(|part| part.is("global")) => SCOPE,
+                        "." if at == 0
+                            || previous.is_some_and(|part| {
+                                part.is("(") || part.is(",") || part.is("=")
+                            }) =>
+                        {
+                            let receiver = self.blocks.iter().rev().find_map(|block| match block {
+                                Block::With(name) => Some(*name),
+                                _ => None,
+                            });
+                            if let Some(receiver) = receiver {
+                                self.word(receiver, line);
+                            } else {
+                                self.gap.get_or_insert(OTHER);
+                            }
+                            b'.'
+                        }
+                        "&" => b'+',
+                        "&=" | "+=" | "-=" => CHANGES,
+                        "=" if braces.last() == Some(&Some(parens))
+                            && at >= 2
+                            && parts[at - 2].is(".") =>
+                        {
+                            b'='
+                        }
+                        "=" if !value && parens == 0 && !assigned => {
+                            assigned = true;
+                            b'='
+                        }
+                        "=" => SAME,
+                        ":=" => b':',
+                        "<>" => OTHER_SIGN,
+                        "<=" => LESS,
+                        ">=" => MORE,
+                        "?." => MAYBE,
+                        "<<" | ">>" => SHIFT,
+                        s if s.len() == 1 && b".,+-*/(){}<>=?".contains(&s.as_bytes()[0]) => {
+                            s.as_bytes()[0]
+                        }
+                        _ => {
+                            self.gap.get_or_insert(OTHER);
+                            continue;
+                        }
+                    };
+                    self.sign(sign, line);
+                }
+                Kind::Break => {}
+                Kind::Broken => return Err(BROKEN),
+            }
+        }
+        Ok(())
+    }
+}
+
+// Keep the name of the token distinct from the reason for incomplete syntax.
+const OTHER_SIGN: u8 = super::tokens::OTHER;
+
+fn member_head(parts: &[Part<'_>]) -> bool {
+    const MODIFIERS: &[&str] = &[
+        "public",
+        "private",
+        "protected",
+        "friend",
+        "shared",
+        "partial",
+        "overloads",
+        "overrides",
+        "overridable",
+        "mustoverride",
+        "async",
+        "iterator",
+        "default",
+        "readonly",
+        "writeonly",
+        "shadows",
+        "mustinherit",
+        "notinheritable",
+    ];
+    const HEADS: &[&str] = &[
+        "sub",
+        "function",
+        "property",
+        "operator",
+        "class",
+        "structure",
+        "interface",
+        "module",
+        "enum",
+    ];
+    let mut head = behind_attributes(parts)
+        .iter()
+        .skip_while(|part| MODIFIERS.iter().any(|modifier| part.is(modifier)));
+    head.next()
+        .is_some_and(|part| HEADS.iter().any(|word| part.is(word)))
+        && head.next().is_some_and(|part| part.named())
+}
+
+fn behind_attributes<'a, 'b>(mut parts: &'a [Part<'b>]) -> &'a [Part<'b>] {
+    while let Some(end) = attribute_end(parts) {
+        parts = &parts[end + 1..];
+    }
+    parts
+}
+
+fn attribute_end(parts: &[Part<'_>]) -> Option<usize> {
+    if !parts.first().is_some_and(|part| part.is("<")) {
+        return None;
+    }
+    position(parts, ">")
+}
+
+fn generic_head(parts: &[Part<'_>], at: usize) -> Option<usize> {
+    if parts.get(at).is_some_and(|part| part.is("("))
+        && parts.get(at + 1).is_some_and(|part| part.is("of"))
+    {
+        end_group(parts, at)
+    } else {
+        None
+    }
+}
+
+fn ending(parts: &[Part<'_>]) -> Option<&'static str> {
+    let [end, what, ..] = parts else { return None };
+    if !end.is("end") {
+        return None;
+    }
+    [
+        "sub",
+        "function",
+        "property",
+        "class",
+        "structure",
+        "interface",
+        "module",
+        "enum",
+        "operator",
+        "event",
+        "namespace",
+    ]
+    .into_iter()
+    .find(|word| what.is(word))
+}
+
+fn builtin(part: Part<'_>) -> Option<Word> {
+    if part.kind != Kind::Word {
+        return None;
+    }
+    match part.text.to_ascii_lowercase().as_str() {
+        "boolean" => Some(BOOL),
+        "byte" => Some(BYTE),
+        "char" => Some(CHAR),
+        "integer" => Some(INT),
+        "object" => Some(OBJECT),
+        "string" => Some(STRING),
+        _ => None,
+    }
+}
+
+fn simple_name(parts: &[Part<'_>]) -> bool {
+    let parts = if parts.first().is_some_and(|part| part.is(".")) {
+        &parts[1..]
+    } else {
+        parts
+    };
+    !parts.is_empty()
+        && parts.last().is_some_and(|part| part.named())
+        && parts.iter().enumerate().all(|(at, part)| {
+            if at % 2 == 0 {
+                part.named()
+            } else {
+                part.is(".") || part.is("?.")
+            }
+        })
+}
+
+fn end_group(parts: &[Part<'_>], at: usize) -> Option<usize> {
+    let mut depth = 0;
+    parts.iter().enumerate().skip(at).find_map(|(at, part)| {
+        if part.is("(") {
+            depth += 1;
+        }
+        if part.is(")") {
+            depth -= 1;
+            if depth == 0 {
+                return Some(at);
+            }
+        }
+        None
+    })
+}
+
+fn expression_tail(parts: &[Part<'_>]) -> usize {
+    let mut depth = 0;
+    for (at, part) in parts.iter().enumerate() {
+        match part.text {
+            "(" | "{" => depth += 1,
+            ")" | "}" | "," if depth == 0 => return at,
+            ")" | "}" => depth -= 1,
+            _ => {}
+        }
+    }
+    parts.len()
+}
+
+fn split<'a, 'b>(
+    parts: &'a [Part<'b>],
+    delimiter: &'a str,
+) -> impl Iterator<Item = &'a [Part<'b>]> {
+    let mut depth = 0;
+    parts.split(move |part| match part.text {
+        "(" | "{" => {
+            depth += 1;
+            false
+        }
+        ")" | "}" => {
+            depth -= 1;
+            false
+        }
+        _ => depth == 0 && part.is(delimiter),
+    })
+}
+
+fn position(parts: &[Part<'_>], delimiter: &str) -> Option<usize> {
+    let first = split(parts, delimiter).next()?;
+    (first.len() < parts.len()).then_some(first.len())
+}
