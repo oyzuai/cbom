@@ -1222,6 +1222,47 @@ const IMPLEMENTED: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
+    #[test]
+    fn exact_algorithm_names_are_not_split() {
+        let mut names: std::collections::BTreeSet<_> =
+            [include_str!("names.rs"), include_str!("system.rs")]
+                .into_iter()
+                .flat_map(|source| source.split('"'))
+                .filter(|word| {
+                    !word.is_empty()
+                        && word
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                })
+                .map(str::to_owned)
+                .collect();
+        for (start, _) in VERSIONS {
+            for ending in ["method", "client_method", "server_method"] {
+                names.insert(format!("{start}{ending}"));
+            }
+        }
+        let mut checked = 0;
+        for name in names {
+            let reports_algorithm = match function(&name) {
+                Some(Meaning::Tls(_)) => true,
+                Some(Meaning::Uses(all)) => !all.is_empty(),
+                _ => false,
+            };
+            if !reports_algorithm || !has_exact_name(&name) {
+                continue;
+            }
+            checked += 1;
+            for at in 0_u64..64 {
+                let len = name.len() as u64;
+                if matches!(len, 8 | 16 | 32) && at.is_multiple_of(len) {
+                    continue;
+                }
+                assert!(!super::super::is_joined(&name, at), "{name} at {at}");
+            }
+        }
+        assert!(checked > 0);
+    }
+
     fn names(all: &[Known]) -> Vec<String> {
         all.iter().map(|(one, _)| one.full_name()).collect()
     }

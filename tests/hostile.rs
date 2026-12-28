@@ -10408,6 +10408,33 @@ fn libraries_that_a_program_loads_itself_are_named() {
         let found = names.iter().any(|name| finds(&answer, name));
         assert_eq!(found, is_there, "{text}: {answer}");
     }
+    for (text, name) in [
+        ("s2n_negotiate", "TLS"),
+        ("SECKEY_CreateECPrivateKey", "EC"),
+        ("SECKEY_CreateDHPrivateKey", "DH"),
+    ] {
+        for alignment in [16, 8, 32] {
+            let bytes = (0..64)
+                .map(|more| {
+                    let start = "a".repeat(more);
+                    let texts = format!("rustc version 1.99.1 (000000000)\0{start}\0{text}\0");
+                    with_names(&["dlsym"], &[], texts.as_bytes())
+                })
+                .find(|bytes| {
+                    bytes
+                        .windows(text.len())
+                        .position(|part| part == text.as_bytes())
+                        .is_some_and(|at| at % 64 == alignment)
+                })
+                .unwrap();
+            let answer = scan("tool", &bytes, Limits::default());
+            let found = answer["findings"]["cryptography"].as_array().unwrap();
+            assert!(
+                found.iter().any(|one| one["name"] == name),
+                "{text} at {alignment}: {answer}"
+            );
+        }
+    }
     // And one that loads something else is like any other.
     let answer = scan(
         "tool",
