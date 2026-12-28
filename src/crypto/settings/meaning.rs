@@ -283,10 +283,16 @@ fn specific_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_./:+@".contains(&byte))
-        && !matches!(
-            names::plain(value).as_str(),
-            "AES" | "DES" | "RSA" | "EC" | "DH" | "DSA" | "SHA"
-        )
+        && !is_short(value)
+        && !matches!(names::plain(value).as_str(), "EC" | "DH")
+}
+
+/// A name that is an algorithm, and an ordinary word or a short form as well.
+fn is_short(value: &str) -> bool {
+    matches!(
+        names::plain(value).as_str(),
+        "AES" | "DES" | "RSA" | "DSA" | "SHA"
+    )
 }
 
 /// Whether a value can be algorithms that are joined, as in IPsec's
@@ -719,8 +725,13 @@ impl Reader<'_, '_> {
         let is_java = value.to_ascii_lowercase().ends_with("padding")
             && value.split('/').count() == 3
             && value.split('/').next().is_some_and(names_any);
+        // `alg = "DES"` means the algorithm, and `title = "DES"` can be a word.
+        let is_choice = matches!(leaf, "alg" | "algo" | "enc" | "kex" | "mac" | "sign")
+            && names_any(value)
+            || CHOICES.contains(&leaf) && is_short(value);
         if names_one(value)
             || is_java
+            || is_choice
             || names_any(value) && (is_command || is_joined(value) || is_mixed(value))
         {
             let reason = if is_open(value) { CHOSEN } else { UNKNOWN };
@@ -817,7 +828,9 @@ impl Reader<'_, '_> {
         if signature_list(setting.name) || signature_list(setting.shown) {
             return self.schemes(&one, signature_excluded);
         }
-        if !is_name(&low) && (signature_excluded || !ignored(setting.name, &low)) {
+        // In `skipper.signature` the group says nothing about what is left out.
+        let leaf = setting.name.rsplit('.').next().unwrap_or(setting.name);
+        if !is_name(&low) && (signature_excluded || !ignored(leaf, &self::low(leaf))) {
             if let Some(found) = super::signature_names::lookup(value, setting.shown) {
                 let shown = super::super::name(setting.shown);
                 return match found {
