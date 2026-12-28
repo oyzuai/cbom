@@ -122,6 +122,10 @@ impl Tree {
             )
     }
 
+    pub(super) fn lists_suites(&self, level: usize) -> bool {
+        matches!(&*self.levels[level].name, "cipher_suites" | "cipherSuites")
+    }
+
     pub(super) fn names_envoy(&self) -> bool {
         self.leaves.iter().any(|leaf| {
             &*leaf.name == "@type"

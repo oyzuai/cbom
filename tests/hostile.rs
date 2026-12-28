@@ -13310,3 +13310,39 @@ fn basic_texts_end_at_every_quote_the_compiler_knows() {
         assert!(finds(&answer, name), "{name}: {answer}");
     }
 }
+
+#[test]
+fn cipher_lists_of_other_shapes_keep_their_names() {
+    for (file, text) in [
+        (
+            "a.yaml",
+            "cipher_suites:\n- name: AES128-SHA\n- name: DES-CBC3-SHA\n",
+        ),
+        (
+            "a.yaml",
+            "cipher_suites:\n  new: [AES128-SHA]\n  old: DES-CBC3-SHA\n",
+        ),
+        (
+            "a.yaml",
+            "cipher_suites: {new: [AES128-SHA], old: DES-CBC3-SHA}\n",
+        ),
+        (
+            "a.yaml",
+            "tls_params:\n  cipher_suites:\n  - - AES128-SHA\n    - DES-CBC3-SHA\n",
+        ),
+        (
+            "a.json",
+            r#"{"cipherSuites":[{"name":"AES128-SHA"},{"name":"DES-CBC3-SHA"}]}"#,
+        ),
+        (
+            "a.yaml",
+            "cipher_suites:\n- !other AES128-SHA\n- DES-CBC3-SHA\n",
+        ),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        for name in ["AES-CBC-128", "3DES-CBC"] {
+            assert!(finds(&answer, name), "{name} in {text}: {answer}");
+        }
+        assert_ne!(state(&answer), "covered", "{text}: {answer}");
+    }
+}

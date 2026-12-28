@@ -38,6 +38,8 @@ struct Properties<'t> {
 
 struct CheckedList {
     field: bool,
+    /// Suites say what they are wherever they stand, and groups only in a list.
+    suites: bool,
     line: u32,
     sequence: bool,
     items: usize,
@@ -50,6 +52,7 @@ impl CheckedList {
     fn new(field: bool, line: u32, anchored: bool) -> Self {
         Self {
             field,
+            suites: false,
             line,
             sequence: false,
             items: 0,
@@ -57,6 +60,11 @@ impl CheckedList {
             saved: anchored.then(Vec::new),
             cost: 0,
         }
+    }
+
+    /// Whether what isn't a text in the list is left out.
+    fn strict(&self) -> bool {
+        self.field && !self.suites
     }
 
     fn text(&mut self, value: &str) {
@@ -349,7 +357,7 @@ impl<'t> Yaml<'t> {
             Some(own) => {
                 let made = self.tree.inside(top.level, None);
                 if let Some(level) =
-                    made.filter(|_| self.lists.get(&top.level).is_some_and(|list| list.field))
+                    made.filter(|_| self.lists.get(&top.level).is_some_and(CheckedList::strict))
                 {
                     self.tree.skip_level(level);
                 }
@@ -448,7 +456,7 @@ impl<'t> Yaml<'t> {
                 let made = self.tree.inside(level, Some(key));
                 let inner = self.full(made)?;
                 self.start_list(inner, field, field_line, properties);
-                if self.lists.get(&level).is_some_and(|list| list.field) {
+                if self.lists.get(&level).is_some_and(CheckedList::strict) {
                     self.tree.skip_level(inner);
                 }
                 self.open.push(Entry {
@@ -530,7 +538,9 @@ impl<'t> Yaml<'t> {
                 }
             } else if list.field {
                 list.items += usize::from(!item);
-                return Ok(());
+                if list.strict() {
+                    return Ok(());
+                }
             } else if !item {
                 list.items += 1;
             }
@@ -688,6 +698,7 @@ impl<'t> Yaml<'t> {
                 .lists
                 .entry(level)
                 .or_insert_with(|| CheckedList::new(field, line, properties.anchor.is_some()));
+            list.suites = field && self.tree.lists_suites(level);
             if let Some(anchor) = properties.anchor {
                 self.anchors.insert(anchor, level);
                 list.saved.get_or_insert_with(Vec::new);
@@ -748,7 +759,7 @@ impl<'t> Yaml<'t> {
         };
         let inner = self.full(inner)?;
         let field = self.tree.envoy_list(level, key);
-        if inner != level && self.lists.get(&level).is_some_and(|list| list.field) {
+        if inner != level && self.lists.get(&level).is_some_and(CheckedList::strict) {
             self.tree.skip_level(inner);
         }
         self.start_list(inner, field, self.line, properties);
@@ -837,7 +848,9 @@ impl<'t> Yaml<'t> {
                 }
             } else if list.field {
                 list.items += usize::from(key.is_some());
-                return Ok(());
+                if list.strict() {
+                    return Ok(());
+                }
             }
         }
         let added = self.tree.add(level, key, value, line, flat);
