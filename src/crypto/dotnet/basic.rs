@@ -451,9 +451,9 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
             };
             let (condition, negated) = condition_parts(condition, budget)?;
             let closed = Guard { yes: 1, no: 1 };
-            let known = condition_value(condition, &constants);
+            let known = condition_value(condition, &constants, negated);
             let (mut yes, mut no) = if let Some(known) = known {
-                if known {
+                if known.is_true() {
                     (Guard::default(), closed)
                 } else {
                     (closed, Guard::default())
@@ -467,7 +467,7 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
                     (closed, closed)
                 })
             };
-            if negated {
+            if negated && known.is_none() {
                 std::mem::swap(&mut yes, &mut no);
             }
             current = remaining.and(yes);
@@ -497,9 +497,7 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
                     if name.named() && equal.is("=") {
                         let (value, negated) = condition_parts(value, budget)?;
                         let known = (current == Guard::default())
-                            .then(|| {
-                                condition_value(value, &constants).map(|value| value != negated)
-                            })
+                            .then(|| condition_value(value, &constants, negated))
                             .flatten();
                         constants.insert(conditional_name(*name), known);
                     }
@@ -571,24 +569,62 @@ fn condition_parts<'a, 'p>(
     Ok((parts, negated))
 }
 
-fn condition_value(parts: &[Part<'_>], constants: &BTreeMap<String, Option<bool>>) -> Option<bool> {
-    let [part] = parts else { return None };
-    if part.is("true") || part.is("false") {
-        return Some(part.is("true"));
-    }
-    if part.kind == Kind::Number {
-        if let Ok(What::Number(value)) = number(part.text) {
-            return Some(value != 0);
+#[derive(Clone, Copy)]
+enum ConditionValue {
+    Boolean(bool),
+    Integer(i64),
+    Unsigned(i64),
+}
+
+impl ConditionValue {
+    fn is_true(self) -> bool {
+        match self {
+            Self::Boolean(value) => value,
+            Self::Integer(value) | Self::Unsigned(value) => value != 0,
         }
     }
-    constants.get(&conditional_name(*part)).copied().flatten()
+}
+
+fn condition_value(
+    parts: &[Part<'_>],
+    constants: &BTreeMap<String, Option<ConditionValue>>,
+    negated: bool,
+) -> Option<ConditionValue> {
+    let [part] = parts else { return None };
+    let value = if part.is("true") || part.is("false") {
+        ConditionValue::Boolean(part.is("true"))
+    } else if part.kind == Kind::Number {
+        let What::Number(value) = number(part.text).ok()? else {
+            return None;
+        };
+        let end = numeric_core(part.text, radix(part.text));
+        let suffix = &part.text[end..];
+        if ["us", "ui", "ul"]
+            .iter()
+            .any(|kind| suffix.eq_ignore_ascii_case(kind))
+        {
+            ConditionValue::Unsigned(value)
+        } else {
+            ConditionValue::Integer(value)
+        }
+    } else {
+        constants.get(&conditional_name(*part)).copied().flatten()?
+    };
+    if !negated {
+        return Some(value);
+    }
+    match value {
+        ConditionValue::Boolean(value) => Some(ConditionValue::Boolean(!value)),
+        ConditionValue::Integer(value) => Some(ConditionValue::Integer(!value)),
+        ConditionValue::Unsigned(_) => None,
+    }
 }
 
 fn conditional_name(part: Part<'_>) -> String {
     identifier(part.text).unwrap_or(part.text).to_lowercase()
 }
 
-fn sdk_condition(parts: &[Part<'_>], constants: &BTreeMap<String, Option<bool>>) -> bool {
+fn sdk_condition(parts: &[Part<'_>], constants: &BTreeMap<String, Option<ConditionValue>>) -> bool {
     match parts {
         [name] if name.is("debug") || name.is("trace") => {
             !constants.contains_key(&conditional_name(*name))
