@@ -1356,6 +1356,26 @@ fn image_layers_share_the_artifacts_file_limit() {
     );
 }
 
+#[test]
+fn library_calls_in_image_layers_give_the_same_answer() {
+    let (calls, more) = (built("known.jar"), built("java-library-calls.jar"));
+    let one = tar(&[("app/a.jar", b'0', &calls), ("app/b.jar", b'0', &more)]);
+    let other = tar(&[("app/a.jar", b'0', &calls), ("lib/c.jar", b'0', &more)]);
+    let blob = |layer: &[u8]| {
+        let digest = Sha256::digest(layer);
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("blobs/sha256/{digest}")
+    };
+    let (first, second) = (blob(&one), blob(&other));
+    let bytes = image(&[(&first, &one), (&second, &other)], &[&first, &second]);
+    let old = scan("image.tar", &bytes, Limits::default());
+    assert!(unread(&old).contains("whose code is not here to be read"));
+    let mut detector = Cryptography::new([]);
+    let limits = Limits::default();
+    let layers = walk::bytes_layers(&bytes, "image.tar", &mut detector, limits);
+    assert_eq!(layers, old);
+}
+
 /// Before the first layer, in one, and after them all.
 #[test]
 fn a_limit_gives_the_same_answer_wherever_it_falls() {
@@ -4298,6 +4318,193 @@ fn java_source_is_read_as_java_reads_it() {
 }
 
 /// Nothing that asks for cryptography is taken for a file without any.
+#[test]
+fn imported_library_calls_keep_their_meaning_and_limits() {
+    let text = "import static io.jsonwebtoken.security.Keys.hmacShaKeyFor;\n\
+                class A { Object key(byte[] bytes) { return hmacShaKeyFor(bytes); } }";
+    let answer = java_source(text);
+    assert_eq!(state(&answer), "partial");
+    assert!(unread(&answer).contains("Keys.hmacShaKeyFor"), "{answer}");
+
+    let text = "import com.password4j.Password.hash as password\n\
+                fun encoded(s: String) = password(s).addRandomSalt().withArgon2()";
+    let answer = kotlin_source(text);
+    assert!(
+        answer["findings"]["cryptography"]
+            .to_string()
+            .contains("Argon2"),
+        "{answer}"
+    );
+
+    let text = "import shop.HashBuilder\n\
+                fun ordinary(builder: HashBuilder) = builder.withArgon2()";
+    let answer = kotlin_source(text);
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(answer["findings"]["cryptography"], serde_json::json!([]));
+}
+
+#[test]
+fn java_names_uses_of_each_catalogued_library() {
+    let sodium = java_source(
+        "import com.goterl.lazysodium.interfaces.SecretBox.Native;\n\
+         class A { boolean box(Native n, byte[] c, byte[] m, byte[] iv, byte[] k) {\n\
+           return n.cryptoSecretBoxEasy(c, m, m.length, iv, k);\n\
+         } }",
+    );
+    assert_eq!(state(&sodium), "partial", "{sodium}");
+    assert!(
+        unread(&sodium).contains("com.goterl.lazysodium"),
+        "{sodium}"
+    );
+
+    for (owner, library) in [
+        (
+            "com/goterl/lazysodium/interfaces/SecretBox$Native",
+            "com.goterl.lazysodium",
+        ),
+        ("com/google/crypto/tink/Aead", "com.google.crypto.tink"),
+        (
+            "org/bouncycastle/crypto/params/KeyParameter",
+            "org.bouncycastle",
+        ),
+        ("io/jsonwebtoken/JwtParserBuilder", "io.jsonwebtoken"),
+        (
+            "org/jasypt/encryption/pbe/PooledPBEStringEncryptor",
+            "org.jasypt",
+        ),
+        ("org/jose4j/jws/JsonWebSignature", "org.jose4j"),
+        ("com/nimbusds/jwt/SignedJWT", "com.nimbusds.jwt"),
+        ("net/schmizz/sshj/sftp/SFTPClient", "net.schmizz.sshj"),
+        ("com/jcraft/jsch/ChannelSftp", "com.jcraft.jsch"),
+        (
+            "org/apache/sshd/client/session/ClientSession",
+            "org.apache.sshd",
+        ),
+        ("com/password4j/BcryptFunction", "com.password4j"),
+    ] {
+        let import = owner.replace(['/', '$'], ".");
+        let source = java_source(&format!("import {import}; class A {{}}"));
+        assert_eq!(state(&source), "partial", "{import}: {source}");
+        assert!(unread(&source).contains(library), "{import}: {source}");
+        let mut class = Class::default();
+        let code = [class.load_class(owner), vec![0x57, 0xb1]].concat();
+        let answer = scan("A.class", &class.build("app/A", &[code]), Limits::default());
+        assert_eq!(state(&answer), "partial", "{owner}: {answer}");
+        assert!(unread(&answer).contains(library), "{owner}: {answer}");
+    }
+}
+
+#[test]
+fn tink_constants_give_one_sized_algorithm_per_cipher() {
+    let owner = "com/google/crypto/tink/aead/PredefinedAeadParameters";
+    for (member, expected) in [
+        ("AES128_EAX", &["AES-EAX-128"][..]),
+        ("AES256_EAX", &["AES-EAX-256"][..]),
+        (
+            "AES128_CTR_HMAC_SHA256",
+            &["AES-CTR-128", "HMAC-SHA-256"][..],
+        ),
+        (
+            "AES256_CTR_HMAC_SHA256",
+            &["AES-CTR-256", "HMAC-SHA-256"][..],
+        ),
+    ] {
+        let source = java_source(&format!(
+            "import {}; class A {{ Object p = PredefinedAeadParameters.{member}; }}",
+            owner.replace('/', "."),
+        ));
+        let mut class = Class::default();
+        let [get, _] = class.field(owner, member);
+        let code = [get, vec![0x57, 0xb1]].concat();
+        let binary = scan("A.class", &class.build("app/A", &[code]), Limits::default());
+        for answer in [source, binary] {
+            assert_eq!(used(&answer), expected, "{member}: {answer}");
+            for finding in answer["findings"]["cryptography"].as_array().unwrap() {
+                assert_eq!(
+                    finding["occurrences"].as_array().unwrap().len(),
+                    1,
+                    "{answer}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn qualified_java_and_kotlin_library_types_are_reported() {
+    for (answer, name) in [
+        (
+            java_source("class A { Object f() { return new com.password4j.BcryptFunction(); } }"),
+            "com.password4j",
+        ),
+        (
+            java_source("class A { void f(byte[] b) { example.vendor.crypto.Tool.run(b); } }"),
+            "example.vendor.crypto.Tool",
+        ),
+        (
+            kotlin_source("fun f(b: ByteArray) = example.vendor.crypto.Tool.run(b)"),
+            "example.vendor.crypto.Tool",
+        ),
+    ] {
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains(name), "{answer}");
+    }
+    let ordinary = java_source("class A { void f() { example.vendor.Tool.run(); } }");
+    assert_eq!(state(&ordinary), "covered", "{ordinary}");
+    let logging = java_source(
+        "class A { void f(com.jcraft.jsch.Logger logger) { logger.log(0, \"message\"); } }",
+    );
+    assert_eq!(state(&logging), "covered", "{logging}");
+    assert!(used(&logging).is_empty(), "{logging}");
+}
+
+#[test]
+fn bouncy_castle_certificate_and_message_types_are_reported() {
+    for (owner, expected) in [
+        ("org/bouncycastle/openssl/PEMParser", "partial"),
+        ("org/bouncycastle/cms/CMSSignedData", "partial"),
+        (
+            "org/bouncycastle/jce/provider/BouncyCastleProvider",
+            "covered",
+        ),
+        ("org/bouncycastle/asn1/ASN1Object", "covered"),
+        ("org/bouncycastle/cms/CMSException", "covered"),
+        ("org/bouncycastle/util/Arrays", "covered"),
+        ("org/bouncycastle/math/ec/ECPoint", "covered"),
+    ] {
+        let source = java_source(&format!("import {}; class A {{}}", owner.replace('/', ".")));
+        let mut class = Class::default();
+        let code = [class.load_class(owner), vec![0x57, 0xb1]].concat();
+        let binary = scan("A.class", &class.build("app/A", &[code]), Limits::default());
+        for answer in [source, binary] {
+            assert_eq!(state(&answer), expected, "{owner}: {answer}");
+            assert!(used(&answer).is_empty(), "{owner}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn a_source_import_names_its_type_in_a_shared_package() {
+    let caller = "import example.vendor.crypto.Tool\nfun f(tool: Tool) = tool";
+    for (declaration, expected) in [("class Other", "partial"), ("class Tool", "covered")] {
+        let source = format!("package example.vendor.crypto\n{declaration}");
+        let answer = two_sources(&format!("java-library-shared-{expected}"), caller, &source);
+        assert_eq!(state(&answer), expected, "{answer}");
+        assert_eq!(
+            unread(&answer).contains("example.vendor.crypto.Tool"),
+            expected == "partial"
+        );
+    }
+}
+
+#[test]
+fn repeated_unlisted_crypto_imports_take_bounded_work() {
+    let mut source = "import example.vendor.crypto.Tool;\n".repeat(32_768);
+    source.push_str("class A {}\n");
+    let answer = is_cheap_source("A.java", source.as_bytes());
+    assert!(answer.contains("not read"), "{answer}");
+}
+
 #[test]
 fn java_source_says_what_it_does_not_follow() {
     // These are known well enough.
@@ -7710,6 +7917,24 @@ fn image(layers: &[(&str, &[u8])], names: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn a_header_in_a_layer_says_whose_functions_its_source_calls() {
+    let source =
+        b"#include \"own.h\"\nvoid f(void) { sha256_init(&m); blake2bmac_init(&m, 32, k, 16); }";
+    let layer = tar(&[
+        ("app/a.c", b'0', source),
+        ("app/own.h", b'0', b"#include <tomcrypt.h>\n"),
+    ]);
+    let other = tar(&[("app/b.txt", b'0', b"b")]);
+    let bytes = image(
+        &[("a/layer.tar", &layer), ("b/layer.tar", &other)],
+        &["a/layer.tar", "b/layer.tar"],
+    );
+    let answer = scan("image.tar", &bytes, Limits::default());
+    assert_eq!(names(&answer), ["SHA-256"], "{answer}");
+    assert!(answer.to_string().contains("blake2bmac_init"), "{answer}");
+}
+
+#[test]
 fn a_layer_that_is_not_there_is_named() {
     let class = md5();
     let layer = tar(&[("app/A.class", b'0', &class)]);
@@ -7854,6 +8079,7 @@ fn asked(name: &str, source: &str) -> Vec<String> {
 fn source_of_c_is_read_as_a_compiler_would() {
     for (source, expected) in [
         ("int f() { return EVP_md5() != 0; }", &["MD5 f 1"][..]),
+        ("CryptoPP::SHA256 hash;", &["SHA-256 - 1"]),
         // Not code.
         ("// EVP_md5()\n/* EVP_md5()\n */ char *a = \"EVP_md5()\";", &[]),
         ("const EVP_MD *EVP_md5(void);", &[]),
@@ -7918,7 +8144,6 @@ fn source_of_c_is_read_as_a_compiler_would() {
             "when it runs",
         ),
         ("int f() { /* EVP_md5(); }", "ends in the middle"),
-        ("CryptoPP::SHA256 hash;", "Crypto++"),
     ] {
         let answer = scan("a.cpp", source.as_bytes(), Limits::default());
         assert!(unread(&answer).contains(reason), "{answer}");
@@ -10289,6 +10514,18 @@ fn quotes_that_start_elsewhere_hide_nothing() {
 }
 
 #[test]
+fn many_unresolved_system_library_calls_are_reported_once() {
+    let body = "botan_hash_init(&hash, choice, 0);".repeat(9_000);
+    let source = format!("#include <botan/ffi.h>\nvoid f(const char *choice) {{ {body} }}");
+    let said = is_cheap_as("a.c", source.as_bytes(), false);
+    assert_eq!(
+        said.matches("chooses an algorithm when it runs").count(),
+        1,
+        "{said}"
+    );
+}
+
+#[test]
 fn password_parameters_do_not_expand_repeated_calls() {
     let mut source = String::from("from hashlib import pbkdf2_hmac as derive\n");
     source.push_str(&"derive('sha256', b'a', b'b', 1 << 2000000000)\n".repeat(20_000));
@@ -10615,6 +10852,29 @@ func Tag(x any) {{ tag(sha256.New, x) }}
             unread(&answer).contains("chosen when it runs"),
             "{subject}: {answer}"
         );
+    }
+}
+
+/// A text is a `java.lang.String` in the code of a library as well, and a class of the
+/// platform is what a whole package that is imported has.
+#[test]
+fn the_code_of_a_library_uses_the_types_of_the_platform() {
+    for package in ["com.google.common.hash", "com.auth0.jwt.algorithms"] {
+        let answer = java_source(&format!(
+            "package {package}; import javax.crypto.*;\n\
+             class A {{ static Mac made(String name) throws Exception {{\n\
+               return Mac.getInstance(name); }}\n\
+             Mac used() throws Exception {{ return made(\"HmacSHA256\"); }} }}"
+        ));
+        let found = &answer["findings"]["cryptography"];
+        let found = found.as_array().unwrap().iter();
+        let calls = found.filter(|finding| {
+            finding["name"] == "HMAC-SHA-256"
+                && finding["occurrences"]
+                    .to_string()
+                    .contains("Mac.getInstance")
+        });
+        assert_eq!(calls.count(), 1, "{package}: {answer}");
     }
 }
 

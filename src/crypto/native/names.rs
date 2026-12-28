@@ -2,7 +2,7 @@
 //! and numbers by which those libraries know algorithms.
 
 use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
-use super::{apple, swift};
+use super::{apple, swift, system};
 
 /// An algorithm, and what is done with it where that is known.
 pub(in crate::crypto) type Known = (Algorithm, Option<&'static str>);
@@ -38,10 +38,32 @@ pub(in crate::crypto) enum By {
     /// The size of a key for this algorithm.
     Bits(&'static str),
     Number(&'static [(i64, &'static str)]),
+    Nss(system::Nss),
+    BotanName,
+    BotanCppName,
+    CryptSetting,
+    Descriptor(system::Registry),
+    RegistryName(system::Registry),
+    Index(system::Registry, Option<&'static str>),
     /// One of Apple's ciphers, with its mode in this argument.
     InMode(u8),
     /// The same, with the mode among the options in this argument.
     WithOptions(u8),
+}
+
+impl By {
+    pub(super) fn is_system(self) -> bool {
+        matches!(
+            self,
+            Self::Nss(_)
+                | Self::BotanName
+                | Self::BotanCppName
+                | Self::CryptSetting
+                | Self::Descriptor(_)
+                | Self::RegistryName(_)
+                | Self::Index(..)
+        )
+    }
 }
 
 pub(in crate::crypto) const LATER: &str =
@@ -622,6 +644,9 @@ const WINDOWS: &[(i64, &str)] = &[
 pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
+    if let Some(known) = system::function(name) {
+        return Some(known);
+    }
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
             let all = spelled(rest.strip_prefix("aead_").unwrap_or(rest));
@@ -732,8 +757,7 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
         | "EVP_PKEY_decrypt" | "EVP_PKEY_derive" | "EVP_PKEY_encapsulate"
         | "EVP_PKEY_decapsulate" | "PKCS7_sign" | "PKCS7_encrypt" | "PKCS7_verify"
         | "PKCS7_decrypt" | "CMS_sign" | "CMS_encrypt" | "CMS_verify" | "CMS_decrypt"
-        // Which hash of a password it is stands before the hash.
-        | "crypt" | "crypt_r" | "crypt_rn" | "crypt_ra" | "fcrypt"
+        | "fcrypt"
         | "mbedtls_md_info_from_type" | "mbedtls_md_info_from_string"
         | "mbedtls_cipher_info_from_type" | "mbedtls_cipher_info_from_values"
         | "mbedtls_cipher_info_from_string" | "mbedtls_pk_sign" | "mbedtls_pk_verify"
@@ -748,10 +772,7 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
         | "gnutls_pubkey_verify_hash2" | "gnutls_pubkey_encrypt_data"
         | "gnutls_privkey_decrypt_data" | "gnutls_privkey_generate" | "gnutls_privkey_generate2"
         | "gnutls_x509_privkey_generate" | "gnutls_x509_privkey_generate2" | "gnutls_pbkdf2"
-        | "wc_HashInit" | "wc_Hash" | "PK11_CreateContextBySymKey" | "PK11_KeyGen"
-        | "PK11_Encrypt" | "PK11_Decrypt" | "PK11_HashBuf" | "PK11_CreateDigestContext"
-        | "PK11_GenerateKeyPair" | "PK11_Sign" | "PK11_Verify" | "HASH_Create"
-        | "HASH_HashBuf" | "CryptEncrypt" | "CryptDecrypt" | "CryptSignHashA"
+        | "wc_HashInit" | "wc_Hash" | "CryptEncrypt" | "CryptDecrypt" | "CryptSignHashA"
         | "CryptSignHashW" | "CryptVerifySignatureA" | "CryptVerifySignatureW"
         | "CryptProtectData" | "CryptUnprotectData" | "CryptSignMessage" | "BCryptHash"
         | "BCryptGenerateSymmetricKey" | "BCryptGenerateKeyPair" | "NCryptSignHash"
@@ -800,18 +821,6 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
 fn start(name: &str) -> Option<Meaning> {
     if let Some(meaning) = swift::function(name).or_else(|| apple::constant(name)) {
         return Some(meaning);
-    }
-    // Mangled names of C++ have those of the namespace in them.
-    for (part, what) in [
-        (
-            "8CryptoPP",
-            "uses Crypto++, whose algorithms are not listed yet",
-        ),
-        ("5Botan", "uses Botan, whose algorithms are not listed yet"),
-    ] {
-        if name.starts_with("_Z") && name.contains(part) {
-            return Some(Meaning::Unread(what));
-        }
     }
     // Functions that only tell a size.
     if name.starts_with("crypto_") && (name.ends_with("bytes") || name.ends_with("_primitive")) {
@@ -1055,12 +1064,10 @@ pub(super) fn readable(name: &str) -> String {
         };
         let mut parts: Vec<&str> = Vec::new();
         loop {
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 {
+            if !rest.as_bytes().first().is_some_and(u8::is_ascii_digit) {
                 break;
             }
-            let length: usize = rest[..digits].parse().ok()?;
-            let (part, behind) = rest[digits..].split_at_checked(length)?;
+            let (part, behind) = system::identifier(rest)?;
             parts.push(match part {
                 "_GLOBAL__N_1" => "(anonymous namespace)",
                 _ => part,

@@ -1,8 +1,8 @@
 {
   "Languages": [
     {"name": "Go", "forms": "Programs, source ZIPs, TLS defaults from build information", "artifact": "Go", "source": "Go"},
-    {"name": "Java", "forms": "Classes, jar, war, ear, source ZIPs", "artifact": "Java", "source": true},
-    {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": true},
+    {"name": "Java", "forms": "Classes, jar, war, ear, source ZIPs", "artifact": "Java", "source": "Java"},
+    {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": "Kotlin"},
     {"name": "Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},
     {"name": "C#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "C#"},
     {"name": "F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "F#"},
@@ -29,6 +29,10 @@
     {"name": "Shell", "forms": "-", "artifact": null, "source": "Shell"},
     {"name": "PowerShell, batch files", "forms": "Scripts, registry exports", "artifact": "Windows scripts", "source": "Windows scripts"},
     {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
+  ],
+  "System libraries": [
+    {"name": "LibTomCrypt, Crypto++, Botan, NSS", "forms": "Native imports, C and C++ source", "artifact": "System cryptography libraries", "source": "System cryptography libraries"},
+    {"name": "libxcrypt, libssh, libssh2, s2n, Kerberos", "forms": "Native imports, C and C++ source", "artifact": null, "source": true}
   ],
   "Packages and apps": [
     {"name": "Bouncy Castle package attribution", "forms": "Standalone JARs, Spring Boot library JARs and NuGet assemblies", "artifact": null, "source": false},

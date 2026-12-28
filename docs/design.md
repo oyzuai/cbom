@@ -204,6 +204,42 @@ it is, and has a reader for each:
 
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
+### Java and Kotlin library calls
+
+![Source and compiled calls meet at the same library table. Imports and resolved source types also go through the external library check.](java-library-meanings.svg)
+
+The source reader resolves a call's owner before looking up the method or constant.
+It follows qualified calls, static imports, Kotlin import and type aliases, explicit
+and inferred receiver types, constructors and `super`, and callable references.
+It also follows fluent methods whose return types are in the table. The class and
+DEX readers use the same owner and member rules for calls and references.
+
+A cryptography library can offer several algorithms through one call. The reader
+reports a known owner and member as unread when the arguments, provider, negotiated
+settings or later builder steps leave the algorithm open. A builder can still
+give a known result type, so a later call can report a fixed algorithm. The SSH
+clients give protocol evidence at `connect`. Their negotiated algorithms are
+chosen by the peers. Reflection on a known library and unresolved members of
+tracked library types give unread evidence. A callable name alone provides no
+algorithm evidence.
+
+The fallback examines wildcard and alias imports as well as the resolved types
+of source expressions, including fully qualified receivers and constructors.
+An explicit import belongs to the checkout when its type, alias or member is
+declared there. Simple type names can resolve through the current package or a
+wildcard import. Supertypes, type arguments, bounds, and class values in
+annotations use the same type resolver. A known algorithm on a supertype is
+reported at the declaration. Compiled scans track read classes by their full name.
+The fallback skips platform namespaces and checks whole words in unlisted
+package or class names, with boundaries for camel case, acronyms and separators.
+Unexplained types from listed libraries give an unread reason in source and
+compiled files. Bouncy Castle's ASN.1, utility and math packages, its exceptions and
+its provider registration types are excluded from that rule. Unlisted names without a
+recognized word and types that require external classpath resolution remain
+outside the fallback.
+Compiled files can lose constant names through inlining. The bytecode reader
+only uses the names and arguments that remain.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new
@@ -492,6 +528,31 @@ same tables say what a function means, and constants such as `EVP_PKEY_RSA` stil
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched.
+
+`native/system.rs` adds tables for the following system libraries:
+
+| Library | What is read | What is reported as unread |
+| --- | --- | --- |
+| LibTomCrypt | Native imports, including descriptor objects copied by the ELF loader. Source uses the library's headers to identify calls, descriptor addresses and members, and simple registry choices. | Unresolved registry values, including compiled indices, and operations that take the cipher from a context. |
+| Crypto++ | Qualified types, scoped `using` declarations, known types brought in by `using namespace`, and library classes in Itanium C++ symbols. Some templates identify the mode and cipher together. | Unknown types and modes, namespace and type aliases outside these forms, and modes supplied through another object. |
+| Botan | Qualified classes and source factory arguments. The C interface reads literal arguments in source and strings passed to imported functions in built code. | Unsupported types and calls, runtime names, and C++ `std::string` factory arguments in built code. |
+| NSS and softoken | OID tags, including signature OIDs, hash identifiers and PKCS#11 mechanisms. Source accepts published constant names or numeric values and recognizes PKCS#11 calls through the function list, including dereferenced calls. | Unknown tags and mechanisms, mechanism structures, and named operations whose algorithm cannot be read. |
+| Password hashing with `crypt` | Recognized setting prefixes for `crypt`, its reentrant variants and `crypt_gensalt`. | Runtime settings and unrecognized prefixes. |
+
+For system libraries the reader names unresolved imports. It uses the library
+recorded on each import when available. Imports without a recorded library are
+matched against the linked libraries and summarized in one note with at most
+three examples. Calls identified as coming from libssh,
+libssh2, s2n and Kerberos still say that their algorithms are not listed yet.
+
+The source reader follows quoted project headers inside one artifact after the
+walk has seen all its files. It recognizes library headers by their final path
+component, including in include directives that use a simple macro. Project
+function declarations and definitions apply throughout the artifact. Library
+headers provide context for names in their public API families. Without a header,
+the LibTomCrypt, libssh, and GSS-API checks use the names declared by their
+published headers. The include walk has file, depth and work limits. It reports
+a chain that hits a limit and resolves includes only within the artifact.
 
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 
