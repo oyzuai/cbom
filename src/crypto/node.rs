@@ -18,8 +18,8 @@ use super::{
     checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
     native::wasm,
-    settings, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, LIBRARY,
-    MORE_PLACES,
+    settings, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters, WorkValue,
+    LIBRARY, MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
@@ -936,6 +936,10 @@ impl Found {
             into.found_checked(self.checks, place);
             return;
         }
+        if self.versions != TlsVersions::Unseen {
+            into.found_versions(place, self.versions);
+            return;
+        }
         let finding = into.found_with_work(self.algorithm, self.function, place, self.work);
         finding.paddings.extend(self.padding);
         finding.versions.extend(self.version);
@@ -948,6 +952,7 @@ struct Found {
     function: Option<&'static str>,
     padding: Option<&'static str>,
     version: Option<&'static str>,
+    versions: TlsVersions,
     symbol: String,
     token: u32,
     /// Nothing shows that it is used.
@@ -965,6 +970,8 @@ impl<'de> serde::Deserialize<'de> for Found {
             function: Option<Label>,
             padding: Option<Label>,
             version: Option<Label>,
+            #[serde(default)]
+            versions: TlsVersions,
             symbol: String,
             token: u32,
             is_present: bool,
@@ -976,6 +983,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             function,
             padding,
             version,
+            versions,
             symbol,
             token,
             is_present,
@@ -987,6 +995,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             function: function.map(|one| one.0),
             padding: padding.map(|one| one.0),
             version: version.map(|one| one.0),
+            versions,
             symbol,
             token,
             is_present,
@@ -1105,6 +1114,7 @@ impl Reader<'_> {
                 function,
                 padding: None,
                 version: None,
+                versions: TlsVersions::Unseen,
                 symbol,
                 token,
                 is_present: false,
@@ -1642,7 +1652,11 @@ impl Reader<'_> {
             let Some(name) = path.first() else { return };
             if members.contains(name) {
                 self.used.insert(module);
+                let before = self.found.len();
                 self.ask(Ask::Tls, asked);
+                if !asked.is_open && self.found.len() > before {
+                    self.found[before].versions = self.tls_bounds(asked);
+                }
             } else if !asked.is_open {
                 self.used.insert(module);
             }
@@ -1795,6 +1809,53 @@ impl Reader<'_> {
         {
             let work = self.work(asked);
             self.found[before].work = work;
+        }
+    }
+
+    fn tls_bounds(&mut self, asked: &Asked) -> TlsVersions {
+        let arguments = asked.arguments.unwrap_or_default();
+        let options = match asked.symbol.as_str() {
+            "tls.connect" => arguments,
+            "https.get" | "https.request" | "tls.TLSSocket" => &arguments[..arguments.len().min(2)],
+            _ => &arguments[..arguments.len().min(1)],
+        };
+        let mut objects = options.iter().filter_map(|&(start, end)| {
+            (self.program.text(start) == b"{" && self.program.pair(start) + 1 == end)
+                .then_some(start)
+        });
+        let Some(open) = objects.next() else {
+            return TlsVersions::Unseen;
+        };
+        if objects.next().is_some() {
+            return TlsVersions::Unseen;
+        }
+        let mut bound = |key: &[u8]| -> Result<Option<u8>, ()> {
+            let (value, overwritten) = self.program.property(open, key);
+            let Some((start, end)) = value else {
+                return Ok(None);
+            };
+            let values = self.program.value_of(start, end);
+            if !overwritten && !values.open && values.known.len() == 1 {
+                if let Some(Value::Text(text)) = values.known.first() {
+                    let version = match &**text {
+                        "TLSv1" => Some(2),
+                        "TLSv1.1" => Some(3),
+                        "TLSv1.2" => Some(4),
+                        "TLSv1.3" => Some(5),
+                        _ => None,
+                    };
+                    if version.is_some() {
+                        return Ok(version);
+                    }
+                }
+            }
+            self.missed
+                .insert("sets a TLS version that could not be read".to_owned());
+            Err(())
+        };
+        match (bound(b"minVersion"), bound(b"maxVersion")) {
+            (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Conflict,
+            (Ok(min), Ok(max)) => TlsVersions::Bounds { min, max },
         }
     }
 
@@ -2035,14 +2096,14 @@ impl Reader<'_> {
         let mut is_told = false;
         if values.known.len() > usize::from(is_left) || !is_left {
             for algorithm in self.names(asked, index, digest) {
-                self.hit(algorithm, asked);
+                self.hit(algorithm.for_signature(), asked);
             }
         }
         for text in texts(&values) {
             if text.to_ascii_uppercase().starts_with("RSA-") {
                 is_told = true;
                 if let Some(algorithm) = named("RSASSA-PKCS1") {
-                    self.hit(algorithm, asked);
+                    self.hit(algorithm.for_signature(), asked);
                 }
             }
         }
@@ -2545,7 +2606,13 @@ fn web(
         _ if upper.starts_with("ML-") => one(&upper, None),
         _ => hash(name),
     };
-    // The digest of a key for signatures.
+    if known.is_some_and(|algorithm| algorithm.primitive == Some("signature")) {
+        return known
+            .into_iter()
+            .chain(hashes())
+            .map(Algorithm::for_signature)
+            .collect();
+    }
     known.into_iter().chain(hashes()).collect()
 }
 

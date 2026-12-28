@@ -9,7 +9,8 @@ use super::{
     super::{
         algorithms::{curve, ffdhe, size, ssh, tls, Algorithm},
         checks::{self, Checks},
-        Cryptography, Evidence, File, Finding, Occurrence, WorkParameters, WorkValue, NO_SETTINGS,
+        Cryptography, Evidence, File, Finding, Occurrence, TlsVersions, WorkParameters, WorkValue,
+        NO_SETTINGS,
     },
     java,
     names::{self, Algorithms, Word},
@@ -169,6 +170,16 @@ impl Reader<'_, '_> {
 
     pub(super) fn tls(&mut self, symbol: &str, line: u32) -> &mut Finding {
         self.found(tls(), None, symbol, line, Evidence::Config)
+    }
+
+    pub(super) fn tls_versions(
+        &mut self,
+        symbol: &str,
+        line: u32,
+        versions: TlsVersions,
+    ) -> &mut Finding {
+        let place = self.place(symbol, line, Evidence::Config);
+        self.into.found_versions(place, versions)
     }
 
     pub(super) fn named_group(
@@ -550,7 +561,22 @@ impl Reader<'_, '_> {
         let Setting { shown, line, .. } = *one.of;
         // `TLS 1.2` is one, too.
         if let Some(version) = names::version(one.value, true) {
-            self.tls(shown, line).versions.insert(version);
+            let facts = match one.low {
+                "minprotocol"
+                | "minprotocolversion"
+                | "minimumprotocolversion"
+                | "tlsminversion"
+                | "sslminversion" => TlsVersions::bound(version, true),
+                "maxprotocol"
+                | "maxprotocolversion"
+                | "maximumprotocolversion"
+                | "tlsmaxversion"
+                | "sslmaxversion" => TlsVersions::bound(version, false),
+                _ => TlsVersions::Unseen,
+            };
+            self.tls_versions(shown, line, facts)
+                .versions
+                .insert(version);
             return true;
         }
         let mut is_left = false;

@@ -40,6 +40,7 @@ pub(super) enum Means {
     WithMode(&'static str),
     /// A signature with the kind of key that it is given.
     SignsWith(Arg),
+    SignatureHash(&'static str, Option<Arg>),
     /// PKCS #1 v1.5, which is for signatures and for encryption.
     Pkcs1,
     /// Names of the JOSE standards, as a text or a list of them.
@@ -264,7 +265,10 @@ const ROWS: &[(&str, Means)] = &[
         "@asymmetric.ec.derive_private_key",
         OnCurve("EC", Arg(1, "curve"), None),
     ),
-    ("@asymmetric.ec.ECDSA", Is("ECDSA")),
+    (
+        "@asymmetric.ec.ECDSA",
+        SignatureHash("ECDSA", Some(Arg(0, "algorithm"))),
+    ),
     ("@asymmetric.ec.ECDH", Is("ECDH")),
     ("@asymmetric.ec", Type("EC")),
     ("@asymmetric.ec.EllipticCurveOID", Quiet),
@@ -542,9 +546,24 @@ const ROWS: &[(&str, Means)] = &[
     ("rsa.key", Is("RSA")),
     ("rsa.pem", Quiet),
     ("rsa.pkcs1", Is("RSAES-PKCS1")),
-    ("rsa.pkcs1.sign", Is("RSASSA-PKCS1")),
-    ("rsa.pkcs1.sign_hash", Is("RSASSA-PKCS1")),
-    ("rsa.pkcs1.verify", Is("RSASSA-PKCS1")),
+    (
+        "rsa.sign",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    (
+        "rsa.sign_hash",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    (
+        "rsa.pkcs1.sign",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    (
+        "rsa.pkcs1.sign_hash",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    ("rsa.pkcs1.verify", SignatureHash("RSASSA-PKCS1", None)),
+    ("rsa.verify", SignatureHash("RSASSA-PKCS1", None)),
     ("rsa.pkcs1.find_signature_hash", Quiet),
     ("ecdsa", Is("ECDSA")),
     (

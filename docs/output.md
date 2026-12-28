@@ -79,7 +79,7 @@ that of the host name (`hostname-off`). The occurrence with that place says it t
 isn't there where nothing of the kind was seen, which doesn't say that the check is on.
 
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
-there. It never says whether an algorithm is good or bad: that is for the reader.
+there. The reader or the [rules you give it](rules.md) decide what to allow.
 
 Each find also says what it is inside of. An image's layers, and the jars and programs
 in them, are components of their own with their SHA-256 digests, which are the ones
@@ -250,6 +250,24 @@ For example, these are the `cryptoProperties` of an AES-128-GCM finding.
 The CycloneDX serial number includes the published levels and OIDs. A different
 value changes the serial number used by BOM-Link.
 
+## Facts at an occurrence
+
+`algorithmProperties.cryptoFunctions` describes the asset as a whole.
+`oyzu-cbom:occurrence-use` is a JSON string with an `occurrence` index into
+the asset's zero-based `evidence.occurrences` array and a `uses` array.
+The array describes the use at that place, such as `["signature"]` on the
+digest that a signature uses. An empty array leaves the use open, even
+if the asset has aggregate functions. A separate digest call is kept
+separate when the same digest also appears in a signature.
+
+`oyzu-cbom:occurrence-ships` and `oyzu-cbom:occurrence-certificate-check` use
+the same index and a `value` string. `oyzu-cbom:occurrence-versions` uses that
+index and a `versions` object with a complete `list`, a `min`, a `max`, or
+both bounds. The aggregate `oyzu-cbom:version-allowed` properties summarize
+the version names found across places. SARIF includes an occurrence's version
+object in the result's `tls_versions` property. A scan writes occurrence facts
+whether or not it evaluates rules.
+
 ## Password stretching
 
 Each `oyzu-cbom:password-stretching` property is a JSON string with an
@@ -280,5 +298,7 @@ part that wasn't read is a property `oyzu-cbom:not-read`.
 What was looked for at all is one property `oyzu-cbom:covers` for each kind, such as `java`
 or `certificates`.
 
-A scan ends with 0 even if it could read nothing. In a script, look at `compositions` to
-know whether everything was read.
+A scan without rules ends with 0 even if it could read nothing. In a script, look at
+`compositions` to know whether everything was read. With [rules](rules.md), `scan` and
+`check` return 3 for a broken rule or 4 when strict mode finds an unknown or unread part.
+Input and output errors return 1, and command-line errors return 2.

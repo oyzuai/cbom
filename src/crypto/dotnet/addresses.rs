@@ -405,10 +405,17 @@ pub(super) struct Value {
     bits: u8,
     places: Vec<u32>,
     number: Option<i32>,
+    digest: Option<DigestArgument>,
     /// It is the address of this variable or field, and not what is in it.
     variable: Option<u32>,
     /// The same as a text or an object, for what may be a command.
     pub(super) text: Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DigestArgument {
+    Name(&'static str),
+    Typed(&'static str),
 }
 
 impl Value {
@@ -458,6 +465,9 @@ impl Value {
         self.bits |= other.bits;
         self.text.merge(&other.text);
         self.number = None;
+        if self.digest != other.digest {
+            self.digest = None;
+        }
         self.variable = None;
         for place in &other.places {
             if !self.places.contains(place) {
@@ -668,6 +678,7 @@ fn of_text(text: &str) -> u8 {
 pub(super) struct Openings {
     pub calls: Vec<Opening>,
     pub iterations: BTreeMap<(usize, usize), i64>,
+    pub signature_hashes: Vec<(usize, u32, Option<&'static str>)>,
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
     /// The programs that it starts, with the index of the method.
@@ -686,7 +697,10 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let is_started = assembly.members.values().any(starts);
     if !is_started
         && !members.any(|member| {
-            opens(member).is_some() || is_client(member) || super::is_password_call(member)
+            opens(member).is_some()
+                || is_client(member)
+                || super::is_password_call(member)
+                || super::takes_signature_hash(member)
         })
     {
         return Some(Openings::default());
@@ -697,6 +711,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let mut reached = Vec::new();
     let mut handed = Vec::new();
     let mut iterations = BTreeMap::new();
+    let mut signature_hashes = Vec::new();
     for (index, method) in assembly.methods.iter().enumerate() {
         budget.spend(8 * method.code.len())?;
         let mut run = Run {
@@ -713,6 +728,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             reached: &mut reached,
             handed: &mut handed,
             iterations: &mut iterations,
+            signature_hashes: &mut signature_hashes,
         };
         run.follow(method.code, method.token)?;
     }
@@ -771,6 +787,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     Some(Openings {
         calls: known.collect(),
         iterations,
+        signature_hashes,
         is_handed: handed.iter().any(|value| program.is_tls(value)),
         commands,
     })
@@ -797,6 +814,7 @@ struct Run<'a, 'b> {
     /// What is given to something that may connect to it.
     handed: &'b mut Vec<Value>,
     iterations: &'b mut BTreeMap<(usize, usize), i64>,
+    signature_hashes: &'b mut Vec<(usize, u32, Option<&'static str>)>,
 }
 
 impl Run<'_, '_> {
@@ -938,10 +956,15 @@ impl Run<'_, '_> {
                 }
             }
             0x72 => {
-                let text = self.assembly.start(long(at + 1)?);
+                let token = long(at + 1)?;
+                let text = self.assembly.start(token);
                 self.budget.spend(32)?;
-                let whole = self.text(long(at + 1)?)?;
-                self.stack.push(Value::bits(of_text(&text)).told(whole));
+                let whole = self.text(token)?;
+                let mut value = Value::bits(of_text(&text)).told(whole);
+                if self.assembly.whole(token).len() <= 64 {
+                    value.digest = super::hash(&text).map(|hash| DigestArgument::Name(hash.name));
+                }
+                self.stack.push(value);
             }
             // A field of its own, or of a type of others.
             0x7b | 0x7c => {
@@ -1127,6 +1150,27 @@ impl Run<'_, '_> {
         given.reverse();
         let value = match self.assembly.members.get(&token) {
             Some(member) => {
+                if super::takes_signature_hash(member) {
+                    self.budget.spend(64)?;
+                    let digest = if let Some(index) = super::legacy_signature_index(member) {
+                        let offset = given.len() - shape.arguments.len();
+                        given
+                            .get(offset + index)
+                            .and_then(|value| match value.digest {
+                                Some(DigestArgument::Name(name)) => Some(name),
+                                _ => None,
+                            })
+                    } else {
+                        let mut digests = given.iter().filter_map(|value| match value.digest {
+                            Some(DigestArgument::Typed(name)) => Some(name),
+                            _ => None,
+                        });
+                        digests
+                            .next()
+                            .filter(|first| digests.all(|next| next == *first))
+                    };
+                    self.signature_hashes.push((self.method, token, digest));
+                }
                 if super::is_password_call(member) {
                     let index = if member.name == ".ctor" || shape.arguments.get(2) == Some(&0x08) {
                         2
@@ -1147,7 +1191,14 @@ impl Run<'_, '_> {
                     true => self.noted((&member.kind, &member.name), shape, &given),
                     false => Text::Open,
                 };
-                let value = self.outside(at, token, member, shape, &given);
+                let mut value = self.outside(at, token, member, shape, &given);
+                if member.namespace == super::CRYPTOGRAPHY && member.kind == "HashAlgorithmName" {
+                    value.digest = member
+                        .name
+                        .strip_prefix("get_")
+                        .and_then(super::hash)
+                        .map(|hash| DigestArgument::Typed(hash.name));
+                }
                 match &*member.kind {
                     "DefaultInterpolatedStringHandler" => value,
                     _ => value.told(text),

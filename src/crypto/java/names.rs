@@ -140,7 +140,10 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
         "Tink" => tink_template(name).into_iter().collect(),
         "MessageDigest" | "Digest" => hash(name).into_iter().collect(),
         "SSLContext" if upper.starts_with("TLS") || upper.starts_with("SSL") => vec![tls()],
-        "Signature" => signature(&upper),
+        "Signature" => signature(&upper)
+            .into_iter()
+            .map(Algorithm::for_signature)
+            .collect(),
         "Cipher" => cipher(&upper),
         // Code puts the size behind it.
         "Mac" | "KeyGenerator" if upper == "HMACSHA" => one("HMAC"),
@@ -293,7 +296,46 @@ fn password(upper: &str) -> Vec<Algorithm> {
     } else {
         "PBES1"
     };
-    named(scheme).into_iter().collect()
+    let named_parts = upper
+        .strip_prefix("PBEWITH")
+        .and_then(|tail| tail.split_once("AND"));
+    let parts = match named_parts {
+        Some((hash_name @ ("MD2" | "MD5" | "SHA1"), "DES" | "DES-CBC")) => [
+            hash(hash_name),
+            named("DES").map(|cipher| cipher.in_mode("cbc")),
+        ],
+        Some((hash_name @ ("MD2" | "MD5" | "SHA1"), "RC2" | "RC2-CBC")) => [
+            hash(hash_name),
+            named("RC2").map(|cipher| cipher.in_mode("cbc")),
+        ],
+        Some((
+            "SHA" | "SHA1",
+            "DESEDE" | "TRIPLEDES" | "2KEYTRIPLEDES" | "3KEYTRIPLEDES" | "2-KEYTRIPLEDES-CBC"
+            | "3-KEYTRIPLEDES-CBC",
+        )) => [
+            hash("SHA-1"),
+            named("3DES").map(|cipher| cipher.in_mode("cbc")),
+        ],
+        Some(("SHA" | "SHA1", cipher)) => {
+            let cipher = match cipher {
+                "RC4_40" | "40BITRC4" => named("RC4").map(|cipher| cipher.with(Some("40"))),
+                "RC4_128" | "128BITRC4" => named("RC4").map(|cipher| cipher.with(Some("128"))),
+                "RC2_40" | "40BITRC2" | "40BITRC2-CBC" => {
+                    named("RC2").map(|cipher| cipher.in_mode("cbc").with(Some("40")))
+                }
+                "RC2_128" | "128BITRC2" | "128BITRC2-CBC" => {
+                    named("RC2").map(|cipher| cipher.in_mode("cbc").with(Some("128")))
+                }
+                _ => None,
+            };
+            [cipher.and_then(|_| hash("SHA-1")), cipher]
+        }
+        _ => [None, None],
+    };
+    named(scheme)
+        .into_iter()
+        .chain(parts.into_iter().flatten())
+        .collect()
 }
 
 fn cipher(upper: &str) -> Vec<Algorithm> {

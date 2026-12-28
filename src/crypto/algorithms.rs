@@ -5,13 +5,15 @@ pub(crate) mod security_levels;
 
 /// One algorithm or protocol. Two uses with the same name are the same thing.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
-pub(super) struct Algorithm {
+pub(crate) struct Algorithm {
     pub name: &'static str,
     /// `None` for a protocol or a generator outside cryptography.
     pub primitive: Option<&'static str>,
     pub family: Option<&'static str>,
     pub parameter: Option<&'static str>,
     pub mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_signature: bool,
 }
 
 impl<'de> serde::Deserialize<'de> for Algorithm {
@@ -24,6 +26,8 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family: Option<Label>,
             parameter: Option<Label>,
             mode: Option<Label>,
+            #[serde(default)]
+            in_signature: bool,
         }
         let Saved {
             name,
@@ -31,6 +35,7 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family,
             parameter,
             mode,
+            in_signature,
         } = serde::Deserialize::deserialize(deserializer)?;
         Ok(Self {
             name: name.0,
@@ -38,6 +43,7 @@ impl<'de> serde::Deserialize<'de> for Algorithm {
             family: family.map(|one| one.0),
             parameter: parameter.map(|one| one.0),
             mode: mode.map(|one| one.0),
+            in_signature,
         })
     }
 }
@@ -55,6 +61,7 @@ impl Algorithm {
             family,
             parameter,
             mode: None,
+            in_signature: false,
         }
     }
 
@@ -107,6 +114,21 @@ impl Algorithm {
     pub(super) fn is_generator(self) -> bool {
         matches!(self, MT19937 | MATH_RANDOM)
     }
+
+    /// The caller or signature name identifies how this algorithm is used.
+    pub(super) fn for_signature(self) -> Self {
+        Self {
+            in_signature: true,
+            ..self
+        }
+    }
+
+    pub(super) fn without_use(self) -> Self {
+        Self {
+            in_signature: false,
+            ..self
+        }
+    }
 }
 
 pub(super) const MT19937: Algorithm = Algorithm {
@@ -115,6 +137,7 @@ pub(super) const MT19937: Algorithm = Algorithm {
     family: None,
     parameter: None,
     mode: None,
+    in_signature: false,
 };
 
 pub(super) const MATH_RANDOM: Algorithm = Algorithm {
@@ -408,6 +431,21 @@ const MODES: &[(&str, &str)] = &[
     ("AES-OFB", "ofb"),
 ];
 
+/// The catalog used to validate the selectors in a rules file.
+pub(crate) fn rule_catalog() -> impl Iterator<Item = Algorithm> {
+    ALGORITHMS
+        .iter()
+        .map(|&(name, primitive, family, parameter)| Algorithm {
+            mode: mode_of(name),
+            ..Algorithm::new(name, primitive, family, parameter)
+        })
+        .chain([tls(), ssh(), MT19937, MATH_RANDOM])
+}
+
+pub(crate) fn rule_curve(name: &str) -> bool {
+    curve(name) == Some(name) || matches!(name, "X25519" | "X448" | "Ed25519" | "Ed448")
+}
+
 pub(super) fn tls() -> Algorithm {
     protocol("TLS")
 }
@@ -428,6 +466,7 @@ fn protocol(name: &'static str) -> Algorithm {
         family: None,
         parameter: None,
         mode: None,
+        in_signature: false,
     }
 }
 
@@ -435,12 +474,16 @@ fn protocol(name: &'static str) -> Algorithm {
 pub(super) fn named(name: &str) -> Option<Algorithm> {
     let (name, primitive, family, parameter) = *ALGORITHMS.iter().find(|row| row.0 == name)?;
     Some(Algorithm {
-        mode: MODES
-            .iter()
-            .find(|(of, _)| *of == name)
-            .map(|(_, mode)| *mode),
+        mode: mode_of(name),
         ..Algorithm::new(name, primitive, family, parameter)
     })
+}
+
+fn mode_of(name: &str) -> Option<&'static str> {
+    MODES
+        .iter()
+        .find(|(of, _)| *of == name)
+        .map(|(_, mode)| *mode)
 }
 
 /// The key sizes that are in use.

@@ -1,7 +1,7 @@
 //! The settings of nginx: a name, values, and `;` or a block in braces.
 
 use super::{
-    super::{checks::Checks, Evidence},
+    super::{checks::Checks, Evidence, TlsVersions},
     meaning::{alone, low, names_any, Reader, Setting, BROKEN, OPEN, UNKNOWN},
     names,
 };
@@ -190,7 +190,21 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
                 reader.includes(&value, line);
             }
         }
-        "ssl_protocols" | "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
+        "ssl_protocols" => {
+            let list: Option<Vec<_>> = values
+                .iter()
+                .map(|word| names::version(word, true))
+                .collect();
+            if let Some(list) = list.filter(|list| !list.is_empty()) {
+                reader
+                    .tls_versions(name, line, TlsVersions::list(list.iter().copied()))
+                    .versions
+                    .extend(list);
+            } else {
+                setting(name, &value);
+            }
+        }
+        "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
         "ssl_conf_command" => {
             if let Some((command, value)) = values.split_first() {
                 setting(command, &value.join(" "));

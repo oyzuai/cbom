@@ -8,6 +8,7 @@ use crate::{
     crypto::{chrome_p256 as chrome, security_levels},
     cyclonedx::{checking, findings, record, shipping, shown, Artifact},
     image::Layers,
+    rules::Rules,
     TOOL,
 };
 use serde_json::{json, Value};
@@ -28,6 +29,10 @@ pub fn log(artifacts: &[Artifact]) -> Value {
 /// The same with where each artifact is from the folder that the command is run in.
 /// That is what a path means to whoever shows the results beside a checkout.
 pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
+    log_with_rules(artifacts, None)
+}
+
+pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&Rules>) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
     let mut left_out = 0;
@@ -85,6 +90,9 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                 if place["password_stretching"].is_object() {
                     properties["password_stretching"] = place["password_stretching"].clone();
                 }
+                if place["versions"].is_object() {
+                    properties["tls_versions"] = place["versions"].clone();
+                }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
                 if let Some(description) = description {
                     message = format!("{message}. {description}");
@@ -106,6 +114,14 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
+                if let Some(broken) = checks.and_then(|checks| checks.broken_at(finding, place)) {
+                    result["level"] = json!("error");
+                    result["message"]["text"] = json!(plain(&format!(
+                        "{message}. Rule {}: {}",
+                        broken.id, broken.because
+                    )));
+                    result["properties"]["brokenRule"] = json!(broken.id);
+                }
                 if let Some(public) = public {
                     result["fingerprints"] = json!({"spkiSha256": public});
                 }
