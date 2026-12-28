@@ -1,9 +1,8 @@
 //! The key and view.key blocks from the BIND 9 configuration reference.
 
-use super::{found, missed, Cryptography, File, Lexer, Syntax, Token, SPENT};
+use super::{found, missed, Cryptography, File, Lexer, Syntax, Token};
 use crate::crypto::algorithms::{named, Algorithm};
 
-const BROKEN: &str = "has a malformed BIND statement";
 const OTHER: &str = "has other BIND statements that are not read";
 
 pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
@@ -12,13 +11,24 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> bool {
     if !known_name && !starts_with_block(&mut lexer) {
         return false;
     }
-    if file.budget.spend(text.len()).is_none() {
-        into.missed(file.path, SPENT);
-        return true;
+    let work = 2 * (32 + file.path.len().min(1024));
+    if file.budget.spend(2 * text.len()).is_none()
+        || statements(file, work, &mut Lexer::new(text, Syntax::Bind), |_, _| {}).is_err()
+    {
+        return false;
     }
-    lexer = Lexer::new(text, Syntax::Bind);
-    if let Err(line) = statements(into, file, &mut lexer) {
-        missed(into, file, line, BROKEN);
+    // The syntax has been checked and the second pass emits the records.
+    let result = statements(
+        file,
+        0,
+        &mut Lexer::new(text, Syntax::Bind),
+        |line, event| match event {
+            Ok(algorithm) => found(into, file, line, "BIND TSIG", algorithm),
+            Err(reason) => missed(into, file, line, reason),
+        },
+    );
+    if result.is_err() {
+        into.missed(file.path, crate::SPENT);
     }
     true
 }
@@ -47,13 +57,19 @@ fn starts_with_block(lexer: &mut Lexer<'_>) -> bool {
             && expect(lexer, "{", start.line).is_ok()
 }
 
-fn statements(into: &mut Cryptography, file: &File, lexer: &mut Lexer<'_>) -> Result<(), u32> {
+type Event = Result<Algorithm, &'static str>;
+
+fn statements(
+    file: &File,
+    work: usize,
+    lexer: &mut Lexer<'_>,
+    mut emit: impl FnMut(u32, Event),
+) -> Result<(), u32> {
     let mut view = None;
     while let Some(start) = lexer.next()? {
         let line = start.line;
-        if file.budget.spend(32 + file.path.len().min(1024)).is_none() {
-            into.missed(file.path, SPENT);
-            return Ok(());
+        if work != 0 {
+            file.budget.spend(work).ok_or(line)?;
         }
         if start.text == "}" && view.is_some() {
             expect(lexer, ";", line)?;
@@ -61,7 +77,7 @@ fn statements(into: &mut Cryptography, file: &File, lexer: &mut Lexer<'_>) -> Re
         } else if word!(start.text, b"key") {
             value(lexer, line)?;
             expect(lexer, "{", line)?;
-            key(into, file, lexer, line)?;
+            key(file, work, lexer, line, &mut emit)?;
         } else if word!(start.text, b"view") && view.is_none() {
             value(lexer, line)?;
             let rest = lexer.next()?.ok_or(line)?;
@@ -75,31 +91,34 @@ fn statements(into: &mut Cryptography, file: &File, lexer: &mut Lexer<'_>) -> Re
         } else if word!(start.text, b"include") {
             value(lexer, line)?;
             expect(lexer, ";", line)?;
-            missed(
-                into,
-                file,
+            emit(
                 line,
-                "has an included BIND configuration that is not read here",
+                Err("has an included BIND configuration that is not read here"),
             );
         } else {
             if punctuation(start.text) {
                 return Err(line);
             }
             skip(lexer, line)?;
-            missed(into, file, line, OTHER);
+            emit(line, Err(OTHER));
         }
     }
     view.map_or(Ok(()), Err)
 }
 
-fn key(into: &mut Cryptography, file: &File, lexer: &mut Lexer<'_>, line: u32) -> Result<(), u32> {
+fn key(
+    file: &File,
+    work: usize,
+    lexer: &mut Lexer<'_>,
+    line: u32,
+    emit: &mut impl FnMut(u32, Event),
+) -> Result<(), u32> {
     let mut algorithm = None;
     let mut secret = false;
     loop {
         let clause = lexer.next()?.ok_or(line)?;
-        if file.budget.spend(32 + file.path.len().min(1024)).is_none() {
-            into.missed(file.path, SPENT);
-            return Ok(());
+        if work != 0 {
+            file.budget.spend(work).ok_or(clause.line)?;
         }
         if clause.text == "}" {
             break;
@@ -111,24 +130,22 @@ fn key(into: &mut Cryptography, file: &File, lexer: &mut Lexer<'_>, line: u32) -
         } else if word!(clause.text, b"secret") && !secret {
             secret = true;
         } else {
-            missed(
-                into,
-                file,
+            emit(
                 clause.line,
-                "has an unrecognized or repeated BIND key clause",
+                Err("has an unrecognized or repeated BIND key clause"),
             );
         }
     }
     expect(lexer, ";", line)?;
     match algorithm {
-        Some(token) => match hmac(token.text) {
-            Some(algorithm) => found(into, file, token.line, "BIND TSIG", algorithm),
-            None => missed(into, file, token.line, "has an unknown BIND TSIG algorithm"),
-        },
-        None => missed(into, file, line, "has a BIND key without an algorithm"),
+        Some(token) => emit(
+            token.line,
+            hmac(token.text).ok_or("has an unknown BIND TSIG algorithm"),
+        ),
+        None => emit(line, Err("has a BIND key without an algorithm")),
     }
     if !secret {
-        missed(into, file, line, "has a BIND key without a secret clause");
+        emit(line, Err("has a BIND key without a secret clause"));
     }
     Ok(())
 }

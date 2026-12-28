@@ -1,5 +1,10 @@
 """Write small, deterministic DNS master files and BIND settings for the corpus."""
 
+# To generate a separate private-key sample with BIND 9.20.17:
+# mkdir -p dnssec-samples
+# dnssec-keygen -q -K dnssec-samples -a RSASHA256 -b 2048 example.
+# cargo run --locked -- scan dnssec-samples/Kexample.+008+*.private
+
 from base64 import b64encode
 from pathlib import Path
 from textwrap import wrap

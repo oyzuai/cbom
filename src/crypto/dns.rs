@@ -9,7 +9,11 @@ macro_rules! word {
 }
 
 mod bind;
+mod dkim;
+mod private;
 mod zone;
+
+pub(super) use private::private_key;
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> bool {
     // Comments are often in an older encoding, and what is no letter is no name.
@@ -19,18 +23,27 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> bool {
 }
 
 fn found(into: &mut Cryptography, file: &File, line: u32, symbol: &str, algorithm: Algorithm) {
-    into.found(
-        algorithm,
-        None,
-        Occurrence {
-            evidence: Evidence::Config,
-            location: name(file.path),
-            line: Some(line),
-            symbol: name(symbol),
-            caller: None,
-            source: None,
-        },
-    );
+    into.found(algorithm, None, place(file, line, symbol));
+}
+
+fn place(file: &File, line: u32, symbol: &str) -> Occurrence {
+    Occurrence {
+        evidence: Evidence::Config,
+        location: name(file.path),
+        line: Some(line),
+        symbol: name(symbol),
+        caller: None,
+        source: None,
+    }
+}
+
+fn algorithm(label: &str) -> Option<Algorithm> {
+    use super::algorithms::named;
+    match label {
+        "ECDSA-P-256" => named("ECDSA").map(|algorithm| algorithm.with(Some("P-256"))),
+        "ECDSA-P-384" => named("ECDSA").map(|algorithm| algorithm.with(Some("P-384"))),
+        name => named(name),
+    }
 }
 
 fn missed(into: &mut Cryptography, file: &File, line: u32, reason: impl AsRef<str>) {

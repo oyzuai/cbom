@@ -21,9 +21,9 @@
   <g fill="#0f172a" text-anchor="middle">
     <text x="93" y="115">Text file</text>
     <text x="353" y="50">DNS master file</text>
-    <text x="353" y="70" font-size="12">Check the shape, then read records</text>
-    <text x="353" y="157">BIND configuration</text>
-    <text x="353" y="177" font-size="12">Read key clauses and ignore secret values</text>
+    <text x="353" y="70" font-size="12">Read resource records and DKIM keys</text>
+    <text x="353" y="157">BIND configuration and key files</text>
+    <text x="353" y="177" font-size="12">Read TSIG and DNSSEC key metadata</text>
     <text x="653" y="115">Findings and unread parts</text>
   </g>
 </svg>

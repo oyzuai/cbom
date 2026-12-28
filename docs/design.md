@@ -193,10 +193,11 @@ it is, and has a reader for each:
   per file. [Certificate flow](chrome-p256.svg).
 - *DNS records and BIND keys* (`crypto/dns.rs`): DNS master files are identified
   by their records, including inherited owners, optional class and TTL, comments
-  and parentheses around continued data. The reader checks the shape of the file
-  before reporting DNS findings, so a record-like line in unrelated text is
-  insufficient. BIND `key` blocks at the top level and within a `view` report the
-  configured TSIG algorithm and never report the secret or key name.
+  and parentheses around continued data. Master file names can contain escaped
+  characters, slashes, and non-ASCII labels. BIND `key` blocks at the top level
+  and within a `view` report the configured TSIG algorithm. BIND DNSSEC private
+  key files report the algorithm and the presence of the key, with an RSA size
+  when the modulus can be read. Key and secret values stay out of the report.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
   Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
@@ -210,19 +211,26 @@ it is, and has a reader for each:
 
 ![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
 
-DNSKEY and CDNSKEY name the key algorithm, including the modulus bit length of
+DNSKEY, CDNSKEY and BIND KEYDATA name the key algorithm, including the modulus bit length of
 RSA public keys. DS and CDS name the key algorithm and digest. RRSIG names the
 signature algorithm. NSEC3 and NSEC3PARAM name the hash. TLSA names TLS and the
 matching hash, when present. SSHFP names the public key algorithm and fingerprint
 hash. The CDS and CDNSKEY deletion signals carry no algorithm. These are inventory
 findings. They do not verify signatures or resolve delegations.
 
+TXT records can declare a DKIM public key across several character strings. The
+reader recognizes RSA and Ed25519 and any declared SHA-1 or SHA-256 hash. RSA
+defaults when the key type is omitted, and a withdrawn key carries no algorithm.
+The reader also recognizes legacy record types such as GPOS, PX and NXT and
+locator records such as NID, L32 and L64.
+
 The reader reports unknown numbers, malformed recognized records, unread RSA key
 sizes, and TLSA associations that contain a full certificate or key. It names
 `$INCLUDE` and `$GENERATE` without opening other files or expanding ranges.
 RFC 3597 generic record data and other cryptographic record types, such as KEY,
 SIG, CERT, DLV, TA, IPSECKEY, OPENPGPKEY, HIP, SMIMEA, TKEY, TSIG, ZONEMD and
-RKEY, are reported as unread. It reads text master files and reports other BIND
+RKEY, are reported as unread. A zone's unread records are listed by line. It
+reads text master files and reports other BIND
 statements, including includes and trust-anchor or DNSSEC policy blocks, as unread.
 The reader reports when it reaches the record or work limits.
 

@@ -1124,6 +1124,41 @@ fn dns_bounds_continuations_and_repeated_records() {
 }
 
 #[test]
+fn dns_reads_dkim_key_records() {
+    let text = br#"$ORIGIN example.
+selector._domainkey 3600 IN TXT (
+    "v=DKIM1; k=ed25519; h=sha256; "
+    "p=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=" )
+retired._domainkey 3600 IN TXT "v=DKIM1; p="
+"#;
+    let answer = scan("example.zone", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let findings = answer["findings"].to_string();
+    assert!(
+        findings.contains("Ed25519") && findings.contains("SHA-256"),
+        "{answer}"
+    );
+    assert!(!findings.contains("RSA"), "{answer}");
+}
+
+#[test]
+fn bind_lists_a_private_key_by_algorithm() {
+    let text = b"Private-key-format: v1.3\nAlgorithm: 8 (RSASHA256)\n\
+        Modulus: gYGBgYGBgYGBgYGBgYGBgQ==\nPrivateExponent: VE9Z\n";
+    let answer = scan("Kexample.+008+00000.private", text, Limits::default());
+    let findings = answer["findings"].to_string();
+    assert!(
+        findings.contains("RSASSA-PKCS1-128") && findings.contains("private-key"),
+        "{answer}"
+    );
+    let written = answer.to_string();
+    assert!(
+        !written.contains("gYGBgYGB") && !written.contains("VE9Z"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn dns_reads_files_with_letters_of_older_encodings() {
     let zone =
         b"; M\xfcller\n@ IN SOA ns1.example. root.example. 1 2 3 4 5\n@ IN NSEC3PARAM 1 0 0 -\n";

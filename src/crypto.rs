@@ -911,6 +911,10 @@ impl Detector for Cryptography {
             self.read += 1;
             return Ok(());
         }
+        if dns::private_key(self, file) {
+            self.read += 1;
+            return Ok(());
+        }
         let extension = material::extension::format(file)
             .map(|signature| material::extension::read(self, file, signature));
         if extension.is_some() {

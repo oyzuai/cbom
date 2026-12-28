@@ -856,6 +856,9 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
         || bytes.iter().filter(|byte| !byte.is_ascii()).count() < bytes.len() / 8
 }
 
+pub(super) const UNREAD_TEXT: &str =
+    "is text that names cryptography, and what it sets is not read yet";
+
 pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
     let mut named = None;
     // The body of a key can spell a word by chance.
@@ -881,10 +884,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
         }
     }
     if named.is_some() || is_wireguard(file.bytes) {
-        into.missed(
-            file.path,
-            "is text that names cryptography, and what it sets is not read yet",
-        );
+        into.missed(file.path, UNREAD_TEXT);
     }
 }
 
