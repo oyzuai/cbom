@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 const BROKEN: &str = "is not whole, so it could not be read as Visual Basic";
 const BLOCK: &str = "has a Visual Basic block that is not read";
 const OTHER: &str = "has a Visual Basic expression or declaration that is not read";
+const INTEGER_RANGE: &str = "has a Visual Basic integer outside the range that is read";
 pub(super) const CONDITIONAL: &str =
     "has Visual Basic code under conditional compilation that is not read";
 pub(super) const PROJECT: &str = "has Visual Basic project settings or imports that are not read";
@@ -201,6 +202,7 @@ impl Part<'_> {
 fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Part<'a>>, bool)> {
     let mut out = Vec::new();
     let mut start = 0;
+    let mut continued = None;
     while !text.is_empty() {
         if out.len() == MAX_PARTS {
             return Err(SPENT);
@@ -208,11 +210,14 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
         let first = text.chars().next().ok_or(BROKEN)?;
         let nd = |c: char| !name(c);
         let word_end = || text.find(nd).unwrap_or(text.len());
+        let previous = out
+            .last()
+            .copied()
+            .filter(|part: &Part<'_>| part.kind != Kind::Break)
+            .or(continued);
         if first == '<'
             && text[1..].starts_with(char::is_alphabetic)
-            && out
-                .last()
-                .is_some_and(|part: &Part<'_>| part.is("(") || part.is(","))
+            && previous.is_some_and(|part| part.is("(") || part.is(","))
         {
             budget.spend(out.len() - start).ok_or(SPENT)?;
         }
@@ -227,7 +232,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 continue;
             }
             '<' if text[1..].starts_with(char::is_alphabetic)
-                && out.last().is_some_and(|part: &Part<'_>| {
+                && previous.is_some_and(|part| {
                     part.is("=")
                         || part.is("return")
                         || (part.is("(") || part.is(","))
@@ -305,7 +310,13 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
         });
         text = &text[len..];
         if kind == Kind::Break {
-            start = out.len();
+            let before = &out[..out.len() - 1];
+            if before.last().is_some_and(|part| part.is("_")) {
+                continued = before.iter().rev().nth(1).copied();
+            } else {
+                continued = None;
+                start = out.len();
+            }
         }
         line += out.last().map_or(0, |part| {
             part.text.bytes().filter(|&byte| byte == b'\n').count() as u32
@@ -314,97 +325,236 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
     Ok((out, false))
 }
 
-#[derive(Default)]
-struct Branch {
-    choice: Option<usize>,
-    arm: usize,
-    otherwise: bool,
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Guard {
+    yes: u64,
+    no: u64,
 }
 
-/// The parser sees one choice at each active directive, with original line numbers.
-pub(super) fn variants<'a>(
-    text: &'a str,
-    budget: &Budget,
-) -> Result<(Vec<Vec<Part<'a>>>, bool, bool)> {
-    let (parts, opaque) = lex(text.trim_start_matches('\u{feff}'), 1, budget)?;
-    let lines = || parts.split(|part| part.kind == Kind::Break);
-    if !lines().any(|line| {
-        directive(line, "if")
-            || directive(line, "elseif")
-            || directive(line, "else")
-            || end_if(line)
-    }) {
-        return Ok((vec![parts], opaque, false));
+impl Guard {
+    fn possible(self) -> bool {
+        self.yes & self.no == 0
     }
-    let mut choices = Vec::new();
-    let mut variants = Vec::new();
-    while variants.len() < MAX_VARIANTS {
-        let mut selected = Vec::new();
-        let mut active = Vec::<(usize, usize)>::new();
-        let mut blocks = Vec::<Branch>::new();
-        for line in parts.split_inclusive(|part| part.kind == Kind::Break) {
-            let head = if line.last().is_some_and(|part| part.kind == Kind::Break) {
-                &line[..line.len() - 1]
-            } else {
-                line
+
+    fn matches(self, choices: u64) -> bool {
+        choices & self.yes == self.yes && choices & self.no == 0
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            yes: self.yes | other.yes,
+            no: self.no | other.no,
+        }
+    }
+}
+
+struct Branch {
+    outside: Guard,
+    remaining: Option<Guard>,
+}
+
+pub(super) struct Variants<'a> {
+    parts: Vec<Part<'a>>,
+    lines: Vec<(std::ops::Range<usize>, Guard)>,
+    choices: Vec<u64>,
+    pub opaque: bool,
+    pub incomplete: bool,
+    pub uncertain: bool,
+}
+
+impl<'a> Variants<'a> {
+    pub fn len(&self) -> usize {
+        self.choices.len().max(1)
+    }
+
+    pub fn select<'b>(
+        &'b self,
+        index: usize,
+        selected: &'b mut Vec<Part<'a>>,
+        budget: &Budget,
+    ) -> Result<&'b [Part<'a>]> {
+        selected.clear();
+        let Some(&choices) = self.choices.get(index) else {
+            return Ok(&self.parts);
+        };
+        budget.spend(self.lines.len()).ok_or(SPENT)?;
+        for (range, guard) in &self.lines {
+            if guard.matches(choices) {
+                let parts = &self.parts[range.clone()];
+                budget.spend(std::mem::size_of_val(parts)).ok_or(SPENT)?;
+                selected.extend_from_slice(parts);
+            }
+        }
+        Ok(selected)
+    }
+}
+
+/// Keep a predicate's value consistent throughout the file. First pack the
+/// reachable arms into representative assignments, then try other combinations.
+pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a>> {
+    let (parts, opaque) = lex(text.trim_start_matches('\u{feff}'), 1, budget)?;
+    let mut result = Variants {
+        parts,
+        lines: Vec::new(),
+        choices: Vec::new(),
+        opaque,
+        incomplete: false,
+        uncertain: false,
+    };
+    let mut predicates = BTreeMap::new();
+    let mut blocks = Vec::<Branch>::new();
+    let mut arms = Vec::new();
+    let mut current = Guard::default();
+    let mut start = 0;
+    let mut fixed = false;
+    for line in result
+        .parts
+        .split_inclusive(|part| part.kind == Kind::Break)
+    {
+        budget.spend(line.len() + 1).ok_or(SPENT)?;
+        let head = without_break(line);
+        let end = start + line.len();
+        let is_if = directive(head, "if");
+        let is_else_if = directive(head, "elseif");
+        if is_if || is_else_if {
+            let Some(condition) = head
+                .get(2..head.len().saturating_sub(1))
+                .filter(|condition| {
+                    !condition.is_empty() && head.last().is_some_and(|p| p.is("then"))
+                })
+            else {
+                result.incomplete = true;
+                return Ok(result);
             };
-            budget.spend(line.len() + 1).ok_or(SPENT)?;
-            let enabled = blocks
-                .last()
-                .is_none_or(|branch| branch.choice.is_some_and(|at| active[at].0 == branch.arm));
-            if directive(head, "if") {
-                if head.len() < 4 || !head.last().is_some_and(|part| part.is("then")) {
-                    return Ok((vec![parts], opaque, true));
-                }
+            if is_if {
                 if blocks.len() == MAX_DEPTH {
                     return Err(SPENT);
                 }
-                let choice = enabled.then(|| {
-                    let at = active.len();
-                    active.push((choices.get(at).copied().unwrap_or(0), 0));
-                    at
-                });
                 blocks.push(Branch {
-                    choice,
-                    ..Branch::default()
+                    outside: current,
+                    remaining: Some(current),
                 });
-            } else if directive(head, "elseif") || directive(head, "else") {
-                let Some(branch) = blocks.last_mut() else {
-                    return Ok((vec![parts], opaque, true));
-                };
-                let otherwise = directive(head, "else");
-                if branch.otherwise
-                    || otherwise && head.len() != 2
-                    || !otherwise
-                        && (head.len() < 4 || !head.last().is_some_and(|part| part.is("then")))
-                {
-                    return Ok((vec![parts], opaque, true));
-                }
-                branch.otherwise = otherwise;
-                branch.arm += 1;
-            } else if end_if(head) {
-                let Some(branch) = blocks.pop().filter(|_| head.len() == 3) else {
-                    return Ok((vec![parts], opaque, true));
-                };
-                if let Some(at) = branch.choice {
-                    active[at].1 = branch.arm + usize::from(!branch.otherwise);
-                }
-            } else if enabled {
-                budget.spend(std::mem::size_of_val(line)).ok_or(SPENT)?;
-                selected.extend_from_slice(line);
             }
+            let Some(remaining) = blocks
+                .last_mut()
+                .and_then(|branch| branch.remaining.as_mut())
+            else {
+                result.incomplete = true;
+                return Ok(result);
+            };
+            let (yes, no) = predicate(condition, &mut predicates, &mut result.uncertain)
+                .unwrap_or_else(|| {
+                    result.incomplete = true;
+                    let unread = Guard { yes: 1, no: 1 };
+                    (unread, unread)
+                });
+            current = remaining.and(yes);
+            *remaining = remaining.and(no);
+            arms.push(current);
+        } else if directive(head, "else") {
+            let Some(otherwise) = blocks
+                .last_mut()
+                .and_then(|branch| branch.remaining.take())
+                .filter(|_| head.len() == 2)
+            else {
+                result.incomplete = true;
+                return Ok(result);
+            };
+            current = otherwise;
+            arms.push(current);
+        } else if end_if(head) {
+            let Some(branch) = blocks.pop().filter(|_| head.len() == 3) else {
+                result.incomplete = true;
+                return Ok(result);
+            };
+            arms.extend(branch.remaining);
+            current = branch.outside;
+        } else {
+            fixed |= directive(head, "const");
+            result.lines.push((start..end, current));
         }
-        if !blocks.is_empty() {
-            return Ok((vec![parts], opaque, true));
-        }
-        variants.push(selected);
-        let Some(last) = active.iter().rposition(|(choice, max)| choice < max) else {
-            return Ok((variants, opaque, false));
-        };
-        choices = active[..=last].iter().map(|&(choice, _)| choice).collect();
-        choices[last] += 1;
+        start = end;
     }
-    Ok((variants, opaque, true))
+    if !blocks.is_empty() {
+        result.incomplete = true;
+        return Ok(result);
+    }
+    if arms.is_empty() {
+        return Ok(result);
+    }
+    result.uncertain = fixed || result.uncertain && predicates.len() > 1;
+    let mut groups = Vec::<Guard>::new();
+    for arm in arms.into_iter().filter(|arm| arm.possible()) {
+        budget.spend(groups.len() + 1).ok_or(SPENT)?;
+        if let Some(group) = groups.iter_mut().find(|group| group.and(arm).possible()) {
+            *group = group.and(arm);
+        } else if groups.len() < MAX_VARIANTS {
+            groups.push(arm);
+        } else {
+            result.incomplete = true;
+        }
+    }
+    result
+        .choices
+        .extend(groups.into_iter().map(|group| group.yes));
+    result.choices.sort_unstable();
+    result.choices.dedup();
+    for choice in 0.. {
+        if predicates.len() < 64 && choice == 1 << predicates.len() {
+            break;
+        }
+        if result.choices.contains(&choice) {
+            continue;
+        }
+        if result.choices.len() == MAX_VARIANTS {
+            result.incomplete = true;
+            break;
+        }
+        result.choices.push(choice);
+    }
+    Ok(result)
+}
+
+fn predicate(
+    mut parts: &[Part<'_>],
+    predicates: &mut BTreeMap<Vec<String>, u64>,
+    uncertain: &mut bool,
+) -> Option<(Guard, Guard)> {
+    let negated = parts.len() == 2 && parts[0].is("not") && parts[1].named();
+    if negated {
+        parts = &parts[1..];
+    }
+    *uncertain |= parts.len() != 1 || !parts[0].named();
+    let key = parts
+        .iter()
+        .map(|part| {
+            if part.named() {
+                part.text.to_lowercase()
+            } else {
+                part.text.to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    let next = 1_u64.checked_shl(predicates.len() as u32);
+    let bit = match predicates.get(&key) {
+        Some(&bit) => bit,
+        None => {
+            let bit = next?;
+            predicates.insert(key, bit);
+            bit
+        }
+    };
+    let yes = Guard { yes: bit, no: 0 };
+    let no = Guard { yes: 0, no: bit };
+    Some(if negated { (no, yes) } else { (yes, no) })
+}
+
+fn without_break<'a, 'p>(line: &'a [Part<'p>]) -> &'a [Part<'p>] {
+    if line.last().is_some_and(|part| part.kind == Kind::Break) {
+        &line[..line.len() - 1]
+    } else {
+        line
+    }
 }
 
 fn directive(line: &[Part<'_>], name: &str) -> bool {
@@ -512,7 +662,11 @@ fn number(text: &str) -> Result<What> {
         return Err(OTHER);
     }
     if digits.len() > 96 {
-        return Ok(What::Literal);
+        return if floating {
+            Ok(What::Literal)
+        } else {
+            Err(INTEGER_RANGE)
+        };
     }
     let digits = digits.replace('_', "");
     if floating {
@@ -521,7 +675,13 @@ fn number(text: &str) -> Result<What> {
             .map(|_| What::Literal)
             .map_err(|_| OTHER);
     }
-    let value = u64::from_str_radix(&digits, radix).map_err(|_| OTHER)?;
+    let value = u64::from_str_radix(&digits, radix).map_err(|error| {
+        if *error.kind() == std::num::IntErrorKind::PosOverflow {
+            INTEGER_RANGE
+        } else {
+            OTHER
+        }
+    })?;
     if radix != 10 {
         let signed = match suffix.as_str() {
             "s" => u16::try_from(value)
@@ -537,18 +697,20 @@ fn number(text: &str) -> Result<What> {
             )),
             _ => i64::try_from(value).ok(),
         };
-        return Ok(signed.map_or(What::Literal, What::Number));
+        return signed.map(What::Number).ok_or(INTEGER_RANGE);
     }
-    Ok(i64::try_from(value).map_or(What::Literal, What::Number))
+    i64::try_from(value)
+        .map(What::Number)
+        .map_err(|_| INTEGER_RANGE)
 }
 
 #[derive(Clone, Copy)]
 enum Block {
     Space,
-    Type(Word, bool, bool),
+    Type(Word, &'static str, bool),
     Enum,
-    Property(usize),
-    Method(usize),
+    Property(usize, &'static str),
+    Method(usize, &'static str),
     Lambda(&'static str),
     Using,
     With(Word),
@@ -562,13 +724,14 @@ pub(super) struct Lower<'a> {
     pub words: &'a mut Words,
     pub names: &'a mut Names,
     budget: &'a Budget,
+    depth: usize,
     blocks: Vec<Block>,
     generics: Vec<(usize, Word)>,
     rendering: bool,
     recovering: bool,
     recovered: bool,
     complete: usize,
-    pending_property: Option<usize>,
+    pending_property: Option<(usize, &'static str)>,
 }
 
 impl<'a> Lower<'a> {
@@ -580,6 +743,7 @@ impl<'a> Lower<'a> {
             words,
             names,
             budget,
+            depth: 0,
             blocks: Vec::new(),
             generics: Vec::new(),
             rendering: false,
@@ -592,6 +756,16 @@ impl<'a> Lower<'a> {
 
     pub fn push(&mut self, what: What, line: u32) {
         self.out.push(Token { what, line });
+    }
+
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth == MAX_DEPTH {
+            return Err(SPENT);
+        }
+        self.depth += 1;
+        let result = read(self);
+        self.depth -= 1;
+        result
     }
 
     fn sign(&mut self, sign: u8, line: u32) {
@@ -626,20 +800,9 @@ impl<'a> Lower<'a> {
         }
         let fits = match *self.blocks.last().ok_or(BROKEN)? {
             Block::Space => keyword == "namespace",
-            Block::Type(..) => matches!(keyword, "class" | "module" | "structure" | "interface"),
+            Block::Type(_, end, _) => keyword == end,
             Block::Enum => keyword == "enum",
-            Block::Property(_) => matches!(keyword, "property" | "event"),
-            Block::Method(_) => matches!(
-                keyword,
-                "sub"
-                    | "function"
-                    | "get"
-                    | "set"
-                    | "operator"
-                    | "addhandler"
-                    | "removehandler"
-                    | "raiseevent"
-            ),
+            Block::Property(_, end) | Block::Method(_, end) => keyword == end,
             Block::Lambda(end) => keyword == end,
             Block::Using => keyword == "using",
             Block::With(_) => keyword == "with",
@@ -650,7 +813,7 @@ impl<'a> Lower<'a> {
         }
         let closed = self.blocks.pop();
         self.end_generics();
-        if matches!(closed, Some(Block::Method(_))) {
+        if matches!(closed, Some(Block::Method(..))) {
             self.complete += 1;
         }
         self.sign(b'}', line);
@@ -663,7 +826,7 @@ impl<'a> Lower<'a> {
     fn has_method(&self) -> bool {
         self.blocks
             .iter()
-            .any(|block| matches!(block, Block::Method(_)))
+            .any(|block| matches!(block, Block::Method(..)))
     }
 
     fn recover(&mut self) {
@@ -672,7 +835,7 @@ impl<'a> Lower<'a> {
                 .iter()
                 .enumerate()
                 .find_map(|(index, block)| match block {
-                    Block::Property(start) | Block::Method(start) => Some((index, *start)),
+                    Block::Property(start, _) | Block::Method(start, _) => Some((index, *start)),
                     _ => None,
                 })
         {
@@ -852,7 +1015,11 @@ impl<'a> Lower<'a> {
                 }
                 statement.push(part);
             }
-            if let Some(kind) = (!groups.is_empty()).then(|| lambda_head(line)).flatten() {
+            if let Some(kind) = if groups.is_empty() || explicit {
+                None
+            } else {
+                lambda_head(&statement, self.budget)?
+            } {
                 if lambdas.len() == MAX_DEPTH {
                     return Err(SPENT);
                 }
@@ -988,7 +1155,7 @@ impl<'a> Lower<'a> {
                 .blocks
                 .iter()
                 .rev()
-                .any(|block| matches!(block, Block::Method(_) | Block::Lambda(_)));
+                .any(|block| matches!(block, Block::Method(..) | Block::Lambda(_)));
         if !in_method {
             return self.declaration(parts);
         }
@@ -1006,7 +1173,8 @@ impl<'a> Lower<'a> {
             return self.enum_member(rest);
         }
         let pending = self.pending_property.take();
-        let mut declaration_only = matches!(self.blocks.last(), Some(Block::Type(_, true, _)));
+        let mut declaration_only =
+            matches!(self.blocks.last(), Some(Block::Type(_, "interface", _)));
         let before_modifiers = self.out.len();
         while let Some(first) = rest.first().copied().filter(|part| part.kind == Kind::Word) {
             let modifier = match first.text.to_ascii_lowercase().as_str() {
@@ -1038,15 +1206,15 @@ impl<'a> Lower<'a> {
         let first = *rest.first().ok_or(BROKEN)?;
         let keyword = first.text.to_ascii_lowercase();
         let accessor = match keyword.as_str() {
-            "get" => Some(GET),
-            "set" => Some(SET),
-            "addhandler" => Some(ADD),
-            "removehandler" => Some(REMOVE),
-            "raiseevent" => Some(RAISE),
+            "get" => Some((GET, "get")),
+            "set" => Some((SET, "set")),
+            "addhandler" => Some((ADD, "addhandler")),
+            "removehandler" => Some((REMOVE, "removehandler")),
+            "raiseevent" => Some((RAISE, "raiseevent")),
             _ => None,
         };
-        if let Some(accessor) = accessor {
-            if let Some(property) = pending {
+        if let Some((accessor, kind)) = accessor {
+            if let Some((property, end)) = pending {
                 let modifiers = self.out.split_off(before_modifiers);
                 if self
                     .out
@@ -1055,13 +1223,13 @@ impl<'a> Lower<'a> {
                 {
                     return Err(BROKEN);
                 }
-                self.open(Block::Property(property), line)?;
+                self.open(Block::Property(property, end), line)?;
                 self.out.extend(modifiers);
-            } else if !matches!(self.blocks.last(), Some(Block::Property(_))) {
+            } else if !matches!(self.blocks.last(), Some(Block::Property(..))) {
                 return Err(BROKEN);
             }
             self.word(accessor, line);
-            return self.open(Block::Method(start), line);
+            return self.open(Block::Method(start, kind), line);
         }
         match keyword.as_str() {
             "module" | "class" | "interface" | "structure" | "enum" => {
@@ -1096,7 +1264,13 @@ impl<'a> Lower<'a> {
                 } else if rest.len() > 2 {
                     self.gap.get_or_insert(OTHER);
                 }
-                self.open(Block::Type(word, form == INTERFACE, false), line)
+                let end = match form {
+                    INTERFACE => "interface",
+                    STRUCT => "structure",
+                    _ if first.is("module") => "module",
+                    _ => "class",
+                };
+                self.open(Block::Type(word, end, false), line)
             }
             "sub" | "function" | "operator" => self.method(rest, declaration_only, start),
             "delegate"
@@ -1189,7 +1363,14 @@ impl<'a> Lower<'a> {
                     self.expression(value, true)?;
                     self.complete += 1;
                 } else if !declaration_only {
-                    self.pending_property = Some(start);
+                    self.pending_property = Some((
+                        start,
+                        if keyword == "event" {
+                            "event"
+                        } else {
+                            "property"
+                        },
+                    ));
                 }
                 self.sign(b';', line);
                 Ok(())
@@ -1321,7 +1502,14 @@ impl<'a> Lower<'a> {
             self.end_generics();
             Ok(())
         } else {
-            self.open(Block::Method(start), line)
+            let end = if operator {
+                "operator"
+            } else if parts[0].is("function") {
+                "function"
+            } else {
+                "sub"
+            };
+            self.open(Block::Method(start, end), line)
         }
     }
 
@@ -1614,13 +1802,10 @@ impl<'a> Lower<'a> {
     }
 
     fn body(&mut self, parts: &[Part<'_>]) -> Result<()> {
-        self.body_at(parts, 0)
+        self.nested(|lower| lower.body_at(parts))
     }
 
-    fn body_at(&mut self, parts: &[Part<'_>], depth: usize) -> Result<()> {
-        if depth == MAX_DEPTH {
-            return Err(SPENT);
-        }
+    fn body_at(&mut self, parts: &[Part<'_>]) -> Result<()> {
         let first = parts[0];
         let line = first.line;
         let keyword = first.text.to_ascii_lowercase();
@@ -1658,27 +1843,24 @@ impl<'a> Lower<'a> {
                 self.open(Block::Flow("if"), line)?;
                 if then + 1 < parts.len() {
                     let tail = &parts[then + 1..];
-                    // Nested single-line If needs a full VB statement parser.
-                    if split(tail, ":")
-                        .any(|statement| statement.first().is_some_and(|part| part.is("if")))
-                    {
-                        self.gap.get_or_insert(OTHER);
-                    } else {
-                        for (index, branch) in split(tail, "else").enumerate() {
-                            if index > 0 {
-                                if index > 1 {
-                                    self.gap.get_or_insert(OTHER);
-                                }
-                                self.close("if", line)?;
-                                self.word(ELSE, line);
-                                self.open(Block::Flow("if"), line)?;
+                    'branches: for (index, branch) in split(tail, "else").enumerate() {
+                        if index > 0 {
+                            if index > 1 {
+                                self.gap.get_or_insert(OTHER);
                             }
-                            for statement in split(branch, ":") {
-                                if statement.is_empty() {
-                                    self.gap.get_or_insert(OTHER);
-                                } else {
-                                    self.body_at(statement, depth + 1)?;
-                                }
+                            self.close("if", line)?;
+                            self.word(ELSE, line);
+                            self.open(Block::Flow("if"), line)?;
+                        }
+                        for statement in split(branch, ":") {
+                            if statement.first().is_some_and(|part| part.is("if")) {
+                                self.gap.get_or_insert(OTHER);
+                                break 'branches;
+                            }
+                            if statement.is_empty() {
+                                self.gap.get_or_insert(OTHER);
+                            } else {
+                                self.body(statement)?;
                             }
                         }
                     }
@@ -1722,7 +1904,7 @@ impl<'a> Lower<'a> {
                 }
                 self.open(Block::Flow(closes), line)?;
                 if keyword == "else" && parts.len() > 1 {
-                    self.body_at(&parts[1..], depth + 1)?;
+                    self.body(&parts[1..])?;
                 }
                 return Ok(());
             }
@@ -1841,16 +2023,17 @@ impl<'a> Lower<'a> {
             }
             "redim" | "erase" => {
                 let resize = first.is("redim");
-                let start = if resize && parts.get(1).is_some_and(|part| part.is("preserve")) {
-                    2
-                } else {
-                    1
-                };
+                let preserve = resize && parts.get(1).is_some_and(|part| part.is("preserve"));
+                let start = if preserve { 2 } else { 1 };
                 for target in split(&parts[start..], ",") {
                     let mut place = target;
+                    let mut keeps = None;
                     if resize {
                         if let Some(open) = last_group(target).filter(|&open| open > 0) {
                             let sizes = &target[open + 1..target.len() - 1];
+                            if preserve {
+                                keeps = retained_length(sizes);
+                            }
                             self.sign(b'(', line);
                             if !self.bounds(sizes, line)? {
                                 self.gap.get_or_insert(OTHER);
@@ -1864,11 +2047,13 @@ impl<'a> Lower<'a> {
                     }
                     if place.is_empty() {
                         self.gap.get_or_insert(OTHER);
+                        continue;
                     }
                     self.expression(place, true)?;
-                    if !resize {
-                        self.sign(b'=', line);
-                        self.word(NULL, line);
+                    self.sign(RESIZES, line);
+                    match keeps {
+                        Some(length) => self.push(What::Number(length), line),
+                        None => self.word(NULL, line),
                     }
                     self.sign(b';', line);
                 }
@@ -1883,6 +2068,10 @@ impl<'a> Lower<'a> {
             "yield" => {
                 self.word(YIELD, line);
                 self.word(RETURN, line);
+            }
+            "end" if parts.len() == 1 => {
+                self.sign(b';', line);
+                return Ok(());
             }
             "exit" | "continue" | "goto" => {
                 self.sign(b';', line);
@@ -1913,13 +2102,10 @@ impl<'a> Lower<'a> {
     }
 
     fn expression(&mut self, parts: &[Part<'_>], value: bool) -> Result<()> {
-        self.expression_at(parts, value, 0)
+        self.nested(|lower| lower.expression_at(parts, value))
     }
 
-    fn expression_at(&mut self, parts: &[Part<'_>], value: bool, depth: usize) -> Result<()> {
-        if depth == MAX_DEPTH {
-            return Err(SPENT);
-        }
+    fn expression_at(&mut self, parts: &[Part<'_>], value: bool) -> Result<()> {
         self.budget.spend(parts.len() + 4).ok_or(SPENT)?;
         if parts.windows(7).any(|path| {
             path.iter()
@@ -1983,22 +2169,22 @@ impl<'a> Lower<'a> {
                                     }
                                     self.sign(b'(', line);
                                     if keyword == "if" {
-                                        self.expression_at(first, true, depth + 1)?;
+                                        self.expression(first, true)?;
                                         self.sign(
                                             if third.is_some() { b'?' } else { OTHERWISE },
                                             line,
                                         );
-                                        self.expression_at(second, true, depth + 1)?;
+                                        self.expression(second, true)?;
                                         if let Some(third) = third {
                                             self.sign(b':', line);
-                                            self.expression_at(third, true, depth + 1)?;
+                                            self.expression(third, true)?;
                                         }
                                     } else {
                                         self.sign(b'(', line);
                                         self.type_tokens(second)?;
                                         self.sign(b')', line);
                                         self.sign(b'(', line);
-                                        self.expression_at(first, true, depth + 1)?;
+                                        self.expression(first, true)?;
                                         self.sign(b')', line);
                                     }
                                     self.sign(b')', line);
@@ -2053,11 +2239,7 @@ impl<'a> Lower<'a> {
                                     }
                                     let length = expression_tail(tail);
                                     if length > 0 {
-                                        self.expression_at(
-                                            &tail[..length],
-                                            keyword == "function",
-                                            depth + 1,
-                                        )?;
+                                        self.expression(&tail[..length], keyword == "function")?;
                                     } else if tail.is_empty() && parens == 0 {
                                         self.open(Block::Lambda(kind), line)?;
                                     } else {
@@ -2345,23 +2527,23 @@ fn ending(parts: &[Part<'_>]) -> Option<&'static str> {
     .find(|word| what.is(word))
 }
 
-fn lambda_head(parts: &[Part<'_>]) -> Option<&'static str> {
-    let at = parts
-        .iter()
-        .rposition(|part| part.is("sub") || part.is("function"))?;
-    if at == 0
-        || !parts.get(at + 1).is_some_and(|part| part.is("("))
-        || parts[at - 1].is(".")
-        || parts[at - 1].is("?.")
-        || end_group(parts, at + 1)? + 1 != parts.len()
-    {
-        return None;
+fn lambda_head(parts: &[Part<'_>], budget: &Budget) -> Result<Option<&'static str>> {
+    if !parts.last().is_some_and(|part| part.is(")")) {
+        return Ok(None);
     }
-    Some(if parts[at].is("sub") {
-        "sub"
-    } else {
-        "function"
-    })
+    let open = last_group(parts);
+    budget
+        .spend(open.map_or(parts.len(), |open| parts.len() - open))
+        .ok_or(SPENT)?;
+    let Some(at) = open.and_then(|open| open.checked_sub(1)) else {
+        return Ok(None);
+    };
+    if at > 0 && (parts[at - 1].is(".") || parts[at - 1].is("?.")) {
+        return Ok(None);
+    }
+    Ok(["sub", "function"]
+        .into_iter()
+        .find(|kind| parts[at].is(kind)))
 }
 
 fn lambda_close(parts: &[Part<'_>], kind: &str, budget: &Budget) -> Result<usize> {
@@ -2379,12 +2561,7 @@ fn lambda_close(parts: &[Part<'_>], kind: &str, budget: &Budget) -> Result<usize
             }
             depth -= 1;
         }
-        let head = if line.last().is_some_and(|part| part.kind == Kind::Break) {
-            &line[..line.len() - 1]
-        } else {
-            line
-        };
-        if lambda_head(head).is_some() {
+        if lambda_head(without_break(line), budget)?.is_some() {
             depth += 1;
         }
         at += line.len();
@@ -2481,6 +2658,21 @@ fn last_group(parts: &[Part<'_>]) -> Option<usize> {
         }
         None
     })
+}
+
+fn retained_length(parts: &[Part<'_>]) -> Option<i64> {
+    let upper = match parts {
+        [upper] => upper,
+        [lower, to, upper] if to.is("to") && number(lower.text) == Ok(What::Number(0)) => upper,
+        _ => return None,
+    };
+    if upper.kind != Kind::Number {
+        return None;
+    }
+    let What::Number(value) = number(upper.text).ok()? else {
+        return None;
+    };
+    value.checked_add(1).filter(|&length| length > 0)
 }
 
 fn expression_tail(parts: &[Part<'_>]) -> usize {

@@ -63,6 +63,8 @@ enum How {
     Each,
     /// All that are in a list, with the first text between them.
     Row,
+    /// A new array made from the corresponding slots of an older array.
+    Prefix(usize),
 }
 
 impl Text {
@@ -100,6 +102,15 @@ impl Text {
         match self.is_told() {
             true => Self::made(How::Each, vec![self.clone()]),
             false => Self::Open,
+        }
+    }
+
+    pub(super) fn prefix(&self, length: i64) -> Self {
+        match usize::try_from(length) {
+            Ok(length) if length <= MAX_WORDS && self.is_told() => {
+                Self::made(How::Prefix(length), vec![self.clone()])
+            }
+            _ => Self::Open,
         }
     }
 
@@ -731,6 +742,20 @@ impl<'a> End<'a> {
         if depth > MAX_DEPTH || words.len() > MAX_WORDS || self.budget.spend(16).is_none() {
             return false;
         }
+        if let Text::Made(made) = list {
+            if let How::Prefix(length) = made.how {
+                let mut retained = Vec::new();
+                if length > MAX_WORDS - words.len()
+                    || !self.words(&made.parts[0], &mut retained, depth + 1)
+                {
+                    words.push(vec![OPEN.to_string()]);
+                    return false;
+                }
+                retained.resize_with(length, || vec![String::new()]);
+                words.extend(retained);
+                return true;
+            }
+        }
         let found = self.objects(list);
         // One after the other, if it can be several.
         let mut is_all = !found.1 && found.0.len() < 2;
@@ -856,6 +881,7 @@ impl<'a> End<'a> {
                 out
             }
             Text::Made(made) => match made.how {
+                How::Prefix(_) => open(),
                 How::Joined => {
                     let mut out = vec![String::new()];
                     for piece in &made.parts {

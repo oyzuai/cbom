@@ -215,6 +215,8 @@ pub(super) const SHIFT: u8 = 141;
 pub(super) const ADDS: u8 = 142;
 /// All others that change what was there.
 pub(super) const CHANGES: u8 = 143;
+/// Visual Basic `ReDim` and `Erase` replace an array.
+pub(super) const RESIZES: u8 = 144;
 
 const SIGNS: &[(&str, u8)] = &[
     // What was there stays possible either way.

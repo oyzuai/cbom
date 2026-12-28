@@ -207,18 +207,23 @@ pub(in crate::crypto) fn read(
     let (units, basic) = read?;
     let mut sources = Vec::new();
     for (index, unit) in units.into_iter().enumerate() {
-        let Some(source) = source_of(
+        let source = source_of(
             into,
             file,
             source,
             unit,
             basic,
             if index == 0 && !is_new { kept } else { 0 },
-        )?
-        else {
-            continue;
-        };
-        sources.push(source);
+        );
+        match source {
+            Ok(Some(source)) => sources.push(source),
+            Ok(None) => {}
+            Err(why) if !sources.is_empty() => {
+                into.missed(file.path, why);
+                break;
+            }
+            Err(why) => return Err(why),
+        }
     }
     let mut sources = sources.into_iter();
     if let Some(first) = sources.next() {
@@ -281,23 +286,48 @@ fn source_of(
 }
 
 fn basic_units(text: &str, files: &mut Files, budget: &Budget) -> Result<Vec<Unit>, &'static str> {
-    let (variants, opaque, mut incomplete) = basic::variants(text, budget)?;
+    let variants = basic::variants(text, budget)?;
+    let mut incomplete = variants.incomplete;
     let conditional = incomplete || variants.len() > 1;
     let mut units = Vec::new();
-    for parts in variants {
-        match basic_unit(&parts, opaque, files, budget) {
+    let mut selected = Vec::new();
+    let mut exhausted = false;
+    for index in 0..variants.len() {
+        let unit = variants
+            .select(index, &mut selected, budget)
+            .and_then(|parts| basic_unit(parts, variants.opaque, files, budget));
+        match unit {
             Ok((unit, recovered)) => {
                 incomplete |= conditional && recovered;
                 units.push(unit);
+            }
+            Err(SPENT) if !units.is_empty() => {
+                exhausted = true;
+                break;
             }
             Err(why) if conditional && why != SPENT => incomplete = true,
             Err(why) => return Err(why),
         }
     }
-    if incomplete {
-        units.first_mut().ok_or(basic::CONDITIONAL)?.left_out = Some(basic::CONDITIONAL);
+    let first = units.first().ok_or(basic::CONDITIONAL)?;
+    incomplete |= variants.uncertain
+        && units
+            .iter()
+            .skip(1)
+            .any(|unit| unit.usings != first.usings || different_declarations(unit, first));
+    if exhausted || incomplete {
+        units[0].left_out = Some(if exhausted { SPENT } else { basic::CONDITIONAL });
     }
     Ok(units)
+}
+
+fn different_declarations(left: &Unit, right: &Unit) -> bool {
+    fn fields(unit: &Unit) -> impl Iterator<Item = (u32, Word, &Written)> {
+        unit.fields
+            .iter()
+            .map(|field| (field.kind, field.name, &field.of))
+    }
+    left.kinds != right.kinds || left.methods != right.methods || !fields(left).eq(fields(right))
 }
 
 fn basic_unit(
@@ -794,46 +824,74 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
     }
     let mut sources: Vec<_> = all.sources.iter().collect();
-    let mut choices = vec![0; all.basic_variants.len()];
-    for _ in 0..basic::MAX_VARIANTS {
-        for (&choice, (at, variants)) in choices.iter().zip(&all.basic_variants) {
-            sources[*at] = if choice == 0 {
-                &all.sources[*at]
-            } else {
-                &variants[choice - 1]
-            };
+    let sizes = sources
+        .iter()
+        .copied()
+        .chain(all.basic_variants.iter().flat_map(|(_, variants)| variants))
+        .map(|source| source.unit.size() as u64);
+    let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
+    let imports = SourceImports {
+        projects: &all.projects,
+        globals: &all.globals,
+        basic_projects: &all.basic_projects,
+    };
+    let mut budget = follow_sources(
+        into,
+        &sources,
+        &mut all.words,
+        &imports,
+        0..sources.len(),
+        Budget::new(work.saturating_add(WORK)),
+    );
+    for (at, variants) in &all.basic_variants {
+        let primary = sources[*at];
+        if sources.len() > 1
+            && variants
+                .iter()
+                .any(|variant| different_declarations(&variant.unit, &primary.unit))
+        {
+            into.missed(&primary.path, basic::CONDITIONAL);
         }
-        follow_sources(
-            into,
-            &sources,
-            &mut all.words,
-            &all.projects,
-            &all.globals,
-            &all.basic_projects,
-        );
-        let Some(next) = choices
-            .iter()
-            .zip(&all.basic_variants)
-            .rposition(|(&choice, (_, variants))| choice < variants.len())
-        else {
-            return;
-        };
-        choices[next] += 1;
-        choices[next + 1..].fill(0);
+        for variant in variants {
+            if budget.is_over() {
+                into.missed(&primary.path, SPENT);
+                break;
+            }
+            sources[*at] = variant;
+            budget = follow_sources(
+                into,
+                &sources,
+                &mut all.words,
+                &imports,
+                *at..*at + 1,
+                budget,
+            );
+        }
+        sources[*at] = primary;
     }
-    for (at, _) in &all.basic_variants {
-        into.missed(&all.sources[*at].path, basic::CONDITIONAL);
-    }
+}
+
+struct SourceImports<'a> {
+    projects: &'a BTreeSet<String>,
+    globals: &'a [(String, Using)],
+    basic_projects: &'a BTreeMap<String, BasicProject>,
 }
 
 fn follow_sources(
     into: &mut Cryptography,
     sources: &[&Source],
     words: &mut Words,
-    projects: &BTreeSet<String>,
-    globals: &[(String, Using)],
-    basic_projects: &BTreeMap<String, BasicProject>,
-) {
+    imports: &SourceImports<'_>,
+    selected: std::ops::Range<usize>,
+    budget: Budget,
+) -> Budget {
+    budget.begin(0);
+    if budget.spend(sources.len() + API.types.len()).is_none() {
+        for source in &sources[selected] {
+            into.missed(&source.path, SPENT);
+        }
+        return budget;
+    }
     let has = |name| words.find(name).is_some();
     let basic_commands = sources.iter().any(|source| source.basic) && has("Shell");
     let is_started = basic_commands || has("Diagnostics") && (has(PROCESS) || has(STARTS));
@@ -863,9 +921,6 @@ fn follow_sources(
         }
         places[node as usize].known = Some(at);
     }
-    // Names that are put together when they are looked for.
-    let sizes = sources.iter().map(|source| source.unit.size() as u64);
-    let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
     let mut follower = Follower {
         files: sources,
         words,
@@ -876,7 +931,7 @@ fn follow_sources(
         fields: HashMap::new(),
         methods: HashMap::new(),
         extensions: HashMap::new(),
-        budget: Budget::new(work.saturating_add(WORK)),
+        budget,
         above: RefCell::default(),
         generic: RefCell::default(),
         constants: RefCell::default(),
@@ -892,17 +947,23 @@ fn follow_sources(
         basic_unbound: Cell::new(false),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
-    follower.declare(projects, globals, basic_projects);
-    let mut is_spent = vec![false; sources.len()];
-    let mut unbound = vec![false; sources.len()];
-    follower.libraries(into);
+    if !follower.declare(imports.projects, imports.globals, imports.basic_projects) {
+        for source in &sources[selected] {
+            into.missed(&source.path, SPENT);
+        }
+        return follower.budget;
+    }
+    let mut is_spent = vec![false; selected.len()];
+    let mut unbound = vec![false; selected.len()];
+    follower.libraries(into, selected.clone());
     for step in [Follower::ciphers, Follower::uses] {
-        for (at, source) in sources.iter().enumerate() {
+        for (index, at) in selected.clone().enumerate() {
+            let source = sources[at];
             follower.budget.begin(source.unit.size());
             follower.is_deep.set(false);
             follower.basic_unbound.set(false);
             step(&mut follower, into, at);
-            if follower.basic_unbound.get() && !std::mem::replace(&mut unbound[at], true) {
+            if follower.basic_unbound.get() && !std::mem::replace(&mut unbound[index], true) {
                 into.missed(
                     &source.path,
                     "has a Visual Basic name in a cryptography namespace that is not resolved",
@@ -911,12 +972,13 @@ fn follow_sources(
             if follower.is_deep.get() {
                 into.missed(&source.path, "has code that goes too deep to be read");
             }
-            if follower.budget.is_spent() && !std::mem::replace(&mut is_spent[at], true) {
+            if follower.budget.is_spent() && !std::mem::replace(&mut is_spent[index], true) {
                 into.missed(&source.path, SPENT);
             }
         }
     }
     follower.connections(into);
+    follower.budget
 }
 
 fn basic_project_of<'a>(
@@ -952,7 +1014,7 @@ fn place(
 
 impl<'a> Follower<'a> {
     /// Say which files use a library that isn't in the checkout.
-    fn libraries(&self, into: &mut Cryptography) {
+    fn libraries(&self, into: &mut Cryptography, selected: std::ops::Range<usize>) {
         let mut all = HashMap::new();
         for library in LIBRARIES {
             let path: Option<Vec<Word>> = library
@@ -969,7 +1031,7 @@ impl<'a> Follower<'a> {
                     .push((path, library));
             }
         }
-        for source in self.files {
+        for source in &self.files[selected] {
             for using in &source.unit.usings {
                 let path = match using {
                     Using::Space(path) => path,
@@ -999,7 +1061,7 @@ impl<'a> Follower<'a> {
         projects: &BTreeSet<String>,
         globals: &'a [(String, Using)],
         basic_projects: &'a BTreeMap<String, BasicProject>,
-    ) {
+    ) -> bool {
         let project = |path: &str| {
             let mut at = folder(path);
             while !projects.contains(at) {
@@ -1032,6 +1094,13 @@ impl<'a> Follower<'a> {
         for (file, source) in self.files.iter().enumerate() {
             let unit = &source.unit;
             self.budget.begin(unit.size());
+            if self
+                .budget
+                .spend(1 + unit.fields.len() + unit.methods.len())
+                .is_none()
+            {
+                return false;
+            }
             let mut usings: Vec<&Using> = unit.usings.iter().collect();
             if source.basic {
                 if let Some(project) = basic_project_of(basic_projects, &source.path) {
@@ -1061,7 +1130,9 @@ impl<'a> Follower<'a> {
             let mut nodes = Vec::new();
             for (number, kind) in unit.kinds.iter().enumerate() {
                 let mut node = ROOT;
-                self.budget.spend(kind.path.len() * 4);
+                if self.budget.spend(kind.path.len() * 4).is_none() {
+                    return false;
+                }
                 for word in &kind.path {
                     node = place(&mut self.places, &mut self.below, node, *word);
                 }
@@ -1085,6 +1156,7 @@ impl<'a> Follower<'a> {
             }
             self.nodes.push(nodes);
         }
+        true
     }
 
     fn below(&self, node: Node, word: Word, count: usize) -> Option<Node> {
@@ -1269,7 +1341,6 @@ impl<'a> Follower<'a> {
             true => None,
             false => self.walk(file, node, written, 0),
         };
-        let found = found.filter(|found| self.is_type(*found));
         if self.files[file].basic && found.is_none() {
             if let Some(end) = written
                 .path
@@ -1290,7 +1361,7 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        let mut out = match found {
+        let mut out = match found.filter(|found| self.is_type(*found)) {
             Some(found) => self.type_of(found),
             None => {
                 // What is called so without saying where it is from.
@@ -2611,7 +2682,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 _ => break,
             };
             let strength = match sign {
-                b'=' | ADDS | CHANGES => 1,
+                b'=' | ADDS | CHANGES | RESIZES => 1,
                 b'?' => 2,
                 OTHERWISE => 3,
                 EITHER => 4,
@@ -2632,7 +2703,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             self.at += 1;
             match sign {
-                b'=' | ADDS | CHANGES => {
+                b'=' | ADDS | CHANGES | RESIZES => {
                     let of = left.of.clone();
                     let right = self.binary(1, Some(&of));
                     self.set(&left, &right, sign);
@@ -2728,6 +2799,31 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// Something gets another value.
     fn set(&mut self, left: &Value, right: &Value, sign: u8) {
+        if sign == RESIZES {
+            let mut replacement = Value::of(left.of.clone());
+            if let Some(length) = right.number {
+                replacement.from = replacement.from.told(left.from.text.prefix(length));
+            }
+            if let Some(name) = left.local {
+                self.locals.insert(name, replacement);
+            } else if let Some(slot) = &left.slot {
+                if self.follows(&left.of) {
+                    if let Some(reader) = &mut self.reader {
+                        reader.into.missed(
+                            &reader.place.location,
+                            "has a Visual Basic array resize through a member that is not resolved",
+                        );
+                    }
+                }
+                self.set_member(
+                    (&slot.owner, &slot.object),
+                    slot.name,
+                    replacement,
+                    slot.line,
+                );
+            }
+            return;
+        }
         if let Some(name) = left.local {
             if let Some(local) = self.locals.get_mut(&name) {
                 local.bits |= right.bits;
@@ -3706,7 +3802,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// Whether the value here is only put somewhere.
     fn is_set(&self) -> bool {
-        self.is(b'=')
+        self.is(b'=') || self.is(RESIZES)
     }
 
     /// `<RSA, string>` where that can be nothing else.
