@@ -25,6 +25,7 @@ the lists under the table say what is known to go wrong.
 | Go | Source with an unrelated number | Yes | – | – | – | – | – | – | – | – | – |
 | C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
 | C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Framework password hashing in .NET | Identity options and BCrypt.Net work factors in C# | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
 | Bouncy Castle password hashing | JVM password generators and Argon2 builder methods in source | Yes | – | – | – | – | 3 of 3 | – | – | – | – |
 | Spring password encoders | Spring password encoders and a SecretKeyFactory field | Yes | – | 1 of 1 | – | – | 7 of 7 | – | – | – | – |
 | Spring password encoders | Spring password encoders invoked from Kotlin | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
@@ -392,6 +393,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
 | Spring password encoders | Java and Kotlin constructors and version-named presets | **Started** | **Started** |
+| Framework password hashing in .NET | ASP.NET Identity options and BCrypt.Net calls | Not yet | **Started** |
 | Bouncy Castle password generators | JVM generator and builder calls | Not yet | **Started** |
 | Generators used for secrets | Python, JavaScript, TypeScript, PHP and Ruby source | **Started** | – |
 | Certificates and keys | PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity | **Started** | – |

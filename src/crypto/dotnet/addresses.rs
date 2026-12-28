@@ -1128,7 +1128,11 @@ impl Run<'_, '_> {
         let value = match self.assembly.members.get(&token) {
             Some(member) => {
                 if super::is_password_call(member) {
-                    let index = if member.name == ".ctor" || shape.arguments.get(2) == Some(&0x08) {
+                    let index = if super::bcrypt_password(member) {
+                        1
+                    } else if member.name == "set_IterationCount" {
+                        0
+                    } else if member.name == ".ctor" || shape.arguments.get(2) == Some(&0x08) {
                         2
                     } else {
                         3

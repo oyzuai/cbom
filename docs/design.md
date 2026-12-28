@@ -263,6 +263,14 @@ on that factory. An unknown factory for a known key specification leaves an
 unread reason. The reader follows neither arbitrary factory-returning methods
 nor mutable field contents at runtime.
 
+C# source and IL report the number assigned to Identity's `IterationCount`
+and the work factor passed to BCrypt.Net's `HashPassword`. The Identity
+setting is separate evidence from the hasher call. The hasher's compatibility
+mode and configurable options determine which settings are used. The
+`Microsoft.Extensions.Identity.Core` 9.0.0 assembly identifies its V2 SHA-1
+and V3 SHA-512 implementations. V3's iteration count is chosen when it runs.
+An Identity type reference alone gives no fixed hash or iteration count.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new

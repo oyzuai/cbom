@@ -305,6 +305,43 @@ fn bouncy_castle_work_is_kept_where_the_builder_is_configured() {
 }
 
 #[test]
+fn identity_options_and_bcrypt_net_work_have_typed_source_evidence() {
+    let answer = walk::bytes(
+        include_bytes!("corpus/built/framework-password-dotnet.zip"),
+        "framework-password-dotnet.zip",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    for (name, key, expected) in [
+        (
+            "PBKDF2",
+            "iterations",
+            vec![
+                json!(140000),
+                json!(170000),
+                json!(210000),
+                json!("default applies"),
+                json!("chosen when it runs"),
+            ],
+        ),
+        (
+            "bcrypt",
+            "cost",
+            vec![json!(12), json!("chosen when it runs")],
+        ),
+    ] {
+        let seen: Vec<_> = occurrences(&answer, name)
+            .iter()
+            .filter_map(|place| place["password_stretching"].get(key))
+            .cloned()
+            .collect();
+        for one in expected {
+            assert!(seen.contains(&one), "{name} {key} {one}: {answer}");
+        }
+    }
+}
+
+#[test]
 fn compiled_java_and_dotnet_keep_the_same_iterations() {
     for (bytes, file, name, wanted) in [
         (

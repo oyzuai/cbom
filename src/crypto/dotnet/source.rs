@@ -1274,6 +1274,7 @@ struct Given {
     /// Some say which argument they are, and can come in another order.
     is_named: bool,
     iterations: Option<usize>,
+    work_factor: Option<usize>,
 }
 
 /// Goes through some code in the order that it runs.
@@ -2697,12 +2698,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let before = self.at;
             // `size: 2048`
             if self.code.name(self.at).is_some() && self.ahead(1) == What::Sign(b':') {
-                if self
+                match self
                     .code
                     .name(self.at)
-                    .is_some_and(|word| self.all.words.text(word) == "iterations")
+                    .map(|word| self.all.words.text(word))
                 {
-                    given.iterations = Some(given.values.len());
+                    Some("iterations") => given.iterations = Some(given.values.len()),
+                    Some("workFactor") => given.work_factor = Some(given.values.len()),
+                    _ => {}
                 }
                 self.at += 2;
                 given.is_named = true;
@@ -3175,6 +3178,25 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         if let Some(known) = all.known(of) {
+            if let [options] = types {
+                let is_identity = options.known().is_some_and(|option| {
+                    super::identity_type(
+                        API.types[option].space,
+                        API.types[option].name,
+                        b"PasswordHasherOptions",
+                    )
+                });
+                if is_identity
+                    && text == "Configure"
+                    && &*API.types[known].path
+                        == "Microsoft.Extensions.DependencyInjection.IServiceCollection"
+                {
+                    let mut callback = Type::of(Is::Outside(DELEGATE));
+                    callback.arguments = Rc::new([options.clone()]);
+                    self.arguments_for(|_| Some(callback.clone()));
+                    return Value::of(of.clone());
+                }
+            }
             let has = API
                 .line(known)
                 .any(|at| API.types[at].members.contains_key(text));
@@ -3549,14 +3571,22 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let text = given.values.iter().rev().find_map(|value| value.text);
             let text = text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
-            let iterations = given.iterations.or_else(|| {
-                (!given.is_named).then_some(
-                    if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
-                        2
-                    } else {
-                        3
-                    },
-                )
+            let bcrypt = super::bcrypt_password(&member);
+            let named = if bcrypt {
+                given.work_factor
+            } else {
+                given.iterations
+            };
+            let iterations = named.or_else(|| {
+                (!given.is_named).then_some(if bcrypt {
+                    1
+                } else if name == "set_IterationCount" {
+                    0
+                } else if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
+                    2
+                } else {
+                    3
+                })
             });
             let iterations = iterations
                 .and_then(|at| given.values.get(at))

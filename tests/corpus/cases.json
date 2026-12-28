@@ -1,5 +1,9 @@
 {
   "planted": {
+    "framework-password-dotnet": [
+      {"name": "PBKDF2", "kind": "password"},
+      {"name": "bcrypt", "kind": "password"}
+    ],
     "framework-password-bouncy": [
       {"name": "PBKDF2", "kind": "password"},
       {"name": "scrypt", "kind": "password"},
@@ -3731,6 +3735,14 @@
       "stack": "C#",
       "shape": "Source with an unrelated numeric return",
       "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "framework-password-dotnet.zip",
+      "stack": "Framework password hashing in .NET",
+      "shape": "Identity options and BCrypt.Net work factors in C#",
+      "planted": ["framework-password-dotnet"],
       "coverage": "covered",
       "source": true
     },

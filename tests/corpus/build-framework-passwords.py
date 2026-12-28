@@ -1,5 +1,6 @@
 """Build small framework password fixtures, without running the fixtures."""
 import argparse
+import os
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -73,6 +74,27 @@ class PasswordWork {
 }
 """
 
+IDENTITY = """\
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
+using BCrypt.Net;
+
+class Encoders {
+    void Run(string word, int configured, PasswordHasherOptions options) {
+        options.IterationCount = 140000;
+        options.IterationCount = configured;
+        var chosen = new PasswordHasherOptions { IterationCount = 170000 };
+        var hasher = new PasswordHasher<string>();
+        hasher.HashPassword(word, word);
+        BCrypt.HashPassword(word, workFactor: 12);
+        BCrypt.HashPassword(word, configured);
+        var builder = WebApplication.CreateBuilder();
+        builder.Services.Configure<PasswordHasherOptions>(o => o.IterationCount = 210000);
+    }
+}
+"""
+
 CLEAN = """\
 class Clean {
     static class BCryptPasswordEncoder { BCryptPasswordEncoder(int strength) {} }
@@ -97,10 +119,13 @@ def main():
     # javac 25.0.5 with --release 17 and the Maven Central 6.4.2 binary JAR.
     parser.add_argument("--spring-jar", type=Path)
     parser.add_argument("--published", type=Path, help="Spring Security Crypto 6.4.2 JAR")
+    # .NET SDK 10.0.100; the output assembly is data for the scanner.
+    parser.add_argument("--dotnet", action="store_true")
     args = parser.parse_args()
     archive("framework-password-java", {"Encoders.java": JAVA})
     archive("framework-password-kotlin", {"Encoders.kt": KOTLIN})
     archive("framework-password-bouncy", {"PasswordWork.java": BOUNCY})
+    archive("framework-password-dotnet", {"Encoders.cs": IDENTITY})
     archive("framework-password-java-clean", {"Clean.java": CLEAN})
     if args.published:
         factory = "org/springframework/security/crypto/factory/PasswordEncoderFactories.class"
@@ -120,6 +145,24 @@ def main():
             for stem, name in [("Encoders", "framework-password-java-classes"),
                                ("Clean", "framework-password-java-clean-classes")]:
                 archive(name, {p.name: p.read_bytes() for p in sorted(work.glob(f"{stem}*.class"))})
+    if args.dotnet:
+        with TemporaryDirectory(prefix="framework-dotnet-", dir=CORPUS) as tmp:
+            work = Path(tmp)
+            (work / "Encoders.cs").write_text(IDENTITY, encoding="utf-8")
+            (work / "Encoders.csproj").write_text("""\
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
+  </ItemGroup>
+</Project>
+""", encoding="utf-8")
+            env = dict(os.environ, NUGET_PACKAGES=str(work / "packages"))
+            subprocess.run(["dotnet", "build", str(work / "Encoders.csproj"), "-c", "Release",
+                            "-p:DebugType=none", "-o", str(work / "out")], env=env, check=True)
+            archive("framework-password-dotnet-assembly",
+                    {"Encoders.dll": (work / "out" / "Encoders.dll").read_bytes()})
 
 
 if __name__ == "__main__":

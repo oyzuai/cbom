@@ -10,6 +10,28 @@ use std::{
 /// Made by `tests/corpus/src/dotnet/api`.
 const TABLE: &str = include_str!("api.txt");
 
+// The password-specific members of external framework APIs used in source.
+const PASSWORDS: &str = "\
+BCrypt.Net.BCrypt
+ HashPassword(string)string
+ HashPassword(string,int)string
+ HashPassword(string,string)string
+Microsoft.AspNetCore.Builder.WebApplication
+ CreateBuilder()Microsoft.AspNetCore.Builder.WebApplicationBuilder
+ CreateBuilder(string[])Microsoft.AspNetCore.Builder.WebApplicationBuilder
+Microsoft.AspNetCore.Builder.WebApplicationBuilder
+ get_Services()Microsoft.Extensions.DependencyInjection.IServiceCollection
+Microsoft.Extensions.DependencyInjection.IServiceCollection
+Microsoft.AspNetCore.Identity.PasswordHasherOptions
+ .ctor()
+ get_IterationCount()int
+ set_IterationCount(int)
+Microsoft.AspNetCore.Identity.PasswordHasher`1
+ .ctor()
+ .ctor(?)
+ HashPassword(?,string)string
+ VerifyHashedPassword(?,string,string)?";
+
 pub(super) struct Type {
     /// With the namespace, and the type around it.
     pub path: Box<str>,
@@ -86,7 +108,11 @@ pub(super) static API: LazyLock<Api> = LazyLock::new(|| {
         telling: TELLING.iter().copied().collect(),
     };
     let mut bases = Vec::new();
-    for line in TABLE.lines().filter(|line| !line.starts_with('#')) {
+    for line in TABLE
+        .lines()
+        .chain(PASSWORDS.lines())
+        .filter(|line| !line.starts_with('#'))
+    {
         let Some(member) = line.strip_prefix(' ') else {
             let (path, base) = line.split_once(' ').unwrap_or((line, ""));
             let (_, name) = path.rsplit_once(['.', '~']).unwrap_or(("", path));
