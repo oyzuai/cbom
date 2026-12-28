@@ -10,6 +10,7 @@ macro_rules! word {
 
 mod bind;
 mod dkim;
+mod ech;
 mod private;
 mod zone;
 
@@ -49,6 +50,37 @@ fn algorithm(label: &str) -> Option<Algorithm> {
 
 fn missed(into: &mut Cryptography, file: &File, line: u32, reason: impl AsRef<str>) {
     into.missed(&format!("{}:{line}", name(file.path)), reason);
+}
+
+fn character_bytes(part: &str, out: &mut Vec<u8>) -> Option<()> {
+    let part = part
+        .strip_prefix('"')
+        .and_then(|part| part.strip_suffix('"'))
+        .unwrap_or(part);
+    let mut bytes = part.bytes();
+    while let Some(byte) = bytes.next() {
+        let value = if byte == b'\\' {
+            let first = bytes.next()?;
+            if first.is_ascii_digit() {
+                let (second, third) = (bytes.next()?, bytes.next()?);
+                if !second.is_ascii_digit() || !third.is_ascii_digit() {
+                    return None;
+                }
+                u8::try_from(
+                    u16::from(first - b'0') * 100
+                        + u16::from(second - b'0') * 10
+                        + u16::from(third - b'0'),
+                )
+                .ok()?
+            } else {
+                first
+            }
+        } else {
+            byte
+        };
+        out.push(value);
+    }
+    Some(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

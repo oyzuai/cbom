@@ -1,6 +1,6 @@
 //! Presentation format of DNS master files (RFC 1035, section 5).
 
-use super::{dkim, found, missed, Cryptography, File, Lexer, Syntax, SPENT};
+use super::{dkim, ech, found, missed, Cryptography, File, Lexer, Syntax, SPENT};
 use crate::crypto::{
     algorithms::{named, size, tls},
     material, settings,
@@ -252,6 +252,16 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         tlsa(data)
     } else if word!(kind, b"SSHFP") {
         sshfp(data)
+    } else if word!(kind, b"SVCB", b"HTTPS") && ordinary(kind, data) {
+        let parameters = &data[2..];
+        if parameters
+            .iter()
+            .any(|value| ech::parameter(value).is_some())
+        {
+            Some(Action::Ech(parameters))
+        } else {
+            return Row::Plain(true);
+        }
     } else if word!(
         kind,
         b"CERT",
@@ -568,6 +578,7 @@ enum Action<'a> {
     Nsec(u8),
     Tlsa(u8, u8, u8),
     Sshfp(u8, u8),
+    Ech(&'a [&'a str]),
     Delete,
 }
 
@@ -830,6 +841,7 @@ impl Action<'_> {
                     },
                 );
             }
+            Self::Ech(parameters) => ech::read(into, file, line, &label, parameters),
             Self::Delete => {}
         }
     }

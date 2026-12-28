@@ -1,0 +1,224 @@
+//! ECH configuration lists in service binding records (RFC 9848 and RFC 9849).
+
+use super::{character_bytes, found, missed, zone::base64_digits, Cryptography, File};
+use crate::crypto::{
+    algorithms::{named, Algorithm},
+    material,
+};
+
+const UNREAD: &str = "has an ECH configuration that is not read";
+
+pub(super) fn parameter(text: &str) -> Option<(bool, &str)> {
+    let (key, value) = text.split_once('=').unwrap_or((text, ""));
+    if word!(key, b"key5") {
+        Some((true, value))
+    } else if word!(key, b"ech", b"echconfig") {
+        Some((false, value))
+    } else {
+        None
+    }
+}
+
+pub(super) fn read(
+    into: &mut Cryptography,
+    file: &File,
+    line: u32,
+    kind: &str,
+    parameters: &[&str],
+) {
+    let label = format!("{kind} ECH");
+    let work = 16 + file.path.len().min(1024);
+    let mut seen = false;
+    for (wire, text) in parameters
+        .iter()
+        .filter_map(|parameter_text| parameter(parameter_text))
+    {
+        if seen {
+            missed(into, file, line, "has a repeated ECH parameter");
+        }
+        seen = true;
+        let mut bytes = Vec::new();
+        if character_bytes(text, &mut bytes).is_none() {
+            missed(into, file, line, UNREAD);
+            continue;
+        }
+        let decoded;
+        let payload = if wire && list(&bytes).is_some() {
+            Some(bytes.as_slice())
+        } else if base64_digits(bytes.iter().copied()) {
+            decoded = material::base64(&bytes);
+            decoded.as_deref()
+        } else {
+            None
+        };
+        let Some(mut configs) = payload.and_then(list) else {
+            missed(into, file, line, UNREAD);
+            continue;
+        };
+        while !configs.is_empty() {
+            if file.budget.spend(work).is_none() {
+                into.missed(file.path, crate::SPENT);
+                return;
+            }
+            let Some((version, contents)) = word16(&mut configs).zip(vector(&mut configs)) else {
+                missed(into, file, line, UNREAD);
+                break;
+            };
+            if version != 0xfe0d {
+                missed(
+                    into,
+                    file,
+                    line,
+                    format!("has an unknown ECH configuration version ({version:#06x})"),
+                );
+                continue;
+            }
+            let Some((kem, key_len, suites, extensions)) = config(contents) else {
+                missed(into, file, line, UNREAD);
+                continue;
+            };
+            if let Some((expected, algorithms)) = kem_algorithms(kem) {
+                if key_len != expected {
+                    missed(into, file, line, UNREAD);
+                }
+                for algorithm in algorithms.into_iter().flatten() {
+                    found(into, file, line, &label, algorithm);
+                }
+            } else {
+                unknown(into, file, line, "KEM", kem);
+            }
+            for suite in suites.chunks_exact(4) {
+                if file.budget.spend(work).is_none() {
+                    into.missed(file.path, crate::SPENT);
+                    return;
+                }
+                let kdf = u16::from_be_bytes([suite[0], suite[1]]);
+                let aead = u16::from_be_bytes([suite[2], suite[3]]);
+                if let Some(algorithm) = kdf_algorithm(kdf) {
+                    found(into, file, line, &label, algorithm);
+                } else {
+                    unknown(into, file, line, "KDF", kdf);
+                }
+                if let Some(algorithm) = aead_algorithm(aead) {
+                    found(into, file, line, &label, algorithm);
+                } else {
+                    unknown(into, file, line, "AEAD", aead);
+                }
+            }
+            if !extensions.is_empty() {
+                missed(
+                    into,
+                    file,
+                    line,
+                    "has ECH configuration extensions that are not read",
+                );
+            }
+        }
+    }
+}
+
+fn unknown(into: &mut Cryptography, file: &File, line: u32, field: &str, number: u16) {
+    missed(
+        into,
+        file,
+        line,
+        format!("has an unknown ECH HPKE {field} ({number:#06x})"),
+    );
+}
+
+fn take<'a>(bytes: &mut &'a [u8], size: usize) -> Option<&'a [u8]> {
+    let (here, rest) = bytes.split_at_checked(size)?;
+    *bytes = rest;
+    Some(here)
+}
+
+fn word16(bytes: &mut &[u8]) -> Option<u16> {
+    Some(u16::from_be_bytes(*take(bytes, 2)?.first_chunk()?))
+}
+
+fn vector<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let size = usize::from(word16(bytes)?);
+    take(bytes, size)
+}
+
+fn list(mut data: &[u8]) -> Option<&[u8]> {
+    let values = vector(&mut data)?;
+    (data.is_empty() && values.len() >= 4).then_some(values)
+}
+
+fn config(mut data: &[u8]) -> Option<(u16, usize, &[u8], &[u8])> {
+    take(&mut data, 1)?;
+    let kem = word16(&mut data)?;
+    let key = vector(&mut data)?;
+    let suites = vector(&mut data)?;
+    let &[_, name_length] = take(&mut data, 2)? else {
+        return None;
+    };
+    take(&mut data, usize::from(name_length))?;
+    let mut extensions = vector(&mut data)?;
+    if key.is_empty()
+        || suites.is_empty()
+        || !suites.len().is_multiple_of(4)
+        || name_length == 0
+        || !data.is_empty()
+    {
+        return None;
+    }
+    let contents = extensions;
+    while !extensions.is_empty() {
+        word16(&mut extensions)?;
+        vector(&mut extensions)?;
+    }
+    Some((kem, key.len(), suites, contents))
+}
+
+fn kem_algorithms(code: u16) -> Option<(usize, [Option<Algorithm>; 2])> {
+    let ec = |curve| named("ECDH").map(|algorithm| algorithm.with(Some(curve)));
+    let (length, algorithms) = match code {
+        0x0010 => (65, [ec("P-256"), None]),
+        0x0011 => (97, [ec("P-384"), None]),
+        0x0012 => (133, [ec("P-521"), None]),
+        0x0013 => (33, [ec("P-256"), None]),
+        0x0014 => (49, [ec("P-384"), None]),
+        0x0015 => (66, [ec("P-521"), None]),
+        0x0016 => (65, [ec("secp256k1"), None]),
+        0x0020 | 0x0022 => (32, [named("X25519"), None]),
+        0x0021 => (56, [named("X448"), None]),
+        0x0030 => (
+            1216,
+            [
+                named("X25519"),
+                named("Kyber").map(|algorithm| algorithm.with(Some("768"))),
+            ],
+        ),
+        0x0040 => (800, [named("ML-KEM-512"), None]),
+        0x0041 => (1184, [named("ML-KEM-768"), None]),
+        0x0042 => (1568, [named("ML-KEM-1024"), None]),
+        0x0050 => (1249, [named("ML-KEM-768"), ec("P-256")]),
+        0x0051 => (1665, [named("ML-KEM-1024"), ec("P-384")]),
+        0x647a => (1216, [named("ML-KEM-768"), named("X25519")]),
+        _ => return None,
+    };
+    Some((length, algorithms))
+}
+
+fn kdf_algorithm(code: u16) -> Option<Algorithm> {
+    let hash = match code {
+        1 => "SHA-256",
+        2 => "SHA-384",
+        3 => "SHA-512",
+        0x0010 => return named("SHAKE128"),
+        0x0011 => return named("SHAKE256"),
+        _ => return None,
+    };
+    named("HKDF").map(|algorithm| algorithm.with(Some(hash)))
+}
+
+fn aead_algorithm(code: u16) -> Option<Algorithm> {
+    match code {
+        1 => named("AES-GCM").map(|algorithm| algorithm.with(Some("128"))),
+        2 => named("AES-GCM").map(|algorithm| algorithm.with(Some("256"))),
+        3 => named("ChaCha20-Poly1305"),
+        _ => None,
+    }
+}

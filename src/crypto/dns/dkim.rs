@@ -1,6 +1,6 @@
 //! The DNS TXT key tag list from RFC 6376 and RFC 8463.
 
-use super::{found, missed, Cryptography, File};
+use super::{character_bytes, found, missed, Cryptography, File};
 use crate::crypto::{
     algorithms::{named, size},
     material,
@@ -13,33 +13,7 @@ fn text(data: &[&str]) -> Option<Vec<u8>> {
     }
     let mut text = Vec::new();
     for part in data {
-        let part = part
-            .strip_prefix('"')
-            .and_then(|part| part.strip_suffix('"'))
-            .unwrap_or(part);
-        let mut bytes = part.bytes();
-        while let Some(byte) = bytes.next() {
-            let byte = if byte != b'\\' {
-                byte
-            } else {
-                let first = bytes.next()?;
-                if first.is_ascii_digit() {
-                    let (second, third) = (bytes.next()?, bytes.next()?);
-                    if !second.is_ascii_digit() || !third.is_ascii_digit() {
-                        return None;
-                    }
-                    u8::try_from(
-                        u16::from(first - b'0') * 100
-                            + u16::from(second - b'0') * 10
-                            + u16::from(third - b'0'),
-                    )
-                    .ok()?
-                } else {
-                    first
-                }
-            };
-            text.push(byte);
-        }
+        character_bytes(part, &mut text)?;
     }
     Some(text)
 }
