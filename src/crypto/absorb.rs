@@ -90,7 +90,7 @@ impl Cryptography {
     }
 
     pub(crate) fn cacheable(&self) -> bool {
-        !self.is_source && self.dotnet.cacheable() && self.java.cacheable()
+        !self.is_source && !self.is_full && self.dotnet.cacheable() && self.java.cacheable()
     }
 
     /// The caller discards the attempt if the artifact would need its serial walk.
@@ -124,8 +124,11 @@ impl Cryptography {
             unread,
             notes,
             kept,
+            is_full,
         } = other;
         if is_source
+            || self.is_full
+            || is_full
             || self.is_source
             || self.names_all != names_all
             || self.packages != packages

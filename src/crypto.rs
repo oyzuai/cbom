@@ -455,6 +455,9 @@ pub struct Cryptography {
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
+    /// Something had no room, also if some was given back since.
+    #[serde(skip)]
+    is_full: bool,
 }
 
 /// What a file is to this detector.
@@ -660,7 +663,9 @@ impl Cryptography {
     /// Whether there is still room for a text this long.
     fn keep(&mut self, size: usize) -> bool {
         self.kept += size + size_of::<String>();
-        self.kept <= MAX_KEPT
+        let fits = self.kept <= MAX_KEPT;
+        self.is_full |= !fits;
+        fits
     }
 
     /// The same without taking it.
@@ -849,6 +854,12 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
             } else {
                 format!("{count} times, such as in ")
             };
+            if first.is_empty() {
+                return match count {
+                    1 => reason.clone(),
+                    _ => format!("{count} times: {reason}"),
+                };
+            }
             if short_paths {
                 let path = crate::text::coverage_path(first, &prefix, reason);
                 if path.is_empty() {
@@ -1081,7 +1092,7 @@ impl Detector for Cryptography {
 
     fn file(&mut self, file: &File) -> Look {
         let look = self.look(file);
-        if self.kept > MAX_KEPT {
+        if self.is_full {
             self.missed(file.path, NO_ROOM);
         }
         look
@@ -1117,7 +1128,7 @@ impl Detector for Cryptography {
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");
         }
-        if self.kept > MAX_KEPT && !self.unread.entries.contains_key(NO_ROOM) {
+        if self.is_full && !self.unread.entries.contains_key(NO_ROOM) {
             let mut places = self.findings.values().flat_map(|one| one.places.all.keys());
             let path = places.next().map(|(place, _)| place.location.clone());
             self.missed(&path.unwrap_or_default(), NO_ROOM);
