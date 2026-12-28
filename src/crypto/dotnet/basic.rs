@@ -711,7 +711,7 @@ impl<'a> Lower<'a> {
     pub fn parts(&mut self, parts: &[Part<'_>], opaque_end: bool, expression: bool) -> Result<()> {
         let mut statement = Vec::new();
         let mut groups = Vec::new();
-        let mut lambdas = Vec::new();
+        let mut lambdas = Vec::<&str>::new();
         let mut single_if = false;
         let mut conditional = 0_u32;
         let can_recover =
