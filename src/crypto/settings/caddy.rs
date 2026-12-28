@@ -328,7 +328,7 @@ fn read_file(reader: &mut Reader, text: &str) {
                     && name.ends_with(')')
                     && (name.starts_with('(') || name.starts_with("&(")) =>
             {
-                Scope::Deferred
+                Scope::Site
             }
             (None, _) => {
                 if words.iter().any(|word| variable(&word.text)) {
@@ -503,7 +503,8 @@ fn directive(
         }
         (Scope::Global, name) => {
             let ordinary = "admin debug default_bind email events filesystem grace_period http_port
-                https_port log metrics order persist_config servers shutdown_delay";
+                https_port log metrics order persist_config servers shutdown_delay storage_check
+                storage_clean_interval";
             if !ordinary.split_ascii_whitespace().any(|known| name == known) {
                 reader.missed_at(
                     name,
