@@ -257,6 +257,8 @@ the lists under the table say what is known to go wrong.
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | Rust | Crate, which is source | Yes | 3 of 3 | 7 of 7 | 4 of 4 | 2 of 2 | 3 of 3 | – | – | – | – |
+| Rust | Source using TLS libraries | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Rust | Source using plain connections and local types | Yes | – | – | – | – | – | – | – | – | – |
 | iOS | App in Swift with a framework in Objective-C (ipa) | In part, and it says so | 4 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
@@ -505,7 +507,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 - C and C++ source that connects with a library that brings TLS itself is only listed
   as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
-  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
+  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
+  connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).
 - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
   mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
   (#46). A client with OpenSSL that never asks for the check has none either, and that
