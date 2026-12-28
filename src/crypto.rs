@@ -899,7 +899,8 @@ impl Cryptography {
         mut facts: PlaceFacts,
         work: WorkParameters,
     ) -> &mut Finding {
-        if algorithm.in_signature {
+        let signature_context = algorithm.in_signature;
+        if signature_context {
             facts.uses |= use_bit("signature");
         }
         let algorithm = algorithm.without_use();
@@ -914,12 +915,14 @@ impl Cryptography {
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();
-        let listed_function =
-            if algorithm.primitive == Some("hash") && matches!(function, Some("sign" | "verify")) {
-                algorithm.only_function()
-            } else {
-                function
-            };
+        let listed_function = if signature_context
+            && algorithm.primitive == Some("hash")
+            && matches!(function, Some("sign" | "verify"))
+        {
+            algorithm.only_function()
+        } else {
+            function
+        };
         finding.functions.extend(listed_function.filter(|function| {
             !matches!(
                 *function,

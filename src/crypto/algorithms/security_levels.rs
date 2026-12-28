@@ -81,12 +81,7 @@ pub(crate) fn of(finding: &Value) -> Details {
         // SP 800-57 Part 1 Rev. 5 §5.6.1 and Table 2.
         // A modulus size alone does not identify a finite-field parameter set.
         (_, Some("DSA")) => details(None, Some(0), None),
-        (_, Some("FFDH")) => details(
-            parameter
-                .and_then(|set| ffdhe_strength(set).or_else(|| dh_strength(set.parse().ok()?))),
-            Some(0),
-            None,
-        ),
+        (_, Some("FFDH")) => details(parameter.and_then(ffdhe_strength), Some(0), None),
         _ => Details::default(),
     }
 }

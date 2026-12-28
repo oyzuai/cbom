@@ -191,10 +191,11 @@ lists both, and the choice is unknown. In an SSH list, a standalone
 `curve25519-sha256` entry is evaluated separately from the classical
 component of a hybrid on the same line.
 
-For a numbered DH modulus, the estimate uses the FFC column of
+For a numbered DH modulus, the gate estimates strength from the FFC column of
 [SP 800-57 Part 1 Rev. 5, May 2020, Table 2](https://doi.org/10.6028/NIST.SP.800-57pt1r5).
 A size between its published rows takes the lower estimate. An unspecified
-subgroup can lower the actual strength. Named `ffdhe` groups use
+subgroup can lower the actual strength, so a bare modulus still has no
+classical strength in the CBOM itself. Named `ffdhe` groups use
 [SP 800-56A Rev. 3, April 2018, Appendix D, Table 26](https://doi.org/10.6028/NIST.SP.800-56Ar3).
 
 IR 8547 section 4 describes earlier deadlines under EO 14412 and OMB M-26-15.

@@ -281,9 +281,6 @@ fn run(options: &Options) -> Result<u8, String> {
         })
         .collect();
     let reused: usize = scanned.iter().map(|artifact| artifact.reused).sum();
-    if reused != 0 {
-        eprintln!("{TOOL}: reused {reused} image layers from --kept");
-    }
     let cbom = (format == Format::CycloneDx).then(|| bill_with_reuse(&artifacts, reused));
     let report = rules
         .as_ref()
@@ -295,6 +292,14 @@ fn run(options: &Options) -> Result<u8, String> {
     let status = report.as_ref().map_or(0, |report| report.status());
     if let Some(report) = report.as_ref().filter(|_| format != Format::Json) {
         eprint!("{}", report.text());
+        if format != Format::Text {
+            for artifact in &scanned {
+                summary(&artifact.name, &artifact.answer);
+            }
+        }
+    }
+    if reused != 0 {
+        eprintln!("{TOOL}: reused {reused} image layers from --kept");
     }
     let bytes = match format {
         Format::Json => json_bytes(report.as_ref().ok_or("--format json requires --rules")?)?,
@@ -404,7 +409,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         }
         if format == Format::Text {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
-        } else {
+        } else if options.rules.is_none() || format == Format::Json {
             summary(&name, &answer);
         }
         scanned.push(Scanned {

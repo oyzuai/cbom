@@ -714,20 +714,26 @@ fn saved_size(item: crypto::RuleAlgorithm, name: &str, parameter: Option<&str>) 
 impl<'a> Asset<'a> {
     fn live(finding: &'a Value) -> Self {
         let parameter = finding["parameter"].as_str();
+        let name = finding["name"].as_str();
+        let family = finding["family"].as_str();
+        let item = name.and_then(catalog_name);
+        let bits = item.and_then(|item| known_size(item, parameter?));
         Self {
-            name: finding["name"].as_str(),
-            family: finding["family"].as_str(),
-            family_known: finding["name"]
-                .as_str()
-                .is_some_and(|name| name != "TLS" && catalog_name(name).is_some()),
+            name,
+            family,
+            family_known: name != Some("TLS") && item.is_some(),
             mode: finding["mode"].as_str(),
             curve: parameter.filter(|word| crypto::rule_curve(word)),
-            bits: finding["name"]
-                .as_str()
-                .and_then(catalog_name)
-                .and_then(|item| known_size(item, parameter?)),
+            bits,
             level: crypto::security_levels::of(finding)
                 .classical()
+                .or_else(|| {
+                    if family == Some("FFDH") {
+                        crypto::security_levels::dh_strength(bits?)
+                    } else {
+                        None
+                    }
+                })
                 .map(u64::from),
             reported_version: None,
             functions: 0,
