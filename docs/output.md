@@ -274,8 +274,20 @@ places. SARIF includes an occurrence's version object in the result's
 evaluates rules.
 
 Compared with v0.2.0, occurrence facts also appear in a scan that runs without
-rules. Their addition can change the CycloneDX serial number. Enabling rules
-does not change the CycloneDX document for the same scan.
+rules. When the list reaches its display limit, the report gives preference to
+signature evidence and distinct certificate-check settings and shipping answers.
+This can change which places appear in `evidence.occurrences` and the CycloneDX
+serial number. Enabling rules does not change the CycloneDX document for the same
+scan.
+
+`oyzu-cbom:retained-evidence` summarizes algorithm and protocol observations
+that the scan retained beyond the display limit. Its value is a JSON string with
+a common path `prefix` and a `places` object. Each key in `places` encodes a JSON
+object with the remaining path and the known facts, such as use, versions or
+certificate checking. The value counts observations that share those facts.
+`check` evaluates these summaries alongside the displayed occurrences. If the
+scanner could not retain every observation, the report records the resulting gap
+in coverage.
 
 ## What TLS and SSH offer by default
 
