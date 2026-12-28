@@ -6373,6 +6373,120 @@ fn rust_library_tls_reports_dynamic_addresses_and_calls() {
     );
 }
 
+const LETTRE: &str = "use lettre::transport::smtp::client::TlsParametersBuilder;
+struct Own { b: u8 }
+impl Own {
+    fn dangerous_accept_invalid_certs(self, _: bool) -> Self { self }
+    fn conv(self) -> TlsParametersBuilder { todo!() }
+    fn n() -> Self { todo!() }
+}
+struct H { o: TlsParametersBuilder }
+struct P { c: TlsParametersBuilder }
+";
+
+/// Whether a file says that the check of certificates is off.
+fn turns_off(source: &str) -> bool {
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    answer["findings"].to_string().contains("\"off\"")
+}
+
+#[test]
+fn a_rust_variable_hides_one_of_the_same_name() {
+    for body in [
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { if let Some(c) = o { c.CALL; } }",
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { match o { Some(c) => { c.CALL; } None => {} } }",
+        "fn f(c: Own, o: TlsParametersBuilder) { match o { P { .. } => {} c @ _ => c.CALL, } }",
+        "fn f(c: Own, o: P) { match o { P { c } => c.CALL, } }",
+        "fn f(c: Own, o: Vec<TlsParametersBuilder>) { for c in o { c.CALL; } }",
+        "fn f(c: Own, o: (TlsParametersBuilder, u8)) { let (c, d) = o; c.CALL; }",
+        "fn f(c: Own, p: P) { let P { c } = p; c.CALL; }",
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { let Some(c) = o else { return }; c.CALL; }",
+        "fn f(c: Own, mut o: Vec<TlsParametersBuilder>) { while let Some(c) = o.pop() { c.CALL; } }",
+        "fn f(c: Own, o: Option<TlsParametersBuilder>) { o.map(|c| c.CALL); }",
+        "fn g() { let c = Own::n(); fn h((c, _): (TlsParametersBuilder, u8)) { c.CALL; } }",
+    ] {
+        let body = body.replace("CALL", "dangerous_accept_invalid_certs(true)");
+        assert!(turns_off(&format!("{LETTRE}{body}")), "{body}");
+    }
+    // After the block it's the type of its own again.
+    for body in [
+        "fn f(c: Own, o: Option<u8>) { if let Some(c) = o { g(c); } c.CALL; }",
+        "fn f(c: Own, o: Option<u8>) { match o { Some(c) => g(c), None => {} } c.CALL; }",
+        "fn f(c: Own, o: Vec<u8>) { for c in o { g(c); } c.CALL; }",
+        "fn f(c: Own, o: Option<u8>) { o.map(|c| g(c)); c.CALL; }",
+        "fn f() { let c = Own { b: 1 }; c.CALL; }",
+        "fn f() { let c = Own::n(); c.CALL; }",
+        "fn f(o: Own) { let c = o; c.CALL; }",
+        "impl Own { fn g(self) { self.CALL; } }",
+    ] {
+        let body = body.replace("CALL", "dangerous_accept_invalid_certs(true)");
+        let answer = scan(
+            "lib.rs",
+            format!("{LETTRE}{body}").as_bytes(),
+            Limits::default(),
+        );
+        assert_eq!(names(&answer), [""; 0], "{body}");
+        assert_eq!(state(&answer), "covered", "{body}: {answer}");
+    }
+}
+
+#[test]
+fn what_follows_a_rust_value_decides_its_type() {
+    for body in [
+        "fn f(c: Own) { let d = c.conv(); d.CALL; }",
+        "fn f() { let d = Own::n().conv(); d.CALL; }",
+        "fn f() { let d = Own { b: 1 }.conv(); d.CALL; }",
+        "fn f(h: H) { let d = h.o; d.CALL; }",
+        "fn f(b: TlsParametersBuilder) { let d = H { o: b }.o; d.CALL; }",
+        "impl Own { fn a(self) { trait E { fn i(self); } impl E for TlsParametersBuilder { fn i(self) { self.CALL; } } } }",
+        "struct A; fn f<A: std::ops::Deref<Target = TlsParametersBuilder>>(c: A) { c.CALL; }",
+        "fn conv() -> Own { todo!() } fn f() { use other::conv; let d = conv(); d.CALL; }",
+    ] {
+        let body = body.replace("CALL", "dangerous_accept_invalid_certs(true)");
+        assert!(turns_off(&format!("{LETTRE}{body}")), "{body}");
+    }
+}
+
+#[test]
+fn addresses_that_rust_libraries_take_in_other_ways() {
+    for (source, is_off) in [
+        ("async fn f() { sqlx::MySqlPool::connect(\"mysql://h/d?sslmode=VERIFY_IDENTITY\").await; }", false),
+        ("async fn f() { sqlx::MySqlPool::connect(\"mysql://h/d?ssl-mode=verify_identity&sslmode=required\").await; }", true),
+        ("fn f() { let o: sqlx::postgres::PgConnectOptions = \"postgres://a/b\".parse().unwrap(); }", true),
+        ("fn f() { let i: redis::ConnectionInfo = \"rediss://a/#insecure\".parse().unwrap(); }", true),
+        ("fn f() { let i: redis::ConnectionInfo = \"rediss://a\".parse().unwrap(); }", false),
+    ] {
+        let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+        let is_told = names(&answer) == ["TLS"] || unread(&answer).contains("only known when it runs");
+        assert!(is_told, "{source}: {answer}");
+        assert!(is_off || !turns_off(source), "{source}: {answer}");
+    }
+    let disabled =
+        "async fn f() { sqlx::MySqlPool::connect(\"mysql://h/d?sslmode=DISABLED\").await; }";
+    let answer = scan("lib.rs", disabled.as_bytes(), Limits::default());
+    assert_eq!(names(&answer), [""; 0], "{answer}");
+    for source in [
+        "fn f() -> redis::ConnectionAddr { redis::ConnectionAddr::TcpTls { host: h(), port: 1, insecure: true, tls_params: None } }",
+        "fn f() { redis::Client::build_with_tls(address(), c()); }",
+        "fn f() { redis::sentinel::SentinelClient::build(vec![\"rediss://a\"], n(), None, t()); }",
+        "async fn f(connect_async: u8) { use tokio_tungstenite::connect_async; connect_async(address()).await; }",
+        "struct GreeterClient; mod m { use crate::pb::greeter_client::GreeterClient; async fn f() { GreeterClient::connect(address()).await; } }",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "only known when it runs");
+    }
+}
+
+#[test]
+fn what_rust_tls_costs_loses_no_other_finding() {
+    let calls = "Some(TlsParameters::builder(a)).map(|b|b.x());".repeat(18_000);
+    let source = format!(
+        "use lettre::transport::smtp::client::TlsParameters;\nfn f() {{ {calls} }}\nfn g() {{ openssl::hash::MessageDigest::md5(); }}\n"
+    );
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    assert!(names(&answer).contains(&"MD5".to_owned()), "{answer}");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
 #[test]
 fn repeated_rust_library_tls_calls_are_bounded() {
     let bytes = b"redis::Client::open::<String>(address());\n".repeat(300_000);
@@ -6381,6 +6495,376 @@ fn repeated_rust_library_tls_calls_are_bounded() {
         said.contains("only known when it runs") || said.contains("could not be"),
         "{said}"
     );
+}
+
+fn rust_tls_case(source: &str, checks: Option<&str>, reason: Option<&str>, tls: bool) {
+    let answer = scan("lib.rs", source.as_bytes(), Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let protocols: Vec<_> = findings.iter().filter(|row| row["name"] == "TLS").collect();
+    assert_eq!(protocols.len(), usize::from(tls), "{source}\n{answer}");
+    if let Some(protocol) = protocols.first() {
+        assert_eq!(
+            protocol["certificate_check"].as_str(),
+            checks,
+            "{source}\n{answer}"
+        );
+    }
+    if let Some(reason) = reason {
+        assert!(unread(&answer).contains(reason), "{source}\n{answer}");
+        assert_ne!(state(&answer), "covered", "{source}\n{answer}");
+    } else {
+        assert_eq!(state(&answer), "covered", "{source}\n{answer}");
+    }
+    if !tls {
+        assert!(findings.is_empty(), "{source}\n{answer}");
+    }
+}
+
+#[test]
+fn rust_tls_builder_types_and_settings() {
+    let mail = "use lettre::transport::smtp::client::{TlsParameters, TlsParametersBuilder};";
+    let decoy = "struct Other; impl Other { fn dangerous_accept_invalid_certs(self, _: bool) {} }";
+    for code in [
+        "fn f(b: TlsParametersBuilder) -> TlsParametersBuilder { b.dangerous_accept_invalid_certs(true) }",
+        "fn f() { let b: TlsParametersBuilder = make(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b = make(); b.dangerous_accept_invalid_certs(true); } fn make() -> TlsParametersBuilder { todo!() }",
+        "fn f() { let b; b = TlsParameters::builder(String::new()); b.dangerous_accept_invalid_certs(true); }",
+    ] {
+        rust_tls_case(&format!("{mail} {decoy} {code}"), Some("off"), None, true);
+    }
+    rust_tls_case(
+        &format!("{mail} fn f() {{ Some(TlsParameters::builder(String::new())).map(|b| b.dangerous_accept_invalid_certs(true)); }}"),
+        Some("off"), None, true,
+    );
+    rust_tls_case(
+        &format!("{mail} fn f(b: TlsParametersBuilder, flag: bool) {{ b.dangerous_accept_invalid_certs(flag); }}"),
+        None, Some("may turn the check"), false,
+    );
+    let own_in_module = "mod project {
+        struct TlsParametersBuilder;
+        impl TlsParametersBuilder { fn dangerous_accept_invalid_certs(self, _: bool) {} }
+        fn configure(b: TlsParametersBuilder) { b.dangerous_accept_invalid_certs(true); }
+    }";
+    rust_tls_case(&format!("{mail} {own_in_module}"), None, None, false);
+    rust_tls_case(
+        &format!("{mail} {own_in_module} fn configure(b: TlsParametersBuilder) {{ b.dangerous_accept_invalid_certs(true); }}"),
+        Some("off"), None, true,
+    );
+    for code in [
+        "fn f(b: Builder) { b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b: Builder = make(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b = make(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { let b; b = Builder::new(); b.dangerous_accept_invalid_certs(true); }",
+        "fn f() { Some(Builder::new()).map(|b| b.dangerous_accept_invalid_certs(true)); }",
+    ] {
+        let own = "struct Builder; impl Builder { fn new() -> Self { Self } fn dangerous_accept_invalid_certs(self, _: bool) {} } fn make() -> Builder { Builder }";
+        rust_tls_case(&format!("{mail} {own} {code}"), None, None, false);
+    }
+    for (source, check) in [
+        ("use lettre::SmtpTransport; fn f(b: Builder) { b.dangerous_accept_invalid_hostnames(true); }", Some("hostname-off")),
+        ("use redis::Client; fn f(b: Builder) { b.danger_accept_invalid_hostnames(true); }", Some("hostname-off")),
+        ("use sqlx::postgres::{PgConnectOptions, PgSslMode}; struct App { options: PgConnectOptions } impl App { fn f(self) { self.options.ssl_mode(PgSslMode::Prefer); } }", Some("off")),
+        ("use sqlx::postgres::{PgConnectOptions, PgSslMode}; fn f() { let g = |b: PgConnectOptions| b.ssl_mode(PgSslMode::VerifyCa); }", Some("hostname-off")),
+        ("use rumqttc::{MqttOptions, Transport}; fn f(b: MqttOptions) { b.set_transport(Transport::tls_with_default_config()); }", None),
+    ] {
+        rust_tls_case(source, check, None, true);
+    }
+    rust_tls_case(
+        "use tonic::transport::Endpoint; fn f(b: Builder) { b.tls_config_with_verifier(config(), verifier()); }",
+        None, Some("may turn the check"), true,
+    );
+    rust_tls_case(
+        "use rumqttc::{MqttOptions, Transport}; fn f(mut b: MqttOptions, t: Transport) { b.set_transport(t); }",
+        None, Some("may turn the check"), false,
+    );
+    for (library, method, args) in [
+        (
+            "lettre::SmtpTransport",
+            "dangerous_accept_invalid_hostnames",
+            "true",
+        ),
+        ("sqlx::PgPool", "ssl_mode", "()"),
+        (
+            "tonic::transport::Endpoint",
+            "tls_config_with_verifier",
+            "()",
+        ),
+        ("rumqttc::MqttOptions", "set_transport", "()"),
+    ] {
+        rust_tls_case(
+            &format!("use {library}; struct Builder; impl Builder {{ fn {method}<T>(self, _: T) {{}} }} struct App {{ options: Builder }} impl App {{ fn f(self) {{ self.options.{method}({args}); }} }}"),
+            None, None, false,
+        );
+    }
+}
+
+#[test]
+fn rust_tls_calls_inside_named_wrappers() {
+    rust_tls_case(
+        "use sqlx::PgPool;
+        pub struct Db { url: String }
+        impl Db { pub async fn connect(&self) { crate::options().connect(&self.url).await; } }
+        struct Other;
+        impl Other { fn connect(&self) {} }",
+        None,
+        Some("only known when it runs"),
+        false,
+    );
+    rust_tls_case(
+        "use sqlx::PgPool;
+        struct Builder;
+        impl Builder { fn connect(&self, _: &str) {} }
+        struct Db { url: String }
+        impl Db {
+            fn connect(&self) {}
+            fn open(&self, b: Builder) { self.connect(); b.connect(&self.url); }
+        }",
+        None,
+        None,
+        false,
+    );
+    rust_tls_case(
+        "use sqlx::postgres::PgSslMode;
+        struct Db;
+        impl Db { fn ssl_mode(&self) { crate::options().ssl_mode(PgSslMode::Prefer); } }",
+        Some("off"),
+        None,
+        true,
+    );
+    rust_tls_case(
+        "use sqlx::postgres::PgSslMode;
+        struct Builder;
+        impl Builder { fn ssl_mode(self, _: PgSslMode) {} }
+        struct Db { builder: Builder }
+        impl Db { fn ssl_mode(self) { self.builder.ssl_mode(PgSslMode::Prefer); } }",
+        None,
+        None,
+        false,
+    );
+    rust_tls_case(
+        "use lettre::transport::smtp::client::TlsParametersBuilder;
+        struct Mail;
+        impl Mail {
+            fn dangerous_accept_invalid_certs(&self) {
+                crate::builder().dangerous_accept_invalid_certs(true);
+            }
+        }",
+        Some("off"),
+        None,
+        true,
+    );
+    rust_tls_case(
+        "use lettre::transport::smtp::client::TlsParametersBuilder;
+        struct Builder;
+        impl Builder { fn dangerous_accept_invalid_certs(self, _: bool) {} }
+        fn builder() -> Builder { Builder }
+        struct Mail;
+        impl Mail {
+            fn dangerous_accept_invalid_certs(&self) {
+                builder().dangerous_accept_invalid_certs(true);
+            }
+        }",
+        None,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn rust_tls_typed_addresses() {
+    for code in [
+        r#"Endpoint::from(Uri::from_static("https://example.org"))"#,
+        r#"Endpoint::try_from("https://example.org")"#,
+        r#""https://example.org".parse::<Endpoint>()"#,
+    ] {
+        rust_tls_case(
+            &format!("use tonic::transport::Endpoint; use http::Uri; fn f() {{ {code}; }}"),
+            None,
+            None,
+            true,
+        );
+    }
+    rust_tls_case(
+        "use tonic::transport::Endpoint; fn f(uri: Uri) { let e: Endpoint = uri.into(); }",
+        None,
+        Some("only known when it runs"),
+        false,
+    );
+    rust_tls_case(
+        r#"use tonic::transport::{Endpoint, Uri}; fn f() { let uri = Uri::from_static("https://example.org"); let endpoint: Endpoint = uri.into(); }"#,
+        None,
+        None,
+        true,
+    );
+    for (source, checks) in [
+        (
+            r#"use sqlx::postgres::PgPoolOptions; async fn f(o: PgPoolOptions) -> Result<(), sqlx::Error> { o.connect_with("postgres://example.org/db?sslmode=require".parse()?).await?; Ok(()) }"#,
+            Some("off"),
+        ),
+        (
+            r#"use sqlx::postgres::PgPoolOptions; async fn f(o: PgPoolOptions) { o.connect("postgres://example.org/db?sslmode=verify-ca").await; }"#,
+            Some("hostname-off"),
+        ),
+        (
+            r#"use redis::Client as Store; fn f() { let client: Store = Store::open("rediss://example.org").unwrap(); }"#,
+            None,
+        ),
+    ] {
+        rust_tls_case(source, checks, None, true);
+    }
+    for code in [
+        "fn f(x: Builder) { x.connect(url()); }",
+        "fn f(x: Builder) { x.connect_with(options()); }",
+        "fn f(x: Builder) { x.connect_lazy(url()); }",
+    ] {
+        rust_tls_case(
+            &format!("use sqlx::PgPool; {code}"),
+            None,
+            Some("only known when it runs"),
+            false,
+        );
+    }
+    for method in ["connect", "connect_with", "connect_lazy", "open"] {
+        rust_tls_case(
+            &format!("use sqlx::PgPool; struct Builder; impl Builder {{ fn {method}(self, _: &str) {{}} }} fn f(b: Builder) {{ b.{method}(\"https://example.org\"); }}"),
+            None, None, false,
+        );
+    }
+    for code in [
+        r#"Local::from(Uri::from_static("https://example.org"));"#,
+        r#"Local::try_from("https://example.org");"#,
+        r#""https://example.org".parse::<Local>();"#,
+        "let e: Local = uri.into();",
+    ] {
+        let own = "struct Local;
+            impl Local { fn from(_: Uri) -> Self { Self } fn try_from(_: &str) -> Self { Self } }
+            impl From<Uri> for Local { fn from(_: Uri) -> Self { Self } }
+            impl std::str::FromStr for Local {
+                type Err = ();
+                fn from_str(_: &str) -> Result<Self, Self::Err> { Ok(Self) }
+            }";
+        rust_tls_case(
+            &format!("use tonic::transport::{{Endpoint, Uri}}; {own} fn f(uri: Uri) {{ {code} }}"),
+            None,
+            None,
+            false,
+        );
+    }
+    rust_tls_case(
+        r#"use tonic::transport::Endpoint; fn f() { Endpoint::from_static("https:example.org"); }"#,
+        None,
+        Some("only known when it runs"),
+        false,
+    );
+    rust_tls_case(
+        r#"use sqlx::PgPool; fn f() { PgPool::connect("postgres://example.org/db?sslmode=disable"); }"#,
+        None,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn rust_tls_generated_client_paths() {
+    for source in [
+        r#"mod proto { tonic::include_proto!("hello"); } use proto::greeter_client::GreeterClient; async fn f() { GreeterClient::connect("https://example.org").await; }"#,
+        r#"mod proto { tonic::include_proto!("hello"); } async fn f() { proto::greeter_client::GreeterClient::connect("https://example.org").await; }"#,
+        r#"use crate::proto::greeter_client::GreeterClient as Client; async fn f() { Client::connect("https://example.org").await; }"#,
+    ] {
+        rust_tls_case(source, None, None, true);
+    }
+    rust_tls_case(
+        r#"mod local_client { pub struct LocalClient; impl LocalClient { pub fn connect(_: &str) {} } } fn f() { local_client::LocalClient::connect("https://example.org"); }"#,
+        None,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn rust_tls_builders_in_another_file() {
+    for (source, dynamic) in [
+        (
+            &b"mod options; use sqlx::PgPool; fn f() { options::builder().connect(\"postgres://example.org/db\"); }"[..],
+            true,
+        ),
+        (
+            &b"mod options; use sqlx::PgPool; struct Builder; impl Builder { fn connect(self, _: &str) {} } fn f(b: Builder) { b.connect(\"postgres://example.org/db\"); }"[..],
+            false,
+        ),
+    ] {
+        let package = zip(&[
+            ("src/lib.rs", source),
+            (
+                "src/options.rs",
+                b"pub fn builder() -> sqlx::postgres::PgPoolOptions { sqlx::postgres::PgPoolOptions::new() }",
+            ),
+        ]);
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(&package, "source.zip", &mut [&mut detector], Limits::default());
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(findings.is_empty(), "{answer}");
+        assert_eq!(unread(&answer).contains("only known when it runs"), dynamic, "{answer}");
+        assert_eq!(state(&answer) == "covered", !dynamic, "{answer}");
+    }
+}
+
+#[test]
+fn rust_tls_in_other_forms() {
+    let mail = "use lettre::transport::smtp::client::TlsParametersBuilder; struct Own;";
+    let off = "b.dangerous_accept_invalid_certs(true)";
+    for body in [
+        "g(&|b| CALL);",
+        "let c = async |b| CALL;",
+        "let c = { |b| CALL };",
+        "let c = S { h: |b| CALL };",
+        "x(); |b| CALL",
+        "if let X { b } = (g(S { a: 1 })) { CALL; }",
+        "if let Some(b) = v.iter().find(|x| { x.y }) { CALL; }",
+        "if let Some(b) = match q { A => 1 } { CALL; }",
+        "for b in { g() } { CALL; }",
+        "match g() { Some(b) if { let z = 1; z > 0 } => CALL, _ => x };",
+    ] {
+        let source = format!("{mail} fn f(b: Own) {{ {} }}", body.replace("CALL", off));
+        assert!(turns_off(&source), "{source}");
+    }
+    // Lettre's builder comes from another file, and only its method says so.
+    let source = format!("use super::*; fn f(b: TlsParametersBuilder) {{ {off}; }}");
+    assert!(turns_off(&source), "{source}");
+
+    let runs = Some("only known when it runs");
+    for (source, checks, reason, tls) in [
+        ("#[cfg(not(test))] use sqlx::PgPool; #[cfg(test)] struct PgPool; fn f(u: &str) { PgPool::connect(u); }", None, runs, false),
+        ("#[cfg(not(test))] use redis::Client; #[cfg(test)] struct Client; fn f() { Client::open(\"rediss://h/\"); }", None, None, true),
+        ("use tonic::transport::{Server, ServerTlsConfig}; fn f() { Server::builder().tls_config(ServerTlsConfig::new()); }", None, None, true),
+        ("use tonic::transport::Server; fn f() { let mut b = Server::builder(); b = b.tls_config(c); }", None, None, true),
+        ("use tonic::transport::Server; fn f() { Server::builder().add_service(s).serve(a); }", None, None, false),
+        ("use sqlx::postgres::PgListener; fn f() { PgListener::connect(\"postgres://h/db\"); }", Some("off"), None, true),
+        ("use tonic::Request; use crate::pb::GreeterClient; fn f() { GreeterClient::connect(\"https://h\"); }", None, None, true),
+        ("use tonic::Request; use crate::pb::GreeterClient; fn f(u: String) { GreeterClient::connect(u); }", None, runs, false),
+        ("use tonic::Request; struct OwnClient; impl OwnClient { fn connect(u: &str) {} } fn f() { OwnClient::connect(\"https://h\"); }", None, None, false),
+        ("use tonic::codegen::*; fn f() {}", None, None, false),
+        ("use sqlx::PgPool; fn f(p: PgPool, a: u8, b: u8) -> u8 { a | b | 1 }", None, None, false),
+    ] {
+        rust_tls_case(source, checks, reason, tls);
+    }
+}
+
+#[test]
+fn rust_types_of_one_name_in_many_modules_are_paid_for() {
+    let modules: String = (0..30_000)
+        .map(|at| format!("mod a{at}{{struct C;}}\n"))
+        .collect();
+    let source = format!(
+        "use sqlx::PgPool;\n{modules}fn f(){{{}}}",
+        "y::C::q;".repeat(30_000)
+    );
+    let limits = Limits {
+        work: 8 << 20,
+        ..Limits::default()
+    };
+    let answer = scan("lib.rs", source.as_bytes(), limits);
+    assert!(unread(&answer).contains("too much work"), "{answer}");
 }
 
 #[test]
