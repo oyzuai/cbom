@@ -1658,7 +1658,8 @@ pub(super) fn ssh_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool
     };
     let is_end = |c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'');
     let mut words = line.split(is_end).filter(|word| !word.is_empty());
-    let mut is_broken = false;
+    let has_keys = file.name() == "authorized_keys" || file.name().ends_with(".pub");
+    let (mut is_broken, mut is_damaged) = (false, false);
     while let Some(word) = words.next() {
         // `key=ssh-ed25519 AAAA...`
         let kind = word.rsplit('=').next().unwrap_or(word);
@@ -1679,8 +1680,13 @@ pub(super) fn ssh_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool
             base64(blob.as_bytes()).and_then(|public| ssh_public(&public, Some(kind.as_bytes())))
         else {
             is_broken = true;
+            // Every key begins like this, and nothing in an option does.
+            is_damaged |= blob.starts_with("AAAA");
             continue;
         };
+        if is_damaged && has_keys {
+            into.missed(file.path, "has an SSH public key that could not be read");
+        }
         let behind = blob.as_ptr() as usize + blob.len() - line.as_ptr() as usize;
         let is_comment =
             has_ssh_keys(file.name()) && kind == word && !line[behind..].contains(['"', '\'']);
@@ -1697,7 +1703,7 @@ pub(super) fn ssh_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool
         );
         return true;
     }
-    if is_broken && (file.name() == "authorized_keys" || file.name().ends_with(".pub")) {
+    if is_broken && has_keys {
         into.missed(file.path, "has an SSH public key that could not be read");
     }
     false

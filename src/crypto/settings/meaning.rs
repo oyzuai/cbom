@@ -457,23 +457,29 @@ impl Reader<'_, '_> {
                 });
         let shown = super::super::name(original);
         let leaf = low(name);
-        if is_secret(&leaf) {
+        let is_secret = is_secret(&leaf);
+        // In a list of ciphers the others are told first.
+        let is_listed = leaf.contains("cipher")
+            && kept(value.trim()).is_none()
+            && value.split(':').next().is_some_and(names_any);
+        if !is_listed && self.password_hash(value, &shown, line) {
+            return;
+        }
+        if is_secret {
             self.secret_choice(&shown, value, line);
             return;
         }
-        if self.password_hash(value, &shown, line) {
-            return;
-        }
-        let value = if !literal && value.contains('$') {
+        let filled = if !literal && value.contains('$') {
             Cow::Owned(super::lines::variables(value))
         } else {
             Cow::Borrowed(value)
         };
+        let said = self.said;
         self.interpret(
             &Setting {
                 name: name_of_choice(name, &leaf),
                 shown: &shown,
-                value: &value,
+                value: &filled,
                 line,
                 tls: path.tls || command,
                 named: path.named,
@@ -482,12 +488,27 @@ impl Reader<'_, '_> {
             },
             SettingMode::CompatibleLine,
         );
+        self.unknown_password(said, value, &shown, line);
+    }
+
+    /// Where nothing was told of a setting since `said`, it can still have what is
+    /// kept of a password in a form that isn't known.
+    pub(super) fn unknown_password(&mut self, said: usize, value: &str, shown: &str, line: u32) {
+        if self.said == said && may_be_kept(value, false) {
+            self.missed(shown, line, UNKNOWN);
+        }
     }
 
     /// A password hash uses the same dollar signs as a variable, so this comes
     /// before those are looked for.
     pub(super) fn password_hash(&mut self, value: &str, shown: &str, line: u32) -> bool {
-        value.len() <= MAX_VALUE && self.kept_password(value.trim(), shown, line)
+        let value = value.trim();
+        if value.len() > MAX_VALUE {
+            return false;
+        }
+        // Docker Compose takes two dollar signs for one.
+        self.kept_password(value, shown, line)
+            || value.contains("$$") && self.kept_password(&value.replace("$$", "$"), shown, line)
     }
 
     /// A file of an unknown program has no program-specific defaults, and its
@@ -632,7 +653,12 @@ impl Reader<'_, '_> {
             return;
         }
         let is_command = matches!(leaf, "run" | "command");
+        // As Java writes them: `RSA/ECB/OAEPWithSHA-256AndMGF1Padding`.
+        let is_java = value.to_ascii_lowercase().ends_with("padding")
+            && value.split('/').count() == 3
+            && value.split('/').next().is_some_and(names_any);
         if names_one(value)
+            || is_java
             || names_any(value) && (is_command || is_joined(value) || is_mixed(value))
         {
             let reason = if is_open(value) { CHOSEN } else { UNKNOWN };
@@ -642,11 +668,11 @@ impl Reader<'_, '_> {
 
     fn secret_choice(&mut self, shown: &str, value: &str, line: u32) {
         let value = value.trim();
-        if !specific_name(value) {
-            return;
-        }
-        if let Some(algorithms) = names::algorithms(value) {
+        let algorithms = specific_name(value).then(|| names::algorithms(value));
+        if let Some(algorithms) = algorithms.flatten() {
             self.set(&algorithms, shown, line);
+        } else if may_be_kept(value, true) {
+            self.missed(shown, line, UNKNOWN);
         }
     }
 
@@ -1978,6 +2004,74 @@ fn is_hash(value: &str) -> bool {
         })
 }
 
+/// Whether a text looks like what is kept of a password, in whatever form:
+/// `$NAME$...`, `NAME$...`, `{NAME}...` or `NAME:...`. The last also looks like
+/// other things, so it takes a `$` behind it or a name that says it is a secret.
+pub(super) fn may_be_kept(value: &str, is_secret: bool) -> bool {
+    const LONGEST: usize = 40;
+    // Those of `crypt` that don't say what they are.
+    const SHORT: &[&str] = &["y", "gy", "3", "8", "9", "H", "P", "S"];
+    if value.len() > MAX_VALUE {
+        return names_any(value);
+    }
+    let is_inside = |byte: &u8| byte.is_ascii_alphanumeric() || b"-_@.+/".contains(byte);
+    // The hash of a file, or a key made from one.
+    if is_hash(value) {
+        return false;
+    }
+    let mut before = b' ';
+    for (at, byte) in value.bytes().enumerate() {
+        let starts = before.is_ascii_whitespace() || b":,;'\"".contains(&before);
+        before = byte;
+        if !starts {
+            continue;
+        }
+        let opened = matches!(byte, b'$' | b'{');
+        let text = &value.as_bytes()[at + usize::from(opened)..];
+        let length = text
+            .iter()
+            .take(LONGEST)
+            .take_while(|b| is_inside(b))
+            .count();
+        let (word, rest) = text.split_at(length);
+        // As PostgreSQL writes them.
+        let hash = word.strip_prefix(b"md5").filter(|hash| hash.len() == 32);
+        if hash.is_some_and(|hash| hash.iter().all(u8::is_ascii_hexdigit)) {
+            return true;
+        }
+        let Some((end, rest)) = rest.split_first().filter(|(_, rest)| rest.len() > 20) else {
+            continue;
+        };
+        let word = std::str::from_utf8(word).unwrap_or_default();
+        let is_kept = match (byte, end) {
+            (b'$', b'$') => SHORT.contains(&word) || names_any(word),
+            (b'{', b'}') => names_any(word),
+            (b'$' | b'{', _) => false,
+            (_, b'$') => names_any(word),
+            (_, b':') => names_any(word) && (is_secret || rest.contains(&b'$')),
+            _ => false,
+        };
+        if is_kept {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a text begins with what is kept of a password. Only its start is looked at.
+pub(super) fn begins_kept(text: &str) -> bool {
+    let name = text.as_bytes().get(1..).unwrap_or_default();
+    if !name.iter().take(48).any(|byte| matches!(byte, b'}' | b'$')) {
+        return false;
+    }
+    let end = (0..=text.len().min(256))
+        .rev()
+        .find(|end| text.is_char_boundary(*end));
+    let start = &text[..end.unwrap_or(0)];
+    let start = start.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"'));
+    start.take(1).any(|start| kept(start).is_some())
+}
+
 /// How a password is kept, by the start of what is kept of it. The programs that
 /// check it go by the same.
 fn kept(value: &str) -> Option<(&'static str, WorkParameters)> {
@@ -1985,14 +2079,19 @@ fn kept(value: &str) -> Option<(&'static str, WorkParameters)> {
         .strip_prefix('{')
         .and_then(|rest| rest.split_once('}'))
     {
+        let is_any = |names: &[&str]| names.iter().any(|name| kind.eq_ignore_ascii_case(name));
         let name = match kind {
-            "SHA" | "SSHA" => "SHA-1",
-            "SHA256" | "SSHA256" => "SHA-256",
-            "SHA512" | "SSHA512" => "SHA-512",
-            "MD5" | "SMD5" => "MD5",
-            // As Spring writes them.
-            "SHA-1" => "SHA-1",
-            "SHA-256" | "sha256" => "SHA-256",
+            // The last of each as Spring writes them.
+            _ if is_any(&["SHA", "SSHA", "SHA-1"]) => "SHA-1",
+            _ if is_any(&["SHA256", "SSHA256", "SHA-256"]) => "SHA-256",
+            _ if is_any(&["SHA512", "SSHA512", "SHA-512"]) => "SHA-512",
+            _ if is_any(&["MD5", "SMD5"]) => "MD5",
+            // What comes after it says which one.
+            _ if is_any(&["CRYPT", "SHA256-CRYPT", "SHA512-CRYPT", "BLF-CRYPT"])
+                && rest.starts_with('$') =>
+            {
+                return kept(rest);
+            }
             "bcrypt" => "bcrypt",
             _ if kind.starts_with("pbkdf2") => "PBKDF2",
             _ if kind.starts_with("scrypt") => "scrypt",

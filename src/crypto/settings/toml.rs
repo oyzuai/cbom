@@ -470,7 +470,9 @@ impl<'a> Toml<'a, '_> {
                 let is_kept = value.contains(['$', '{'])
                     && reader.password_hash(value, &path.shown(name), line);
                 if !is_kept {
+                    let said = reader.said;
                     reader.generic(path, name, value, line, list);
+                    reader.unknown_password(said, value, &path.shown(name), line);
                 }
             }
             Value::Array(values) => {
