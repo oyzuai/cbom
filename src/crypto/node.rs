@@ -18,7 +18,8 @@ use super::{
     checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
     native::wasm,
-    settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
+    settings, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, LIBRARY,
+    MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
@@ -806,6 +807,7 @@ fn code(
         let one = size_of::<Waiting>()
             + place.location.len()
             + place.symbol.len()
+            + size_of_val(&*found.work)
             + callers.len() * size_of::<(Arc<str>, map::Place)>();
         let start = at(found.token).filter(|_| into.has_room(size + one));
         let Some(start) = start else {
@@ -934,7 +936,7 @@ impl Found {
             into.found_checked(self.checks, place);
             return;
         }
-        let finding = into.found(self.algorithm, self.function, place);
+        let finding = into.found_with_work(self.algorithm, self.function, place, self.work);
         finding.paddings.extend(self.padding);
         finding.versions.extend(self.version);
     }
@@ -951,6 +953,7 @@ struct Found {
     /// Nothing shows that it is used.
     is_present: bool,
     checks: Checks,
+    work: WorkParameters,
 }
 
 impl<'de> serde::Deserialize<'de> for Found {
@@ -966,6 +969,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             token: u32,
             is_present: bool,
             checks: Checks,
+            work: crate::crypto::SavedWork,
         }
         let Saved {
             algorithm,
@@ -976,6 +980,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             token,
             is_present,
             checks,
+            work,
         } = serde::Deserialize::deserialize(deserializer)?;
         Ok(Self {
             algorithm,
@@ -986,6 +991,7 @@ impl<'de> serde::Deserialize<'de> for Found {
             token,
             is_present,
             checks,
+            work: work.0,
         })
     }
 }
@@ -1103,6 +1109,7 @@ impl Reader<'_> {
                 token,
                 is_present: false,
                 checks: Checks::Unseen,
+                work: Box::default(),
             });
         }
     }
@@ -1781,7 +1788,126 @@ impl Reader<'_> {
     }
 
     fn hit(&mut self, algorithm: Algorithm, asked: &Asked) {
+        let before = self.found.len();
         self.add(algorithm, asked.function, asked.symbol.clone(), asked.token);
+        if self.found.len() > before
+            && matches!(algorithm.name, "PBKDF2" | "scrypt" | "Argon2" | "bcrypt")
+        {
+            let work = self.work(asked);
+            self.found[before].work = work;
+        }
+    }
+
+    fn work(&self, asked: &Asked) -> WorkParameters {
+        let Some(arguments) = asked.arguments else {
+            return Box::default();
+        };
+        let positional: &[(&str, usize)] = match asked.symbol.as_str() {
+            "crypto.pbkdf2"
+            | "crypto.pbkdf2Sync"
+            | "pbkdf2.pbkdf2"
+            | "pbkdf2.pbkdf2Sync"
+            | "node-forge.pkcs5.pbkdf2" => &[("iterations", 2)],
+            "bcrypt.hash" | "bcrypt.hashSync" => &[("cost", 1)],
+            "scrypt-js.scrypt" | "scrypt-js.syncScrypt" | "scryptsy" => {
+                &[("n", 2), ("r", 3), ("p", 4)]
+            }
+            _ => &[],
+        };
+        if !positional.is_empty() {
+            return positional
+                .iter()
+                .map(|&(name, index)| {
+                    let value = if has_spread(&self.program, arguments, index) {
+                        WorkValue::AtRuntime
+                    } else {
+                        work_number(self.argument(asked, index).as_ref())
+                    };
+                    (name, value)
+                })
+                .collect();
+        }
+
+        let (index, keys, default): (_, &[(&str, &str, Option<&str>)], _) =
+            match asked.symbol.as_str() {
+                "crypto.scrypt" | "crypto.scryptSync" => (
+                    3,
+                    &[
+                        ("n", "N", Some("cost")),
+                        ("r", "r", Some("blockSize")),
+                        ("p", "p", Some("parallelization")),
+                    ],
+                    true,
+                ),
+                "crypto.argon2" | "crypto.argon2Sync" => (
+                    1,
+                    &[
+                        ("memory-kib", "memory", None),
+                        ("passes", "passes", None),
+                        ("lanes", "parallelism", None),
+                    ],
+                    false,
+                ),
+                "argon2.hash" => (
+                    1,
+                    &[
+                        ("memory-kib", "memoryCost", None),
+                        ("passes", "timeCost", None),
+                        ("lanes", "parallelism", None),
+                    ],
+                    true,
+                ),
+                "crypto-js.pbkdf2" | "crypto-js.PBKDF2" => {
+                    (2, &[("iterations", "iterations", None)], true)
+                }
+                _ => return Box::default(),
+            };
+        let options = self.argument(asked, index);
+        let here = asked.place(index);
+        keys.iter()
+            .map(|&(name, key, alias)| {
+                let work = if has_spread(&self.program, arguments, index) {
+                    WorkValue::AtRuntime
+                } else {
+                    self.work_option(options.as_ref(), here, key, alias, default)
+                };
+                (name, work)
+            })
+            .collect()
+    }
+
+    fn work_option(
+        &self,
+        options: Option<&Values>,
+        here: Option<(u32, u32)>,
+        key: &str,
+        alias: Option<&str>,
+        default: bool,
+    ) -> WorkValue {
+        let absent = if default {
+            WorkValue::Default
+        } else {
+            WorkValue::AtRuntime
+        };
+        let Some(options) = options else {
+            return absent;
+        };
+        let mut values = options.known.iter();
+        let Some(Value::Object(open)) = values.next() else {
+            return WorkValue::AtRuntime;
+        };
+        if options.open || values.next().is_some() {
+            return WorkValue::AtRuntime;
+        }
+        let property = |key: &str| {
+            self.program
+                .option(*open, key.as_bytes(), here, Program::DEPTH)
+        };
+        match (property(key), alias.and_then(property)) {
+            (Some(value), None) | (None, Some(value)) => work_number(Some(&value)),
+            (None, None) if !self.program.property(*open, key.as_bytes()).1 => absent,
+            _ => WorkValue::AtRuntime,
+        }
     }
 
     /// The values of an argument, or none if it isn't there.
@@ -2181,6 +2307,23 @@ fn is_window(name: &[u8]) -> bool {
         name,
         b"window" | b"self" | b"globalThis" | b"global" | b"top" | b"parent"
     )
+}
+
+fn has_spread(program: &Program, arguments: &[(u32, u32)], index: usize) -> bool {
+    arguments
+        .iter()
+        .take(index + 1)
+        .any(|&(start, _)| program.text(start) == b"...")
+}
+
+fn work_number(values: Option<&Values>) -> WorkValue {
+    let number = values
+        .filter(|values| !values.open && values.known.len() == 1)
+        .and_then(|values| match values.known.first()? {
+            Value::Number(number) => Some(*number),
+            _ => None,
+        });
+    WorkValue::number(number)
 }
 
 fn number(values: &Values) -> Option<i32> {

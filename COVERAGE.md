@@ -11,6 +11,28 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
+| Rust | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Ruby | Source with OpenSSL KDF arguments and bcrypt cost | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
+| Ruby | Source with an unrelated function | Yes | – | – | – | – | – | – | – | – | – |
+| PHP | Source with bcrypt and Argon2 work options | Yes | – | – | – | – | 2 of 2 | – | – | – | – |
+| PHP | Source with an unrelated function | Yes | – | – | – | – | – | – | – | – | – |
+| Server settings | Stored password schemes with synthetic fields made from made-up words | Yes | – | 1 of 1 | – | – | 2 of 2 | – | – | – | – |
+| Server settings | Password file with a locked account | Yes | – | – | – | – | – | – | – | – | – |
+| C and C++ | Source calling OpenSSL PBKDF2 | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| C and C++ | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Go | Source with PBKDF2, scrypt, Argon2 and bcrypt arguments | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
+| Go | Source with an unrelated number | Yes | – | – | – | – | – | – | – | – | – |
+| C# | Source with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
+| C# | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
+| Java | Source with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Java | Classes with PBKDF2 key specifications | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| .NET | Assembly with PBKDF2 constructors | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
+| Java | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – | – |
+| Node.js | Source with PBKDF2 iterations and scrypt and Argon2 options | Yes | – | 1 of 1 | – | – | 3 of 3 | – | – | – | – |
+| Node.js | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – | – |
+| Python | Source with PBKDF2 iterations and scrypt parameters | Yes | – | 1 of 1 | – | – | 2 of 2 | – | – | – | – |
+| Python | Source with unrelated calls taking numbers | Yes | – | – | – | – | – | – | – | – | – |
 | Browser and editor extensions | CRX2, RSA/SHA-1 header and minified Web Crypto without a source map | Yes | – | 2 of 2 | 2 of 2 | – | – | – | – | – | – |
 | Browser and editor extensions | CRX3, RSA/SHA-256 and P-256/SHA-256 proofs and minified Web Crypto | Yes | – | 3 of 3 | 4 of 4 | – | – | – | – | – | – |
 | Browser and editor extensions | Unsigned CRX3 fixture with a clean payload | In part, and it says so | – | – | – | – | – | – | – | – | – |
@@ -36,6 +58,13 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Java | Source with password, SSH and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
+| Kotlin | Source with password, sodium and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Java | Calls of password and SSH libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
+| Kotlin | Calls of password and sodium libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Java | Source with Tink parameters and a Bouncy Castle parser | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
+| Java | Tink parameters and a Bouncy Castle parser that are elsewhere | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
+| Java | Java and Kotlin source with a class from the same project | Yes | – | – | – | – | – | – | – | – | – |
 | Java | Jar that leaves it to libraries beside it | In part, and it says so | 1 of 1 | 8 of 8 | 1 of 1 | – | – | – | – | – | – |
 | Java | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Java | Jar | In part, and it says so | 6 of 6 | 7 of 7 | 6 of 6 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – |
@@ -115,6 +144,14 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – | – |
 | C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with LibTomCrypt | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Program for Linux with LibTomCrypt, whose descriptor is copied into it | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with Crypto++ | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with Botan | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with NSS | In part, and it says so | 1 of 1 | – | – | – | – | – | – | – | – |
+| System cryptography libraries | Library for Linux with a find_hash of its own | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| System cryptography libraries | C and C++ source calling LibTomCrypt, Crypto++, Botan and NSS | Yes | 1 of 1 | 3 of 3 | – | – | – | – | – | – | – |
+| System cryptography libraries | C source with a project-local find_hash | Yes | – | – | – | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
@@ -206,6 +243,8 @@ the lists under the table say what is known to go wrong.
   In: Python (Wheel with only compiled files).
 - PBKDF2. It was built into the code that uses it, and its name is gone.
   In: Rust (Program for Linux on x86-64); Rust (Program for macOS on ARM).
+- SHA-384. The name is given to Botan as a text of C++, which is not followed.
+  In: System cryptography libraries (Library for Linux with Botan).
 - RC2-ECB. The call is looked up by its name, which is reported.
   In: Java (Jar that asks by reflection); Android (App with a cryptography library made smaller into it, beside its mapping file).
 - HKDF. Nothing that is left tells it.
@@ -300,8 +339,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs | **Started** | **Started** |
-| Java | Classes, jar, war, ear | **Started** | **Started** |
+| Go | Programs, source ZIPs | **Started** | **Started** |
+| Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala, Groovy, Clojure | The same as Java's, but not tested | Not yet | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
@@ -309,10 +348,10 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
 | Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, Electron, Deno and Bun programs | **Started** | **Started** |
-| Python | Wheels, sdists, zipapps, PyInstaller programs | **Started** | **Started** |
+| JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
+| Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates | **Started** | **Started** |
-| C, C++ | Programs, libraries, archives | **Started** | **Started** |
+| C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
@@ -369,6 +408,13 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
 | Settings of IIS | applicationHost.config, web.config, appcmd, netsh, PowerShell | **Started** | **Started** |
+
+### System libraries
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| LibTomCrypt, Crypto++, Botan, NSS | Native imports, C and C++ source | **Started** | **Started** |
+| libxcrypt, libssh, libssh2, s2n, Kerberos | Native imports, C and C++ source | Not yet | Not yet |
 
 ## Where an answer can look cleaner than it is
 
@@ -440,10 +486,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   is not seen.
 - A Java method that is looked up by its name is reported if it can be one that
   gives an algorithm. That is said for each file, and not which algorithm it is.
-- Java source that uses a library for cryptography, such as `DigestUtils` or
-  `Hashing`, is reported as not read, and so is a class that is made to be an
-  algorithm. This goes by a list of libraries. One that isn't in it is not
-  looked for yet, and nothing is said.
+- Java and Kotlin source report unexplained uses of known libraries. For
+  unlisted libraries they look for whole words such as `crypto` or `jwt`
+  in imports and resolved type names. Unlisted names without a word on
+  that list can go unreported.
 - C# source that uses a library for cryptography, such as `BCrypt.Net`, is
   reported as not read, by a list of libraries. One that isn't in it is not
   looked for yet, and nothing is said.

@@ -63,7 +63,9 @@ target of its own: nothing but another entry in that file.
 [Fuzzing](../.github/workflows/fuzz.yml) runs each target for four hours on `main`, and
 goes on from what it learned the night before. What it finds, with the file that does it,
 is under Security, where only those who may write here can look. Each stays open there
-until its file is read well: the next night tries that first.
+until its file is read well: the next night tries that first. From a terminal, maintainers
+get what is open, encrypted for one time as above, with
+`python3 .github/checks/fuzz_find.py --open found`.
 
 Its log, its jobs and what it leaves behind are public. None of them depends on what a
 target found. The job Report at the end fails while anything is open, and doesn't say

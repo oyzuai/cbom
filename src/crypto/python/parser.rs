@@ -810,15 +810,18 @@ impl<'s> Parser<'s, '_> {
             is_other = true;
         }
         let mut only_adds = true;
-        let mut only_percent = false;
+        let (mut only_percent, mut shifted) = (false, false);
         let mut all = vec![self.unary()?];
         loop {
             const OPS: &[&str] = &[
-                "-", "*", "/", "//", "@", "**", "<<", ">>", "&", "|", "^", "<", ">", "<=", ">=",
-                "==", "!=",
+                "-", "*", "/", "//", "@", "**", ">>", "&", "|", "^", "<", ">", "<=", ">=", "==",
+                "!=",
             ];
             if self.kind() == Kind::Op && self.eat("+") {
                 only_percent = false;
+            } else if self.kind() == Kind::Op && self.eat("<<") {
+                shifted = all.len() == 1;
+                only_adds = false;
             } else if self.kind() == Kind::Op && self.eat("%") {
                 only_percent = all.len() == 1;
                 only_adds = false;
@@ -840,6 +843,13 @@ impl<'s> Parser<'s, '_> {
         }
         if all.len() == 1 && !is_other {
             return all.pop().ok_or(Bad);
+        }
+        if shifted && !is_other {
+            if let [Expr::Int(value), Expr::Int(bits @ 0..64)] = all.as_slice() {
+                if let Ok(shifted) = i64::try_from(i128::from(*value) << *bits) {
+                    return Ok(Expr::Int(shifted));
+                }
+            }
         }
         if only_percent && !is_other && all.len() == 2 {
             let mut values = all.into_iter();

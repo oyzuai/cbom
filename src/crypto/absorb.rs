@@ -213,7 +213,7 @@ impl Places {
         let mut duplicate = 0;
         for (place, checks) in all {
             if let Some(known) = self.all.get_mut(&place) {
-                duplicate += place.size();
+                duplicate += Self::size(&place.0, &place.1);
                 *known = (*known).max(checks);
             } else {
                 self.all.insert(place, checks);

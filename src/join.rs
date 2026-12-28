@@ -387,7 +387,7 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
                     Some("library-name" | "linked") => Evidence::Weak,
                     _ => Evidence::Other,
                 },
-                file: texts.one(&stem(path)),
+                file: texts.one(&stem(path, place["source"].is_string())),
                 line,
                 caller: caller.map(|caller| texts.one(&caller)),
                 is_type,
@@ -415,9 +415,9 @@ fn packed(location: &str, is_itself: bool) -> &str {
 }
 
 /// `auth/Login` of `./auth/Login$Session.class`.
-fn stem(path: &str) -> String {
+fn stem(path: &str, from_compiler: bool) -> String {
     let mut out = String::with_capacity(path.len());
-    for part in path.split(['/', '\\']) {
+    for part in path.split(|sign| sign == '/' || from_compiler && sign == '\\') {
         if !part.is_empty() && part != "." {
             if !out.is_empty() {
                 out.push('/');
@@ -1059,8 +1059,9 @@ mod tests {
 
     #[test]
     fn paths_are_compared_from_their_ends() {
-        assert_eq!(stem("./a//b\\Login$Session.class"), "a/b/Login");
-        assert_eq!(stem("./inc/seal.h"), "inc/seal.h");
+        assert_eq!(stem("./a//b\\Login$Session.class", true), "a/b/Login");
+        assert_eq!(stem("./a//b\\Login$Session.class", false), "a/b\\Login");
+        assert_eq!(stem("./inc/seal.h", false), "inc/seal.h");
         assert!(same_file("auth/Login", "src/auth/Login"));
         assert!(!same_file("auth/Login", "src/oauth/Login"));
         assert!(!same_file("", "auth/Login"));

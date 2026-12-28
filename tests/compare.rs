@@ -546,9 +546,10 @@ fn names_of_a_bill_are_shown_and_mention_nobody() {
         let root = json!({"type": "file", "name": "app", "bom-ref": "artifact:1:app",
             "properties": [{"name": "oyzu-cbom:coverage", "value": "covered"},
                 {"name": "oyzu-cbom:unread-paths", "value": "complete"}]});
+        let parts = [&[&root], parts].concat();
         json!({"bomFormat": "CycloneDX", "specVersion": "1.7",
             "metadata": {"tools": {"components": [{"name": "oyzu-cbom", "version": "1"}]}},
-            "components": [&[&root], parts].concat()})
+            "components": parts})
         .to_string()
     };
     let old = write("names-old", bill(&[]).as_bytes());
