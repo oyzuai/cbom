@@ -802,12 +802,11 @@ impl Reasons {
             Cow::Owned(_) => None,
         };
         let text = shortened(&reason, MAX_NAME);
-        if fixed.is_none() && self.free >= MAX_REASONS {
-            if !self.entries.contains_key(text.as_ref()) {
-                let other = if note { OTHER_NOTES } else { OTHER_REASONS };
-                self.add(other.to_owned(), Some(other), 1, || path.to_owned());
-                return;
-            }
+        let is_full = fixed.is_none() && self.free >= MAX_REASONS;
+        if is_full && !self.entries.contains_key(text.as_ref()) {
+            let other = if note { OTHER_NOTES } else { OTHER_REASONS };
+            self.add(other.to_owned(), Some(other), 1, || path.to_owned());
+            return;
         }
         self.add(text.into_owned(), fixed, 1, || path.to_owned());
     }
