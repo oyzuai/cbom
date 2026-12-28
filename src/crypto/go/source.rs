@@ -1128,6 +1128,7 @@ impl<'a> Source<'a> {
             })
             .collect();
         let scopes = std::cell::OnceCell::new();
+        let binding_open = std::cell::Cell::new(false);
         let binding = |at| {
             let What::Name(name) = self.what(at)? else {
                 return None;
@@ -1135,12 +1136,13 @@ impl<'a> Source<'a> {
             if self.imports.contains_key(name) && !possible_shadow.contains(name) {
                 return Some(true);
             }
-            scopes
+            let resolved = scopes
                 .get_or_init(|| Flow::read(self, file))
-                .as_ref()?
-                .imported(at)
+                .as_ref()
+                .and_then(|flow| flow.imported(at));
+            binding_open.set(binding_open.get() || resolved.is_none());
+            resolved
         };
-        let mut binding_open = false;
         // How deep the items of lists of them are, and how many lists are in
         // each other from there on.
         let mut lists: Vec<(usize, usize)> = Vec::new();
@@ -1156,12 +1158,9 @@ impl<'a> Source<'a> {
                             .is_some_and(|name| {
                                 matches!(name, "Certificate" | "CertificateRequest")
                             })
+                            && binding(at - 3) == Some(true)
                         {
-                            match binding(at - 3) {
-                                Some(true) => certificates.push(brackets.len() + 1),
-                                Some(false) => {}
-                                None => binding_open = true,
-                            }
+                            certificates.push(brackets.len() + 1);
                         }
                         // `{` or `"name": {` in a list of them.
                         let item = lists.last().filter(|(depth, _)| *depth == brackets.len());
@@ -1279,15 +1278,8 @@ impl<'a> Source<'a> {
             let Some(reference) = self.reference(at) else {
                 continue;
             };
-            if !(at > 0 && self.is(at - 1, b'.')) {
-                match binding(at) {
-                    Some(true) => {}
-                    Some(false) => continue,
-                    None => {
-                        binding_open = true;
-                        continue;
-                    }
-                }
+            if !(at > 0 && self.is(at - 1, b'.')) && binding(at) != Some(true) {
+                continue;
             }
             let behind = reference.behind;
             let (algorithm, function, symbol): (_, _, Cow<'static, str>) = match reference.what {
@@ -1348,7 +1340,7 @@ impl<'a> Source<'a> {
             self.follow_digests(file, &mut out, methods, room)
         };
         coverage.chosen |= signature_open;
-        coverage.limited |= binding_open;
+        coverage.limited |= binding_open.get();
         Ok((out, coverage))
     }
 
