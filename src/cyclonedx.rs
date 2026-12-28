@@ -441,6 +441,21 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     }
     let crypto = match first["kind"].as_str() {
         Some("protocol") => {
+            for entry in uses.iter().flat_map(|(.., finding)| {
+                finding["key_exchange_defaults"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            }) {
+                let key = match entry["status"].as_str() {
+                    Some(status) if status.starts_with("offers by default") => "offers-by-default",
+                    Some(status) if status.starts_with("offers with build settings") => {
+                        "offers-with-build-settings"
+                    }
+                    _ => "key-exchange-default",
+                };
+                properties.push(property(key, &entry.to_string()));
+            }
             if let Some(from) = first["groups_from"].as_str() {
                 properties.push(property("groups-from", from));
             }
@@ -491,6 +506,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         }
         _ => {
             let mut algorithm = Map::new();
+            if let Some(successor) = first["standardized_as"].as_str() {
+                properties.push(property("standardized-as", successor));
+            }
             for (key, from) in [
                 ("primitive", "primitive"),
                 ("algorithmFamily", "family"),
@@ -532,7 +550,45 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     let mut occurrences = Vec::new();
     for (artifact, layers, finding) in uses {
         let places = finding["occurrences"].as_array().into_iter().flatten();
-        for place in shown(places) {
+        let listed: Vec<_> = shown(places.clone()).collect();
+        if matches!(finding["kind"].as_str(), Some("algorithm" | "protocol")) {
+            let mut retained = BTreeMap::<String, usize>::new();
+            let hidden = places
+                .filter(|place| !listed.iter().any(|visible| std::ptr::eq(*visible, *place)))
+                .chain(finding["retained"].as_array().into_iter().flatten());
+            let prefix = hidden
+                .clone()
+                .map(|place| place["location"].as_str().unwrap_or_default())
+                .reduce(common_prefix)
+                .unwrap_or_default();
+            for place in hidden {
+                let mut summary = Map::new();
+                for key in ["evidence", "ships", "certificate_check", "uses", "versions"] {
+                    if let Some(value) = place.get(key).filter(|value| !value.is_null()) {
+                        summary.insert(key.to_owned(), value.clone());
+                    }
+                }
+                if let Some(path) = place["location"].as_str() {
+                    summary.insert("location".to_owned(), json!(&path[prefix.len()..]));
+                }
+                if place["password"] == true || place["password_stretching"]["scheme"].is_string() {
+                    summary.insert("password".to_owned(), json!(true));
+                }
+                *retained
+                    .entry(Value::Object(summary).to_string())
+                    .or_default() += place["count"].as_u64().unwrap_or(1) as usize;
+            }
+            if !retained.is_empty() {
+                properties.push(property(
+                    "retained-evidence",
+                    &json!({
+                        "prefix":prefix, "places":retained,
+                    })
+                    .to_string(),
+                ));
+            }
+        }
+        for place in listed {
             let mut context = place["evidence"].as_str().unwrap_or_default().to_owned();
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
@@ -616,6 +672,18 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     out
 }
 
+fn common_prefix<'a>(first: &'a str, second: &str) -> &'a str {
+    let mut end = first
+        .bytes()
+        .zip(second.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    &first[..end]
+}
+
 /// A single explicit set can describe the asset only when every place agrees.
 fn common_work(uses: &Uses) -> Option<String> {
     let mut common = None;
@@ -681,6 +749,7 @@ pub(crate) fn shown<'a>(
 /// What a place shows of its check of certificates, in words.
 pub(crate) fn checking(place: &Value) -> Option<&'static str> {
     Some(match place["certificate_check"].as_str()? {
+        "on" => "checks certificates",
         "off" => "turns the check of certificates off",
         _ => "turns the check of the host name off",
     })

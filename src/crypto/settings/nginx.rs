@@ -240,6 +240,9 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("off") => {
             reader.checked(Checks::Off, name, line, Evidence::Config);
         }
+        "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("on") => {
+            reader.checked(Checks::On, name, line, Evidence::Config);
+        }
         "secure_link_md5" => {
             for md5 in names::algorithms("MD5").unwrap_or_default() {
                 reader.found(md5, None, name, line, Evidence::Config);

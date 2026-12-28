@@ -127,6 +127,18 @@ fn state(answer: &Value) -> &str {
     answer["detectors"][0]["state"].as_str().unwrap()
 }
 
+#[test]
+fn linux_kernel_algorithm_names_have_a_limit() {
+    let name = "a".repeat(64 * 1024);
+    let source = format!(
+        "#include <linux/if_alg.h>\nstruct sockaddr_alg addr = {{ .salg_name = \"{name}\" }};"
+    );
+    let answer = scan("kernel.c", source.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("names a Linux kernel algorithm that could not be read"));
+    assert_eq!(answer["findings"]["cryptography"], json!([]));
+}
+
 fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
@@ -3592,6 +3604,29 @@ fn a_rust_program_with_one_of_go_in_it_is_read() {
 }
 
 #[test]
+fn incidental_openssh_text_in_a_native_program_is_not_a_release() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0OpenSSH_10.0p2\0");
+    let answer = scan("ssh", &bytes, Limits::default());
+    assert!(
+        !answer.to_string().contains("offers by default"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn many_ssh_release_markers_do_not_take_long() {
+    let code = [0xc3];
+    let symbols = [(0, "_RNvC7planted4main")];
+    let mut bytes = made::rust(&code, &symbols);
+    bytes.extend_from_slice(b"\0SSH-%d.%d-%s%s%s\r\n\0");
+    bytes.extend_from_slice(&b"\0OpenSSH_10.0p2xxxxxxxxxxxxxxxxxxxxxxxxxxxx".repeat(250_000));
+    is_cheap("ssh", &bytes);
+}
+
+#[test]
 fn many_source_files_in_a_rust_program_end_somewhere() {
     let mut files = b"/library/core/src/".to_vec();
     for index in 0..1_000_000 {
@@ -4754,6 +4789,34 @@ fn repeated_unlisted_crypto_imports_take_bounded_work() {
     source.push_str("class A {}\n");
     let answer = is_cheap_source("A.java", source.as_bytes());
     assert!(answer.contains("not read"), "{answer}");
+}
+
+#[test]
+fn java_newer_algorithms_report_unresolved_parameters_and_bound_repeated_calls() {
+    let source = "import javax.crypto.KEM;
+        class A { Object f(String name) { return KEM.getInstance(name); }
+                  Object g() { return KEM.getInstance(\"ML-KEM-999\"); } }";
+    let answer = java_source(source);
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(used(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("ML-KEM-999"), "{answer}");
+
+    let answer = java_source(
+        "import org.bouncycastle.pqc.jcajce.spec.XMSSParameterSpec;
+         class A { Object f(int height) { return new XMSSParameterSpec(height, \"SHA256\"); } }",
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert_eq!(used(&answer), ["XMSS"], "{answer}");
+    assert!(unread(&answer).contains("XMSSParameterSpec"), "{answer}");
+
+    let mut source =
+        "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec;\nclass A {\n".to_owned();
+    for at in 0..32_768 {
+        use std::fmt::Write as _;
+        writeln!(source, "Object f{at} = FalconParameterSpec.falcon_512;").unwrap();
+    }
+    source.push('}');
+    is_cheap_source("A.java", source.as_bytes());
 }
 
 #[test]
@@ -6377,6 +6440,32 @@ fn rust_source_that_cannot_be_read_says_so() {
     is_reported("lib.rs", b"include!(\"other.inc\");", "another file");
     let manifest = b"[package]\nname = \"a\"\n[dependencies]\nb = { package = \"sha2\" }";
     is_reported("Cargo.toml", manifest, "another name");
+}
+
+#[test]
+fn rust_library_tls_reports_dynamic_addresses_and_calls() {
+    for source in [
+        "async fn f(url: String) { tokio_tungstenite::connect_async(url).await; }",
+        "fn f() { let connect = redis::Client::open; }",
+        "fn f() { redis::Client::open::<String>(address()); }",
+    ] {
+        is_reported("lib.rs", source.as_bytes(), "only known when it runs");
+    }
+    is_reported(
+        "lib.rs",
+        b"use lettre::transport::smtp::client::TlsParameters; fn f(flag: bool) { TlsParameters::builder(String::new()).dangerous_accept_invalid_certs(flag); }",
+        "may turn the check of certificates off",
+    );
+}
+
+#[test]
+fn repeated_rust_library_tls_calls_are_bounded() {
+    let bytes = b"redis::Client::open::<String>(address());\n".repeat(300_000);
+    let said = is_cheap_source("lib.rs", &bytes);
+    assert!(
+        said.contains("only known when it runs") || said.contains("could not be"),
+        "{said}"
+    );
 }
 
 #[test]

@@ -12,7 +12,7 @@ permissions:
 steps:
   - uses: actions/checkout@v6
   - run: make dist
-  - uses: oyzuai/cbom@v0.1.0
+  - uses: oyzuai/cbom@v0.2.0
     with:
       artifact: dist/server
       source: .
