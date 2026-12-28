@@ -392,7 +392,11 @@ fn certificate_request(body: &[u8]) -> Option<()> {
     let types = bytes.short_vector()?;
     let signatures = bytes.vector()?;
     let mut names = Bytes(bytes.vector()?);
-    if !bytes.empty() || types.is_empty() || signatures.is_empty() || signatures.len() % 2 != 0 {
+    if !bytes.empty()
+        || types.is_empty()
+        || signatures.is_empty()
+        || !signatures.len().is_multiple_of(2)
+    {
         return None;
     }
     while !names.empty() {

@@ -18,6 +18,7 @@ struct Answers {
 }
 
 type Resolver = Arc<dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
+type Preflight = (Vec<Prepared>, BTreeMap<IpAddr, IpWork>);
 
 #[derive(Debug)]
 pub(super) struct Prepared {
@@ -30,7 +31,7 @@ pub(super) fn prepare(
     allow_private: bool,
     limits: Limits,
     run_end: Instant,
-) -> Result<(Vec<Prepared>, BTreeMap<IpAddr, IpWork>), &'static str> {
+) -> Result<Preflight, &'static str> {
     preflight(
         targets,
         &AddressPolicy::new(allow_private),
@@ -46,7 +47,7 @@ fn preflight(
     limits: Limits,
     run_end: Instant,
     resolve: Resolver,
-) -> Result<(Vec<Prepared>, BTreeMap<IpAddr, IpWork>), &'static str> {
+) -> Result<Preflight, &'static str> {
     // Check literals before any DNS work, even if they were given last.
     let literals = targets
         .iter()
@@ -246,7 +247,9 @@ pub(super) fn execute<T>(
                     dial_start,
                     plan.byte_limit(),
                 );
-                let remaining = window.remaining()?;
+                let remaining = window.remaining().inspect_err(|_| {
+                    ip.time += dial_start - ip_start;
+                })?;
                 let connected = super::address::connect(pin, remaining);
                 let (answer, bytes) = match connected {
                     Ok(socket) => {

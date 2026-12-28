@@ -25,6 +25,7 @@ mod links;
 mod packed;
 mod phar;
 pub mod sarif;
+pub mod server;
 pub mod text;
 mod unpack;
 pub mod walk;

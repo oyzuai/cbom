@@ -503,6 +503,7 @@ dependencies = [
  "aho-corasick",
  "bzip2",
  "flate2",
+ "getrandom",
  "gimli",
  "jsonschema",
  "lz4_flex",

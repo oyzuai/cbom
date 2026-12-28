@@ -110,6 +110,7 @@ impl Limits {
 pub(super) enum Stop {
     Timeout,
     AttemptBytes,
+    ReplyLimit,
     TargetAttempts,
     IpAttempts,
     IpTime,
@@ -136,6 +137,7 @@ impl Stop {
             self,
             Self::Timeout
                 | Self::AttemptBytes
+                | Self::ReplyLimit
                 | Self::TargetAttempts
                 | Self::IpAttempts
                 | Self::IpTime
@@ -169,6 +171,7 @@ impl fmt::Display for Stop {
         f.write_str(match self {
             Self::Timeout => "timeout",
             Self::AttemptBytes => "attempt byte limit reached",
+            Self::ReplyLimit => "TLS input limit reached",
             Self::TargetAttempts => "target offer limit reached",
             Self::IpAttempts => "IP attempt limit reached",
             Self::IpTime => "IP time limit reached",

@@ -40,6 +40,7 @@ fn usage() -> String {
 
 Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--output FILE] [ARTIFACT...]
        {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
+       {TOOL} server [OPTIONS] NAME[:PORT] ...
 
 Scan writes cyclonedx, sarif or text. With --baseline it can also write json or
 markdown, and those and text then say what changed since OLD. Diff compares two
@@ -52,6 +53,7 @@ doesn't ship. Without an artifact, the source is read by itself. With no format
 or output file specified, a terminal gets text and redirected output gets
 CycloneDX. With a document format, unread parts also go to standard error.
 Having read nothing is an answer too, so the program ends with 0 then as well.
+The server command connects to named TLS targets. See server --help.
 
 --kept FOLDER reuses results from image layers. Share the folder only with
 people and jobs whose results you trust. The scanner treats damaged entries as
@@ -61,8 +63,9 @@ in your own profile because ownership isn't checked. Clean up entries yourself."
 }
 
 /// `None` asks for the usage.
-fn options() -> Result<Option<Options>, String> {
-    let mut arguments = std::env::args_os().skip(1);
+fn options(
+    mut arguments: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<Option<Options>, String> {
     let diff = match arguments.next() {
         Some(command) if command == "scan" => false,
         Some(command) if command == "diff" => true,
@@ -148,7 +151,12 @@ fn options() -> Result<Option<Options>, String> {
 }
 
 fn main() -> ExitCode {
-    match options() {
+    let mut arguments = std::env::args_os().skip(1).peekable();
+    if arguments.peek().is_some_and(|command| command == "server") {
+        arguments.next();
+        return ExitCode::from(oyzu_cbom::server::command(arguments));
+    }
+    match options(arguments) {
         Ok(None) => println!("{}", usage()),
         Ok(Some(options)) => {
             if let Err(error) = run(&options) {

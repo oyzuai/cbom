@@ -46,6 +46,7 @@ extern "C" fn getrandom(buffer: *mut u8, length: usize, _flags: u32) -> isize {
 
 struct Target {
     comparison: bool,
+    server_tls: bool,
     /// The name of a file, and whether it is of a checkout.
     names: Vec<(String, bool)>,
     /// The names for a checkout, where the target reads two files.
@@ -61,6 +62,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     if target["pairs"].is_array() {
         return Target {
             comparison: false,
+            server_tls: false,
             names: names.into_iter().map(|name| (name, false)).collect(),
             pairs: Some(source),
             layers,
@@ -70,6 +72,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let source = source.into_iter().map(|name| (name, true));
     Target {
         comparison: target["name"] == "compare",
+        server_tls: target["name"] == "server-tls",
         names: names.chain(source).collect(),
         pairs: None,
         layers,
@@ -149,6 +152,13 @@ fn all_printable(value: &Value) {
 /// The first byte chooses the name. For two files there is one more for the other's,
 /// and three for the length of the checkout, which comes first.
 fn answer(data: &[u8]) -> Option<[String; 3]> {
+    if TARGET.server_tls {
+        return Some([
+            oyzu_cbom::server::fuzz_reply(data),
+            String::new(),
+            String::new(),
+        ]);
+    }
     let (first, rest) = data.split_first()?;
     if TARGET.comparison {
         let result = compare::parse(rest).and_then(|bill| {

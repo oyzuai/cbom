@@ -1,5 +1,14 @@
 [
   {
+    "name": "server-tls",
+    "runs": 4000,
+    "reads": ["server/reply"],
+    "names": ["TLS reply"],
+    "seeds": [],
+    "words": ["\u0016\u0003\u0003", "\u0015\u0003\u0003\u0000\u0002\u0002F",
+      "\u0014\u0003\u0003\u0000\u0001\u0001", "\u000b\u0000", "\u0000+\u0000\u0002\u0003\u0004"]
+  },
+  {
     "name": "archives",
     "runs": 8000,
     "reads": ["archive", "bundle", "packed", "phar", "links", "contents", "unpack/compress",

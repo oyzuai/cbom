@@ -357,6 +357,7 @@ dependencies = [
  "aho-corasick",
  "bzip2",
  "flate2",
+ "getrandom",
  "gimli",
  "lz4_flex",
  "lzma-rust2",
