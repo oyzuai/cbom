@@ -14,7 +14,7 @@ mod tokens;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm},
+    algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm, MATH_RANDOM},
     checks::{Checks, MAYBE},
     material::{self, Marks as Marked},
     native::wasm,
@@ -572,7 +572,7 @@ pub(super) fn package(into: &mut Cryptography, file: &File, marks: &Marked) {
     }
 }
 
-fn is_library(name: &str) -> bool {
+pub(super) fn is_library(name: &str) -> bool {
     LIBRARIES.iter().any(|library| starts(name, library))
 }
 
@@ -726,9 +726,15 @@ fn code(
         choices,
         origins,
         modules,
+        used,
         runs_module,
         ..
     } = reader;
+    if super::libraries::own_source(file.path) {
+        for package in used.into_iter().chain(program.imported()) {
+            super::libraries::import(into, file, super::libraries::Kind::Npm, &package);
+        }
+    }
     let is_end = |at: &usize| match bytes[*at] {
         b'\n' => true,
         b'\r' => bytes.get(at + 1) != Some(&b'\n'),
@@ -1026,6 +1032,7 @@ impl Asked<'_> {
 impl Reader<'_> {
     fn all(&mut self) {
         let mut numbers: HashMap<u32, (u32, u32)> = HashMap::new();
+        let has_generator = self.program.has_random_source();
         for index in 0..self.program.count() {
             if self.budget.spend(1).is_none() {
                 return;
@@ -1036,6 +1043,11 @@ impl Reader<'_> {
                     self.program.visit(index, &mut |found| uses.push(found));
                     for found in &uses {
                         self.used(found);
+                    }
+                    if has_generator {
+                        if let Some(call) = self.program.named_generator(index) {
+                            self.generator(call);
+                        }
                     }
                     self.code(index);
                     self.runs_wasm(index);
@@ -1068,6 +1080,10 @@ impl Reader<'_> {
                     .insert(format!("asks for {module:?}, and what for is not told"));
             }
         }
+    }
+
+    fn generator(&mut self, call: u32) {
+        self.add(MATH_RANDOM, None, MATH_RANDOM.name.to_owned(), call);
     }
 
     fn add(
@@ -1626,6 +1642,21 @@ impl Reader<'_> {
             return;
         }
         if module == "crypto" {
+            if !asked.is_open && self.program.has_random_source() {
+                let positions: &[usize] = match path[..] {
+                    ["createSecretKey"] => &[0],
+                    ["createHmac"] => &[1],
+                    ["createCipheriv" | "createDecipheriv"] => &[1, 2],
+                    ["subtle", "importKey"] => &[1],
+                    _ => &[],
+                };
+                for (start, end) in positions.iter().filter_map(|index| asked.place(*index)) {
+                    let value = self.program.value_of(start, end);
+                    if let Some(call) = self.program.generator_reaches(value, asked.token) {
+                        self.generator(call);
+                    }
+                }
+            }
             if asked.arguments.is_none() && matches!(path[..], [] | ["subtle"]) {
                 return self.handed_on(&module, asked);
             }

@@ -337,6 +337,10 @@ pub trait Detector {
     /// The walk couldn't open this one.
     fn unread(&mut self, path: &str, reason: &str);
     fn finish(&mut self) -> Outcome;
+    /// Supplemental results that are not findings of the detector.
+    fn details(&mut self) -> Value {
+        Value::Null
+    }
 }
 
 /// A text of the artifact, without its middle where it is longer than any real

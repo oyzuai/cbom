@@ -3,7 +3,9 @@
 use super::{
     super::{
         address::{Address, ADDRESS, HANDED},
-        algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+        algorithms::{
+            curve, hash, hmac, named, names_secret, size, ssh, test_name, tls, Algorithm, MT19937,
+        },
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
         settings::{self, Place, Start},
@@ -13,7 +15,7 @@ use super::{
     commands::{self, Settings, Takes},
     connections,
     derives::Derives,
-    flow::{is_table, Program, Term, Terms},
+    flow::{is_table, picks, random_call, takes_range, Program, Term, Terms},
     libraries::{self, Arg, Means},
     module::{Asks, At, Module, Node, ScopeKind},
     parser::Pass,
@@ -118,6 +120,9 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
 /// How many of the names that aren't known are shown for each library.
 const MAX_SHOWN: usize = 8;
 
+/// How far apart the ends of a range are when anybody could try all of it.
+const FEW: i64 = 100;
+
 impl Asker<'_, '_> {
     fn here(&self) -> &Module {
         &self.program.modules[self.module as usize]
@@ -131,6 +136,7 @@ impl Asker<'_, '_> {
             self.missed(NAMES);
         }
         let evidence = self.unused();
+        self.named_generators(module);
         for (name, line, scope) in &module.constants {
             (self.line, self.scope) = (*line, *scope);
             if let Some(algorithm) = named(name) {
@@ -217,6 +223,150 @@ impl Asker<'_, '_> {
                 }
             }
         }
+    }
+
+    fn named_generators(&mut self, module: &Module) {
+        self.program.steps = self.program.steps.saturating_sub(module.defs.len() as u64);
+        if self.program.steps == 0 {
+            return;
+        }
+        let mut sinks: Vec<_> = module
+            .defs
+            .iter()
+            .filter(|((_, name), _)| names_secret(self.program.names.text(*name).as_bytes(), false))
+            .collect();
+        sinks.sort_unstable_by_key(|((scope, name), _)| (*scope, name.0));
+        for (&(scope, _), values) in sinks {
+            // All definitions must agree before this name counts as a destination.
+            if let [value] = values.as_slice() {
+                self.generator(*value, scope);
+            }
+        }
+        for (scope, body) in module.scopes.iter().enumerate() {
+            if let ScopeKind::Function { returns, .. } = &body.kind {
+                if names_secret(self.program.names.text(body.name).as_bytes(), true) {
+                    for value in returns {
+                        self.generator(*value, scope as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    fn generator(&mut self, value: At, scope: u32) {
+        self.program.steps = self.program.steps.saturating_sub(1);
+        if self.program.steps == 0 {
+            return;
+        }
+        let module = &self.program.modules[self.module as usize];
+        let terms = self.program.terms(self.module, value);
+        let [Term::Library {
+            path,
+            from: Some((file, call)),
+        }] = terms.as_slice()
+        else {
+            return;
+        };
+        let Some(symbol) = self
+            .program
+            .names
+            .text(*path)
+            .strip_suffix("()")
+            .filter(|path| random_call(path))
+        else {
+            return;
+        };
+        if *file != self.module {
+            return;
+        }
+        let source = &module.calls[*call as usize];
+        let is_test = |at: u32| {
+            test_name(
+                self.program
+                    .names
+                    .text(module.scopes[at as usize].name)
+                    .as_bytes(),
+            )
+        };
+        if is_test(scope) || is_test(source.scope) {
+            return;
+        }
+        let symbol = symbol.to_owned();
+        if source.scope != scope {
+            let Node::Call(step) = module.nodes[value as usize] else {
+                return;
+            };
+            let wrapper = self
+                .program
+                .terms(self.module, module.calls[step as usize].function);
+            if !matches!(wrapper.as_slice(), [Term::Function { module, scope, .. }]
+                if *module == self.module && *scope == source.scope)
+            {
+                return;
+            }
+        }
+        if self.is_one_of_few(&symbol, value, *call) {
+            return;
+        }
+        let called = self.program.terms(self.module, source.function);
+        if !matches!(called.as_slice(), [Term::Library { path, .. }] if random_call(self.program.names.text(*path)))
+        {
+            return;
+        }
+        let previous = (self.line, self.scope);
+        (self.line, self.scope) = (source.line, source.scope);
+        let place = self.occurrence(&symbol, Evidence::OwnCall);
+        self.into.found(MT19937, None, place);
+        (self.line, self.scope) = previous;
+    }
+
+    /// Whether a value is only what one call gives back, and that is one of few:
+    /// a word from a list, the pin of a board, or a number to guess. A secret is
+    /// drawn from more, or put together from many draws.
+    fn is_one_of_few(&mut self, symbol: &str, mut value: At, call: u32) -> bool {
+        let module = &self.program.modules[self.module as usize];
+        let source = &module.calls[call as usize];
+        if !picks(symbol) {
+            let mut ends = [0, 0];
+            let [(Pass::Place, first), rest @ ..] = source.args.as_slice() else {
+                return false;
+            };
+            let (from, to) = match rest {
+                [] => (None, *first),
+                [(Pass::Place, second)] => (Some(*first), *second),
+                _ => return false,
+            };
+            for (end, at) in ends.iter_mut().zip([from, Some(to)]) {
+                let Some(at) = at else { continue };
+                match self.program.terms(self.module, at).as_slice() {
+                    [Term::Int(number)] => *end = *number,
+                    _ => return false,
+                }
+            }
+            if !takes_range(symbol) || ends[1].saturating_sub(ends[0]) > FEW {
+                return false;
+            }
+        }
+        for _ in 0..8 {
+            let one = match module.nodes[value as usize] {
+                Node::Call(at) if at == call => return true,
+                Node::Call(_) => match &module.scopes[source.scope as usize].kind {
+                    ScopeKind::Function { returns, .. } => returns.as_slice(),
+                    _ => return false,
+                },
+                Node::Var(from, name) => {
+                    let scope = self.program.scope_of(self.module, from, name);
+                    match scope.and_then(|scope| module.defs.get(&(scope, name))) {
+                        Some(values) => values.as_slice(),
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            };
+            let [one] = one else { return false };
+            value = *one;
+        }
+        false
     }
 
     /// The key derivations that the program does itself.
@@ -360,6 +510,14 @@ impl Asker<'_, '_> {
 
     /// Everything that an argument can be, if it is there.
     pub(super) fn arg(&mut self, call: (u32, u32), wanted: Arg) -> Option<Terms> {
+        match self.argument(call, wanted) {
+            Ok(value) => Some(self.told(call.0, value)),
+            Err(true) => Some(vec![Term::Open].into()),
+            Err(false) => None,
+        }
+    }
+
+    fn argument(&self, call: (u32, u32), wanted: Arg) -> Result<At, bool> {
         let (module, number) = call;
         let asks = &self.program.modules[module as usize].calls[number as usize];
         let mut place = 0;
@@ -368,19 +526,19 @@ impl Asker<'_, '_> {
             match pass {
                 Pass::Place => {
                     if place == wanted.0 {
-                        return Some(self.told(module, *value));
+                        return Ok(*value);
                     }
                     place += 1;
                 }
                 Pass::Name(name) if self.program.names.text(*name) == wanted.1 => {
-                    return Some(self.told(module, *value));
+                    return Ok(*value);
                 }
                 Pass::Name(_) => {}
                 Pass::Spread => spread = true,
             }
         }
         // It could be in what is spread.
-        spread.then(|| vec![Term::Open].into())
+        Err(spread)
     }
 
     /// What the value can be, which is open if nothing is known of it.
@@ -532,6 +690,26 @@ impl Asker<'_, '_> {
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
+        let inputs: &[(usize, &str)] = match path {
+            "hmac.new" | "hmac.HMAC" | "hmac.digest" => &[(0, "key")],
+            "hashlib.pbkdf2_hmac" => &[(1, "password"), (2, "salt")],
+            "hashlib.scrypt" => &[(0, "password"), (usize::MAX, "salt")],
+            "cryptography.hazmat.primitives.ciphers.algorithms.AES" => &[(0, "key")],
+            _ => &[],
+        };
+        if !inputs.is_empty()
+            && matches!(
+                self.program.terms(self.module, call.function).as_slice(),
+                [Term::Library { .. }]
+            )
+        {
+            let here = (self.module, number);
+            for &(index, name) in inputs {
+                if let Ok(value) = self.argument(here, Arg(index, name)) {
+                    self.generator(value, call.scope);
+                }
+            }
+        }
         if self.foreign(path, Some(from), Some((self.module, number))) {
             return;
         }

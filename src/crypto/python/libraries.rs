@@ -1001,7 +1001,7 @@ pub(super) fn function(name: &str) -> Option<&'static str> {
 
 /// The packages that programs get a library from, by the name in their list of
 /// needs.
-pub(super) fn provided_by(package: &str) -> Option<&'static str> {
+pub(in crate::crypto) fn provided_by(package: &str) -> Option<&'static str> {
     const NAMES: &[(&str, &str)] = &[
         ("argon2-cffi", "argon2"),
         ("pycrypto", "Crypto"),

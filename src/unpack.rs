@@ -35,7 +35,7 @@ mod squashfs;
 mod tree;
 mod used;
 mod xar;
-mod xml;
+pub(crate) mod xml;
 
 use crate::{Budget, SPENT};
 use disk::{Disk, Part, Pieces, Runs, Spread};

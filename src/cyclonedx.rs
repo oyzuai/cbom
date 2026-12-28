@@ -29,6 +29,7 @@ type Uses<'a> = Vec<(&'a Artifact<'a>, &'a Layers<'a>, &'a Value)>;
 pub fn bill(artifacts: &[Artifact]) -> Value {
     let mut merged: BTreeMap<String, Uses> = BTreeMap::new();
     let (mut components, mut compositions) = (Vec::new(), Vec::new());
+    let mut library_components = Vec::new();
     let mut dependencies = Vec::new();
     let layers: Vec<_> = artifacts.iter().map(|one| Layers::of(one.answer)).collect();
     for (index, artifact) in artifacts.iter().enumerate() {
@@ -64,6 +65,24 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         components.push(component);
         compositions.push(json!({"aggregate": aggregate(record), "dependencies": [reference]}));
         let (mut uses, mut has) = (contents.references(""), BTreeSet::new());
+        let mut libraries = Vec::new();
+        for (library_index, library) in record["details"]["libraries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let reference = format!("library:{}:{}", index + 1, library_index + 1);
+            uses.insert(reference.clone());
+            let mut component = library["component"].clone();
+            component["bom-ref"] = json!(reference);
+            library_components.push(component);
+            let mut dependency = json!({"ref": reference});
+            if let Some(provides) = library["provides"].as_array().filter(|all| !all.is_empty()) {
+                dependency["provides"] = json!(provides);
+            }
+            libraries.push(dependency);
+        }
         for finding in findings(artifact.answer) {
             let asset = reference_of(finding, index + 1);
             // What is only there is provided, not used.
@@ -83,9 +102,11 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         }
         dependencies.push(dependency);
         dependencies.extend(contents.dependencies());
+        dependencies.extend(libraries);
     }
     let known: BTreeSet<&str> = merged.keys().map(String::as_str).collect();
     components.extend(merged.iter().map(|(id, uses)| asset(id, uses, &known)));
+    components.extend(library_components);
     let mut phases = vec![json!({"phase": "post-build"})];
     if artifacts.iter().any(|artifact| artifact.is_source) {
         phases.insert(0, json!({"phase": "pre-build"}));
@@ -270,7 +291,7 @@ fn key_reference(kind: &str, fingerprint: &str) -> String {
     format!("crypto:key:{kind}:{fingerprint}")
 }
 
-fn reference_of(finding: &Value, artifact: usize) -> String {
+pub(crate) fn reference_of(finding: &Value, artifact: usize) -> String {
     let word = |key: &str| finding[key].as_str().unwrap_or("?").to_lowercase();
     match finding["kind"].as_str() {
         Some("certificate") => format!("crypto:certificate:{}", word("fingerprint")),
@@ -324,6 +345,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     };
     if let Some(word) = ["off", "hostname-off"].into_iter().find(|word| has(word)) {
         properties.push(property("certificate-check", word));
+    }
+    if first["generator_for_secrets"] == false {
+        properties.push(property("generator-for-secrets", "false"));
     }
     // In another artifact something else may use it.
     if uses
@@ -466,6 +490,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     let mut out = json!({"type": "cryptographic-asset", "name": first["name"], "bom-ref": id,
         "cryptoProperties": crypto, "evidence": {"occurrences": occurrences},
         "properties": properties});
+    if let Some(description) = first["description"].as_str() {
+        out["description"] = json!(description);
+    }
     if !roles.is_empty() {
         out["externalReferences"] = json!([{"type": "documentation", "url": chrome::SOURCE}]);
     }
