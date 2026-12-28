@@ -559,24 +559,30 @@ impl Reader<'_, '_> {
 
     fn versions(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
+        let minimum = match one.low {
+            "minprotocol"
+            | "minprotocolversion"
+            | "minimumprotocolversion"
+            | "tlsminversion"
+            | "sslminversion" => Some(true),
+            "maxprotocol"
+            | "maxprotocolversion"
+            | "maximumprotocolversion"
+            | "tlsmaxversion"
+            | "sslmaxversion" => Some(false),
+            _ => None,
+        };
         // `TLS 1.2` is one, too.
         if let Some(version) = names::version(one.value, true) {
-            let facts = match one.low {
-                "minprotocol"
-                | "minprotocolversion"
-                | "minimumprotocolversion"
-                | "tlsminversion"
-                | "sslminversion" => TlsVersions::bound(version, true),
-                "maxprotocol"
-                | "maxprotocolversion"
-                | "maximumprotocolversion"
-                | "tlsmaxversion"
-                | "sslmaxversion" => TlsVersions::bound(version, false),
-                _ => TlsVersions::Unseen,
-            };
+            let facts = minimum.map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
             self.tls_versions(shown, line, facts)
                 .versions
                 .insert(version);
+            return true;
+        }
+        if minimum.is_some() {
+            self.tls_versions(shown, line, TlsVersions::Open(0));
+            self.missed(shown, line, reason(one.value));
             return true;
         }
         let mut is_left = false;
