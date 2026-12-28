@@ -45,6 +45,38 @@ fn vault_header_selects_the_reader() {
     }
 }
 
+#[test]
+fn ipsec_reports_configured_public_keys() {
+    // Public test keys from Libreswan 5.3's basic raw RSA fixture.
+    let config = concat!(
+        "config setup\n",
+        "conn configured\n",
+        "    authby=rsasig\n",
+        "    leftrsasigkey=0s",
+        "AQOm9dY/449sAWr8e3xtV4tJOQ1396zihfGYHkttpT6zlprRmVq8EPKX3vIo+V+SCfDI1BLkYG6cYJgQAX0m",
+        "t4+VYi2H3c3e9tOPNbBQ0Bj1mfgE8f9hW7x/H8AE2OSMrDStesHaPC2MMK7WPFmxOpTT1Spzkb1ZXz5yv0ob",
+        "ncWyK03nDSQ+d/l/LdadKe9wfXptorhhDEsJSgZxhHCFmo9SoYAG/cb8Pif6Fvoyg6nKgNsPSr/36VWOvSlN",
+        "I6bcKrNdYqkhHr6D2Gk8AwpIjtM6EfKGWtEwZb3I9IOH/wSHMwVP4NiM/rMZTN2FQPNNbuhJFAYsH1lZBY8g",
+        "sMpGP8kgfgQwfZqAbD8KiffTr9gVBDf5\n",
+        "    rightrsasigkey=0s",
+        "AQO9bJbr33iJs+13DaF/e+UWwsnkfZIKkJ1VQ7RiEwOFeuAme1QfygmTz/8lyQJMeMqU5T6s0fmo5bt/zCCE",
+        "4CHJ8A3FRLrzSGRhWPYPYw3SZx5Zi+zzUDlx+znaEWS2Ys1f040uwVDtnG4iDDmnzmK1r4qADy5MBVyCx40p",
+        "Ai67I1/b8p61feIgcBpj845drEfwXCZOsdBCYFJKsHclzuCYK0P0x1kaZAGD6k7jGiqSuFWrY91LcEcp3Om0",
+        "YL9DTViPZHOVcKw1ibLCnNRiwF9WX60b5d1Jk2r1I4Lt1OfV8VXyLaImpjZTL5T7mSJcR8xtgDCIljgM9fLt",
+        "N9AJ1QePae+pmc5NGneeOcQ488VRUUjv\n",
+    );
+    let answer = scan("ipsec.conf", config);
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let mut lines: Vec<u64> = findings
+        .iter()
+        .filter(|finding| finding["type"] == "public-key" && finding["algorithm"] == "RSA-2192")
+        .map(|finding| finding["occurrences"][0]["line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [4, 5]);
+    assert!(unread(&answer).is_empty(), "{answer}");
+}
+
 /// Everything that this tool can write about a file.
 fn written(name: &str, text: &str) -> String {
     let answer = scan(name, text);
