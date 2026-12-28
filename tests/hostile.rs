@@ -1159,6 +1159,72 @@ fn bind_lists_a_private_key_by_algorithm() {
 }
 
 #[test]
+fn dns_reads_algorithm_and_digest_mnemonics() {
+    let text = b"$ORIGIN example.\n\
+        @ IN DNSKEY 257 3 eD25519 AQID\n\
+        @ IN CDNSKEY 257 3 Ed448 AQID\n\
+        child IN DS 12345 rSaShA1 ShA-256 0102\n\
+        child IN CDS 12345 RSASHA256 sha384 0102\n\
+        @ IN RRSIG SOA ECDSAP256SHA256 1 300 20300101000000 20200101000000 12345 example. AQID\n\
+        @ IN SIG SOA RSAMD5 1 300 20300101000000 20200101000000 12345 example. AQID\n\
+        @ IN KEY 0 2 DsA AQID\n";
+    let answer = scan("example.zone", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let findings = answer["findings"].to_string();
+    for name in [
+        "Ed25519",
+        "Ed448",
+        "SHA-1",
+        "SHA-256",
+        "SHA-384",
+        "ECDSA-P-256",
+        "MD5",
+        "DSA",
+    ] {
+        assert!(findings.contains(name), "{name}: {answer}");
+    }
+}
+
+#[test]
+fn bind_reads_tsig_key_algorithms_by_number() {
+    for (number, algorithm) in [
+        (157, "HMAC-MD5"),
+        (161, "HMAC-SHA-1"),
+        (162, "HMAC-SHA-224"),
+        (163, "HMAC-SHA-256"),
+        (164, "HMAC-SHA-384"),
+        (165, "HMAC-SHA-512"),
+    ] {
+        let text =
+            format!("Private-key-format: v1.3\nAlgorithm: {number}\nKey: dGVzdA==\nBits: AAA=\n");
+        let answer = scan("Kexample.private", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+        assert!(
+            answer["findings"].to_string().contains(algorithm),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
+    }
+}
+
+#[test]
+fn bind_reads_dnssec_trust_anchors() {
+    let text = br#"
+        trust-anchors { "example." static-ds 12345 13 4 "0102 0304"; };
+        view "external" {
+            managed-keys { "example." initial-key 257 3 15 "AQID"; };
+            trusted-keys { "example." 257 3 16 "BAUG"; };
+        };
+    "#;
+    let answer = scan("named.conf", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let findings = answer["findings"].to_string();
+    for name in ["ECDSA-P-256", "SHA-256", "SHA-384", "Ed25519", "Ed448"] {
+        assert!(findings.contains(name), "{name}: {answer}");
+    }
+}
+
+#[test]
 fn dns_leaves_lists_of_libraries_and_other_settings_alone() {
     // A list of libraries in a Debian package.
     let list = b"libexample 5 libexample5 (>= 1.0)\nlibother 1 libother1t64 (>= 2.3)\n";
