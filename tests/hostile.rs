@@ -12060,3 +12060,371 @@ fn libraries_beside_own_code_are_never_passed_over() {
         "read completely without a word: {silent:?}"
     );
 }
+
+#[test]
+fn basic_platform_calls_keep_their_source_sites() {
+    let read = |name: &str, source: &str| {
+        let mut detector = Cryptography::of_source([]);
+        walk::bytes(
+            source.as_bytes(),
+            name,
+            &mut [&mut detector],
+            Limits::default(),
+        )
+    };
+    for (imports, declaration, body) in [
+        ("Imports System", "", "Security.Cryptography.MD5.Create()"),
+        ("Imports System.Security", "", "Cryptography.MD5.Create()"),
+        (
+            "Imports System",
+            "",
+            "Dim h As New Security.Cryptography.MD5CryptoServiceProvider()",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Shared ReadOnly Property H As New MD5CryptoServiceProvider",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Property H As New MD5CryptoServiceProvider",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Property H() As MD5 = MD5.Create()",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "ReadOnly Property H() As MD5 = MD5.Create()",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "Property H() As New MD5CryptoServiceProvider()",
+            "",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "",
+            "If False Then\nElse If MD5.Create() Is Nothing Then\nEnd If",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "",
+            "Dim s = \"x\u{201d} : MD5.Create() : Dim t = \u{201c}y\"",
+        ),
+        (
+            "Imports System.Security.Cryptography",
+            "",
+            "If False Then\nElse MD5.Create()\nEnd If",
+        ),
+    ] {
+        let source =
+            format!("{imports}\nClass Sample\n{declaration}\nSub F()\n{body}\nEnd Sub\nEnd Class");
+        let answer = read("Sample.vb", &source);
+        assert!(finds(&answer, "MD5"), "{answer}");
+    }
+    let answer = read(
+        "Sample.aspx",
+        r#"<%@ Page Language="VB" %><%@ Import Namespace="System" %><%= Security.Cryptography.MD5.Create() %>"#,
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+    let files = zip(&[
+        ("App.vbproj", br#"<Project Sdk="Microsoft.NET.Sdk"/>"#),
+        (
+            "App.vb",
+            b"Module App\nSub F()\nSecurity.Cryptography.MD5.Create()\nEnd Sub\nEnd Module",
+        ),
+    ]);
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(&files, "app.zip", &mut [&mut detector], Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
+fn dotnet_runtime_and_page_forms_have_coverage() {
+    for (name, code, finding) in [
+        ("Sample.razor", r#"<Comp Make="MD5.Create" N="HashAlgorithmName.MD5" />"#, None),
+        ("Sample.master", r#"<%@ Master Language="C#" %><%= System.Security.Cryptography.MD5.Create() %>"#, Some("MD5")),
+        ("Sample.asax", r#"<%@ Application Language="C#" %><script runat="server">void F() { System.Security.Cryptography.MD5.Create(); }</script>"#, Some("MD5")),
+        ("Sample.asmx", "<%@ WebService %>", None),
+        ("Sample.svc", "ordinary service markup", None),
+        ("Sample.vbhtml", "<p>Page</p>", None),
+        ("Sample.aspx", r#"<object runat="server" class="System.Security.Cryptography.MD5CryptoServiceProvider"/>"#, None),
+        ("Sample.vbproj", r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" /></ItemGroup></Project>"#, None),
+        ("Sample.vb", "Module M\nSub F()\nDim cmd = \"openssl enc -aes-256-cbc\"\nShell(cmd)\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Module M\nSub F()\nShell(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Module M\nSub F()\nInteraction.Shell(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Imports Microsoft.VisualBasic\nModule M\nSub F()\nInteraction.Shell(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", Some("AES-CBC-256")),
+        ("Sample.vb", "Module M\nSub F()\nCreateObject(\"CAPICOM.HashedData\")\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Module M\nSub F()\nCreateObject(\"WScript.Shell\").Run(\"openssl enc -aes-256-cbc\")\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Imports System\nModule M\nSub F()\nSecurity.Cryptography.Unavailable.Create()\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Module M\nSub F()\nMy.Computer.Network.DownloadFile(\"https://example.test/data\", \"data\")\nEnd Sub\nEnd Module", None),
+        ("Sample.vb", "Class MD5\nFunction ComputeHash() As Integer\nReturn Transform()\nEnd Function\nFunction Transform() As Integer\nReturn 0\nEnd Function\nEnd Class", Some("MD5")),
+        ("Sample.razor", "@code { class MD5 { int ComputeHash() => Transform(); int Transform() => 0; } }", Some("MD5")),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(code.as_bytes(), name, &mut [&mut detector], Limits::default());
+        if let Some(finding) = finding {
+            assert!(finds(&answer, finding), "{name}: {answer}");
+        } else {
+            assert_ne!(state(&answer), "covered", "{name}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn basic_shell_reads_download_options() {
+    for call in [
+        "Shell",
+        "Interaction.Shell",
+        "Microsoft.VisualBasic.Interaction.Shell",
+    ] {
+        let source = format!(
+            "Module M\nSub F()\n{call}(\"wget --no-check-certificate https://a.test\")\nEnd Sub\nEnd Module"
+        );
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            source.as_bytes(),
+            "Sample.vb",
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert!(
+            answer.to_string().contains(r#""certificate_check":"off""#),
+            "{call}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn basic_local_and_type_members_are_distinct() {
+    for (body, class) in [
+        ("Dim f = Function(md5 As Integer) md5 + 1", "MD5"),
+        ("If d.Length > 1 Then\nDim md5 = 3\nEnd If", "MD5"),
+        ("For md5 = 1 To 2\nNext", "MD5"),
+        ("For Each md5 In d\nNext", "MD5"),
+        ("Try\nCatch md5 As Exception\nEnd Try", "MD5"),
+        (
+            "If d.Length > 1 Then\nDim aes As String = \"x\"\nEnd If",
+            "Aes",
+        ),
+    ] {
+        let source = format!(
+            "Imports System.Security.Cryptography\nClass K\nSub F(d As Byte())\n{body}\nDim h = {class}.Create()\nEnd Sub\nEnd Class"
+        );
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            source.as_bytes(),
+            "Sample.vb",
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert!(
+            finds(&answer, &class.to_ascii_uppercase()),
+            "{body}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn basic_names_end_with_their_blocks() {
+    let mut failed = Vec::new();
+    for (name, body, expected) in [
+        ("ownblk", "If d.Length > 1 Then\nDim aes As New Own\naes.Create()\nEnd If\nDim h = Aes.Create()", &["AES"][..]),
+        ("ownfor", "For Each md5 As Own In {New Own}\nmd5.Create()\nNext\nDim h = MD5.Create()", &["MD5"][..]),
+        ("ownonly", "Dim md5 As New Own\nmd5.Create()", &[][..]),
+        ("lam", "Dim f = Function(md5 As Own) md5.Create()\nDim h = MD5.Create()", &["MD5"][..]),
+        ("lam2", "Dim f = Sub(md5 As Own)\nmd5.Create()\nEnd Sub\nDim h = MD5.Create()", &["MD5"][..]),
+        ("using", "Using sha1 = System.Security.Cryptography.SHA256.Create()\nEnd Using\nDim h = SHA1.Create()", &["SHA-1", "SHA-256"][..]),
+        ("whil", "Dim i = 0\nWhile i < 2\nDim md5 = New Own\ni += md5.Create()\nEnd While\nDim h = MD5.Create()", &["MD5"][..]),
+        ("trys", "Try\nDim md5 = New Own\nmd5.Create()\nFinally\nDim h = MD5.Create()\nEnd Try", &["MD5"][..]),
+        ("catch", "Try\nThrow New Own()\nCatch md5 As Own When md5.Create() > 0\nmd5.Create()\nEnd Try\nDim h = MD5.Create()", &["MD5"][..]),
+        ("sel", "Select Case d.Length\nCase 1\nDim md5 = New Own\nmd5.Create()\nCase Else\nDim h = MD5.Create()\nEnd Select", &["MD5"][..]),
+        ("ifelse", "If d.Length = 1 Then\nDim md5 = New Own\nmd5.Create()\nElse\nDim h = MD5.Create()\nEnd If", &["MD5"][..]),
+        ("elseif", "If d.Length = 1 Then\nDim md5 = New Own\nElseIf d.Length = 2 Then\nDim h = MD5.Create()\nEnd If", &["MD5"][..]),
+        ("for", "For md5 As Integer = 0 To 2\nNext\nDim h = MD5.Create()", &["MD5"][..]),
+        ("after", "Dim md5 As New Own\nIf d.Length = 1 Then\nDim aes As New Own\naes.Create()\nEnd If\nmd5.Create()", &[][..]),
+        ("twice", "Dim f = Function(md5 As Own) md5.Create()\nIf d.Length = 1 Then\nDim md5 As New Own\nmd5.Create()\nEnd If\nDim h = MD5.Create()", &["MD5"][..]),
+    ] {
+        let src = format!("Imports System\nImports System.Security.Cryptography\nPublic Class Own\nInherits Exception\nPublic Function Create() As Integer\nReturn 1\nEnd Function\nEnd Class\nPublic Class K\nPublic Shared Sub Go(d As Byte())\n{body}\nEnd Sub\nEnd Class");
+        let mut reader = Cryptography::of_source([]);
+        let answer = walk::bytes(src.as_bytes(), "A.vb", &mut [&mut reader], Limits::default());
+        for algorithm in ["AES", "MD5", "SHA-1", "SHA-256"] {
+            if finds(&answer, algorithm) != expected.contains(&algorithm) {
+                failed.push(format!("{name} {algorithm}: {answer}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[test]
+fn an_open_basic_block_ends_with_its_method() {
+    let source = "Imports System.Security.Cryptography\nClass K\nSub Broken()\nIf True Then\nDim md5 As Object\nEnd Sub\nSub NextOne()\nMD5.Create()\nEnd Sub\nEnd Class";
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        source.as_bytes(),
+        "A.vb",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn basic_initializers_and_callbacks_use_dotnet_semantics() {
+    let read = |body: &str| {
+        let source = format!("Imports System.Net\nImports System.Security.Cryptography\nModule Sample\nSub F()\n{body}\nEnd Sub\nEnd Module");
+        let mut detector = Cryptography::of_source([]);
+        walk::bytes(
+            source.as_bytes(),
+            "Sample.vb",
+            &mut [&mut detector],
+            Limits::default(),
+        )
+    };
+    let answer = read("Dim a = New AesManaged() With {.Mode = CipherMode.ECB, .KeySize = 128}");
+    assert!(finds(&answer, "AES-ECB"), "{answer}");
+    for owner in ["ServicePointManager", "System.Net.ServicePointManager"] {
+        let answer = read(&format!(
+            "{owner}.ServerCertificateValidationCallback = Function(a, b, c, d) True"
+        ));
+        assert!(
+            answer.to_string().contains(r#""certificate_check":"off""#),
+            "{answer}"
+        );
+    }
+}
+
+/// Many branches on one line are reported as not read.
+#[test]
+fn basic_branches_on_one_line_are_bounded() {
+    for (first, again) in [
+        ("If b Then\n", "Else "),
+        ("If b Then\n", "ElseIf b Then "),
+        ("If b Then\n", "Else If b Then "),
+        ("", "If b Then "),
+    ] {
+        let body = format!("{first}{}x()\n", again.repeat(40_000));
+        let class =
+            format!("Public Class K\nPublic Sub Go(b As Boolean)\n{body}End Sub\nEnd Class\n");
+        let page = format!("<%@ Page Language=\"VB\" %>\n<% {body} %>\n");
+        for (file, source) in [("A.vb", class), ("A.aspx", page)] {
+            let mut detector = Cryptography::of_source([]);
+            let answer = walk::bytes(
+                source.as_bytes(),
+                file,
+                &mut [&mut detector],
+                Limits::default(),
+            );
+            assert_ne!(state(&answer), "covered", "{file}, {again}: {answer}");
+        }
+    }
+    // A few of them are ordinary code.
+    let source = "Imports System.Security.Cryptography\nPublic Class K\nPublic Sub Go(b As Boolean)\nIf b Then\nx()\nElse Dim h = MD5.Create()\nEnd If\nEnd Sub\nEnd Class\n";
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        source.as_bytes(),
+        "A.vb",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    assert!(finds(&answer, "MD5"), "{answer}");
+}
+
+/// What Razor's own compiler takes for code, for text, or for neither.
+#[test]
+fn razor_forms_are_read_or_reported() {
+    const CALL: &str = "MD5.HashData(b)";
+    let imports = "@using System.Security.Cryptography\n";
+    let state_of = |body: &str| {
+        let source = format!("{imports}{}", body.replace("CALL", CALL));
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            source.as_bytes(),
+            "Sample.cshtml",
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        (finds(&answer, "MD5"), state(&answer) == "covered")
+    };
+    for body in [
+        "@Model!.F(CALL)",
+        "@Model!(CALL)",
+        "@Model![CALL]",
+        "@Model?[CALL]",
+        "@Model!?[CALL]",
+        "@Model!?.F(CALL)",
+        "@await\tF(CALL)",
+        "@await\u{a0}F(CALL)",
+        "@if (a) { } @* c *@ else { CALL; }",
+        "@if (a) { }\n@* c *@ @* d *@\nelse if (a) { CALL; }",
+        "@if (a) { } /* c */ else { CALL; }",
+        "@if (a) { } // c\n else { CALL; }",
+        "_@CALL",
+        "@section S { // @CALL\n }",
+        "@section S { /* @CALL */ }",
+        "@section S { it's \"x } @CALL",
+        "@section S { a { b } @CALL c }",
+    ] {
+        assert_eq!(state_of(body), (true, true), "{body}");
+    }
+    for body in [
+        "\u{b2}@CALL",
+        "\u{2160}@CALL",
+        "<my-tag size=\"CALL.Length\"></my-tag>",
+        "<p size='MD5 . HashSizeInBytes'></p>",
+        "<p size=MD5/**/.HashSizeInBytes></p>",
+        "<p size=\"@(1) + CALL.Length\"></p>",
+        "<p class=\"@F(\">\")\" size=\"MD5.HashSizeInBytes\"></p>",
+        "@using Q = System.Security.Cryptography.MD5\n<p size=\"Q.HashSizeInBytes\"></p>",
+        "@using static System.Security.Cryptography.MD5\n<p size=\"HashSizeInBytes\"></p>",
+        "@functions { void F() { <p>\"</p> CALL; <p>\"</p> } }",
+        "@functions { void F() { <!-- \" --> CALL; <!-- \" --> } }",
+        "@functions { void F() { switch (1) { case 1: <p>\"</p> CALL; <p>\"</p> break; } } }",
+    ] {
+        assert!(!state_of(body).1, "{body}");
+    }
+    for body in [
+        "a@CALL",
+        "<p>We use MD5. The rest is SHA-1.</p>",
+        "Hi @name! See MD5 (CALLED so).",
+        "me@example.com",
+    ] {
+        let body = body.replace("CALLED", "called");
+        assert_eq!(state_of(&body), (false, true), "{body}");
+    }
+}
+
+#[test]
+fn web_pages_report_what_other_files_and_controls_bring() {
+    for body in [
+        "<!-- #include file=\"other.inc\" -->",
+        "<!--#INCLUDE virtual=\"/other.inc\"-->",
+        "<asp:ObjectDataSource runat=\"server\" TypeName=\"System.Security.Cryptography.MD5\" SelectMethod=\"Create\"/>",
+    ] {
+        let source = format!("<%@ Page Language=\"C#\" %>{body}");
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(source.as_bytes(), "Sample.aspx", &mut [&mut detector], Limits::default());
+        assert_ne!(state(&answer), "covered", "{body}: {answer}");
+    }
+}
+
+#[test]
+fn basic_texts_end_at_every_quote_the_compiler_knows() {
+    let source = "Imports System.Security.Cryptography\nModule M\nSub F(d As Byte())\nDim a = \"x\u{ff02} : MD5.HashData(d) : Dim b = \u{ff02}y\"\nDim c = 1 \u{ff07} \"\nSHA1.HashData(d)\nEnd Sub\nEnd Module";
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        source.as_bytes(),
+        "Sample.vb",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    for name in ["MD5", "SHA-1"] {
+        assert!(finds(&answer, name), "{name}: {answer}");
+    }
+}
