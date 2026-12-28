@@ -39,12 +39,14 @@ mod rust;
 mod scripts;
 mod settings;
 
-use crate::{bundle, shortened, Detector, File, Look, Outcome, State, SPENT};
+use crate::{bundle, shortened, walk::LEADS_OUT, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
 use algorithms::Algorithm;
 use checks::Checks;
 pub(crate) use material::chrome as chrome_p256;
 use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How many places of one finding are named. `seen` counts them all.
@@ -62,7 +64,7 @@ const MAX_NAME: usize = 1 << 10;
 
 /// The name of a function, class or file, to be kept with a place. Shortened
 /// before it is copied, since a program can use one long name everywhere.
-fn name(text: &str) -> String {
+pub(crate) fn name(text: &str) -> String {
     shortened(text, MAX_NAME).into_owned()
 }
 
@@ -497,6 +499,7 @@ pub struct Cryptography {
     is_source: bool,
     /// Every place is named, and not only the first few.
     names_all: bool,
+    unread_paths: Option<UnreadPaths>,
     short_coverage_paths: bool,
     /// The uses in Go source, until all modules are known.
     go: go::Later,
@@ -516,6 +519,95 @@ pub struct Cryptography {
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
+    /// Something had no room, also if some was given back since.
+    #[serde(skip)]
+    is_full: bool,
+}
+
+/// How the names begin that stand for files of a disk or an archive which could not be listed.
+const HIDES_FILES: &[&str] = &[
+    "(files)",
+    "(file ",
+    "(folder ",
+    "(disk)",
+    // Behind where an archive seems to end.
+    "(end)",
+    "(journal)",
+    "(snapshot",
+    "(attributes)",
+    "(catalog)",
+    "(extents)",
+    "(lost)",
+    "(UDF)",
+];
+
+/// Unread paths for comparison. A truncated list cannot prove absence.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct UnreadPaths {
+    #[serde(with = "crate::wire::paths")]
+    paths: BTreeSet<String>,
+    left: usize,
+}
+
+impl UnreadPaths {
+    const MAX: usize = 2 << 20;
+
+    fn new() -> Self {
+        Self {
+            paths: BTreeSet::new(),
+            left: Self::MAX,
+        }
+    }
+
+    fn mark(&mut self, path: &str) {
+        if self.left == 0 || self.paths.contains(path) {
+            return;
+        }
+        let kept = name(path);
+        if kept != path {
+            self.left = 0;
+            return;
+        }
+        self.left = self.left.saturating_sub(kept.len() + 64);
+        if self.left != 0 {
+            self.paths.insert(kept);
+        }
+    }
+
+    /// A place can have a line and setting name after the file.
+    fn mark_unread(&mut self, place: &str) {
+        if place.len() > MAX_NAME {
+            self.left = 0;
+            return;
+        }
+        // Such a name stands for what a disk or an archive has, so all of that is unread.
+        for (at, _) in place.match_indices("/(") {
+            let name = &place[at + 1..];
+            if HIDES_FILES.iter().any(|start| name.starts_with(start)) {
+                self.mark(place[..at].trim_end_matches('!'));
+            }
+        }
+        let ends = place.match_indices(" (").map(|(at, _)| at);
+        for end in ends.chain([place.len()]) {
+            let path = &place[..end];
+            self.mark(path);
+            if let Some((file, line)) = path.rsplit_once(':') {
+                if !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit()) {
+                    self.mark(file);
+                }
+            }
+        }
+    }
+
+    fn absorb(&mut self, other: Self) {
+        if other.left == 0 {
+            self.left = 0;
+        } else {
+            for path in other.paths {
+                self.mark(&path);
+            }
+        }
+    }
 }
 
 /// What a file is to this detector.
@@ -529,7 +621,7 @@ enum Kind {
     GoSource,
     Java,
     JavaSource,
-    CsharpSource,
+    DotnetSource(dotnet::DotnetSource),
     /// All classes of an Android app, or a part of them.
     Android,
     /// Something else that Android apps are made of.
@@ -600,6 +692,22 @@ impl Cryptography {
             names_all: true,
             ..self
         }
+    }
+
+    pub fn tracking_paths(mut self) -> Self {
+        self.unread_paths = Some(UnreadPaths::new());
+        self
+    }
+
+    /// The detector has finished, including the readers that needed other files.
+    /// Null means that the path list could not be kept.
+    pub fn unread_paths(&self) -> Value {
+        // What had no room can be of any file.
+        let known = self.unread_paths.as_ref().filter(|_| !self.is_full);
+        let Some(paths) = known.filter(|paths| paths.left > 0) else {
+            return Value::Null;
+        };
+        json!(paths.paths)
     }
 
     /// Save room for the reason when coverage is written as terminal text.
@@ -721,7 +829,9 @@ impl Cryptography {
     /// Whether there is still room for a text this long.
     fn keep(&mut self, size: usize) -> bool {
         self.kept += size + size_of::<String>();
-        self.kept <= MAX_KEPT
+        let fits = self.kept <= MAX_KEPT;
+        self.is_full |= !fits;
+        fits
     }
 
     /// The same without taking it.
@@ -826,49 +936,114 @@ impl Cryptography {
         other.unread.is_empty() && other.findings.iter().all(has)
     }
 
-    fn missed(&mut self, path: &str, reason: impl AsRef<str>) {
+    fn missed(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
+        let reason: Cow<'static, str> = reason.into();
+        // All that an archive has was read, also if one of its links leads out of it.
+        let leads_out = reason.starts_with("has ") && reason.ends_with(LEADS_OUT);
+        if let Some(paths) = self.unread_paths.as_mut().filter(|_| !leads_out) {
+            paths.mark_unread(path);
+        }
         self.libraries.partial_source(path);
-        add(&mut self.unread, path, reason.as_ref());
+        self.unread.record(path, reason, false);
     }
 
-    fn note(&mut self, path: &str, note: impl AsRef<str>) {
-        if self.notes.len() < MAX_REASONS {
-            add(&mut self.notes, path, note.as_ref());
+    fn note(&mut self, path: &str, note: impl Into<Cow<'static, str>>) {
+        self.notes.record(path, note.into(), true);
+    }
+}
+
+#[derive(Default)]
+struct Reasons {
+    entries: BTreeMap<String, Reason>,
+    free: usize,
+}
+
+struct Reason {
+    count: usize,
+    first: String,
+    fixed: Option<&'static str>,
+}
+
+const OTHER_REASONS: &str = "could not be read for yet other reasons";
+const OTHER_NOTES: &str = "has more to note than is listed";
+const NO_ROOM: &str = "comes after more names than are kept, so of it and others not all is told";
+
+impl Reasons {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool) {
+        let fixed = match reason {
+            Cow::Borrowed(text) => Some(text),
+            Cow::Owned(_) => None,
+        };
+        let text = shortened(&reason, MAX_NAME);
+        let is_full = fixed.is_none() && self.free >= MAX_REASONS;
+        if is_full && !self.entries.contains_key(text.as_ref()) {
+            let other = if note { OTHER_NOTES } else { OTHER_REASONS };
+            self.add(other.to_owned(), Some(other), 1, || path.to_owned());
+            return;
+        }
+        self.add(text.into_owned(), fixed, 1, || path.to_owned());
+    }
+
+    fn add(
+        &mut self,
+        text: String,
+        fixed: Option<&'static str>,
+        count: usize,
+        path: impl FnOnce() -> String,
+    ) {
+        match self.entries.entry(text) {
+            Entry::Occupied(mut entry) => {
+                let reason = entry.get_mut();
+                reason.count = reason.count.saturating_add(count);
+                if reason.fixed.is_none() && fixed.is_some() {
+                    reason.fixed = fixed;
+                    self.free -= 1;
+                }
+            }
+            Entry::Vacant(entry) => {
+                self.free += usize::from(fixed.is_none());
+                entry.insert(Reason {
+                    count,
+                    first: path(),
+                    fixed,
+                });
+            }
         }
     }
 }
 
-/// Something about files, how many there are, and the first one.
-type Reasons = BTreeMap<String, (usize, String)>;
-
-fn add(reasons: &mut Reasons, path: &str, reason: &str) {
-    let mut reason = shortened(reason, MAX_NAME);
-    if !reasons.contains_key(&*reason) && reasons.len() >= MAX_REASONS {
-        reason = "could not be read for yet other reasons".into();
-    }
-    let entry = reasons.entry(reason.into_owned());
-    entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
-}
-
 fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
-    let lines = reasons.iter().map(|(reason, (count, first))| {
-        let prefix = if *count == 1 {
-            String::new()
-        } else {
-            format!("{count} times, such as in ")
-        };
-        if short_paths {
-            let path = crate::text::coverage_path(first, &prefix, reason);
-            if path.is_empty() {
+    let lines = reasons
+        .entries
+        .iter()
+        .map(|(reason, Reason { count, first, .. })| {
+            let prefix = if *count == 1 {
+                String::new()
+            } else {
+                format!("{count} times, such as in ")
+            };
+            if first.is_empty() {
                 return match count {
                     1 => reason.clone(),
                     _ => format!("{count} times: {reason}"),
                 };
             }
-            return format!("{prefix}{path}: {reason}");
-        }
-        format!("{prefix}{first}: {reason}")
-    });
+            if short_paths {
+                let path = crate::text::coverage_path(first, &prefix, reason);
+                if path.is_empty() {
+                    return match count {
+                        1 => reason.clone(),
+                        _ => format!("{count} times: {reason}"),
+                    };
+                }
+                return format!("{prefix}{path}: {reason}");
+            }
+            format!("{prefix}{first}: {reason}")
+        });
     lines.collect()
 }
 
@@ -876,60 +1051,8 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
 
-impl Detector for Cryptography {
-    fn name(&self) -> &'static str {
-        "cryptography"
-    }
-
-    fn version(&self) -> &'static str {
-        crate::WALKER
-    }
-
-    fn covers(&self) -> &'static [&'static str] {
-        &[
-            "go",
-            "java",
-            "android",
-            "dotnet",
-            "node",
-            "php",
-            "ruby",
-            "perl",
-            "lua",
-            "python",
-            "erlang",
-            "native",
-            "webassembly",
-            "rust",
-            "settings",
-            "shell",
-            "sql",
-            "certificates",
-            "keys",
-        ]
-    }
-
-    fn context(&self) -> Value {
-        // Answers are kept by this too, and those of a checkout are others.
-        if self.is_source || self.names_all {
-            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
-        } else {
-            json!(self.packages)
-        }
-    }
-
-    fn begin(&mut self) {
-        let packages = std::mem::take(&mut self.packages);
-        *self = Self {
-            packages,
-            is_source: self.is_source,
-            names_all: self.names_all,
-            short_coverage_paths: self.short_coverage_paths,
-            ..Self::default()
-        };
-    }
-
-    fn file(&mut self, file: &File) -> Look {
+impl Cryptography {
+    fn look(&mut self, file: &File) -> Look {
         if self.is_source {
             // What a version control system keeps is no part of a checkout.
             let mut folders = file.path.split('/').skip(1);
@@ -946,6 +1069,10 @@ impl Detector for Cryptography {
                 }
                 // The digests of what `go.mod` names.
                 "go.sum" => return Ok(()),
+                name if name.to_ascii_lowercase().ends_with(".vbproj") => {
+                    dotnet::basic_project(self, file)?;
+                    return Ok(());
+                }
                 name if [".csproj", ".props", ".targets"]
                     .iter()
                     .any(|end| name.ends_with(end))
@@ -962,7 +1089,15 @@ impl Detector for Cryptography {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
-            Kind::Other(_) if self.is_source && file.name().ends_with(".cs") => Kind::CsharpSource,
+            kind @ (Kind::Unknown | Kind::Text | Kind::Other(_)) if self.is_source => {
+                match dotnet::DotnetSource::of(file.name()) {
+                    Some(source) => Kind::DotnetSource(source),
+                    None if file.name().ends_with(".fs") => {
+                        Kind::Other("F# source is not read yet")
+                    }
+                    None => kind,
+                }
+            }
             kind => kind,
         };
         if matches!(
@@ -971,7 +1106,7 @@ impl Detector for Cryptography {
                 | Kind::RustSource
                 | Kind::GoSource
                 | Kind::JavaSource
-                | Kind::CsharpSource
+                | Kind::DotnetSource(_)
         ) || matches!(kind, Kind::Settings(format) if format.is_code())
         {
             linux_kernel::source_code::raw(self, file)?;
@@ -1014,7 +1149,7 @@ impl Detector for Cryptography {
             Kind::GoSource => go::source(self, file)?,
             Kind::Java => java::read(self, file)?,
             Kind::JavaSource => java::source(self, file)?,
-            Kind::CsharpSource => dotnet::source(self, file)?,
+            Kind::DotnetSource(source) => dotnet::source(self, file, source)?,
             Kind::Android => java::read_dex(self, file)?,
             // An app of which only these are read is not read.
             Kind::AndroidPart(kind) => return Ok(android::read(self, file, kind)?),
@@ -1097,8 +1232,79 @@ impl Detector for Cryptography {
         self.read += 1;
         Ok(())
     }
+}
+
+impl Detector for Cryptography {
+    fn name(&self) -> &'static str {
+        "cryptography"
+    }
+
+    fn version(&self) -> &'static str {
+        crate::WALKER
+    }
+
+    fn covers(&self) -> &'static [&'static str] {
+        &[
+            "go",
+            "java",
+            "android",
+            "dotnet",
+            "node",
+            "php",
+            "ruby",
+            "perl",
+            "lua",
+            "python",
+            "erlang",
+            "native",
+            "webassembly",
+            "rust",
+            "settings",
+            "shell",
+            "sql",
+            "certificates",
+            "keys",
+        ]
+    }
+
+    fn context(&self) -> Value {
+        if self.unread_paths.is_some() {
+            return json!({"packages": self.packages, "source": self.is_source,
+                "all": self.names_all, "unread_paths": true});
+        }
+        // Answers are kept by this too, and those of a checkout are others.
+        if self.is_source || self.names_all {
+            json!({"packages": self.packages, "source": self.is_source, "all": self.names_all})
+        } else {
+            json!(self.packages)
+        }
+    }
+
+    fn begin(&mut self) {
+        let packages = std::mem::take(&mut self.packages);
+        *self = Self {
+            packages,
+            is_source: self.is_source,
+            names_all: self.names_all,
+            unread_paths: self.unread_paths.as_ref().map(|_| UnreadPaths::new()),
+            short_coverage_paths: self.short_coverage_paths,
+            ..Self::default()
+        };
+    }
+
+    fn file(&mut self, file: &File) -> Look {
+        let look = self.look(file);
+        if self.is_full {
+            self.missed(file.path, NO_ROOM);
+        }
+        look
+    }
 
     fn unread(&mut self, path: &str, reason: &str) {
+        self.missed(path, reason.to_owned());
+    }
+
+    fn unread_fixed(&mut self, path: &str, reason: &'static str) {
         self.missed(path, reason);
     }
 
@@ -1124,6 +1330,11 @@ impl Detector for Cryptography {
         self.library_report = libraries;
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");
+        }
+        if self.is_full && !self.unread.entries.contains_key(NO_ROOM) {
+            let mut places = self.findings.values().flat_map(|one| one.places.all.keys());
+            let path = places.next().map(|(place, _)| place.location.clone());
+            self.missed(&path.unwrap_or_default(), NO_ROOM);
         }
         let parts = lines(&self.unread, self.short_coverage_paths);
         let (state, reason) = match (self.read, parts.is_empty()) {

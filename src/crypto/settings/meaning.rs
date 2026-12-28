@@ -486,7 +486,7 @@ impl Reader<'_, '_> {
     }
 
     /// `name` is that of a setting or a command, never a value.
-    pub(super) fn missed(&mut self, name: &str, line: u32, reason: &str) {
+    pub(super) fn missed(&mut self, name: &str, line: u32, reason: impl Into<Cow<'static, str>>) {
         self.said += 1;
         let line = self.at(line);
         let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
@@ -1145,7 +1145,7 @@ impl Reader<'_, '_> {
         }
         let tls = self.found(tls(), None, shown, line, evidence);
         tls.suites.extend(suites);
-        for reason in &list.missed {
+        for &reason in &list.missed {
             self.missed(shown, line, reason);
         }
     }

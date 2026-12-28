@@ -1,5 +1,11 @@
 {
   "planted": {
+    "cipher-marks": [
+      {"name": "ChaCha20", "kind": "cipher", "evidence": "linked"},
+      {"name": "Salsa20", "kind": "cipher", "evidence": "linked"},
+      {"name": "BLAKE2s", "kind": "digest", "evidence": "linked"},
+      {"name": "scrypt", "kind": "password", "evidence": "linked"}
+    ],
     "linux-kernel": [
       {"name": "AES-CBC", "kind": "cipher", "in": "cipher.c"},
       {"name": "HMAC-SHA-1", "kind": "digest", "in": "digest.cpp"},
@@ -558,6 +564,24 @@
         "name": "SHA-384",
         "kind": "digest"
       }
+    ],
+    "dotnet-pages": [
+      {"name": "SHA-256", "kind": "digest", "in": "Seal.vb"},
+      {"name": "SHA-384", "kind": "digest", "in": "Seal.vb"},
+      {"name": "AES", "kind": "cipher", "in": "Seal.vb"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "Seal.vb"},
+      {"name": "SHA-512", "kind": "digest", "in": "Default.aspx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.ascx"},
+      {"name": "SHA-1", "kind": "digest", "in": "Hash.ashx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-512", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-256", "kind": "digest", "in": "Hash.razor"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.razor"}
+    ],
+    "webforms-compiled": [
+      {"name": "SHA-1", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-512", "kind": "digest"}
     ],
     "basic": [
       {
@@ -1486,6 +1510,22 @@
         "kind": "protocol",
         "evidence": "config"
       }
+    ],
+    "compare-old": [
+      {"name": "SHA-256", "kind": "digest", "in": "keep.sh"},
+      {"name": "SHA-1", "kind": "digest", "in": "gone.sh"},
+      {"name": "SHA-512", "kind": "digest", "in": "missing.sh"}
+    ],
+    "compare-new": [
+      {"name": "SHA-256", "kind": "digest", "in": "keep.sh"},
+      {"name": "SHA-256", "kind": "digest", "in": "extra.sh"},
+      {"name": "SHA-384", "kind": "digest", "in": "extra.sh"}
+    ],
+    "compare-packages": [
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-1", "kind": "digest", "in": "partial-1.0.zip"},
+      {"name": "SHA-512", "kind": "digest", "in": "partial-2.0.zip"}
     ],
     "shell": [
       {
@@ -4975,6 +5015,29 @@
       ]
     },
     {
+      "artifact": "dotnet-pages.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor source",
+      "planted": ["dotnet-pages"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "dotnet-pages-clean.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor without cryptography",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "webforms-compiled.zip",
+      "stack": "ASP.NET Web Forms",
+      "shape": "Precompiled pages, controls and handlers for .NET Framework 4.8.1",
+      "planted": ["webforms-compiled"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "Basic.dll",
       "stack": ".NET Framework",
       "shape": "Library in Visual Basic, with a cipher of its own",
@@ -5627,6 +5690,21 @@
       }
     },
     {
+      "artifact": "cipher-marks-planted.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified cipher signatures",
+      "planted": ["cipher-marks"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cipher-marks-clean.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified integer operations",
+      "planted": [],
+      "coverage": "covered",
+      "nameless": true
+    },
+    {
       "artifact": "web.min.js",
       "stack": "Node.js",
       "shape": "Bundle for browsers, minified",
@@ -6274,6 +6352,35 @@
       ]
     },
     {
+      "artifact": "compare-1.0.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP before changes",
+      "planted": ["compare-old"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare-2.0.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP after changes",
+      "planted": ["compare-new"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare-clean.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP with clean scripts",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare",
+      "stack": "Shell archives",
+      "shape": "Debian, wheel and image pairs",
+      "planted": ["compare-packages"],
+      "coverage": "partial",
+      "unread": ["runs a command that is only known when it runs"]
+    },
+    {
       "artifact": "schema.sql",
       "stack": "SQL",
       "shape": "Script for PostgreSQL",
@@ -6712,8 +6819,8 @@
           "Only that it is there, and not in which size or mode, since no names are left"
         ],
         "ChaCha20-Poly1305": [
-          "ChaCha",
-          "Only that it is there, and not in which size or mode, since no names are left"
+          "ChaCha20 or Salsa20",
+          "The shared constants do not distinguish the stream ciphers"
         ],
         "3DES-CBC": [
           "DES",
@@ -6779,7 +6886,7 @@
       "also": {
         "EC-P-256": "The curve of ECDSA",
         "SHA-512": "Ed25519 uses it",
-        "BLAKE2": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it"
       }
     },
     {
@@ -6892,7 +6999,7 @@
         ],
         "ChaCha20-Poly1305": [
           "ChaCha20-Poly1305",
-          "Only that it is there, since no names are left to say who uses it"
+          "Its constants show that it is linked, without telling who uses it"
         ],
         "3DES-CBC": [
           "DES",
