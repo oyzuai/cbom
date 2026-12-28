@@ -5,8 +5,13 @@ set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 base=${1:-74e4ed832e9d6506db3a2f01be27276e46873611}
-work="$root/.oyzu/mail-proxy-comparison"
-mkdir -p "$work/base"
+mkdir -p "$root/.oyzu"
+work=$(mktemp -d "$root/.oyzu/mail-proxy-comparison.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+mkdir "$work/base"
 git -C "$root" archive "$base" | tar -x -C "$work/base"
 export CARGO_TARGET_DIR="$work/target"
 (cd "$work/base" && cargo build --locked -j 4 --bin oyzu-cbom)
@@ -69,10 +74,16 @@ def report(binary, path):
     scan = subprocess.run(
         [binary, "scan", "--format", "cyclonedx", path], check=True, capture_output=True
     )
-    bill = json.loads(scan.stdout)
-    properties = bill["metadata"]["component"].get("properties", [])
+    return read_report(json.loads(scan.stdout))
+
+
+def read_report(bill):
+    artifact = next(
+        item for item in bill["components"]
+        if item["type"] == "file" and item["bom-ref"].startswith("artifact:1:")
+    )
     coverage = next(
-        (p["value"] for p in properties if p["name"] == "oyzu-cbom:coverage"), ""
+        item["value"] for item in artifact["properties"] if item["name"] == "oyzu-cbom:coverage"
     )
     findings = set()
     occurrences = set()
@@ -92,6 +103,11 @@ def report(binary, path):
     return coverage, findings, occurrences
 
 
+def coverage_reduced(before, after):
+    rank = {"not-covered": 0, "partial": 1, "covered": 2}
+    return rank[after] < rank[before]
+
+
 failures = []
 totals = Counter()
 for path in sorted(inputs):
@@ -100,7 +116,7 @@ for path in sorted(inputs):
     lost = len(old_names - names) + len(old_places - places)
     print(f"{path.relative_to(work)}: {len(old_names)} -> {len(names)} findings, {old_state} -> {state}, {lost} lost")
     totals[path.parent.name] += 1
-    if lost:
+    if lost or coverage_reduced(old_state, state):
         failures.append(path.relative_to(work))
     if path == main and (state != "covered" or ("TLS", "asset", "protocol") not in names):
         failures.append(path.relative_to(work))

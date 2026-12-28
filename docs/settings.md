@@ -204,9 +204,6 @@ line-specific reasons.
 The key type stays open when Caddy chooses it.
 [Automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Caddy 2.11.4 HTTPS source](https://github.com/caddyserver/caddy/blob/v2.11.4/modules/caddyhttp/autohttps.go) · [Caddy 2.11.4 adapter source](https://github.com/caddyserver/caddy/tree/v2.11.4/caddyconfig/httpcaddyfile)
 
-The reported real-file sample counts and resource measurements were taken at
-`8dbcfeef`. The settings branch underneath this change was at `4053911c`.
-
 ## What isn't known
 
 - **A variable or a template chooses it.** `algorithm = var.kind` and
