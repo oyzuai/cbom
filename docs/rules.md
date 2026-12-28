@@ -64,7 +64,9 @@ conditions. All conditions on a line must match for that rule to break.
 
 An absent field used by a rule gives an unknown answer if the other conditions still
 could match. Older or third-party CBOMs may have fewer fields. A digest alone does
-not show whether it supplies a signature. Built-in rules count a relevant
+not show whether it supplies a signature. For `use: password`, a known password
+scheme or explicit password use is evidence. Iteration counts alone leave the
+use open. Built-in rules count a relevant
 `library-name` finding as unknown because presence alone gives no use evidence.
 Custom rules can select those findings explicitly. Both commands evaluate the same
 CycloneDX view. Older CBOMs and kept layers can lack occurrence facts. An

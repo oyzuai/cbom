@@ -281,13 +281,14 @@ fn run(options: &Options) -> Result<u8, String> {
         })
         .collect();
     let reused: usize = scanned.iter().map(|artifact| artifact.reused).sum();
-    let cbom = (format == Format::CycloneDx).then(|| bill_with_reuse(&artifacts, reused));
-    let report = rules
+    let cbom = (rules.is_some() || format == Format::CycloneDx)
+        .then(|| bill_with_reuse(&artifacts, reused));
+    let mut report = rules
         .as_ref()
-        .map(|rules| match &cbom {
-            Some(document) => rules.check_document(document, options.strict),
-            None if format == Format::Sarif => rules.scan_sarif(&artifacts, options.strict),
-            None => rules.scan(&artifacts, options.strict),
+        .zip(cbom.as_ref())
+        .map(|(rules, document)| match format {
+            Format::Sarif => rules.check_document_for_sarif(document, options.strict),
+            _ => rules.check_document(document, options.strict),
         })
         .transpose()?;
     let status = report.as_ref().map_or(0, |report| report.status());
@@ -317,7 +318,7 @@ fn run(options: &Options) -> Result<u8, String> {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
             let mut document = sarif::log_with_report(
                 &artifacts.iter().zip(paths).collect::<Vec<_>>(),
-                report.as_ref(),
+                report.as_mut(),
             );
             if let Some(report) = &report {
                 document["properties"]["oyzu-cbom:rules"] =

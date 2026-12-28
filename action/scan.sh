@@ -49,11 +49,9 @@ different_outputs() {
   mkdir -p -- "$(dirname -- "$OUTPUT")" "$(dirname -- "$SARIF")"
   output_path=$(cd -P -- "$(dirname -- "$OUTPUT")" && printf '%s/%s' "$PWD" "$(basename -- "$OUTPUT")")
   sarif_path=$(cd -P -- "$(dirname -- "$SARIF")" && printf '%s/%s' "$PWD" "$(basename -- "$SARIF")")
-  if [ "${RUNNER_OS:-}" = Windows ]; then
-    output_path=${output_path,,}
-    sarif_path=${sarif_path,,}
+  if (shopt -s nocasematch; [[ "$output_path" == "$sarif_path" ]]); then
+    fail "output and sarif must name different files."
   fi
-  [ "$output_path" != "$sarif_path" ] || fail "output and sarif must name different files."
 }
 
 rules_version() {

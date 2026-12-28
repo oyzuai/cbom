@@ -727,8 +727,8 @@ fn live_and_saved_reports_use_the_same_tls_offer() {
         rule(&live, "tls-key-exchange-transition")["unknown_at"],
         json!(["nginx.conf:3 (the setting offers both classical and hybrid or ML-KEM groups)"])
     );
-    let report = rules.scan_sarif(&artifacts, false).unwrap();
-    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&report));
+    let mut report = rules.scan_sarif(&artifacts, false).unwrap();
+    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&mut report));
     let results = output["runs"][0]["results"].as_array().unwrap();
     assert_eq!(results.len(), 3, "{output}");
     assert!(
@@ -765,9 +765,9 @@ fn sarif_reports_a_classical_tls_offer_at_its_setting() {
     let rules = Rules::load("nist-ir-8547".as_ref())
         .unwrap()
         .as_of(Some("2036-01-01".parse().unwrap()));
-    let report = rules.scan_sarif(&artifacts, false).unwrap();
+    let mut report = rules.scan_sarif(&artifacts, false).unwrap();
     assert_eq!(report.status(), 3);
-    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&report));
+    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&mut report));
     let results = output["runs"][0]["results"].as_array().unwrap();
     let errors: Vec<_> = results
         .iter()
@@ -1768,11 +1768,18 @@ fn export_can_exceed_the_gate_token_limit() {
             is_source: false,
         })
         .collect();
-    let bytes = cyclonedx::encode(&cyclonedx::bill(&artifacts)).unwrap();
     let rules = Rules::load("broken-today".as_ref()).unwrap();
+    let document = cyclonedx::bill(&artifacts);
+    let bytes = cyclonedx::encode(&document).unwrap();
+    let sarif_error = rules
+        .check_document_for_sarif(&document, false)
+        .err()
+        .unwrap();
+    drop(document);
     for error in [
         rules.check_bytes(&bytes, false).err().unwrap(),
         rules.scan(&artifacts, false).err().unwrap(),
+        sarif_error,
     ] {
         assert!(error.contains("CBOM asks for too much work"), "{error}");
     }

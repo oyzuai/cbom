@@ -1,5 +1,5 @@
 //! Answers as SARIF 2.1.0, for tools that show findings by their place in
-//! files. Each algorithm is a rule and each place a result of the lowest level, a note.
+//! files. Each algorithm is a rule. Each place is a note or a build-rule error.
 //! (SARIF has a kind for what only informs, but then GitHub knows no level for it.) What
 //! couldn't be read is a notification of the run, where SARIF has a tool say
 //! what it didn't do.
@@ -33,7 +33,7 @@ pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
 }
 
 pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&Rules>) -> Value {
-    let report = checks.and_then(|checks| {
+    let mut report = checks.and_then(|checks| {
         let artifacts: Vec<_> = artifacts
             .iter()
             .map(|(artifact, _)| Artifact {
@@ -45,12 +45,12 @@ pub fn log_with_rules(artifacts: &[(&Artifact, Option<&str>)], checks: Option<&R
             .collect();
         checks.scan_sarif(&artifacts, false).ok()
     });
-    log_with_report(artifacts, report.as_ref())
+    log_with_report(artifacts, report.as_mut())
 }
 
 pub fn log_with_report(
     artifacts: &[(&Artifact, Option<&str>)],
-    checks: Option<&Report<'_>>,
+    mut checks: Option<&mut Report<'_>>,
 ) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
@@ -69,12 +69,11 @@ pub fn log_with_report(
             let description = finding["description"].as_str();
             let id = format!("{kind}/{name}");
             // CycloneDX uses the same reference and the same ordering of places.
-            let mut rule_place = checks
-                .filter(|_| matches!(kind, "algorithm" | "protocol"))
-                .map(|report| {
+            let mut rule_place = (checks.is_some() && matches!(kind, "algorithm" | "protocol"))
+                .then(|| {
                     let reference = reference_of(finding, index + 1);
                     let next = occurrences.entry(reference.clone()).or_insert(0);
-                    (report, reference, next)
+                    (reference, next)
                 });
             for place in shown(finding["occurrences"].as_array().into_iter().flatten()) {
                 if results.len() == MAX_RESULTS {
@@ -154,16 +153,22 @@ pub fn log_with_report(
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
-                let broken = rule_place.as_mut().and_then(|(report, reference, next)| {
-                    let broken = report.broken_at(reference, **next);
+                if let Some((reference, next)) = &mut rule_place {
+                    let checks = checks
+                        .as_deref_mut()
+                        .expect("report supplied at this finding");
+                    let breaks = checks.take_breaks(reference, **next);
                     **next += 1;
-                    broken
-                });
-                if let Some((id, because)) = broken {
-                    result["level"] = json!("error");
-                    result["message"]["text"] =
-                        json!(plain(&format!("{message}. Rule {id}: {because}")));
-                    result["properties"]["brokenRule"] = json!(id);
+                    if let Some((id, because)) = breaks.first() {
+                        result["level"] = json!("error");
+                        result["message"]["text"] =
+                            json!(plain(&format!("{message}. Rule {id}: {because}")));
+                        result["properties"]["brokenRule"] = json!(id);
+                        if breaks.len() > 1 {
+                            result["properties"]["brokenRules"] =
+                                json!(breaks.iter().map(|(id, _)| id).collect::<Vec<_>>());
+                        }
+                    }
                 }
                 if let Some(public) = public {
                     result["fingerprints"] = json!({"spkiSha256": public});
@@ -255,6 +260,13 @@ pub fn log_with_report(
     if left_out > 0 {
         let text = format!("{left_out} more places are not in this list, which is full.");
         notifications.push(json!({"level": "warning", "message": {"text": text}}));
+    }
+    if let Some(checks) = checks {
+        for (id, count) in checks.undisplayed_breaks() {
+            let noun = if count == 1 { "break" } else { "breaks" };
+            let text = format!("Rule {id}: {count} {noun} without a displayed place.");
+            notifications.push(json!({"level":"error", "message":{"text":text}}));
+        }
     }
     json!({"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": TOOL, "version": env!("CARGO_PKG_VERSION"),

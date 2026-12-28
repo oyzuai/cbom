@@ -356,8 +356,7 @@ fn rsa(name: &str) -> bool {
         "RSASSA-PKCS1",
         "RSASSA-PSS",
     ]
-    .iter()
-    .any(|base| variant(base, name))
+    .contains(&name)
 }
 
 fn variant(base: &str, name: &str) -> bool {
@@ -388,11 +387,16 @@ fn variant(base: &str, name: &str) -> bool {
         || MODES.iter().any(|mode| mode.eq_ignore_ascii_case(suffix))
 }
 
-fn algorithm_matches(wanted: &str, name: &str) -> bool {
-    variant(wanted, name)
-        || wanted == "RSA" && rsa(name)
-        || wanted == "3DES" && name.eq_ignore_ascii_case("3DES-MAC")
-        || wanted == "PBKDF2" && pbkdf2_digest(name)
+fn algorithm_matches(wanted: &str, item: crypto::RuleAlgorithm) -> bool {
+    item.name == wanted
+        || item.family == Some(wanted)
+        || wanted == "RSA" && rsa(item.name)
+        || item.parameter.is_some_and(|parameter| {
+            item.name
+                .strip_prefix(wanted)
+                .and_then(|rest| rest.strip_prefix('-'))
+                == Some(parameter)
+        })
 }
 
 fn pbkdf2_digest(name: &str) -> bool {
@@ -546,7 +550,7 @@ impl Rule {
             || self.use_as.is_some();
         self.algorithm
             .as_deref()
-            .is_none_or(|name| algorithm_matches(name, item.name))
+            .is_none_or(|name| algorithm_matches(name, item))
             && self
                 .family
                 .as_deref()
@@ -610,6 +614,7 @@ impl Answer {
 
 #[derive(Default)]
 struct Asset<'a> {
+    algorithm: Option<crypto::RuleAlgorithm>,
     name: Option<&'a str>,
     family: Option<&'a str>,
     family_known: bool,
@@ -766,10 +771,11 @@ impl<'a> Asset<'a> {
         let protocol_type = match crypto["assetType"].as_str() {
             Some("protocol") => Some(true),
             Some("algorithm" | "certificate" | "related-crypto-material") => Some(false),
-            _ if matches!(name, Some("TLS" | "SSH")) => Some(true),
+            _ if item.is_some_and(|item| matches!(item.name, "TLS" | "SSH")) => Some(true),
             _ => None,
         };
         Self {
+            algorithm: item,
             name,
             family: if family_known { family } else { None },
             family_known,
@@ -848,7 +854,6 @@ struct Place<'a> {
     tls_rule_applies: bool,
     invalid: bool,
     fields: u8,
-    aggregate: bool,
 }
 
 impl<'a> Place<'a> {
@@ -859,7 +864,8 @@ impl<'a> Place<'a> {
         Self {
             evidence: only(properties(component, "oyzu-cbom:evidence")),
             ships: only(properties(component, "oyzu-cbom:ships")),
-            check: only(properties(component, "oyzu-cbom:certificate-check")),
+            check: only(properties(component, "oyzu-cbom:certificate-check"))
+                .filter(|word| !matches!(*word, "off" | "hostname-off")),
             uses: Some(asset.functions),
             ..Self::default()
         }
@@ -958,7 +964,9 @@ impl Rule {
         if asks_algorithm && asset.name.is_none() {
             return Answer::Unknown;
         }
-        if matches!(asset.name, Some("PBES1" | "PBES2"))
+        if asset
+            .algorithm
+            .is_some_and(|item| matches!(item.name, "PBES1" | "PBES2"))
             && (self.family.is_some()
                 || self.algorithm.as_deref().is_some_and(|name| {
                     !matches!(name, "PBES1" | "PBES2")
@@ -981,20 +989,25 @@ impl Rule {
             // A scheme name leaves its constituent algorithms open.
             return Answer::Unknown;
         }
-        let mut scope = test(self.algorithm.as_deref(), asset.name, |wanted, name| {
-            algorithm_matches(wanted, name)
-                || asset.rsa_signature && algorithm_matches(wanted, "RSASSA-PKCS1")
-        })
-        .and(self.family.as_deref().map_or(Answer::Broken, |family| {
-            Answer::known(asset.family_known.then_some(asset.family == Some(family)))
-        }));
+        let mut scope = self
+            .algorithm
+            .as_deref()
+            .map_or(Answer::Broken, |wanted| {
+                Answer::known(asset.algorithm.map(|item| {
+                    algorithm_matches(wanted, item)
+                        || asset.rsa_signature && matches!(wanted, "RSA" | "RSASSA-PKCS1")
+                }))
+            })
+            .and(self.family.as_deref().map_or(Answer::Broken, |family| {
+                Answer::known(asset.family_known.then_some(asset.family == Some(family)))
+            }));
         let is_tls_rule = self.protocol_version.is_some()
             || self.certificate_check.is_some()
             || self.tls_classical_groups.is_some();
         if is_tls_rule {
             scope = scope.and(Answer::known(asset.protocol.and_then(|protocol| {
                 if protocol {
-                    asset.name.map(|name| name.eq_ignore_ascii_case("TLS"))
+                    asset.algorithm.map(|item| item.name == "TLS")
                 } else {
                     Some(false)
                 }
@@ -1039,9 +1052,12 @@ impl Rule {
             }
             if uses == 0
                 || uses & OPEN_USE != 0
-                || wanted == "signature" && uses == crypto::use_bit("hash")
+                || wanted == "signature"
+                    && asset
+                        .algorithm
+                        .is_some_and(|item| item.primitive == Some("hash"))
             {
-                // A digest alone doesn't show where the resulting bytes go.
+                // A digest's other recorded uses leave its role in signing open.
                 return None;
             }
             if wanted == "password" {
@@ -1144,6 +1160,8 @@ struct Row<'a> {
     broken_at: Vec<String>,
     scheduled_at: Vec<String>,
     unknown_at: Vec<String>,
+    #[serde(skip)]
+    displayed: usize,
 }
 
 #[derive(Serialize)]
@@ -1159,17 +1177,37 @@ pub struct Report<'a> {
     tls_groups_omitted: Option<bool>,
     status: u8,
     #[serde(skip)]
-    broken_occurrences: BTreeMap<String, Vec<(usize, usize)>>,
+    broken_occurrences: BTreeMap<String, Vec<(usize, u128)>>,
 }
 
 impl Report<'_> {
-    pub(crate) fn broken_at(&self, reference: &str, occurrence: usize) -> Option<(&str, &str)> {
-        let occurrences = self.broken_occurrences.get(reference)?;
-        let index = occurrences
-            .binary_search_by_key(&occurrence, |(index, _)| *index)
-            .ok()?;
-        let row = &self.rules[occurrences[index].1];
-        Some((row.id, &row.because))
+    pub(crate) fn take_breaks(&mut self, reference: &str, occurrence: usize) -> Vec<(&str, &str)> {
+        let hits = self
+            .broken_occurrences
+            .get(reference)
+            .and_then(|occurrences| {
+                let index = occurrences
+                    .binary_search_by_key(&occurrence, |(index, _)| *index)
+                    .ok()?;
+                Some(occurrences[index].1)
+            })
+            .unwrap_or_default();
+        let mut breaks = Vec::new();
+        if hits != 0 {
+            for (index, row) in self.rules.iter_mut().enumerate() {
+                if hits & (1 << index) != 0 {
+                    row.displayed += 1;
+                    breaks.push((row.id, row.because.as_str()));
+                }
+            }
+        }
+        breaks
+    }
+
+    pub(crate) fn undisplayed_breaks(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.rules.iter().filter_map(|row| {
+            (row.broken > row.displayed).then(|| (row.id, row.broken - row.displayed))
+        })
     }
 
     pub fn status(&self) -> u8 {
@@ -1325,12 +1363,12 @@ impl<'a> Evaluation<'a> {
         place: &Place<'_>,
         fallback: &str,
         observations: usize,
-    ) -> Result<Option<usize>, String> {
+    ) -> Result<u128, String> {
         // Every repetition of a rule can compare a prefix and several short words.
         self.spend(
             self.rules.rules.len() * (256 + place.path.map_or(0, |path| path.len().min(513))),
         )?;
-        let mut first_break = None;
+        let mut breaks = 0;
         for (index, (rule, row)) in self
             .rules
             .rules
@@ -1338,14 +1376,6 @@ impl<'a> Evaluation<'a> {
             .zip(&mut self.report.rules)
             .enumerate()
         {
-            if place.aggregate
-                && (rule.certificate_check.is_none()
-                    || rule.path.is_some()
-                    || rule.evidence.is_some()
-                    || rule.ships.is_some())
-            {
-                continue;
-            }
             let answer = rule.ask(asset, place, self.rules.library_unknown);
             let (count, places) = match (answer, row.active) {
                 (Answer::Kept, _) => {
@@ -1354,13 +1384,15 @@ impl<'a> Evaluation<'a> {
                 }
                 (Answer::Broken, Some(false)) => (&mut row.scheduled, &mut row.scheduled_at),
                 (Answer::Broken, _) => {
-                    first_break.get_or_insert(index);
+                    if self.record_occurrences {
+                        breaks |= 1 << index;
+                    }
                     (&mut row.broken, &mut row.broken_at)
                 }
                 (Answer::Unknown, _) => (&mut row.unknown, &mut row.unknown_at),
             };
             *count = count.saturating_add(observations);
-            if !place.aggregate && places.len() < EXAMPLES {
+            if places.len() < EXAMPLES {
                 let mut path = clean(place.path.unwrap_or(fallback));
                 if let Some(line) = place.line.filter(|line| *line != 0) {
                     use std::fmt::Write;
@@ -1385,7 +1417,43 @@ impl<'a> Evaluation<'a> {
                 places.push(path);
             }
         }
-        Ok(first_break)
+        Ok(breaks)
+    }
+
+    fn aggregate_check(
+        &mut self,
+        asset: &Asset<'_>,
+        check: &str,
+        previous: Vec<(usize, usize)>,
+    ) -> Result<(), String> {
+        self.spend(self.rules.rules.len() * 256)?;
+        let place = Place {
+            evidence: Some("config"),
+            check: Some(check),
+            ..Place::default()
+        };
+        for ((rule, row), previous) in self
+            .rules
+            .rules
+            .iter()
+            .zip(&mut self.report.rules)
+            .zip(previous)
+        {
+            if (row.broken, row.scheduled) == previous
+                && rule.certificate_check.is_some()
+                && rule.path.is_none()
+                && rule.evidence.is_none()
+                && rule.ships.is_none()
+                && rule.ask(asset, &place, self.rules.library_unknown) == Answer::Broken
+            {
+                if row.active == Some(false) {
+                    row.scheduled = row.scheduled.saturating_add(1);
+                } else {
+                    row.broken = row.broken.saturating_add(1);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn finish(mut self, strict: bool) -> Report<'a> {
@@ -1426,9 +1494,16 @@ impl Rules {
         artifacts: &[cyclonedx::Artifact<'_>],
         strict: bool,
     ) -> Result<Report<'_>, String> {
-        let document = cyclonedx::bill(artifacts);
-        cyclonedx::validate_export(&document)?;
-        self.evaluate(&document, strict, true)
+        self.check_document_for_sarif(&cyclonedx::bill(artifacts), strict)
+    }
+
+    pub fn check_document_for_sarif(
+        &self,
+        document: &Value,
+        strict: bool,
+    ) -> Result<Report<'_>, String> {
+        cyclonedx::validate_export(document)?;
+        self.evaluate(document, strict, true)
     }
 
     pub fn check(&self, path: &Path, strict: bool) -> Result<Report<'_>, String> {
@@ -1482,20 +1557,31 @@ impl Rules {
         }
         let compositions = list(document, "compositions")?;
         let mut inventory = BTreeSet::new();
-        let mut complete = BTreeSet::new();
-        let mut all_identified = crypto_refs(components, &mut inventory);
-        if let Some(root) = document["metadata"].get("component") {
-            all_identified &= crypto_refs(std::slice::from_ref(root), &mut inventory);
-        }
+        let root = &document["metadata"]["component"];
+        let subject = root["type"]
+            .as_str()
+            .filter(|kind| *kind != "cryptographic-asset")
+            .and_then(|_| root["bom-ref"].as_str())
+            .filter(|id| !id.is_empty());
+        crypto_refs(components, &mut inventory);
+        crypto_refs(std::slice::from_ref(root), &mut inventory);
+        let mut subject_complete = false;
+        let mut unnamed_gap = false;
         for composition in compositions {
             let assemblies = list(composition, "assemblies")?;
             let refs = list(composition, "dependencies")?;
+            let covers_subject =
+                subject.is_some_and(|root| assemblies.iter().any(|value| value == root));
             let applies = supports_crypto
                 && (own
+                    || covers_subject
+                    || refs.is_empty()
+                        && assemblies.is_empty()
+                        && composition.get("vulnerabilities").is_none()
                     || assemblies.iter().chain(refs).any(|value| {
-                        value
-                            .as_str()
-                            .is_some_and(|value| inventory.contains(value))
+                        value.as_str().is_some_and(|value| {
+                            Some(value) == subject || inventory.contains(value)
+                        })
                     }));
             if !applies {
                 continue;
@@ -1511,33 +1597,28 @@ impl Rules {
                 }
                 if refs.is_empty() && assemblies.is_empty() {
                     evaluation.missed("CBOM reports incomplete or unknown coverage");
+                    unnamed_gap = true;
                 }
-            } else {
-                complete.extend(assemblies.iter().chain(refs).filter_map(Value::as_str));
+            } else if covers_subject {
+                subject_complete = true;
             }
         }
-        if !(own && has_coverage
-            || all_identified && !inventory.is_empty() && inventory.is_subset(&complete))
-        {
+        if !(own && has_coverage || subject_complete || unnamed_gap) {
             evaluation.missed("CBOM has no coverage information");
         }
         Ok(evaluation.finish(strict))
     }
 }
 
-fn crypto_refs<'a>(components: &'a [Value], refs: &mut BTreeSet<&'a str>) -> bool {
-    let mut identified = true;
+fn crypto_refs<'a>(components: &'a [Value], refs: &mut BTreeSet<&'a str>) {
     for component in components {
         if component["type"] == "cryptographic-asset" {
-            identified &= component["bom-ref"]
-                .as_str()
-                .is_some_and(|id| refs.insert(id));
+            refs.extend(component["bom-ref"].as_str());
         }
         if let Some(inner) = component["components"].as_array() {
-            identified &= crypto_refs(inner, refs);
+            crypto_refs(inner, refs);
         }
     }
-    identified
 }
 
 fn list<'a>(document: &'a Value, key: &str) -> Result<&'a [Value], String> {
@@ -2224,6 +2305,18 @@ impl Evaluation<'_> {
             };
             let places = list(&component["evidence"], "occurrences")?;
             let check = only(properties(component, "oyzu-cbom:certificate-check"));
+            let aggregate = check
+                .filter(|word| matches!(*word, "off" | "hostname-off"))
+                .map(|check| {
+                    (
+                        check,
+                        self.report
+                            .rules
+                            .iter()
+                            .map(|row| (row.broken, row.scheduled))
+                            .collect(),
+                    )
+                });
             let mut asset_place = Place::for_asset(component, &asset);
             if places.is_empty() {
                 asset_place.offer = offers.at(tls_offer, group, &Value::Null, asset_place.evidence);
@@ -2241,8 +2334,8 @@ impl Evaluation<'_> {
                 observed.tls_rule_applies =
                     offer_key(place).is_some_and(|key| offers.judged.contains(&key));
                 let matched = self.observe_count(&asset, &observed, fallback, 1)?;
-                if let Some(rule) = matched.filter(|_| self.record_occurrences) {
-                    broken.push((index, rule));
+                if matched != 0 {
+                    broken.push((index, matched));
                 }
             }
             if let Some(reference) = component["bom-ref"].as_str().filter(|_| !broken.is_empty()) {
@@ -2262,25 +2355,8 @@ impl Evaluation<'_> {
                 )?;
             }
             self.retained(component, &asset, fallback)?;
-            if (asset.combined || places.is_empty())
-                && matches!(check, Some("off" | "hostname-off"))
-                && property_values(component, "oyzu-cbom:occurrence-certificate-check")
-                    .next()
-                    .is_none()
-                && properties(component, "oyzu-cbom:retained-evidence")
-                    .next()
-                    .is_none()
-            {
-                self.observe(
-                    &asset,
-                    &Place {
-                        evidence: Some("config"),
-                        check,
-                        aggregate: true,
-                        ..Place::default()
-                    },
-                    fallback,
-                )?;
+            if let Some((check, previous)) = aggregate {
+                self.aggregate_check(&asset, check, previous)?;
             }
         }
         for inner in list(component, "components")? {
