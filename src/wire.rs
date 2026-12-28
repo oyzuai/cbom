@@ -2,19 +2,45 @@
 //! and maps with structured keys are saved as ordered pairs.
 
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeSet};
 
 const LABELS: &[&str] = include!(concat!(env!("OUT_DIR"), "/cache-labels.rs"));
 
 pub(crate) struct Label(pub(crate) &'static str);
 
+impl Label {
+    fn find(text: &str) -> Option<&'static str> {
+        LABELS.binary_search(&text).ok().map(|index| LABELS[index])
+    }
+}
+
 impl<'de> Deserialize<'de> for Label {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        let index = LABELS
-            .binary_search(&text.as_str())
-            .map_err(|_| D::Error::custom("unknown label"))?;
-        Ok(Self(LABELS[index]))
+        Self::find(&text)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("unknown label"))
+    }
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct Reason(pub(crate) Cow<'static, str>);
+
+impl Serialize for Reason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (matches!(self.0, Cow::Borrowed(_)), self.0.as_ref()).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Reason {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (fixed, text) = <(bool, String)>::deserialize(deserializer)?;
+        if fixed {
+            let label = Label::find(&text).ok_or_else(|| D::Error::custom("unknown reason"))?;
+            Ok(Self(Cow::Borrowed(label)))
+        } else {
+            Ok(Self(Cow::Owned(text)))
+        }
     }
 }
 
