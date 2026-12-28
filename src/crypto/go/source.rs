@@ -139,6 +139,8 @@ pub(in crate::crypto) struct Later {
     sources: BTreeMap<String, BTreeMap<String, PackageFiles>>,
 }
 
+type SettingReasons = Vec<(Condition, SettingField, u32)>;
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct PackageFiles {
     count: usize,
@@ -149,7 +151,7 @@ struct PackageFiles {
     #[serde(default)]
     declarations: u8,
     #[serde(default, with = "crate::wire::path_pairs")]
-    settings: Vec<(String, Vec<(Condition, SettingField, u32)>)>,
+    settings: Vec<(String, SettingReasons)>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
