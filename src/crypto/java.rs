@@ -30,7 +30,8 @@ use super::{
     marks::Table,
     name,
     rust::algorithm,
-    settings, shortened, Cryptography, Evidence, File, Occurrence, LIBRARY, MAX_KEPT, MORE_PLACES,
+    settings, shortened, Cryptography, Evidence, File, Occurrence, WorkValue, LIBRARY, MAX_KEPT,
+    MORE_PLACES,
 };
 use crate::{Budget, SPENT};
 use class::{Class, Code, Constant, Member};
@@ -136,12 +137,13 @@ const GROOVY_ENCODING: &str = "org/codehaus/groovy/runtime/EncodingGroovyMethods
 const FACTORY_KIND: &str = "(Ljava/lang/String;)V";
 
 /// Everything that has to wait until all classes are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     program: Program,
     /// Calls that take a name from somewhere else.
     asks: Vec<Ask>,
     /// The classes that these are in.
+    #[serde(with = "crate::wire::paths")]
     files: Vec<String>,
     /// Where names of algorithms are written.
     origins: Vec<Occurrence>,
@@ -149,31 +151,132 @@ pub(super) struct Later {
     last_call: Option<u32>,
     /// Names of algorithms that each archive's code has, for whatever is asked
     /// for a name that can't be told.
+    #[serde(with = "crate::wire::path_keys")]
     choices: BTreeMap<String, BTreeSet<(Algorithm, Name, u32)>>,
     /// Archives with code that asks for a name that can't be told.
+    #[serde(with = "crate::wire::paths")]
     open: BTreeSet<String>,
     mappings: mapping::Mappings,
     dexes: Vec<Dex>,
     /// The work that was left for the artifact when the last of these was seen.
     left: u64,
     /// Source, until all types are known.
+    #[serde(skip)]
     sources: source::Files,
     /// Classes that are asked for an algorithm by a method that others could
     /// have given them, with the file that does.
+    #[serde(with = "crate::wire::path_set_pairs")]
     inherited: BTreeSet<(Name, String)>,
     /// The libraries whose code was seen, and those that other code uses, with
     /// the file that does.
+    #[serde(deserialize_with = "crate::wire::labels")]
     present: BTreeSet<&'static str>,
+    #[serde(
+        serialize_with = "crate::wire::save_labeled_paths",
+        deserialize_with = "crate::wire::labeled_paths"
+    )]
     used: BTreeSet<(&'static str, String)>,
     /// Programs that it starts, until all that their words can be is known.
     commands: Vec<commands::Command>,
     /// The words in arrays that fields are set to, and `None` for those that are set
     /// to something else as well.
+    #[serde(with = "crate::wire::pairs")]
     lists: BTreeMap<Place, Option<commands::Command>>,
 }
 
+impl Later {
+    pub(super) fn cacheable(&self) -> bool {
+        self.sources.is_empty() && self.dexes.is_empty()
+    }
+
+    pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            program,
+            asks,
+            files,
+            origins,
+            last_call,
+            choices,
+            open,
+            mappings,
+            dexes,
+            left,
+            sources,
+            inherited,
+            present,
+            used,
+            commands,
+            lists,
+        } = other;
+        // Source and deferred Android reading use budgets and tables shared
+        // with the original walk.
+        if !sources.is_empty() || !dexes.is_empty() || left != 0 {
+            return None;
+        }
+        self.mappings.absorb(mappings)?;
+        let first_file = self.files.len();
+        let first_origin = u32::try_from(self.origins.len()).ok()?;
+        let names = self.program.absorb(program, first_origin)?;
+        let mut duplicate = 0;
+        for mut ask in asks {
+            ask.file += first_file;
+            for place in &mut ask.from {
+                *place = place.remap(&names);
+            }
+            self.asks.push(ask);
+        }
+        if !origins.is_empty() {
+            self.last_call = last_call;
+        }
+        self.files.extend(files);
+        self.origins.extend(origins);
+        for (archive, choices) in choices {
+            let known = self.choices.entry(archive).or_default();
+            if known.len() + choices.len() >= MAX_CHOICES {
+                return None;
+            }
+            known.extend(
+                choices.into_iter().map(|(algorithm, name, at)| {
+                    (algorithm, names[name as usize], at + first_origin)
+                }),
+            );
+        }
+        self.open.extend(open);
+        self.inherited.extend(
+            inherited
+                .into_iter()
+                .map(|(class, path)| (names[class as usize], path)),
+        );
+        self.present.extend(present);
+        for entry in used {
+            if self.used.contains(&entry) {
+                duplicate += entry.1.len() + 64 + size_of::<String>();
+            } else {
+                self.used.insert(entry);
+            }
+        }
+        self.commands
+            .extend(commands.into_iter().map(|mut command| {
+                command.remap(&names);
+                command
+            }));
+        for (place, mut command) in lists {
+            if let Some(command) = &mut command {
+                command.remap(&names);
+            }
+            self.lists
+                .entry(place.remap(&names))
+                .and_modify(|known| *known = None)
+                .or_insert(command);
+        }
+        Some(duplicate)
+    }
+}
+
 /// An Android file, until it is known which mapping is about it.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Dex {
+    #[serde(with = "crate::wire::path")]
     path: String,
     /// What is in it, if that can't be understood before.
     bytes: Option<Vec<u8>>,
@@ -181,6 +284,7 @@ struct Dex {
     ids: Vec<String>,
 }
 
+#[derive(serde::Serialize)]
 struct Ask {
     /// The last part of the class that is asked.
     on: &'static str,
@@ -189,6 +293,34 @@ struct Ask {
     symbol: &'static str,
     /// The number of the class's path.
     file: usize,
+}
+
+impl<'de> serde::Deserialize<'de> for Ask {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            on: Label,
+            from: Vec<Place>,
+            parameters: Vec<Label>,
+            symbol: Label,
+            file: usize,
+        }
+        let Saved {
+            on,
+            from,
+            parameters,
+            symbol,
+            file,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            on: on.0,
+            from,
+            parameters: parameters.into_iter().map(|one| one.0).collect(),
+            symbol: symbol.0,
+            file,
+        })
+    }
 }
 
 const MAX_CHOICES: usize = 10_000;
@@ -756,6 +888,29 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
         argument: arguments.checked_sub(types(kind)?.0.len())?,
         symbol,
     })
+}
+
+const SECRET_FACTORY: &str = "javax/crypto/SecretKeyFactory";
+
+fn pbe_spec(owner: &str) -> bool {
+    static SPEC: [u8; 28] = crate::turned(b"javax/crypto/spec/PBEKeySpec");
+    owner.as_bytes() == crate::mark(&SPEC)
+}
+
+fn password_derivation(name: &str) -> Option<Algorithm> {
+    meaning("SecretKeyFactory", name)
+        .into_iter()
+        .find(|algorithm| algorithm.name == "PBKDF2")
+}
+
+fn password_use(
+    into: &mut Cryptography,
+    algorithm: Algorithm,
+    place: Occurrence,
+    rounds: Option<i32>,
+) {
+    let rounds = WorkValue::number(rounds.map(i64::from));
+    into.found_with_work(algorithm, None, place, Box::new([("iterations", rounds)]));
 }
 
 /// A call that uses TLS as the platform has it, without a name for it.
@@ -2080,6 +2235,22 @@ impl<'a, 'b> Reading<'a, 'b> {
         self.arrays(into, &mut method)?;
         let method = method;
         let parameters = parameters_of(flow);
+        let mut password_specs = BTreeMap::new();
+        for call in flow.calls.values() {
+            budget.spend(1)?;
+            if call.name == "<init>" && pbe_spec(call.owner) {
+                if let Some(Value::One(Source::Made(object))) = call.arguments.first() {
+                    let rounds = match call.arguments.get(3) {
+                        Some(Value::One(Source::Number(number))) => Some(*number),
+                        _ => None,
+                    };
+                    password_specs
+                        .entry(*object)
+                        .and_modify(|rounds| *rounds = None)
+                        .or_insert(rounds);
+                }
+            }
+        }
         let line = |at: u32| line(code, at);
         for (at, call) in &flow.calls {
             if into.java.program.is_full() {
@@ -2107,6 +2278,28 @@ impl<'a, 'b> Reading<'a, 'b> {
                 None => {}
             }
             let called = known.unwrap_or(call.name);
+            if owner == SECRET_FACTORY && called == "generateSecret" {
+                if let [Value::One(Source::Made(factory)), spec] = call.arguments.as_slice() {
+                    let from = flow
+                        .calls
+                        .get(factory)
+                        .filter(|call| call.owner == SECRET_FACTORY && call.name == "getInstance");
+                    if let Some(Value::One(Source::Text(name))) =
+                        from.and_then(|call| call.arguments.first())
+                    {
+                        if let Some(algorithm) = password_derivation(name) {
+                            let rounds = match spec {
+                                Value::One(Source::Made(object)) => {
+                                    password_specs.get(object).copied().flatten()
+                                }
+                                _ => None,
+                            };
+                            let place = self.seen("SecretKeyFactory.generateSecret", line(*at));
+                            password_use(into, algorithm, place, rounds);
+                        }
+                    }
+                }
+            }
             if called == "getInstance" && gives_factory(call.kind) {
                 let class = into.java.program.number(&owner);
                 if asks(&owner, called, call.kind, call.arguments.len()).is_none()

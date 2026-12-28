@@ -5,7 +5,7 @@ use oyzu_cbom::{
     walk::{self, Limits},
     TOOL,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -17,6 +17,7 @@ use std::{
 struct Options {
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
+    kept: Option<PathBuf>,
     format: Option<Format>,
     output: Option<PathBuf>,
 }
@@ -32,7 +33,7 @@ fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--format cyclonedx|sarif|text] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--format cyclonedx|sarif|text] [--output FILE] [ARTIFACT...]
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
@@ -40,7 +41,12 @@ the checkout that the artifact was built from, and what is in the source and
 doesn't ship. Without an artifact, the source is read by itself. With no format
 or output file specified, a terminal gets text and redirected output gets
 CycloneDX. With a document format, unread parts also go to standard error.
-Having read nothing is an answer too, so the program ends with 0 then as well."
+Having read nothing is an answer too, so the program ends with 0 then as well.
+
+--kept FOLDER reuses results from image layers. Share the folder only with
+people and jobs whose results you trust. The scanner treats damaged entries as
+misses and checks ownership and permissions on Unix. On Windows, use a folder
+in your own profile because ownership isn't checked. Clean up entries yourself."
     )
 }
 
@@ -49,6 +55,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut options = Options {
         paths: Vec::new(),
         source: None,
+        kept: None,
         format: None,
         output: None,
     };
@@ -86,6 +93,10 @@ fn options() -> Result<Option<Options>, String> {
                 let folder = arguments.next().ok_or("--source takes a folder")?;
                 options.source = Some(folder.into());
             }
+            Some("--kept") => {
+                let folder = arguments.next().ok_or("--kept takes a folder name")?;
+                options.kept = Some(folder.into());
+            }
             Some(unknown) if unknown.starts_with('-') => {
                 return Err(format!("{unknown} is not an option"));
             }
@@ -120,8 +131,8 @@ struct Scanned {
     name: String,
     /// Where it is from the folder that the command is run in, if it is in there.
     path: Option<String>,
-    sha256: Option<String>,
     answer: Value,
+    reused: usize,
 }
 
 fn run(options: &Options) -> Result<(), String> {
@@ -142,11 +153,15 @@ fn run(options: &Options) -> Result<(), String> {
         .iter()
         .map(|scanned| Artifact {
             name: &scanned.name,
-            sha256: scanned.sha256.as_deref(),
+            sha256: scanned.answer["artifact_sha256"].as_str(),
             answer: &scanned.answer,
             is_source: scanned.is_source,
         })
         .collect();
+    let reused: usize = scanned.iter().map(|artifact| artifact.reused).sum();
+    if reused != 0 {
+        eprintln!("{TOOL}: reused {reused} image layers from --kept");
+    }
     let bytes = match format {
         Format::Text => {
             // Windows consoles do not all interpret ANSI styling.
@@ -157,12 +172,33 @@ fn run(options: &Options) -> Result<(), String> {
             text::report(&artifacts, colour).into_bytes()
         }
         _ => {
-            let document = if format == Format::Sarif {
+            let mut document = if format == Format::Sarif {
                 let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
                 sarif::log_from(&artifacts.iter().zip(paths).collect::<Vec<_>>())
             } else {
                 cyclonedx::bill(&artifacts)
             };
+            if reused != 0 {
+                if format == Format::Sarif {
+                    document["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
+                    #[cfg(windows)]
+                    {
+                        document["properties"]["oyzu-cbom:kept-ownership"] = json!("unchecked");
+                    }
+                } else {
+                    let properties =
+                        vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+                    #[cfg(windows)]
+                    let properties = {
+                        let mut properties = properties;
+                        properties.push(
+                            json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}),
+                        );
+                        properties
+                    };
+                    document["properties"] = json!(properties);
+                }
+            }
             let mut bytes =
                 serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
             bytes.push(b'\n');
@@ -179,6 +215,7 @@ fn run(options: &Options) -> Result<(), String> {
 
 fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
     let mut scanned: Vec<Scanned> = Vec::new();
+    let cache = options.kept.as_deref().and_then(walk::LayerCache::open);
     let paths = options.paths.iter().map(|path| (path, false));
     let source = options.source.iter().map(|path| (path, true));
     for (path, is_source) in source.chain(paths) {
@@ -189,7 +226,6 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         let name = name.to_string_lossy().into_owned();
         let state = |path: &Path| walk::state(&path.metadata()?);
         let before = state(&path).map_err(failed)?;
-        let sha256 = digest(&path).map_err(failed)?;
         let mut detector = match is_source {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
@@ -200,7 +236,23 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if format == Format::Text {
             detector = detector.shortening_coverage_paths();
         }
-        let mut answer = walk::artifact(&path, &name, &mut [&mut detector], Limits::default());
+        let (mut answer, reused) = if is_source {
+            (
+                walk::artifact(&path, &name, &mut [&mut detector], Limits::default()),
+                0,
+            )
+        } else {
+            walk::artifact_kept(
+                &path,
+                &name,
+                &mut detector,
+                Limits::default(),
+                cache.as_ref(),
+            )
+        };
+        if answer["artifact_sha256"].is_null() && !path.is_dir() && !holds_a_key(&answer) {
+            answer["artifact_sha256"] = json!(digest(&path).map_err(failed)?);
+        }
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path.display()));
@@ -214,8 +266,8 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             is_source,
             path: from_here(&path),
             name,
-            sha256,
             answer,
+            reused,
         });
     }
     if let Some((source, built)) = scanned
@@ -239,10 +291,28 @@ fn from_here(path: &Path) -> Option<String> {
     Some(parts?.join("/"))
 }
 
-fn digest(path: &Path) -> io::Result<Option<String>> {
-    if path.is_dir() {
-        return Ok(None);
-    }
+/// Whether a file has a key that must stay secret, or could have one.
+fn holds_a_key(answer: &Value) -> bool {
+    let record = &answer["detectors"][0];
+    let findings = answer["findings"]["cryptography"].as_array();
+    let parts = record["parts"].as_array();
+    !matches!(record["state"].as_str(), Some("covered" | "partial"))
+        || findings
+            .into_iter()
+            .flatten()
+            .any(|one| one["kind"] == "key" && one["type"] != "public-key")
+        || parts
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|part| {
+                ["key", "KEY", "too much", "too large", "past the limit"]
+                    .iter()
+                    .any(|word| part.contains(word))
+            })
+}
+
+fn digest(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut file = File::open(path)?;
     let mut buffer = vec![0; 1 << 16];
@@ -254,9 +324,7 @@ fn digest(path: &Path) -> io::Result<Option<String>> {
         hasher.update(&buffer[..count]);
     }
     let digest = hasher.finalize();
-    Ok(Some(
-        digest.iter().map(|byte| format!("{byte:02x}")).collect(),
-    ))
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn summary(name: &str, answer: &Value) {

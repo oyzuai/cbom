@@ -1,7 +1,7 @@
 {
   "Languages": [
-    {"name": "Go", "forms": "Programs", "artifact": "Go", "source": "Go"},
-    {"name": "Java", "forms": "Classes, jar, war, ear", "artifact": "Java", "source": true},
+    {"name": "Go", "forms": "Programs, source ZIPs", "artifact": "Go", "source": "Go"},
+    {"name": "Java", "forms": "Classes, jar, war, ear, source ZIPs", "artifact": "Java", "source": true},
     {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": true},
     {"name": "Scala", "forms": "Jars with JVM classes", "artifact": "Scala", "source": true},
     {"name": "Groovy", "forms": "Jars with JVM classes, including the two call-site formats", "artifact": "Groovy", "source": true},
@@ -11,10 +11,10 @@
     {"name": "Classic .NET Framework, C#", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "C#"},
     {"name": "Classic .NET Framework, Visual Basic and ASP.NET pages", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "Visual Basic"},
     {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
-    {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
-    {"name": "Python", "forms": "Wheels, sdists, zipapps, PyInstaller programs", "artifact": "Python", "source": "Python"},
+    {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, source ZIPs, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
+    {"name": "Python", "forms": "Wheels, sdists, zipapps, source ZIPs, PyInstaller programs", "artifact": "Python", "source": "Python"},
     {"name": "Rust", "forms": "Programs, libraries, crates", "artifact": "Rust", "source": true},
-    {"name": "C, C++", "forms": "Programs, libraries, archives", "artifact": "C and C++", "source": true},
+    {"name": "C, C++", "forms": "Programs, libraries, archives, source ZIPs", "artifact": "C and C++", "source": true},
     {"name": "Swift, Objective-C", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": true},
     {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},
@@ -33,6 +33,7 @@
     {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
   "Packages and apps": [
+    {"name": "Bouncy Castle package attribution", "forms": "Standalone JARs, Spring Boot library JARs and NuGet assemblies", "artifact": null, "source": false},
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},
     {"name": "Linux apps", "forms": "AppImage, Snap, Flatpak", "artifact": "Linux apps", "source": false},
@@ -46,7 +47,8 @@
     {"name": "Models and notebooks", "forms": "ONNX, pickle, ipynb", "artifact": null, "source": false}
   ],
   "Settings and keys": [
-    {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PKCS#12, JKS", "artifact": "Certificates and keys", "source": false},
+    {"name": "Generators used for secrets", "forms": "Python, JavaScript, TypeScript, PHP and Ruby source", "artifact": "Generators used for secrets", "source": false},
+    {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity", "artifact": "Certificates and keys", "source": false},
     {"name": "Chrome P-256 plan", "forms": "X.509 certificates and issuer keys", "artifact": "Chrome P-256 plan", "source": false},
     {"name": "Helm charts, Kubernetes", "forms": "Charts, manifests", "artifact": "Helm and Kubernetes", "source": "Helm and Kubernetes"},
     {"name": "Terraform, OpenTofu", "forms": "Plans, modules", "artifact": "Terraform", "source": "Terraform"},

@@ -24,7 +24,7 @@ use super::{
 use crate::{contains, mark, shortened, turned};
 use calls::{Argument, Arguments, Code};
 pub(super) use names::{function, By, Meaning, LATER};
-use names::{implementation, spelled, windows, Known};
+use names::{implementation, runs_on, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
@@ -58,14 +58,34 @@ const MAX_NEEDS: usize = 4_096;
 const MAX_NAMED: usize = 12;
 
 /// What waits until all files are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// Libraries that aren't known to be without cryptography, and the first
     /// program that needs each.
+    #[serde(with = "crate::wire::path_values")]
     needs: BTreeMap<String, String>,
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.
     has: BTreeSet<String>,
+}
+
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> usize {
+        let Self { needs, has } = other;
+        self.has.extend(has);
+        let mut duplicate = 0;
+        for (name, path) in needs {
+            match self.needs.entry(name) {
+                std::collections::btree_map::Entry::Occupied(known) => {
+                    duplicate += known.key().len() + path.len() + size_of::<String>();
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(path);
+                }
+            }
+        }
+        duplicate
+    }
 }
 
 pub(super) fn is_program(bytes: &[u8]) -> bool {
@@ -90,6 +110,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         return Err(PACKED.into());
     }
     let object = object::File::parse(file.bytes).map_err(|_| Cow::from(BROKEN))?;
+    super::libraries::native(into, file);
     let code = Contents::of(&object);
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
@@ -100,6 +121,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     match Names::read(&object, file) {
         Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
+            super::libraries::native_links(
+                into,
+                file,
+                names.needs.iter().take(MAX_NEEDS).map(String::as_str),
+            );
             into.needs_libraries(&object, file, &names);
             found(into, file, &object, &names, rust.as_ref());
         }
@@ -701,6 +727,7 @@ fn by_text(into: &mut Cryptography, file: &File, object: &object::File, names: &
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
+            && !runs_on(text)
     };
     let mut functions = BTreeMap::new();
     let mut libraries = BTreeSet::new();
@@ -949,11 +976,12 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
 }
 
 /// The version that a library writes into what it is linked into.
+pub(super) static LIBRARY_MARKS: [u8; 100] = turned(
+    b"OpenSSL 1.\nOpenSSL 3.\nOpenSSL 4.\nLibreSSL \nBoringSSL\nAWS-LC \nmbed TLS \nMbed TLS \nwolfSSL \nlibgcrypt ",
+);
+
 fn built_in(bytes: &[u8]) -> Option<String> {
-    static MARKS: [u8; 100] = turned(
-        b"OpenSSL 1.\nOpenSSL 3.\nOpenSSL 4.\nLibreSSL \nBoringSSL\nAWS-LC \nmbed TLS \nMbed TLS \nwolfSSL \nlibgcrypt ",
-    );
-    let marks = mark(&MARKS);
+    let marks = mark(&LIBRARY_MARKS);
     let marks = std::str::from_utf8(&marks).ok()?;
     let marks: Vec<&str> = marks.split('\n').collect();
     let search = aho_corasick::AhoCorasick::new(&marks).ok()?;
