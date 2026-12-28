@@ -220,13 +220,19 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                 Some(Domain { line, text, valid }) => {
                     if let Some(Config { has_domain, .. }) = parents.last_mut() {
                         *has_domain = true;
-                        let domain = text.trim();
+                        let domain = text.trim_matches(|ch| ch <= ' ');
                         if !valid || domain.is_empty() || domain.starts_with('.') {
                             rejected = true;
                             reader.missed("domain", line, BROKEN);
-                        } else if !domains.insert(domain.to_lowercase()) {
-                            rejected = true;
-                            reader.missed("domain", line, "domain is declared more than once");
+                        } else {
+                            let domain = domain.to_lowercase();
+                            if domain.len() > super::super::MAX_NAME {
+                                rejected = true;
+                                reader.missed("domain", line, TOO_MUCH);
+                            } else if !domains.insert(domain) {
+                                rejected = true;
+                                reader.missed("domain", line, "domain is declared more than once");
+                            }
                         }
                     }
                 }
