@@ -390,6 +390,10 @@ const ALGORITHMS: &[Row] = &[
     // The first encryption of zip files, which is broken.
     ("ZipCrypto", "stream-cipher", None, None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
+    ("md5crypt", "kdf", Some("md5crypt"), None),
+    ("sha256crypt", "kdf", Some("sha256crypt"), None),
+    ("sha512crypt", "kdf", Some("sha512crypt"), None),
+    ("yescrypt", "kdf", Some("yescrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
     // One half of the usual key exchange of SSH.
     ("sntrup761", "kem", None, None),

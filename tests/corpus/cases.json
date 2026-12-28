@@ -3512,6 +3512,16 @@
         "kind": "digest"
       }
     ],
+    "system-tomcrypt": [{"name": "SHA-256", "kind": "digest"}],
+    "system-cryptopp": [{"name": "SHA-512", "kind": "digest"}],
+    "system-botan": [{"name": "SHA-384", "kind": "digest"}],
+    "system-nss": [{"name": "AES-CBC", "kind": "cipher"}],
+    "system-crypto-source": [
+      {"name": "SHA-256", "kind": "digest", "in": "tomcrypt.c"},
+      {"name": "SHA-512", "kind": "digest", "in": "cryptopp.cpp"},
+      {"name": "SHA-384", "kind": "digest", "in": "botan.cpp"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "nss.c"}
+    ],
     "c-source": [
       {
         "name": "AES-GCM-256",
@@ -5408,6 +5418,71 @@
       "planted": [
         "c-source"
       ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "system-tomcrypt.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with LibTomCrypt",
+      "planted": ["system-tomcrypt"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "system-tomcrypt-copy.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Program for Linux with LibTomCrypt, whose descriptor is copied into it",
+      "planted": ["system-tomcrypt"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "system-cryptopp.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with Crypto++",
+      "planted": ["system-cryptopp"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "uses Crypto++, with types or calls that are not read"]
+    },
+    {
+      "artifact": "system-botan.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with Botan",
+      "planted": ["system-botan"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "chooses an algorithm when it runs"],
+      "misses": {"SHA-384": "The name is given to Botan as a text of C++, which is not followed"}
+    },
+    {
+      "artifact": "system-nss.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with NSS",
+      "planted": ["system-nss"],
+      "coverage": "partial",
+      "unread": ["has code of its own"]
+    },
+    {
+      "artifact": "system-clean.so.zst",
+      "stack": "System cryptography libraries",
+      "shape": "Library for Linux with a find_hash of its own",
+      "planted": [],
+      "coverage": "partial",
+      "unread": ["has code of its own"]
+    },
+    {
+      "artifact": "system-crypto.tar",
+      "stack": "System cryptography libraries",
+      "shape": "C and C++ source calling LibTomCrypt, Crypto++, Botan and NSS",
+      "planted": ["system-crypto-source"],
+      "source": true,
+      "coverage": "covered"
+    },
+    {
+      "artifact": "system-crypto-clean.tar",
+      "stack": "System cryptography libraries",
+      "shape": "C source with a project-local find_hash",
+      "planted": [],
+      "source": true,
       "coverage": "covered"
     },
     {

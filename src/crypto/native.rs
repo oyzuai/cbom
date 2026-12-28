@@ -13,6 +13,7 @@ mod loaded;
 mod names;
 pub(super) mod source;
 mod swift;
+mod system;
 pub(super) mod wasm;
 
 pub(super) use apple::{encrypted, signed};
@@ -28,8 +29,8 @@ use names::{implementation, runs_on, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
-    Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
-    SegmentFlags, SymbolKind,
+    Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
+    RelocationFlags, RelocationTarget, SectionFlags, SectionKind, SegmentFlags, SymbolKind,
 };
 pub(super) use source::by_argument;
 use std::{
@@ -56,6 +57,7 @@ const MAX_PROCESSORS: usize = 32;
 /// The same for the libraries it needs.
 const MAX_NEEDS: usize = 4_096;
 const MAX_NAMED: usize = 12;
+const TOMCRYPT_LIBRARIES: &[&str] = &["libtomcrypt", "tomcrypt"];
 
 /// What waits until all files are known.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -67,13 +69,14 @@ pub(super) struct Later {
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.
     has: BTreeSet<String>,
+    source: source::Later,
 }
 
 impl Later {
     pub(super) fn absorb(&mut self, other: Self) -> usize {
-        let Self { needs, has } = other;
+        let Self { needs, has, source } = other;
         self.has.extend(has);
-        let mut duplicate = 0;
+        let mut duplicate = self.source.absorb(source);
         for (name, path) in needs {
             match self.needs.entry(name) {
                 std::collections::btree_map::Entry::Occupied(known) => {
@@ -266,6 +269,10 @@ struct Names {
     /// The libraries it needs, and how it calls itself.
     needs: Vec<String>,
     itself: Option<String>,
+    /// ELF copies these imported descriptor objects to addresses in the program.
+    descriptors: BTreeMap<u64, String>,
+    /// The library named by the import, if it is one of the system libraries.
+    owners: BTreeMap<String, Option<system::Library>>,
 }
 
 impl Names {
@@ -279,6 +286,8 @@ impl Names {
             is_unclear: false,
             needs: Vec::new(),
             itself: None,
+            descriptors: BTreeMap::new(),
+            owners: BTreeMap::new(),
         };
         let apple = object.format() == object::BinaryFormat::MachO;
         let plain = |name: &str| -> String {
@@ -363,10 +372,84 @@ impl Names {
             }
             names.needs = found.into_iter().filter(|name| !name.is_empty()).collect();
         }
+        if object.format() != object::BinaryFormat::Pe
+            && names
+                .needs
+                .iter()
+                .any(|name| system::Library::of(name).is_some())
+        {
+            file.budget.spend(file.bytes.len()).ok_or(WORK)?;
+            let imports = object.imports();
+            names.is_unclear |= imports.is_err();
+            for import in imports.into_iter().flatten() {
+                let Ok(import) = import else {
+                    names.is_unclear = true;
+                    break;
+                };
+                let library = import.library();
+                if library.is_empty() {
+                    continue;
+                }
+                let imported = import.name();
+                let Some(name) = imported.name() else {
+                    continue;
+                };
+                file.budget
+                    .spend(name.len() + library.len() + 32)
+                    .ok_or(WORK)?;
+                let name = String::from_utf8_lossy(name);
+                let owner = system::Library::of(&String::from_utf8_lossy(library));
+                names.owners.insert(plain(&name), owner);
+            }
+        }
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
         names.offers = offered;
+        if names
+            .needs
+            .iter()
+            .any(|name| is_one_of(name, TOMCRYPT_LIBRARIES))
+        {
+            names.descriptor_copies(object, file).ok_or(WORK)?;
+        }
         Ok(names)
+    }
+
+    fn descriptor_copies(&mut self, object: &object::File, file: &File) -> Option<()> {
+        if object.format() != object::BinaryFormat::Elf {
+            return Some(());
+        }
+        let copy = match object.architecture() {
+            object::Architecture::I386 => elf::R_386_COPY,
+            object::Architecture::X86_64 => elf::R_X86_64_COPY,
+            object::Architecture::Arm => elf::R_ARM_COPY,
+            object::Architecture::Aarch64 => elf::R_AARCH64_COPY,
+            _ => return Some(()),
+        };
+        let Some(table) = object.dynamic_symbol_table() else {
+            return Some(());
+        };
+        for (address, relocation) in object.dynamic_relocations().into_iter().flatten() {
+            file.budget.spend(32)?;
+            if relocation.flags() != (RelocationFlags::Elf { r_type: copy }) {
+                continue;
+            }
+            let RelocationTarget::Symbol(index) = relocation.target() else {
+                self.is_unclear = true;
+                continue;
+            };
+            let Ok(symbol) = table.symbol_by_index(index) else {
+                self.is_unclear = true;
+                continue;
+            };
+            let name = calls::name(&symbol, file.bytes.len(), file.budget)?;
+            if name.len() <= 64 && name.ends_with("_desc") {
+                let name = super::name(name);
+                self.calls.insert(name.clone());
+                self.descriptors.insert(address, name);
+            }
+        }
+        Some(())
     }
 
     /// A function that a program for Windows takes from this library.
@@ -379,16 +462,18 @@ impl Names {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
-            let name = String::from_utf8_lossy(name);
+            let name = String::from_utf8_lossy(name).into_owned();
             if calls::windows_loader_library(library.as_bytes()) {
                 self.loaders.extend(
                     WINDOWS_LOADS
                         .iter()
                         .map(|&(loader, ..)| loader)
-                        .filter(|loader| *loader == name.as_ref()),
+                        .filter(|loader| *loader == name),
                 );
             }
-            self.calls.insert(name.into_owned());
+            self.owners
+                .insert(name.clone(), system::Library::of(library));
+            self.calls.insert(name);
         } else if is_known(library) {
             self.by_number.insert(library.to_ascii_lowercase());
         }
@@ -410,6 +495,27 @@ fn is_dependency(path: &str, is_library: bool) -> bool {
         && !inner.starts_with("usr/local/")
         && !is_package;
     is_library || of_system
+}
+
+#[derive(Default)]
+struct ImportNotes<'a> {
+    total: usize,
+    examples: Vec<(bool, &'a str, &'static str)>,
+}
+
+impl<'a> ImportNotes<'a> {
+    fn add(&mut self, name: &'a str, why: &'static str, limit: usize) {
+        self.total += 1;
+        let important = system::has_prefix(
+            name,
+            &[
+                "SEC_", "SGN_", "VFY_", "PK11", "SECKEY_", "HASH_", "SSL_", "DTLS_",
+            ],
+        );
+        self.examples.push((!important, name, why));
+        self.examples.sort_unstable();
+        self.examples.truncate(limit);
+    }
 }
 
 /// Everything that the names tell, and the fixed tables of what has no name. Those
@@ -465,13 +571,84 @@ fn found(
 
     // What it calls, in the order of the names.
     let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
-    let called: Vec<(&str, Meaning, Evidence)> = names
-        .calls
+    let needs = |libraries| names.needs.iter().any(|name| is_one_of(name, libraries));
+    let libraries: Vec<_> = names
+        .needs
         .iter()
-        .map(|name| (name, used))
-        .chain(own_names.map(|name| (name, Evidence::Linked)))
-        .filter_map(|(name, evidence)| Some((&**name, function(name)?, evidence)))
+        .filter_map(|name| system::Library::of(name))
         .collect();
+    let mut unassigned = ImportNotes::default();
+    let mut owned = ImportNotes::default();
+    let imports = names.calls.iter().filter_map(|name| {
+        use system::Library::{Softoken, TomCrypt, Xcrypt};
+        let name = name.as_str();
+        let named = names.owners.get(name).copied();
+        let owner = named.flatten();
+        let possible = if named.is_none() {
+            libraries
+                .iter()
+                .copied()
+                .find(|library| library.resembles(name))
+        } else {
+            None
+        };
+        let library = owner.or(possible);
+        if library.is_some_and(|library| library.harmless(name)) {
+            return Some((name, Meaning::Uses(Vec::new()), used));
+        }
+        let known = function(name).or_else(|| match library {
+            Some(TomCrypt) => system::tomcrypt(name),
+            Some(Softoken) => system::softoken(name),
+            Some(Xcrypt) if matches!(name, "setkey" | "setkey_r" | "encrypt" | "encrypt_r") => {
+                Some(Meaning::Uses(vec![(
+                    super::algorithms::named("DES")?,
+                    None,
+                )]))
+            }
+            _ => None,
+        });
+        if let Some(library) = library {
+            let reason = match &known {
+                Some(Meaning::Unread(why)) => Some(*why),
+                None => Some(library.unread()),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                if owner.is_some() {
+                    owned.add(name, reason, MAX_NAMED);
+                } else {
+                    unassigned.add(name, reason, 3);
+                }
+                return None;
+            }
+        }
+        known.map(|meaning| (name, meaning, used))
+    });
+    let called: Vec<(&str, Meaning, Evidence)> = imports
+        .chain(own_names.filter_map(|name| Some((&**name, function(name)?, Evidence::Linked))))
+        .collect();
+    for &(_, symbol, why) in &owned.examples {
+        into.missed(file.path, format!("{why}: {}", shown(symbol)));
+    }
+    if owned.total > owned.examples.len() {
+        into.missed(file.path, "has more imported names that are not read");
+    }
+    if unassigned.total != 0 {
+        let examples = unassigned
+            .examples
+            .iter()
+            .map(|&(_, symbol, why)| format!("{} ({why})", shown(symbol)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let plural = if unassigned.total == 1 { "" } else { "s" };
+        into.missed(
+            file.path,
+            format!(
+                "has {} import{plural} without a named library: {examples}",
+                unassigned.total
+            ),
+        );
+    }
     if names.calls.iter().any(|name| apple::connects(name)) {
         reasons.insert(apple::CONNECTS);
     }
@@ -601,13 +778,24 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses = true;
+                chooses |= !by.is_system();
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
-                    let told = code
-                        .as_ref()
-                        .map(|code| chosen(code, &call.arguments, *argument, *by))
-                        .unwrap_or_default();
+                    let told = match by {
+                        By::Descriptor(registry) => argument_address(
+                            call.arguments
+                                .get(usize::from(*argument))
+                                .copied()
+                                .flatten(),
+                        )
+                        .and_then(|at| names.descriptors.get(&at))
+                        .map(|name| registry.descriptor(name))
+                        .unwrap_or_default(),
+                        _ => code
+                            .as_ref()
+                            .map(|code| chosen(code, &call.arguments, *argument, *by))
+                            .unwrap_or_default(),
+                    };
                     all_told &= !told.is_empty();
                     let told = match by {
                         // Its cipher can be known without its mode.
@@ -626,7 +814,7 @@ fn found(
                     let known = named(name).map(|one| (one, Some("keygen")));
                     uses(into, known.as_slice(), &callers);
                 } else if !all_told {
-                    reasons.insert(LATER);
+                    reasons.insert(system::selection_unread(*by));
                 }
             }
         }
@@ -648,8 +836,8 @@ fn found(
                 finding.versions.extend(version);
                 any = true;
             }
-            Some(Meaning::Chooses(..)) => {
-                chooses = true;
+            Some(Meaning::Chooses(_, by)) => {
+                chooses |= !by.is_system();
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
@@ -729,6 +917,11 @@ fn found(
     }
     if names.is_unclear {
         reasons.insert(UNLISTED);
+    }
+    for &(libraries, reason) in system::DEFERRED {
+        if needs(libraries) {
+            reasons.insert(reason);
+        }
     }
     for reason in reasons {
         into.missed(file.path, reason);
@@ -1025,6 +1218,20 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
             .and_then(|at| code.wide_text(at))
             .map(|text| windows(&text))
             .unwrap_or_default(),
+        By::BotanName => address
+            .and_then(|at| code.text(at))
+            .map(|text| system::botan_name(&text))
+            .unwrap_or_default(),
+        By::CryptSetting => address
+            .and_then(|at| code.text(at))
+            .map(|text| system::crypt_setting(&text))
+            .unwrap_or_default(),
+        By::Nss(table) => number.map_or_else(Vec::new, |number| system::nss_number(table, number)),
+        By::RegistryName(registry) => address
+            .and_then(|at| code.text(at))
+            .map(|text| registry.algorithm(&text))
+            .unwrap_or_default(),
+        By::BotanCppName | By::Descriptor(_) | By::Index(..) => Vec::new(),
         By::Curve => {
             let name = address.and_then(|at| code.text(at));
             let on = name.and_then(|name| curve(&name));
@@ -1203,7 +1410,8 @@ impl Cryptography {
 }
 
 pub(super) fn finish(into: &mut Cryptography) {
-    let Later { needs, has } = std::mem::take(&mut into.native);
+    source::finish(into);
+    let Later { needs, has, .. } = std::mem::take(&mut into.native);
     let missing = |(name, _): &(&String, &String)| !has.contains(&name.to_ascii_lowercase());
     let missing: Vec<_> = needs.iter().filter(missing).collect();
     let Some((_, first)) = missing.first() else {
@@ -1231,7 +1439,6 @@ fn is_known(name: &str) -> bool {
         "bcrypt",
         "commoncrypto",
         "libargon2",
-        "libcrypt",
         "libcrypto",
         "libgcrypt",
         "libgnutls",
@@ -1241,7 +1448,6 @@ fn is_known(name: &str) -> bool {
         "libmbedx509",
         "libmd",
         "libnettle",
-        "libnss3",
         "liboqs",
         "libsecp256k1",
         "libsodium",
@@ -1249,10 +1455,13 @@ fn is_known(name: &str) -> bool {
         "libtls",
         "libwolfssl",
         "ncrypt",
-        "nss3",
         "security",
     ];
     is_one_of(name, NAMES)
+        || system::Library::of(name).is_some()
+        || system::DEFERRED
+            .iter()
+            .any(|(names, _)| is_one_of(name, names))
 }
 
 /// Libraries that are known to bring no cryptography.

@@ -16,7 +16,10 @@ use super::{
 use crate::{crypto::base64, shortened};
 use flate2::bufread::ZlibDecoder;
 use sha2::Digest;
-use std::io::{self, BufRead, Read};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Read},
+};
 
 /// Of the list, once it is unpacked.
 const MAX_LIST: u64 = 64 << 20;
@@ -72,6 +75,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let (mut signatures, mut others) = (0, 0);
     // Of the list. There is one.
     let (mut has_digest, mut digests) = (false, compress::Aside::default());
+    let mut known = HashMap::new();
     let mut words = String::new();
     let mut encoded = false;
     for part in Xml::new(&text) {
@@ -141,10 +145,11 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                         used.push((at, at.saturating_add(file.packed)));
                         // The digest of the list is no file, if it is that.
                         let is_digest = name == "checksum" && {
-                            let digest = digest(&file.how, &list).filter(|_| !has_digest);
+                            let digest =
+                                digest(&file.how, &list, &mut known).filter(|_| !has_digest);
                             file.how.clear();
                             digest.is_some_and(|digest| {
-                                file.packed == digest.len() as u64 && has(disk, at, &digest)
+                                file.packed == digest.len() as u64 && has(disk, at, digest)
                             })
                         };
                         has_digest |= is_digest;
@@ -219,14 +224,21 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     outside(disk, used, "unused", out)
 }
 
-/// Of the packed list, in one of the ways that macOS knows.
-fn digest(how: &str, list: &[u8]) -> Option<Vec<u8>> {
-    Some(match how {
+/// Of the packed list, in one of the ways that macOS knows. It can be asked for many times,
+/// and is only made once for each way.
+fn digest<'a>(
+    how: &str,
+    list: &[u8],
+    known: &'a mut HashMap<&'static str, Vec<u8>>,
+) -> Option<&'a [u8]> {
+    let how = ["sha1", "sha256", "sha512"]
+        .into_iter()
+        .find(|known| *known == how)?;
+    Some(known.entry(how).or_insert_with(|| match how {
         "sha1" => sha1::Sha1::digest(list).to_vec(),
         "sha256" => sha2::Sha256::digest(list).to_vec(),
-        "sha512" => sha2::Sha512::digest(list).to_vec(),
-        _ => return None,
-    })
+        _ => sha2::Sha512::digest(list).to_vec(),
+    }))
 }
 
 fn path(above: &[File], file: &File, out: &mut dyn Out) -> io::Result<String> {
