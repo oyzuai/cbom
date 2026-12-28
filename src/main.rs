@@ -311,6 +311,17 @@ fn run(options: &Options) -> Result<u8, String> {
     } else {
         Value::Null
     };
+    if reused != 0 && !bill.is_null() {
+        let properties =
+            vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+        #[cfg(windows)]
+        let properties = {
+            let mut properties = properties;
+            properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
+            properties
+        };
+        bill["properties"] = json!(properties);
+    }
     let report = baseline
         .as_ref()
         .map(|old| compare::compare(old, &bill))
@@ -348,17 +359,6 @@ fn run(options: &Options) -> Result<u8, String> {
         if let Some(report) = &report {
             report.annotate(&mut bill);
         }
-        if reused != 0 {
-            let properties =
-                vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
-            #[cfg(windows)]
-            let properties = {
-                let mut properties = properties;
-                properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
-                properties
-            };
-            bill["properties"] = json!(properties);
-        }
     }
     let bytes = match (format, &report) {
         (Format::Text | Format::Markdown, Some(report)) => {
@@ -380,7 +380,9 @@ fn run(options: &Options) -> Result<u8, String> {
         (Format::Sarif | Format::Reports, _) => {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
             let paths = artifacts.iter().zip(paths).collect::<Vec<_>>();
-            let mut document = if checked.is_some() {
+            let mut document = if let Some(error) = gate_error.as_deref() {
+                sarif::log_with_gate_error(&paths, error)
+            } else if checked.is_some() {
                 sarif::log_with_report(&paths, checked.as_mut())
             } else {
                 sarif::log_with_baseline(&paths, report.as_ref())
@@ -448,8 +450,9 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
         };
-        let track =
-            options.baseline.is_some() || matches!(format, Format::CycloneDx | Format::Reports);
+        let track = options.baseline.is_some()
+            || options.rules.is_some()
+            || matches!(format, Format::CycloneDx | Format::Reports);
         if track {
             detector = detector.tracking_paths();
         }
@@ -457,7 +460,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             detector = detector.naming_all();
         }
         let is_text = format == Format::Text && options.baseline.is_none();
-        if is_text {
+        if is_text && !track {
             detector = detector.shortening_coverage_paths();
         }
         let (mut answer, reused) = if is_source {

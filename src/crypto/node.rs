@@ -2071,6 +2071,27 @@ impl Reader<'_> {
                 .insert("uses TLS options that could not be read".to_owned());
             return TlsVersions::Conflict;
         }
+        if matches!(symbol, "https.request" | "https.get")
+            && [b"agent".as_slice(), b"createConnection"]
+                .into_iter()
+                .any(|key| {
+                    let (value, overwritten) = self.program.property(open, key);
+                    overwritten
+                        || value.is_some_and(|(start, end)| {
+                            if key == b"agent"
+                                && end == start + 1
+                                && self.program.text(start) == b"false"
+                            {
+                                return false;
+                            }
+                            uncertain((start, end), |value| matches!(value, Value::Null))
+                        })
+                })
+        {
+            self.missed
+                .insert("uses an HTTPS connection provider that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
         let (context, open_context) = self.program.property(open, b"secureContext");
         if matches!(
             symbol,

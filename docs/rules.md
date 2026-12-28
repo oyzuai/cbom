@@ -126,5 +126,6 @@ oyzu-cbom check cbom.cdx.json --rules "$RUNNER_TEMP/cbom-rules.jsonl"
 ```
 
 The GitHub action takes the same path as its `rules` input. It publishes the two
-reports before returning the gate's exit code. The CLI takes rules only from an
-explicit `--rules` argument.
+reports before returning the gate's exit code. If evaluation fails, SARIF keeps
+the scan findings and records a failed invocation. The CLI takes rules only from
+an explicit `--rules` argument.

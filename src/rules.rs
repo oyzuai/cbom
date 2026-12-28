@@ -205,15 +205,8 @@ fn rsa(name: &str) -> bool {
     .contains(&name)
 }
 
-fn variant(item: crypto::RuleAlgorithm, name: &str) -> bool {
+fn variant(item: crypto::RuleAlgorithm, suffix: &str) -> bool {
     let base = item.name;
-    let Some(prefix) = name
-        .get(..base.len())
-        .filter(|prefix| prefix.eq_ignore_ascii_case(base))
-    else {
-        return false;
-    };
-    let suffix = &name[prefix.len()..];
     if suffix.is_empty() {
         return true;
     }
@@ -222,7 +215,7 @@ fn variant(item: crypto::RuleAlgorithm, name: &str) -> bool {
     };
     let size = |parameter| {
         item.parameter.is_none_or(|known| known == parameter)
-            && known_size(item, parameter).is_some()
+            && reported_size(item, parameter).is_some()
     };
     let curve = crypto::rule_curve(suffix)
         && item.parameter.is_none_or(|known| known == suffix)
@@ -503,8 +496,17 @@ fn catalog_name(name: &str) -> Option<crypto::RuleAlgorithm> {
         return None;
     }
     crypto::rule_catalog()
-        .filter(|item| variant(*item, name) || item.name == "PBKDF2" && pbkdf2_digest(name))
-        .max_by_key(|item| item.name.len())
+        .filter_map(|item| {
+            let (prefix, suffix) = name.split_at_checked(item.name.len())?;
+            (prefix.eq_ignore_ascii_case(item.name)
+                && (suffix.is_empty() || suffix.starts_with('-')))
+            .then_some((item, suffix))
+        })
+        .max_by_key(|(item, _)| item.name.len())
+        .filter(|(item, suffix)| {
+            variant(*item, suffix) || item.name == "PBKDF2" && pbkdf2_digest(name)
+        })
+        .map(|(item, _)| item)
 }
 
 fn known_size(item: crypto::RuleAlgorithm, parameter: &str) -> Option<u32> {
@@ -527,6 +529,25 @@ fn known_size(item: crypto::RuleAlgorithm, parameter: &str) -> Option<u32> {
     None
 }
 
+fn reported_size(item: crypto::RuleAlgorithm, parameter: &str) -> Option<u32> {
+    let bits = known_size(item, parameter)?;
+    let supported = match item.name {
+        "DES" => matches!(bits, 56 | 64),
+        "3DES" => matches!(bits, 112 | 128 | 168 | 192),
+        "IDEA" | "SEED" | "SM4" => bits == 128,
+        "ChaCha20" | "ChaCha20-Poly1305" | "XChaCha20-Poly1305" | "XSalsa20-Poly1305" => {
+            bits == 256
+        }
+        "ChaCha" | "Salsa20" | "AES-GCM-SIV" => matches!(bits, 128 | 256),
+        "AES-XTS" => matches!(bits, 128 | 256 | 512),
+        "AES-SIV" => matches!(bits, 128 | 192 | 256 | 384 | 512),
+        "ARIA" | "Camellia" => matches!(bits, 128 | 192 | 256),
+        _ if item.family == Some("AES") => matches!(bits, 128 | 192 | 256),
+        _ => true,
+    };
+    supported.then_some(bits)
+}
+
 fn saved_size(item: crypto::RuleAlgorithm, name: &str, parameter: Option<&str>) -> Option<u32> {
     let sized = name
         .get(item.name.len()..)?
@@ -539,12 +560,12 @@ fn saved_size(item: crypto::RuleAlgorithm, name: &str, parameter: Option<&str>) 
                     suffix
                 }
             });
-            known_size(item, candidate)
+            reported_size(item, candidate)
         });
     match parameter {
-        Some(parameter) => known_size(item, parameter)
+        Some(parameter) => reported_size(item, parameter)
             .filter(|recorded| sized.is_none_or(|named| named == *recorded)),
-        None => sized.or_else(|| known_size(item, item.parameter?)),
+        None => sized.or_else(|| reported_size(item, item.parameter?)),
     }
 }
 
@@ -647,6 +668,9 @@ struct Place<'a> {
     fields: u8,
 }
 
+const SHIPS_FIELD: u8 = 1 << 2;
+const CHECK_FIELD: u8 = 1 << 3;
+
 impl<'a> Place<'a> {
     fn live(place: &'a Value) -> Self {
         Self {
@@ -657,8 +681,18 @@ impl<'a> Place<'a> {
             check: place["certificate_check"].as_str(),
             password: place["password_stretching"]["scheme"].is_string()
                 || place["password"] == true,
-            uses: place["uses"].as_array().map(|_| functions(&place["uses"])),
-            versions: place_versions(&place["versions"]).unwrap_or_default(),
+            uses: place.get("uses").map(|uses| {
+                if uses.is_array() {
+                    functions(uses)
+                } else {
+                    OPEN_USE
+                }
+            }),
+            versions: place
+                .get("versions")
+                .map_or(TlsVersions::Unseen, |versions| {
+                    place_versions(versions).unwrap_or(TlsVersions::Conflict)
+                }),
             ..Self::default()
         }
     }
@@ -674,8 +708,16 @@ impl<'a> Place<'a> {
             path: place["location"].as_str().filter(|path| !path.is_empty()),
             line: place["line"].as_u64(),
             evidence,
-            ships: facts.ships.or(asset_place.ships),
-            check: facts.check.or(asset_place.check),
+            ships: if facts.fields & SHIPS_FIELD == 0 {
+                asset_place.ships
+            } else {
+                facts.ships
+            },
+            check: if facts.fields & CHECK_FIELD == 0 {
+                asset_place.check
+            } else {
+                facts.check
+            },
             password: facts.password,
             uses: facts.uses.or(asset_place.uses),
             versions: facts.versions,
@@ -1284,17 +1326,7 @@ impl Evaluation<'_> {
                     .as_str()
                     .map(|suffix| format!("{prefix}{suffix}"));
                 place.path = path.as_deref().filter(|path| !path.is_empty());
-                place.invalid = !facts.is_object()
-                    || facts.get("versions").is_some() && place.versions == TlsVersions::Unseen
-                    || facts.get("uses").is_some()
-                        && place.uses.is_none_or(|uses| uses & OPEN_USE != 0)
-                    || facts.get("certificate_check").is_some()
-                        && !matches!(place.check, Some("on" | "off" | "hostname-off"))
-                    || facts.get("ships").is_some()
-                        && !matches!(
-                            place.ships,
-                            Some("yes" | "dependency" | "not-found" | "unknown")
-                        );
+                place.invalid = !facts.is_object();
                 self.observe_count(asset, &place, fallback, count)?;
                 total = total.saturating_add(count);
             }
@@ -1312,16 +1344,13 @@ impl Evaluation<'_> {
     ) -> Result<(BTreeMap<u64, Place<'static>>, usize), String> {
         let mut places = BTreeMap::<u64, Place<'static>>::new();
         let mut orphaned = 0;
-        for (slot, field) in [
-            "oyzu-cbom:occurrence-use",
-            "oyzu-cbom:occurrence-versions",
-            "oyzu-cbom:occurrence-ships",
-            "oyzu-cbom:occurrence-certificate-check",
-            "oyzu-cbom:password-stretching",
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (field, mask) in [
+            ("oyzu-cbom:occurrence-use", 1),
+            ("oyzu-cbom:occurrence-versions", 1 << 1),
+            ("oyzu-cbom:occurrence-ships", SHIPS_FIELD),
+            ("oyzu-cbom:occurrence-certificate-check", CHECK_FIELD),
+            ("oyzu-cbom:password-stretching", 1 << 4),
+        ] {
             for raw in property_values(component, field) {
                 let Some(text) = raw.as_str() else {
                     orphaned += 1;
@@ -1350,41 +1379,40 @@ impl Evaluation<'_> {
                     continue;
                 };
                 let place = places.entry(index).or_default();
-                let previously_set = place.fields & (1 << slot) != 0;
-                place.fields |= 1 << slot;
+                let previously_set = place.fields & mask != 0;
+                place.fields |= mask;
                 match field {
                     "oyzu-cbom:occurrence-use" => {
-                        let uses = value["uses"].is_array().then(|| functions(&value["uses"]));
-                        place.invalid |= uses.is_none()
-                            || uses.is_some_and(|uses| uses & OPEN_USE != 0)
-                            || previously_set && uses != place.uses;
-                        place.uses = uses;
+                        let uses = if value["uses"].is_array() {
+                            functions(&value["uses"])
+                        } else {
+                            OPEN_USE
+                        };
+                        place.uses = Some(match place.uses {
+                            Some(previous) if previous != uses => (previous & uses) | OPEN_USE,
+                            _ => uses,
+                        });
                     }
                     "oyzu-cbom:occurrence-versions" => {
                         let versions =
                             place_versions(&value["versions"]).unwrap_or(TlsVersions::Conflict);
                         place.versions = place.versions.merge(versions);
-                        place.invalid |= place.versions == TlsVersions::Conflict;
                     }
                     "oyzu-cbom:occurrence-ships" => {
                         let ships = ["yes", "dependency", "not-found", "unknown"]
                             .into_iter()
                             .find(|word| value["value"] == *word);
-                        place.invalid |= ships.is_none() || previously_set && ships != place.ships;
-                        place.ships = ships;
+                        place.ships = ships.filter(|_| !previously_set || ships == place.ships);
                     }
                     "oyzu-cbom:occurrence-certificate-check" => {
                         let check = ["on", "off", "hostname-off"]
                             .into_iter()
                             .find(|word| value["value"] == *word);
-                        place.invalid |= check.is_none() || previously_set && check != place.check;
-                        place.check = check;
+                        place.check = check.filter(|_| !previously_set || check == place.check);
                     }
                     "oyzu-cbom:password-stretching" => {
                         let password = value["parameters"]["scheme"].is_string();
-                        place.invalid |= !value["parameters"].is_object()
-                            || previously_set && password != place.password;
-                        place.password = password;
+                        place.password = password && (!previously_set || place.password);
                     }
                     _ => {}
                 }
@@ -1405,7 +1433,7 @@ impl Evaluation<'_> {
             return Err("CBOM component must be an object".to_owned());
         }
         let fallback = component["name"].as_str().unwrap_or("unnamed component");
-        let mut parts = properties(component, "oyzu-cbom:not-read").peekable();
+        let mut parts = property_values(component, "oyzu-cbom:not-read").peekable();
         let mut records = property_values(component, "oyzu-cbom:coverage");
         let coverage = records.next();
         let covered =
@@ -1423,7 +1451,11 @@ impl Evaluation<'_> {
                 self.missed(fallback);
             }
             for part in parts {
-                self.missed(part);
+                self.missed(
+                    part.as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .unwrap_or(fallback),
+                );
             }
         }
         if component["type"] == "cryptographic-asset"

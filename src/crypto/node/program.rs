@@ -2606,9 +2606,15 @@ impl<'a> Program<'a> {
     pub fn property(&self, open: u32, name: &[u8]) -> (Option<(u32, u32)>, bool) {
         let (mut found, mut others) = (None, false);
         for (start, end) in self.parts(open + 1, self.pair(open)) {
-            if self.text(start) == b"..." || self.is_open(start, b"[") {
+            let getter = self.text(start) == b"get";
+            if self.text(start) == b"..."
+                || self.is_open(start, b"[")
+                || getter && self.is_open(start + 1, b"[")
+            {
                 others = true;
-            } else if self.member_name(start) == name {
+            } else if self.member_name(start) == name
+                || getter && self.member_name(start + 1) == name && self.is_open(start + 2, b"(")
+            {
                 found = Some(if self.text(start + 1) == b":" {
                     (start + 2, end)
                 } else {

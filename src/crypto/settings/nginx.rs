@@ -70,7 +70,9 @@ const OTHERS: &[&str] = &[
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut words: Vec<String> = Vec::new();
-    let (mut line, mut start) = (1, 1);
+    let mut line = 1;
+    let mut start = (1, 0);
+    let mut last_version_line = None;
     let mut deep = 0_usize;
     let mut letters = text.char_indices().peekable();
     while let Some((at, letter)) = letters.next() {
@@ -88,7 +90,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                         "has Lua in it, which is not read yet, and neither is what follows",
                     );
                 }
-                directive(reader, &words, start);
+                directive(reader, &words, start, &mut last_version_line);
                 words.clear();
                 match letter {
                     '{' => deep += 1,
@@ -99,7 +101,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
             _ => {
                 if words.is_empty() {
-                    start = line;
+                    start = (line, at);
                 }
                 let mut word = String::new();
                 let quote = (letter == '"' || letter == '\'').then_some(letter);
@@ -132,7 +134,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     letters.next();
                 }
                 if !closed {
-                    return reader.missed("", start, BROKEN);
+                    return reader.missed("", start.0, BROKEN);
                 }
                 words.push(variables(&word));
                 debug_assert!(at < text.len());
@@ -140,7 +142,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     if !words.is_empty() || deep > 0 {
-        directive(reader, &words, start);
+        directive(reader, &words, start, &mut last_version_line);
         reader.missed("", line, BROKEN);
     }
 }
@@ -162,7 +164,12 @@ fn variables(word: &str) -> String {
     out
 }
 
-fn directive(reader: &mut Reader, words: &[String], line: u32) {
+fn directive(
+    reader: &mut Reader,
+    words: &[String],
+    (line, offset): (u32, usize),
+    last_version_line: &mut Option<u32>,
+) {
     let Some((name, values)) = words.split_first() else {
         return;
     };
@@ -194,13 +201,8 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
             let mut list = Vec::new();
             let mut complete = !values.is_empty();
             for word in values {
-                match word.to_ascii_lowercase().as_str() {
-                    "sslv2" => list.push("SSL 2.0"),
-                    "sslv3" => list.push("SSL 3.0"),
-                    "tlsv1" => list.push("1.0"),
-                    "tlsv1.1" => list.push("1.1"),
-                    "tlsv1.2" => list.push("1.2"),
-                    "tlsv1.3" => list.push("1.3"),
+                match protocol_version(word, false) {
+                    Some(version) => list.push(version),
                     _ => {
                         complete = false;
                         reader.missed(name, line, if is_open(word) { CHOSEN } else { UNKNOWN });
@@ -215,12 +217,45 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
             } else {
                 TlsVersions::Conflict
             };
-            reader.tls_versions(name, line, facts).versions.extend(list);
+            let symbol = version_symbol(name, reader.at(line), offset, last_version_line);
+            reader
+                .tls_versions(&symbol, line, facts)
+                .versions
+                .extend(list);
         }
         "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
         "ssl_conf_command" => {
-            if let Some((command, value)) = values.split_first() {
-                setting(command, &value.join(" "));
+            if let Some((command, args)) = values.split_first() {
+                let command_name = command.to_ascii_lowercase();
+                if matches!(command_name.as_str(), "minprotocol" | "maxprotocol") {
+                    let version = match args {
+                        [arg] => protocol_version(arg, true),
+                        _ => None,
+                    };
+                    let facts = if let Some(version) = version {
+                        TlsVersions::bound(version, command_name == "minprotocol")
+                    } else if matches!(args, [arg] if arg.eq_ignore_ascii_case("None")) {
+                        TlsVersions::Unseen
+                    } else {
+                        let reason = if args.iter().any(|arg| is_open(arg)) {
+                            CHOSEN
+                        } else {
+                            UNKNOWN
+                        };
+                        reader.missed(command, line, reason);
+                        TlsVersions::Conflict
+                    };
+                    let symbol =
+                        version_symbol(command, reader.at(line), offset, last_version_line);
+                    reader
+                        .tls_versions(&symbol, line, facts)
+                        .versions
+                        .extend(version);
+                } else {
+                    setting(command, &args.join(" "));
+                }
+            } else {
+                reader.missed(name, line, BROKEN);
             }
         }
         "ssl_certificate" | "ssl_certificate_key" => {
@@ -271,6 +306,28 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
                 reader.missed(name, line, UNKNOWN);
             }
         }
+    }
+}
+
+fn protocol_version(word: &str, openssl: bool) -> Option<&'static str> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "sslv2" if !openssl => "SSL 2.0",
+        "sslv3" => "SSL 3.0",
+        "tlsv1" => "1.0",
+        "tlsv1.1" => "1.1",
+        "tlsv1.2" => "1.2",
+        "tlsv1.3" => "1.3",
+        "dtlsv1" if openssl => "DTLS 1.0",
+        "dtlsv1.2" if openssl => "DTLS 1.2",
+        _ => return None,
+    })
+}
+
+fn version_symbol(name: &str, line: u32, offset: usize, last_line: &mut Option<u32>) -> String {
+    if last_line.replace(line) == Some(line) {
+        format!("{name} (byte {offset})")
+    } else {
+        name.to_owned()
     }
 }
 
