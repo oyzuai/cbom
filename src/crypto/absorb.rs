@@ -176,7 +176,7 @@ impl Cryptography {
         }
         for path in kernel_sources {
             if self.kernel_sources.contains(&path) {
-                duplicate += path.len() + size_of::<String>();
+                duplicate += path.len();
             } else {
                 self.kernel_sources.insert(path);
             }
