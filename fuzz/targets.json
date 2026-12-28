@@ -106,7 +106,7 @@
     "runs": 5000,
     "reads": ["crypto/native", "crypto/marks", "crypto/dart", "crypto/plist"],
     "names": ["program", "program.exe", "library.so", "library.dll", "library.dylib",
-      "code.wasm", "kernel_blob.bin", "Info.plist"],
+      "code.wasm", "kernel_blob.bin", "Info.plist", "ssh", "libssl.so.3"],
     "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm"],
     "seeds": ["tests/corpus/built/c-*.zst", "tests/corpus/built/*.wasm",
       "tests/corpus/built/dotnet-single-file.zst", "tests/corpus/built/node-*",
@@ -117,7 +117,8 @@
       ".dynsym", ".rodata", ".gnu_debuglink", ".note.gnu.build-id", "EVP_sha1",
       "EVP_aes_256_gcm", "EVP_CIPHER_fetch", "SSL_CTX_new", "SSL_CTX_set_cipher_list",
       "BCryptOpenAlgorithmProvider", "CCCrypt", "CC_MD5", "__swift5_types", "MD5_Init",
-      "#include <openssl/evp.h>", "#define ", "CMAC"]
+      "#include <openssl/evp.h>", "#define ", "CMAC", "libssl.so.3", "OpenSSL 3.5.0",
+      "OpenSSH_10.0p2", "SSH-%d.%d-%s%s%s"]
   },
   {
     "name": "go",
@@ -125,7 +126,8 @@
     "reads": ["crypto/go"],
     "names": ["program", "program.exe"],
     "source": ["main.go", "go.mod", "go.sum"],
-    "seeds": ["tests/corpus/built/go-clean.zst", "tests/corpus/src/go-wrappers/*.go"],
+    "seeds": ["tests/corpus/built/go-clean.zst", "tests/corpus/built/go-tls.zst",
+      "tests/corpus/src/go-wrappers/*.go"],
     "starts": ["\u00ff Go buildinf:"],
     "words": ["\u00ff Go buildinf:", "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0001\b",
       "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0004\b", "go1.27.1", "crypto/md5.New",

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+from time import sleep
 import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlencode
@@ -493,12 +494,13 @@ def snapshot(pull):
     return (pull["state"], branches, pull["title"], pull["body"], pull["changed_files"])
 
 
-def inspect(api, head, repository_id, reviews=None):
+def inspect(api, head, repository_id, reviews=None, *, expected=None):
     found = find_pull(api, head, repository_id)
     endpoint = f"pulls/{int(found['number'])}"
     pull = api.get(endpoint)
     if (pull["state"] != "open" or pull["head"]["sha"] != head
-            or (pull["head"]["repo"] or {}).get("id") != repository_id):
+            or (pull["head"]["repo"] or {}).get("id") != repository_id
+            or (expected is not None and snapshot(pull) != expected)):
         raise Problem("The pull request changed while the guard was reading it.")
     changes = get_changes(api, pull)
     findings = [Finding("unreadable", "Pull request", reason) for reason in changes.unreadable]
@@ -588,16 +590,25 @@ def set_status(api, target, url, state, description, *, expected=None):
     })
 
 
-def run_check(api, target, url):
-    pull = current_pull(api, target)
-    expected = snapshot(pull)
+# Seconds before each new try.
+WAITS = (10, 30)
+
+
+def read_reviews(api, target, pull):
+    """Return the reviews and the receipt for them and this state of the pull request."""
     reviews = pull_reviews(api, pull)
     review_keys = sorted(
         ((item["id"], item["state"], item["commit_id"], (item["user"] or {}).get("id")) for item in reviews),
         key=lambda item: item[0],
     )
-    digest = hashlib.sha256(json.dumps([target.number, expected, review_keys]).encode()).hexdigest()
-    receipt = f"Checked PR {target.number} · {digest[:24]}"
+    digest = hashlib.sha256(json.dumps([target.number, snapshot(pull), review_keys]).encode()).hexdigest()
+    return reviews, f"Checked PR {target.number} · {digest[:24]}"
+
+
+def run_check(api, target, url):
+    pull = current_pull(api, target)
+    expected = snapshot(pull)
+    reviews, receipt = read_reviews(api, target, pull)
     previous = latest_status(api, target)
     if (previous.get("description") == receipt and previous.get("state") in ("success", "failure")
             and (previous.get("creator") or {}).get("login") == "github-actions[bot]"):
@@ -608,11 +619,20 @@ def run_check(api, target, url):
             return Result(previous["state"] == "success", "Guard already checked these changes.", [])
 
     set_status(api, target, url, "pending", "Guard is checking this pull request", expected=expected)
-    try:
-        result = inspect(api, target.head, target.repo, reviews)
-    except Problem as error:
-        result = Result(False, str(error), [])
-        receipt = "Guard could not complete the check"
+    # Right after a push, GitHub doesn't have all of a pull request yet.
+    for wait in (*WAITS, None):
+        try:
+            if reviews is None:  # A review can be withdrawn during the wait.
+                reviews, receipt = read_reviews(api, target, pull)
+            result = inspect(api, target.head, target.repo, reviews, expected=expected)
+            break
+        except Problem as error:
+            if wait is None:
+                result = Result(False, str(error), [])
+                receipt = "Guard could not complete the check"
+            else:
+                sleep(wait)
+                reviews = None
     set_status(api, target, url, "success" if result.passed else "failure", receipt, expected=expected)
     return result
 
@@ -648,6 +668,8 @@ def main(stage):
         result = Result(False, "The guard could not finish reading the pull request.", [])
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         write_summary(output, result)
+    # One of the sentences above, so it holds nothing of the pull request.
+    print(result.message)
     return 0 if result.passed else 1
 
 
