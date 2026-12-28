@@ -78,7 +78,7 @@ IDENTITY = """\
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
-using BCrypt.Net;
+using PasswordHash = BCrypt.Net.BCrypt;
 
 class Encoders {
     void Run(string word, int configured, PasswordHasherOptions options) {
@@ -87,8 +87,8 @@ class Encoders {
         var chosen = new PasswordHasherOptions { IterationCount = 170000 };
         var hasher = new PasswordHasher<string>();
         hasher.HashPassword(word, word);
-        BCrypt.HashPassword(word, workFactor: 12);
-        BCrypt.HashPassword(word, configured);
+        PasswordHash.HashPassword(word, workFactor: 12);
+        global::BCrypt.Net.BCrypt.HashPassword(word, configured);
         var builder = WebApplication.CreateBuilder();
         builder.Services.Configure<PasswordHasherOptions>(o => o.IterationCount = 210000);
     }

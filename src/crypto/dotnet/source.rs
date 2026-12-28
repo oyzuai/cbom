@@ -3037,6 +3037,24 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         let is_call = self.is(b'(');
+        if is_call
+            && !value.is_type
+            && value.space.is_some()
+            && self.all.words.text(name) == "HashPassword"
+            && value.space
+                == self
+                    .all
+                    .words
+                    .find("BCrypt")
+                    .and_then(|word| self.all.below(ROOT, word, 0))
+        {
+            if let Some(reader) = &mut self.reader {
+                reader.into.missed(
+                    &reader.place.location,
+                    "calls BCrypt.HashPassword with an unresolved receiver type",
+                );
+            }
+        }
         if let Some(space) = value.space.filter(|_| !is_call) {
             if let Some(node) = self.all.below(space, name, types.len()) {
                 return self.at_node(node);

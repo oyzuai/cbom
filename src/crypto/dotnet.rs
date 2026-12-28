@@ -1163,7 +1163,9 @@ fn identity_type(space: &str, kind: &str, wanted: &[u8]) -> bool {
 
 fn bcrypt_password(member: &Member) -> bool {
     static BCRYPT: [u8; 10] = crate::turned(b"BCrypt.Net");
-    member.namespace.as_bytes() == crate::mark(&BCRYPT)
+    static BCRYPT_NET: [u8; 9] = crate::turned(b"BCryptNet");
+    (member.namespace.as_bytes() == crate::mark(&BCRYPT)
+        || member.namespace.as_bytes() == crate::mark(&BCRYPT_NET))
         && (member.kind.as_str(), member.name.as_str()) == ("BCrypt", "HashPassword")
 }
 

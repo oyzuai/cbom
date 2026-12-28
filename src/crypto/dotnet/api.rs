@@ -16,6 +16,10 @@ BCrypt.Net.BCrypt
  HashPassword(string)string
  HashPassword(string,int)string
  HashPassword(string,string)string
+BCryptNet.BCrypt
+ HashPassword(string)string
+ HashPassword(string,int)string
+ HashPassword(string,string)string
 Microsoft.AspNetCore.Builder.WebApplication
  CreateBuilder()Microsoft.AspNetCore.Builder.WebApplicationBuilder
  CreateBuilder(string[])Microsoft.AspNetCore.Builder.WebApplicationBuilder

@@ -55,7 +55,12 @@ class FutureEncoders {
         return Pbkdf2PasswordEncoder.defaultsForSpringSecurity_v99_0();
     }
 }";
-    let answer = scan("FutureEncoders.java", source, Limits::default());
+    let answer = walk::bytes(
+        source,
+        "FutureEncoders.java",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
     assert_eq!(state(&answer), "partial", "{answer}");
     assert!(unread(&answer).contains("unknown form"), "{answer}");
 }
@@ -70,8 +75,14 @@ fn repeated_framework_calls_with_large_arguments_spend_the_file_budget() {
     source.push_str(&call.repeat(4000));
     source.push_str("} }");
     let start = Instant::now();
-    let answer = scan("Encoders.java", source.as_bytes(), Limits::default());
+    let answer = walk::bytes(
+        source.as_bytes(),
+        "Encoders.java",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
     assert!(start.elapsed() < limit::seconds(20));
+    assert!(!unread(&answer).contains("source code is not read yet"));
     assert!(!answer.to_string().contains(&"x".repeat(100)), "{answer}");
 }
 
