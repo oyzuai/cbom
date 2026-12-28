@@ -605,7 +605,9 @@ fn saved_tls_hybrids_use_exact_aliases() {
                 0,
                 "{report}"
             );
-            assert_eq!(rule(&report, "ecdh-transition")["kept"], 1, "{report}");
+            let ecdh = rule(&report, "ecdh-transition");
+            assert_eq!(ecdh["kept"], 2, "{ecdh}");
+            assert_eq!(ecdh["unknown"], 0, "{ecdh}");
         }
     }
     let fake = "X25519 + ML-KEM-512";
