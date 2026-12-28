@@ -45,7 +45,8 @@ fn prefixed(value: &str) -> Option<(&'static str, &str)> {
             .all(|(&a, &b)| a.to_ascii_lowercase() == !b)
         {
             let rest = &value[mark.len()..];
-            if rest.is_empty() || rest.starts_with(['-', '_', ' ']) {
+            if rest.is_empty() || rest.starts_with(['-', '_', ' ', ':', ',', ';', '\t', '\n', '\r'])
+            {
                 return Some((name, rest.strip_prefix(['-', '_', ' ']).unwrap_or(rest)));
             }
         }

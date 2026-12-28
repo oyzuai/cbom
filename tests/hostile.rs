@@ -535,6 +535,12 @@ fn signature_lists_keep_newer_and_classical_names() {
             "XMSS ed25519 rsa_pkcs1_sha1",
             &["XMSS", "Ed25519", "RSASSA-PKCS1", "SHA-1"][..],
         ),
+        (
+            "signature",
+            "LMS:md5WithRSA",
+            &["LMS", "RSASSA-PKCS1", "MD5"][..],
+        ),
+        ("choice", "XMSS,ed25519", &["XMSS", "Ed25519"][..]),
     ] {
         setting_result(
             "choices.yaml",
