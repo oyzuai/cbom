@@ -584,3 +584,39 @@ fn summary(name: &str, answer: &Value) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_formats_scan_the_same_inventory_as_the_export() {
+        let options = Options {
+            diff: false,
+            check: false,
+            rules: Some("broken-today".into()),
+            strict: false,
+            paths: vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/made/rules/DigiCertGlobalRootCA.der")],
+            source: None,
+            kept: None,
+            baseline: None,
+            format: None,
+            output: None,
+        };
+        let bill = |format| {
+            let scanned = scan(&options, format).unwrap();
+            cyclonedx::bill(&[Artifact {
+                name: &scanned[0].name,
+                sha256: scanned[0].answer["artifact_sha256"].as_str(),
+                answer: &scanned[0].answer,
+                is_source: false,
+            }])
+        };
+        let exported = bill(Format::CycloneDx);
+        assert!(exported["metadata"]["properties"].is_array());
+        for format in [Format::Json, Format::Sarif, Format::Reports, Format::Text] {
+            assert_eq!(bill(format), exported);
+        }
+    }
+}

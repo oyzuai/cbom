@@ -87,6 +87,9 @@ cmp cbom.cdx.json "$reports/cbom.cdx.json"
 cmp cbom.sarif "$reports/cbom.sarif"
 run 0 'gate-status=1' ARTIFACT=weak.py RULES=missing.jsonl
 grep -q '"level": "note"' cbom.sarif
+reports=$(sed -n 's/^reports=//p' out)
+grep -q '"executionSuccessful": false' "$reports/cbom.sarif"
+grep -q 'Build rules could not be evaluated' "$reports/cbom.sarif"
 run 1 "There is no oyzu-cbom for S390X" ARTIFACT=clean.jar RUNNER_ARCH=S390X
 run 1 "has no release yet" ARTIFACT=clean.jar HERE=/nothing
 echo x >>"releases/v9.9.9/$name.tar.gz"
