@@ -2,7 +2,7 @@
 # A working name. The command, the library, the names in the output and the
 # help text all follow from this line.
 name = "oyzu-cbom"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Finds the cryptography inside built software and writes it as a CycloneDX CBOM"
