@@ -133,6 +133,8 @@ const TEXT: &str = "Ljava/lang/String;";
 /// What a call asks for that opens an address: how it gets there.
 const CONNECTION: &str = "Address";
 const TEXTS: &str = "[Ljava/lang/String;";
+const SSL_PARAMETERS: &str = "javax/net/ssl/SSLParameters";
+const SSL_PARAMETERS_PROTOCOLS: &str = "SSLParameters.<init>";
 const GROOVY_ENCODING: &str = "org/codehaus/groovy/runtime/EncodingGroovyMethods";
 const FACTORY_KIND: &str = "(Ljava/lang/String;)V";
 
@@ -814,6 +816,19 @@ const KEYS: &[(&str, &str, &str)] = &[
 
 /// Whether a call is given the name of an algorithm.
 fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
+    if (owner, name, kind)
+        == (
+            SSL_PARAMETERS,
+            "<init>",
+            "([Ljava/lang/String;[Ljava/lang/String;)V",
+        )
+    {
+        return Some(Asked {
+            on: "SSLContext",
+            argument: arguments.checked_sub(1)?,
+            symbol: SSL_PARAMETERS_PROTOCOLS,
+        });
+    }
     if (owner, name) == (GROOVY_ENCODING, "digest") {
         let (types, _) = types(kind)?;
         return matches!(
@@ -1005,7 +1020,11 @@ fn version(name: &str) -> Option<&'static str> {
 }
 
 fn sets_protocols(symbol: &str) -> bool {
-    symbol.ends_with(".setEnabledProtocols") || symbol == "SSLParameters.setProtocols"
+    symbol.ends_with(".setEnabledProtocols")
+        || matches!(
+            symbol,
+            "SSLParameters.setProtocols" | SSL_PARAMETERS_PROTOCOLS
+        )
 }
 
 fn protocol_list(

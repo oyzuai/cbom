@@ -3269,6 +3269,17 @@ impl<'a> Follower<'a> {
                     into.found(tls(), None, place);
                     return;
                 }
+                if (path, name) == (super::SSL_PARAMETERS, "<init>") {
+                    if let [_, protocols] = arguments {
+                        let asked = Asked {
+                            on: "SSLContext",
+                            argument: 1,
+                            symbol: super::SSL_PARAMETERS_PROTOCOLS,
+                        };
+                        self.ask(into, &asked, (file, call), *protocols, spot);
+                    }
+                    return;
+                }
                 if let Some(asked) = asks(path, name, TAKES, 1) {
                     for argument in arguments.iter().take(most) {
                         // `MessageDigestAlgorithms.SHA_256` is told as what it is.
