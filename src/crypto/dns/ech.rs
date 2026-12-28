@@ -87,13 +87,13 @@ pub(super) fn read(
             } else {
                 unknown(into, file, line, "KEM", kem);
             }
-            for suite in suites.chunks_exact(4) {
+            for &[kdf_high, kdf_low, aead_high, aead_low] in suites.as_chunks::<4>().0 {
                 if file.budget.spend(work).is_none() {
                     into.missed(file.path, crate::SPENT);
                     return;
                 }
-                let kdf = u16::from_be_bytes([suite[0], suite[1]]);
-                let aead = u16::from_be_bytes([suite[2], suite[3]]);
+                let kdf = u16::from_be_bytes([kdf_high, kdf_low]);
+                let aead = u16::from_be_bytes([aead_high, aead_low]);
                 if let Some(algorithm) = kdf_algorithm(kdf) {
                     found(into, file, line, &label, algorithm);
                 } else {
