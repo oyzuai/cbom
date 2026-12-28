@@ -3,6 +3,77 @@
 mod limit;
 mod made;
 
+#[test]
+fn check_rejects_large_deep_and_high_work_inputs() {
+    let dir = folder(&format!("rule-limits-{}", std::process::id()));
+    let input = dir.join("bill.json");
+    let rules = dir.join("rules.jsonl");
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("check")
+            .arg(&input)
+            .arg("--rules")
+            .arg(&rules)
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        &rules,
+        r#"{"id":"a","because":"example","algorithm":"MD5"}"#,
+    )
+    .unwrap();
+    for (content, reason) in [
+        (" ".repeat(16 * 1024 * 1024 + 1), "too large"),
+        (format!("{}0{}", "[".repeat(150), "]".repeat(150)), "depth"),
+        (
+            format!(
+                r#"{{"bomFormat":"CycloneDX","components":[{}null]}}"#,
+                "{},".repeat(400_000)
+            ),
+            "too much work",
+        ),
+    ] {
+        fs::write(&input, content).unwrap();
+        let ran = check();
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains(reason),
+            "{ran:?}"
+        );
+    }
+    fs::write(&input, r#"{"bomFormat":"CycloneDX","components":[]}"#).unwrap();
+    fs::write(&rules, " ".repeat(256 * 1024 + 1)).unwrap();
+    let ran = check();
+    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).contains("too large"),
+        "{ran:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_cleans_place_names_and_preserves_missing_coverage() {
+    let dir = folder(&format!("rule-text-{}", std::process::id()));
+    let file = dir.join("bill.json");
+    fs::write(&file, json!({
+        "bomFormat":"CycloneDX",
+        "components":[{"type":"cryptographic-asset","name":"RC4",
+            "evidence":{"occurrences":[{"location":"odd\x1b[2J\n\u{202e}.py","additionalContext":"own-call"}]}}]
+    }).to_string()).unwrap();
+    let ran = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .arg("check")
+        .arg(file)
+        .args(["--rules", "broken-today"])
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(ran.status.code(), Some(3), "{ran:?}");
+    let text = String::from_utf8(ran.stdout).unwrap();
+    assert!(text.contains(r"odd\u{1b}[2J\u{a}\u{202e}.py"), "{text}");
+    assert!(text.contains("1 part was not read"), "{text}");
+}
+
 use made::{
     asks, entry, frame, gzip, leb, library, line, md5, signed, zip, Assembly, Class, Dex, END,
 };
