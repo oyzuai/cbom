@@ -327,7 +327,19 @@ fn different_declarations(left: &Unit, right: &Unit) -> bool {
             .iter()
             .map(|field| (field.kind, field.name, &field.of))
     }
-    left.kinds != right.kinds || left.methods != right.methods || !fields(left).eq(fields(right))
+    left.kinds != right.kinds
+        || left.methods != right.methods
+        || !fields(left).eq(fields(right))
+        || left.fields.iter().zip(&right.fields).any(|(a, b)| {
+            let tokens = |span: Span| span.0 as usize..span.1 as usize;
+            match (a.constant, b.constant) {
+                (Some(a), Some(b)) => !left.code.tokens[tokens(a)]
+                    .iter()
+                    .map(|token| token.what)
+                    .eq(right.code.tokens[tokens(b)].iter().map(|token| token.what)),
+                (a, b) => a.is_some() != b.is_some(),
+            }
+        })
 }
 
 fn basic_unit(
@@ -776,6 +788,7 @@ struct Follower<'a> {
     /// The names of types that take others, as they are declared.
     generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
     constants: RefCell<HashMap<At, Value>>,
+    constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
     depth: Cell<usize>,
     is_deep: Cell<bool>,
     /// Methods that make one kind of cipher and give it back.
@@ -835,26 +848,57 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         globals: &all.globals,
         basic_projects: &all.basic_projects,
     };
+    let constant_readers = RefCell::new(BTreeMap::new());
     let mut budget = follow_sources(
         into,
         &sources,
         &mut all.words,
         &imports,
-        0..sources.len(),
+        &(0..sources.len()).collect::<Vec<_>>(),
         Budget::new(work.saturating_add(WORK)),
+        (!all.basic_variants.is_empty()).then_some(&constant_readers),
     );
+    let constant_readers = constant_readers.into_inner();
     for (at, variants) in &all.basic_variants {
         let primary = sources[*at];
-        if sources.len() > 1
-            && variants
-                .iter()
-                .any(|variant| different_declarations(&variant.unit, &primary.unit))
-        {
+        let bindings_change = variants
+            .iter()
+            .any(|variant| different_declarations(&variant.unit, &primary.unit));
+        let mut selected = vec![*at];
+        let mut seen = BTreeSet::from([*at]);
+        let mut callers = Vec::new();
+        if sources.len() > 1 && bindings_change {
             into.missed(&primary.path, basic::CONDITIONAL);
+            let mut index = 0;
+            budget.begin(sources.len());
+            while let Some(&source) = selected.get(index) {
+                for (&(_, caller), &line) in
+                    constant_readers.range((source, 0)..=(source, usize::MAX))
+                {
+                    if budget.spend(1).is_none() {
+                        into.missed(
+                            &sources[caller].path,
+                            format!("conditional value not resolved at line {line}"),
+                        );
+                        break;
+                    }
+                    if seen.insert(caller) {
+                        selected.push(caller);
+                        callers.push((caller, line));
+                    }
+                }
+                index += 1;
+            }
         }
         for variant in variants {
             if budget.is_over() {
                 into.missed(&primary.path, SPENT);
+                for &(caller, line) in &callers {
+                    into.missed(
+                        &sources[caller].path,
+                        format!("conditional value not resolved at line {line}"),
+                    );
+                }
                 break;
             }
             sources[*at] = variant;
@@ -863,8 +907,9 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 &sources,
                 &mut all.words,
                 &imports,
-                *at..*at + 1,
+                &selected,
                 budget,
+                None,
             );
         }
         sources[*at] = primary;
@@ -882,13 +927,14 @@ fn follow_sources(
     sources: &[&Source],
     words: &mut Words,
     imports: &SourceImports<'_>,
-    selected: std::ops::Range<usize>,
+    selected: &[usize],
     budget: Budget,
+    constant_readers: Option<&RefCell<BTreeMap<(usize, usize), u32>>>,
 ) -> Budget {
     budget.begin(0);
     if budget.spend(sources.len() + API.types.len()).is_none() {
-        for source in &sources[selected] {
-            into.missed(&source.path, SPENT);
+        for &at in selected {
+            into.missed(&sources[at].path, SPENT);
         }
         return budget;
     }
@@ -935,6 +981,7 @@ fn follow_sources(
         above: RefCell::default(),
         generic: RefCell::default(),
         constants: RefCell::default(),
+        constant_readers,
         depth: Cell::new(0),
         is_deep: Cell::new(false),
         made: HashMap::new(),
@@ -948,16 +995,16 @@ fn follow_sources(
     };
     follower.addresses.get_mut().notes.is_on = is_started;
     if !follower.declare(imports.projects, imports.globals, imports.basic_projects) {
-        for source in &sources[selected] {
-            into.missed(&source.path, SPENT);
+        for &at in selected {
+            into.missed(&sources[at].path, SPENT);
         }
         return follower.budget;
     }
     let mut is_spent = vec![false; selected.len()];
     let mut unbound = vec![false; selected.len()];
-    follower.libraries(into, selected.clone());
+    follower.libraries(into, selected);
     for step in [Follower::ciphers, Follower::uses] {
-        for (index, at) in selected.clone().enumerate() {
+        for (index, &at) in selected.iter().enumerate() {
             let source = sources[at];
             follower.budget.begin(source.unit.size());
             follower.is_deep.set(false);
@@ -1014,7 +1061,7 @@ fn place(
 
 impl<'a> Follower<'a> {
     /// Say which files use a library that isn't in the checkout.
-    fn libraries(&self, into: &mut Cryptography, selected: std::ops::Range<usize>) {
+    fn libraries(&self, into: &mut Cryptography, selected: &[usize]) {
         let mut all = HashMap::new();
         for library in LIBRARIES {
             let path: Option<Vec<Word>> = library
@@ -1031,7 +1078,7 @@ impl<'a> Follower<'a> {
                     .push((path, library));
             }
         }
-        for source in &self.files[selected] {
+        for source in selected.iter().map(|&at| self.files[at]) {
             for using in &source.unit.usings {
                 let path = match using {
                     Using::Space(path) => path,
@@ -3761,6 +3808,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
         let about = &self.all.unit(field.0).fields[field.1];
         if let Some(constant) = about.constant {
+            if let Some(readers) = self.all.constant_readers {
+                if field.0 != self.file && self.all.budget.spend(8).is_some() {
+                    readers
+                        .borrow_mut()
+                        .entry((field.0, self.file))
+                        .or_insert(line);
+                }
+            }
             let value = self.all.constant(field, constant);
             if let Some(text) = value.text {
                 self.says(text, line);
