@@ -468,17 +468,46 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     // v0.2.0 did not record occurrence use. Adding it also changes the serial.
     assert_ne!(normalized["serialNumber"], old["serialNumber"]);
     normalized["serialNumber"] = old["serialNumber"].clone();
+    // Comparison data added after v0.2.0 is independent of rule evaluation.
+    let metadata = normalized["metadata"].as_object_mut().unwrap();
+    let properties = metadata
+        .get_mut("properties")
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    assert!(properties
+        .iter()
+        .any(|property| property["name"] == "oyzu-cbom:reader-version"));
+    properties.retain(|property| property["name"] != "oyzu-cbom:reader-version");
+    if properties.is_empty() {
+        metadata.remove("properties");
+    }
     let mut use_facts = 0;
+    let mut references = 0;
+    let mut path_lists = 0;
     for asset in normalized["components"].as_array_mut().unwrap() {
+        let places = asset
+            .get_mut("evidence")
+            .and_then(|evidence| evidence.get_mut("occurrences"))
+            .and_then(Value::as_array_mut);
+        for place in places.into_iter().flatten() {
+            if let Some(place) = place.as_object_mut() {
+                references += usize::from(place.remove("bom-ref").is_some());
+            }
+        }
         if let Some(properties) = asset["properties"].as_array_mut() {
             properties.retain(|property| {
                 let use_fact = property["name"] == "oyzu-cbom:occurrence-use";
+                let path_list = property["name"] == "oyzu-cbom:unread-paths";
                 use_facts += usize::from(use_fact);
-                !use_fact
+                path_lists += usize::from(path_list);
+                !use_fact && !path_list
             });
         }
     }
     assert!(use_facts > 0);
+    assert_eq!(references, 2);
+    assert_eq!(path_lists, 1);
     assert_eq!(
         serde_json::to_string_pretty(&normalized).unwrap() + "\n",
         expected
@@ -503,6 +532,28 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     assert!(results
         .iter()
         .any(|result| result["level"] == "note" && result["ruleId"] == "algorithm/MD5"));
+    let compared = scan(&[
+        "--baseline",
+        "scan.cdx.json",
+        "--rules",
+        "broken-today",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(compared.status.code(), Some(3), "{compared:?}");
+    let report: Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert!(
+        report["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|result| {
+                result["level"] == "error"
+                    && result["ruleId"] == "algorithm/RC4"
+                    && result["baselineState"] == "unchanged"
+            }),
+        "{report}"
+    );
 }
 
 #[test]
