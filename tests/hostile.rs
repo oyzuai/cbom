@@ -10878,3 +10878,266 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     // `ask(&__imp_GetProcAddress)`, which calls it from there.
     assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
 }
+
+#[test]
+fn native_system_header_context() {
+    let source: &[u8] =
+        b"#include \"nested/api.h\"\nvoid f(void) { use(&aes_desc); sha256_init(&s); }";
+    let api: &[u8] = b"#include \"../types.h\"\n";
+    let types: &[u8] = b"#include \"nested/api.h\"\n#include <libtomcrypt/tomcrypt_cipher.h>\n";
+    let files = [
+        ("src/work.c", b'0', source),
+        ("src/nested/api.h", b'0', api),
+        ("src/types.h", b'0', types),
+    ];
+    let a = scan("checkout.tar", &tar(&files), Limits::default());
+    let mut backwards = files;
+    backwards.reverse();
+    let b = scan("checkout.tar", &tar(&backwards), Limits::default());
+    assert_eq!(
+        a["findings"]["cryptography"], b["findings"]["cryptography"],
+        "{a}\n{b}"
+    );
+    assert!(finds(&a, "AES") && finds(&a, "SHA-256"), "{a}");
+    let extra: &[u8] = b"#include \"../../other.h\"\nvoid f(void) { sha256_init(&s); }";
+    let a = scan(
+        "checkout.tar",
+        &tar(&[("src/work.c", b'0', extra), ("other.h", b'0', types)]),
+        Limits::default(),
+    );
+    assert!(!finds(&a, "SHA-256"), "{a}");
+    assert_eq!(state(&a), "partial", "{a}");
+}
+
+#[test]
+fn native_system_header_spellings() {
+    for directive in [
+        "#include \"libtomcrypt/src/headers/tomcrypt.h\"",
+        "#include <libtomcrypt/tomcrypt.h>",
+        "#include \"../tomcrypt.h\"",
+        "#include <tomcrypt_cipher.h>",
+        "#import \"tomcrypt.h\"",
+        "#include_next <tomcrypt.h>",
+        "#define H <tomcrypt.h>\n#include H",
+    ] {
+        let text = format!("{directive}\nvoid f(void) {{ sha256_init(&s); }}");
+        let answer = scan("dir/work.c", text.as_bytes(), Limits::default());
+        assert!(finds(&answer, "SHA-256"), "{directive}: {answer}");
+    }
+    for directive in [
+        "#include \"pkcs11/pkcs11.h\"",
+        "#include <p11-kit/pkcs11.h>",
+    ] {
+        let text = format!("{directive}\nvoid f(void) {{ C_DigestInit(session, &mechanism); }}");
+        assert_eq!(
+            state(&scan("work.c", text.as_bytes(), Limits::default())),
+            "partial"
+        );
+    }
+}
+
+#[test]
+fn native_system_descriptors_and_families() {
+    let text = b"#include <tomcrypt.h>\nstruct option row[] = { { &aes_desc, 32, 16 } };\n\
+        void f(void) { use(&md5_desc); md5_desc.process(&state, in, len); }";
+    let answer = scan("a.c", text, Limits::default());
+    assert!(finds(&answer, "AES") && finds(&answer, "MD5"), "{answer}");
+    let text = b"#include <tomcrypt.h>\nvoid f(void) { int aes_desc = 0; use(&aes_desc); }";
+    assert!(!finds(&scan("b.c", text, Limits::default()), "AES"));
+    for call in [
+        "blake2b_256_init",
+        "chacha20poly1305_init",
+        "sosemanuk_setup",
+        "katja_make_key",
+    ] {
+        let text = format!("#include <tomcrypt.h>\nvoid f(void) {{ {call}(); }}");
+        let answer = scan("a.c", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+    let text = b"#include <tomcrypt.h>\nvoid f(void) { zeromem(ptr, len); adler32_init(&s); }";
+    assert_eq!(
+        state(&scan("checksum.c", text, Limits::default())),
+        "covered"
+    );
+}
+
+#[test]
+fn native_system_import_classification() {
+    let mut bytes = built("system-tomcrypt.so.zst");
+    let from = b"register_hash\0";
+    let to = b"blake2b_init\0\0";
+    let mut changed = false;
+    for at in 0..bytes.len().saturating_sub(from.len()) {
+        if &bytes[at..at + from.len()] == from {
+            bytes[at..at + to.len()].copy_from_slice(to);
+            changed = true;
+        }
+    }
+    assert!(changed);
+    let answer = scan("fixture.so", &bytes, Limits::default());
+    assert!(unread(&answer).contains("blake2b_init"), "{answer}");
+}
+
+#[test]
+fn native_system_nss_signatures_and_key_sizes() {
+    let answer = scan(
+        "nss.c",
+        b"#include <cryptohi.h>\nvoid f(void) { \
+            SEC_SignData(out, in, len, key, SEC_OID_PKCS1_SHA256_WITH_RSA_ENCRYPTION); \
+            SECKEY_CreateRSAPrivateKey(3072, &pub, arg); }",
+        Limits::default(),
+    );
+    assert!(finds(&answer, "RSASSA-PKCS1"), "{answer}");
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert!(finds(&answer, "RSA-3072"), "{answer}");
+}
+
+#[test]
+fn native_system_header_search_is_bounded() {
+    let mut files = vec![(
+        "start.c".to_owned(),
+        "#include \"h0.h\"\nvoid f(void) { sha256_init(&s); }".to_owned(),
+    )];
+    for at in 0..24 {
+        files.push((format!("h{at}.h"), format!("#include \"h{}.h\"\n", at + 1)));
+    }
+    files.push(("h24.h".to_owned(), "#include <tomcrypt.h>\n".to_owned()));
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), b'0', text.as_bytes()))
+        .collect();
+    let answer = scan("headers.tar", &tar(&entries), Limits::default());
+    assert!(!finds(&answer, "SHA-256"), "{answer}");
+    assert!(unread(&answer).contains("include chain"), "{answer}");
+}
+
+#[test]
+fn native_system_provider_diagnostics() {
+    for call in [
+        "DTLS_ImportFD",
+        "SSL_BadCertHook",
+        "SSL_AuthCertificateHook",
+        "SSL_VersionRangeSet",
+        "ssh_channel_new",
+        "ssh_userauth_password",
+        "ssh_pki_generate",
+        "gss_init_sec_context",
+    ] {
+        let source = format!("void f(void) {{ {call}(); }}");
+        let answer = scan("provider.c", source.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{call}: {answer}");
+    }
+    let source = b"void f(void) { ssh_key_import(); }";
+    let answer = scan("provider.c", source, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let source = b"#include <libssh/libssh.h>\nvoid f(void) { ssh_key_import(); }";
+    let answer = scan("provider.c", source, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
+#[test]
+fn native_system_alternate_spellings() {
+    for (source, algorithm) in [
+        (
+            "void f(void) { crypt_gensalt(\"$2b$\", 0, 0, 0); }",
+            "bcrypt",
+        ),
+        ("void f(void) { xcrypt(p, \"$6$s$\"); }", "sha512crypt"),
+        (
+            "#include <crypt.h>\nvoid f(void) { setkey(k); encrypt(b, 0); }",
+            "DES",
+        ),
+        (
+            "#define NS CryptoPP\nvoid f() { NS::SHA256 hash; }",
+            "SHA-256",
+        ),
+    ] {
+        let answer = scan("provider.cpp", source.as_bytes(), Limits::default());
+        assert!(finds(&answer, algorithm), "{source}: {answer}");
+    }
+    let answer = scan(
+        "provider.cpp",
+        b"namespace CryptoPP { void f() { SHA256 hash; } }",
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
+#[test]
+fn native_system_header_names_and_function_lists() {
+    for (header, expression, symbol) in [
+        (
+            "tomcrypt.h",
+            "blake2bmac_init(&s, 32, k, 16)",
+            "blake2bmac_init",
+        ),
+        (
+            "tomcrypt.h",
+            "blake2smac_memory(k,16,a,b,o,&l)",
+            "blake2smac_memory",
+        ),
+        (
+            "tomcrypt.h",
+            "chacha20_prng_read(o,9,&s)",
+            "chacha20_prng_read",
+        ),
+        ("tomcrypt.h", "chc_init(&s)", "chc_init"),
+        (
+            "nss/pk11sdr.h",
+            "PK11SDR_Encrypt(a,b,c,d)",
+            "PK11SDR_Encrypt",
+        ),
+        (
+            "nss/ssl.h",
+            "SSL_ConfigSecureServer(fd,c,k,ssl_kea_rsa)",
+            "SSL_ConfigSecureServer",
+        ),
+        (
+            "nss/ssl.h",
+            "SSL_OptionSet(fd,SSL_ENABLE_SSL3,1)",
+            "SSL_OptionSet",
+        ),
+        (
+            "nss/cms.h",
+            "NSS_CMSEncoder_Start(a,b,c,d,e,g,h,i,j,k,l)",
+            "NSS_CMSEncoder_Start",
+        ),
+        ("pkcs11.h", "f->C_DigestInit(s, &m)", "C_DigestInit"),
+        ("pkcs11.h", "(*f->C_DigestInit)(s, &m)", "C_DigestInit"),
+        (
+            "pkcs11.h",
+            "f->C_VerifyUpdate(s, data, len)",
+            "C_VerifyUpdate",
+        ),
+    ] {
+        let text = format!("#include <{header}>\nvoid f(void) {{ {expression}; }}");
+        let answer = scan("a.c", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains(symbol), "{answer}");
+    }
+}
+
+#[test]
+fn native_system_pkcs7_identifiers_and_project_functions() {
+    let text = b"#include <nss/secpkcs7.h>\nvoid f(void) { \
+        SEC_PKCS7CreateEnvelopedData(a,b,c,SEC_OID_DES_EDE3_CBC,168,d,e); \
+        SEC_PKCS7CreateSignedData(a,b,c,SEC_OID_SHA1,d,e,g); }";
+    let answer = scan("a.c", text, Limits::default());
+    assert!(
+        finds(&answer, "3DES-CBC") && finds(&answer, "SHA-1"),
+        "{answer}"
+    );
+
+    let source: &[u8] = b"#include <tomcrypt.h>\n#include \"local.h\"\n\
+        void f(void) { rng_seed(1); blake2bmac_init(&s, 32, k, 16); }";
+    let header: &[u8] = b"void rng_seed(int);";
+    for files in [
+        [("a.c", b'0', source), ("local.h", b'0', header)],
+        [("local.h", b'0', header), ("a.c", b'0', source)],
+    ] {
+        let answer = scan("project.tar", &tar(&files), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("blake2bmac_init"), "{answer}");
+        assert!(!unread(&answer).contains("rng_seed"), "{answer}");
+    }
+}
