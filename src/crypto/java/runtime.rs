@@ -104,7 +104,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
     if bytes.len() != file.bytes.len() || versions.next().is_some() {
         into.missed(file.path, "does not give one complete JDK release version");
     }
-    if into.runtimes.len() < MOST {
+    if into.runtimes.len() < MOST || into.runtimes.contains_key(file.path) {
         into.runtimes
             .insert(file.path.to_owned(), (shown(raw), version));
     } else {

@@ -489,9 +489,17 @@ fn holds_a_key(answer: &Value) -> bool {
             .flatten()
             .filter_map(Value::as_str)
             .any(|part| {
-                ["key", "KEY", "too much", "too large", "past the limit"]
-                    .iter()
-                    .any(|word| part.contains(word))
+                [
+                    "key",
+                    "KEY",
+                    "too much",
+                    "too large",
+                    "past the limit",
+                    // One of these can be about a key.
+                    "yet other reasons",
+                ]
+                .iter()
+                .any(|word| part.contains(word))
             })
 }
 
