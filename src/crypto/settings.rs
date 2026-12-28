@@ -32,6 +32,7 @@ mod tree;
 mod web;
 mod wildfly;
 mod xml;
+pub(super) use xml::web_implicit_usings;
 mod yaml;
 
 use super::{algorithms::size, material, Cryptography, File};

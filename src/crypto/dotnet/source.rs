@@ -75,8 +75,8 @@ const LIBRARIES: &[&str] = &[
 pub(in crate::crypto) struct Files {
     words: Words,
     sources: Vec<Source>,
-    /// The folders that have a project in them.
-    projects: BTreeSet<String>,
+    /// Project folders and whether they enable the Web SDK's implicit imports.
+    projects: BTreeMap<String, bool>,
     /// What holds for all files below a folder.
     globals: Vec<(String, Using)>,
 }
@@ -100,7 +100,12 @@ impl Files {
         if !sources.is_empty() || !globals.is_empty() || !words.is_pristine() {
             return None;
         }
-        self.projects.extend(projects);
+        for (folder, web) in projects {
+            self.projects
+                .entry(folder)
+                .and_modify(|same| *same &= web)
+                .or_insert(web);
+        }
         Some(())
     }
 }
@@ -200,7 +205,12 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
     };
     let folder = folder(file.path);
     if file.name().ends_with(".csproj") && into.keep(folder.len()) {
-        into.dotnet.projects.insert(folder.to_owned());
+        let web = settings::web_implicit_usings(text, file.budget).unwrap_or(false);
+        into.dotnet
+            .projects
+            .entry(folder.to_owned())
+            .and_modify(|same| *same &= web)
+            .or_insert(web);
     }
     for (at, start) in text.match_indices("<Using ") {
         let rest = &text[at + start.len()..];
@@ -437,6 +447,13 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
         places[node as usize].known = Some(at);
     }
+    let web_usings: Vec<_> = [
+        "Microsoft.AspNetCore.Builder",
+        "Microsoft.Extensions.DependencyInjection",
+    ]
+    .into_iter()
+    .map(|path| Using::Space(path.split('.').map(|part| all.words.number(part)).collect()))
+    .collect();
     // Names that are put together when they are looked for.
     let sizes = all.sources.iter().map(|source| source.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
@@ -465,7 +482,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         reached: RefCell::default(),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
-    follower.declare(&all.projects, &all.globals);
+    follower.declare(&all.projects, &all.globals, &web_usings);
     let mut is_spent = vec![false; all.sources.len()];
     follower.libraries(into);
     for step in [Follower::ciphers, Follower::uses] {
@@ -541,10 +558,15 @@ impl<'a> Follower<'a> {
     }
 
     /// Give everything that is declared its place.
-    fn declare(&mut self, projects: &BTreeSet<String>, globals: &'a [(String, Using)]) {
+    fn declare(
+        &mut self,
+        projects: &BTreeMap<String, bool>,
+        globals: &'a [(String, Using)],
+        web_usings: &'a [Using],
+    ) {
         let project = |path: &str| {
             let mut at = folder(path);
-            while !projects.contains(at) {
+            while !projects.contains_key(at) {
                 if at.is_empty() {
                     return String::new();
                 }
@@ -577,6 +599,9 @@ impl<'a> Follower<'a> {
                     break;
                 }
                 at = folder(at);
+            }
+            if projects.get(&project(&source.path)) == Some(&true) {
+                usings.extend(web_usings);
             }
             self.usings.push(usings);
             let mut nodes = Vec::new();
@@ -3195,8 +3220,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return Value::of(self.invoked(&all.type_of_field(field)));
             }
         }
-        if let Some(known) = all.known(of) {
-            if let [options] = types {
+        let known = all.known(of);
+        if let [options] = types {
+            if text == "Configure" {
                 let is_identity = all.known(options).is_some_and(|option| {
                     super::identity_type(
                         API.types[option].space,
@@ -3205,16 +3231,27 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     )
                 });
                 if is_identity
-                    && text == "Configure"
-                    && &*API.types[known].path
-                        == "Microsoft.Extensions.DependencyInjection.IServiceCollection"
+                    && known.is_some_and(|known| {
+                        &*API.types[known].path
+                            == "Microsoft.Extensions.DependencyInjection.IServiceCollection"
+                    })
                 {
                     let mut callback = Type::of(Is::Outside(DELEGATE));
                     callback.arguments = Rc::new([options.clone()]);
                     self.arguments_for(|_| Some(callback.clone()));
                     return Value::of(of.clone());
                 }
+                if is_identity && matches!(of.is, Is::Unknown | Is::Outside(_)) {
+                    if let Some(reader) = &mut self.reader {
+                        reader.into.missed(
+                            &reader.place.location,
+                            "calls Configure<PasswordHasherOptions> with an unresolved service collection",
+                        );
+                    }
+                }
             }
+        }
+        if let Some(known) = known {
             let has = API
                 .line(known)
                 .any(|at| API.types[at].members.contains_key(text));

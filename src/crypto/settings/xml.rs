@@ -3,6 +3,55 @@
 
 use super::meaning::OPEN;
 
+/// Whether a Web SDK project explicitly enables its implicit imports.
+pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget) -> Option<bool> {
+    budget.spend(1 + text.len() / 4)?;
+    let mut depth = 0;
+    let mut web = false;
+    let mut group = false;
+    let mut property = false;
+    let mut enabled = false;
+    for event in Xml::new(text) {
+        budget.spend(1)?;
+        match event.ok()? {
+            Event::Open {
+                name, attributes, ..
+            } => {
+                depth += 1;
+                match (depth, name) {
+                    (1, "Project") => {
+                        web = attributes.iter().any(|attribute| {
+                            attribute.name == "Sdk"
+                                && attribute.value.split('/').next()
+                                    == Some("Microsoft.NET.Sdk.Web")
+                        });
+                    }
+                    (2, "PropertyGroup") => group = attributes.is_empty(),
+                    (3, "ImplicitUsings") => {
+                        if !group || !attributes.is_empty() {
+                            return None;
+                        }
+                        property = true;
+                        enabled = false;
+                    }
+                    _ if property => return None,
+                    _ => {}
+                }
+            }
+            Event::Text(text, _) if property => {
+                enabled = matches!(text.trim().to_ascii_lowercase().as_str(), "enable" | "true");
+            }
+            Event::Text(..) => {}
+            Event::Close => {
+                property &= depth != 3;
+                group &= depth != 2;
+                depth -= 1;
+            }
+        }
+    }
+    Some(web && enabled)
+}
+
 pub(super) enum Event<'a> {
     Open {
         name: &'a str,
