@@ -202,6 +202,8 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
                     .extend(list);
             } else {
                 setting(name, &value);
+                let versions = values.iter().filter_map(|word| names::version(word, true));
+                reader.tls_versions(name, line, TlsVersions::named(versions).open());
             }
         }
         "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),

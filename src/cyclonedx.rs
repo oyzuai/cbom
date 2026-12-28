@@ -672,6 +672,7 @@ pub(crate) fn shown<'a>(
     places: impl Iterator<Item = &'a Value> + Clone,
 ) -> impl Iterator<Item = &'a Value> {
     let mut answers = BTreeSet::new();
+    let mut versions = 0;
     let firsts: Vec<_> = places
         .clone()
         .filter(|place| {
@@ -683,6 +684,8 @@ pub(crate) fn shown<'a>(
             let signature = place["uses"]
                 .as_array()
                 .is_some_and(|uses| uses.iter().any(|use_as| use_as == "signature"));
+            changed |= crate::rules::place_versions(&place["versions"])
+                .is_some_and(|facts| facts.adds_allowance(&mut versions));
             (signature && answers.insert("signature")) || changed
         })
         .collect();

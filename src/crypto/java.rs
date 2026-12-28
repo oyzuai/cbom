@@ -1026,7 +1026,7 @@ fn protocol_list(
             &at.location,
             "sets a list of TLS protocols that could not be read completely",
         );
-        TlsVersions::named(read.iter().copied())
+        TlsVersions::named(read.iter().copied()).open()
     } else if read.is_empty() {
         TlsVersions::List(0)
     } else {

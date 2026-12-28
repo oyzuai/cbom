@@ -932,12 +932,15 @@ fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize
 
 impl Found {
     fn report(self, into: &mut Cryptography, place: Occurrence) {
-        if self.checks != Checks::Unseen {
-            into.found_checked(self.checks, place);
+        if self.versions != TlsVersions::Unseen {
+            if self.checks != Checks::Unseen {
+                into.found_checked(self.checks, place.clone());
+            }
+            into.found_versions(place, self.versions);
             return;
         }
-        if self.versions != TlsVersions::Unseen {
-            into.found_versions(place, self.versions);
+        if self.checks != Checks::Unseen {
+            into.found_checked(self.checks, place);
             return;
         }
         let finding = into.found_with_work(self.algorithm, self.function, place, self.work);
@@ -1824,10 +1827,10 @@ impl Reader<'_> {
                 .then_some(start)
         });
         let Some(open) = objects.next() else {
-            return TlsVersions::Unseen;
+            return TlsVersions::Open(0);
         };
         if objects.next().is_some() {
-            return TlsVersions::Unseen;
+            return TlsVersions::Open(0);
         }
         let mut bound = |key: &[u8]| -> Result<Option<u8>, ()> {
             let (value, overwritten) = self.program.property(open, key);
@@ -1854,7 +1857,7 @@ impl Reader<'_> {
             Err(())
         };
         match (bound(b"minVersion"), bound(b"maxVersion")) {
-            (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Conflict,
+            (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Open(0),
             (Ok(min), Ok(max)) => TlsVersions::bounds(min, max),
         }
     }

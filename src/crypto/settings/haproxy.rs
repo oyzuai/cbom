@@ -293,6 +293,7 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
 
 /// What `bind` and `server` have behind their address.
 fn options(reader: &mut Reader, words: &[String], line: u32) {
+    let open = words.iter().any(|word| is_open(word));
     let has_other_restrictions = words.iter().any(|word| {
         word.starts_with("no-tls")
             || word.starts_with("no-ssl")
@@ -333,9 +334,13 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
                 let version = word.strip_prefix("force-");
                 if let Some(version) = version.and_then(|name| names::version(name, false)) {
                     let facts = if one_forced && !has_other_restrictions {
-                        TlsVersions::list([version])
+                        if open {
+                            TlsVersions::named([version]).open()
+                        } else {
+                            TlsVersions::list([version])
+                        }
                     } else {
-                        TlsVersions::Unseen
+                        TlsVersions::Open(0)
                     };
                     reader
                         .tls_versions(word, line, facts)

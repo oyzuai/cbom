@@ -1523,9 +1523,12 @@ fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>)
         );
     }
     let versions = versions(read.unwrap_or(0));
-    into.found_versions(place, TlsVersions::named(versions.clone()))
-        .versions
-        .extend(versions);
+    let facts = if read.unwrap_or(0) == 0 {
+        TlsVersions::Open(0)
+    } else {
+        TlsVersions::named(versions.clone())
+    };
+    into.found_versions(place, facts).versions.extend(versions);
 }
 
 /// What one of [`CHOOSES`] is asked for, or has when it isn't asked.

@@ -1538,13 +1538,18 @@ impl<'a> Reader<'a, '_> {
             return self.curl(at, caller);
         }
         if sets_version(word) {
-            let values = self.argument(at + 1, 1)?;
             let bound = match word {
                 "SSL_set_min_proto_version" | "SSL_CTX_set_min_proto_version" => Some(true),
                 "SSL_set_max_proto_version" | "SSL_CTX_set_max_proto_version" => Some(false),
                 _ => None,
             }
             .filter(|_| self.openssl && plain && !self.local.contains(word));
+            let Some(values) = self.argument(at + 1, 1) else {
+                if bound.is_some() {
+                    self.into.found_versions(place(word), TlsVersions::Open(0));
+                }
+                return None;
+            };
             let single = values.len() == 1 && self.is_one(at + 1, 1)?;
             let mut known = false;
             for value in values {
@@ -1563,7 +1568,7 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             if bound.is_some() && !known {
-                self.into.found(tls(), None, place(word));
+                self.into.found_versions(place(word), TlsVersions::Open(0));
                 self.reasons
                     .insert("sets a TLS version that could not be read");
             }
@@ -1710,7 +1715,7 @@ impl<'a> Reader<'a, '_> {
                     if version.is_some() && !self.local.contains(word) {
                         self.reasons.insert(super::TLS_VERSION);
                     }
-                    TlsVersions::Unseen
+                    TlsVersions::Open(0)
                 };
                 let finding = self.into.found_versions(place(word), facts);
                 finding.versions.extend(version);

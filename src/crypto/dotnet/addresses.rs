@@ -1144,6 +1144,8 @@ impl Run<'_, '_> {
             if let Some(member) = self.assembly.members.get(&token) {
                 if super::is_tls_protocol_setting(member) {
                     *self.protocol_arguments_unread = true;
+                    self.budget.spend(64)?;
+                    self.protocols.push((self.method, token, None));
                 }
                 if opened(&member.namespace, &member.kind, &member.name).is_some() {
                     self.program.kept += 8;

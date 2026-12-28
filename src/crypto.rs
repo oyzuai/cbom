@@ -224,6 +224,7 @@ pub(crate) enum TlsVersions {
     Unseen,
     List(u16),
     Named(u16),
+    Open(u16),
     Bounds {
         min: Option<u8>,
         max: Option<u8>,
@@ -234,6 +235,31 @@ pub(crate) enum TlsVersions {
 }
 
 impl TlsVersions {
+    fn open(self) -> Self {
+        Self::Open(self.explicit())
+    }
+
+    fn explicit(self) -> u16 {
+        match self {
+            Self::List(bits) | Self::Named(bits) | Self::Open(bits) => bits,
+            Self::Bounds { min, max, named } => min
+                .into_iter()
+                .chain(max)
+                .filter(|version| usize::from(*version) < TLS_VERSIONS.len())
+                .fold(named, |bits, version| bits | (1 << version)),
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn adds_allowance(self, seen: &mut u16) -> bool {
+        let allowed = (0..TLS_VERSIONS.len() as u8)
+            .filter(|&version| self.answer(version) == Some(true))
+            .fold(0, |bits, version| bits | (1 << version));
+        let adds = allowed & !*seen != 0;
+        *seen |= allowed;
+        adds
+    }
+
     fn named(versions: impl IntoIterator<Item = &'static str>) -> Self {
         let bits = versions
             .into_iter()
@@ -279,17 +305,23 @@ impl TlsVersions {
     }
 
     pub(crate) fn merge(self, other: Self) -> Self {
-        // Open evidence leaves known allowances intact. An explicit contradiction wins.
+        // An unread call removes exclusions and inferred allowances from a shared place.
         match (self, other) {
             (Self::Unseen, facts) | (facts, Self::Unseen) => facts,
+            (Self::Conflict, _) | (_, Self::Conflict) => Self::Conflict,
+            (Self::Open(bits), other) | (other, Self::Open(bits)) => {
+                Self::Open(bits | other.explicit())
+            }
             (first, second) if first == second => first,
             (Self::Named(a), Self::Named(b)) => Self::Named(a | b),
+            (Self::List(a), Self::List(b)) => Self::Named(a | b),
             (Self::Named(named), list @ Self::List(bits))
             | (list @ Self::List(bits), Self::Named(named))
                 if named & !bits == 0 =>
             {
                 list
             }
+            (Self::Named(a), Self::List(b)) | (Self::List(b), Self::Named(a)) => Self::Named(a | b),
             (Self::Named(bits), bounds @ Self::Bounds { min, max, named })
             | (bounds @ Self::Bounds { min, max, named }, Self::Named(bits)) => {
                 if (0..TLS_VERSIONS.len() as u8)
@@ -324,7 +356,7 @@ impl TlsVersions {
         let same_protocol = |other: u8| (wanted < 6) == (other < 6);
         match self {
             Self::List(bits) if bits < (1 << TLS_VERSIONS.len()) => Some(bits & (1 << wanted) != 0),
-            Self::Named(bits) if bits & (1 << wanted) != 0 => Some(true),
+            Self::Named(bits) | Self::Open(bits) if bits & (1 << wanted) != 0 => Some(true),
             Self::Bounds { named, .. } if named & (1 << wanted) != 0 => Some(true),
             Self::Bounds { min, max, .. }
                 if min
@@ -359,6 +391,8 @@ impl TlsVersions {
                 Some(json!({"list": names(bits)}))
             }
             Self::Named(bits) => Some(json!({"named": names(bits)})),
+            Self::Open(0) => Some(json!({"open": true})),
+            Self::Open(bits) => Some(json!({"open": true, "named": names(bits)})),
             Self::Bounds { min, max, named } => {
                 let mut out = serde_json::Map::new();
                 for (key, version) in [("min", min), ("max", max)] {
@@ -501,7 +535,19 @@ impl Places {
             named.sort_by_key(|(_, facts)| {
                 std::cmp::Reverse((facts.checks, facts.uses & use_bit("signature") != 0))
             });
-            named.truncate(count);
+            let mut seen = 0;
+            let mut firsts = Vec::new();
+            named.retain(|entry| {
+                if entry.1.versions.adds_allowance(&mut seen) {
+                    firsts.push(*entry);
+                    false
+                } else {
+                    true
+                }
+            });
+            firsts.extend(named.into_iter().take(count.saturating_sub(firsts.len())));
+            firsts.truncate(count);
+            named = firsts;
             named.sort_by_key(|(place, _)| *place);
         }
         named

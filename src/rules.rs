@@ -418,7 +418,7 @@ fn functions(list: &Value) -> u8 {
     })
 }
 
-fn place_versions(value: &Value) -> Option<TlsVersions> {
+pub(crate) fn place_versions(value: &Value) -> Option<TlsVersions> {
     let fields = value.as_object()?;
     let bits = |list: &Value| {
         list.as_array()?.iter().try_fold(0, |bits, word| {
@@ -433,6 +433,7 @@ fn place_versions(value: &Value) -> Option<TlsVersions> {
     }
     let (mut min, mut max) = (None, None);
     let mut named = TlsVersions::Unseen;
+    let mut open = false;
     for (key, word) in fields {
         match key.as_str() {
             "min" => min = Some(tls_version(word.as_str()?)?),
@@ -445,8 +446,12 @@ fn place_versions(value: &Value) -> Option<TlsVersions> {
                 named = TlsVersions::Named(mask);
             }
             "conflict" if fields.len() == 1 && word == true => return Some(TlsVersions::Conflict),
+            "open" if word == true => open = true,
             _ => return None,
         }
+    }
+    if open {
+        return (min.is_none() && max.is_none()).then(|| TlsVersions::Open(0).merge(named));
     }
     if min.is_some() || max.is_some() {
         return Some(TlsVersions::bounds(min, max).merge(named));

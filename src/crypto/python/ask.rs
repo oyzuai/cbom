@@ -251,6 +251,7 @@ impl Asker<'_, '_> {
             self.program.names.text(*path),
             "ssl.SSLContext()" | "ssl.create_default_context()" | "ssl._create_unverified_context()"
         ));
+        let symbol = format!("SSLContext.{name}");
         let values = self.program.terms(self.module, set.value);
         if let [Term::Library { path, .. }] = values.as_slice() {
             let path = self.program.names.text(*path);
@@ -258,7 +259,6 @@ impl Asker<'_, '_> {
                 if known {
                     if let Some((Means::Tls(Some(version)), length)) = libraries::look_up(path) {
                         if length == path.len() {
-                            let symbol = path.to_owned();
                             let place = self.occurrence(&symbol, Evidence::OwnCall);
                             self.into
                                 .found_versions(place, TlsVersions::bound(version, minimum))
@@ -268,11 +268,15 @@ impl Asker<'_, '_> {
                         }
                     }
                 }
-                self.missed("sets a TLS version on a context that could not be read");
-                return;
+                if !known {
+                    self.missed("sets a TLS version on a context that could not be read");
+                    return;
+                }
             }
         }
         if known {
+            let place = self.occurrence(&symbol, Evidence::OwnCall);
+            self.into.found_versions(place, TlsVersions::Open(0));
             self.missed("sets a TLS version that could not be read");
         }
     }
@@ -1103,14 +1107,16 @@ impl Asker<'_, '_> {
             "OpenSSL.SSL.Context" => Arg(0, "method"),
             _ => return None,
         };
-        let values = self.arg(call, argument)?;
+        let Some(values) = self.arg(call, argument) else {
+            return Some(TlsVersions::Open(0));
+        };
         if values.as_slice() == [Term::Nothing]
             && matches!(
                 path,
                 "ssl._create_stdlib_context" | "ssl._create_unverified_context"
             )
         {
-            return None;
+            return Some(TlsVersions::Open(0));
         }
         if let [Term::Library { path, from: None }] = values.as_slice() {
             let name = self.program.names.text(*path);
@@ -1132,11 +1138,11 @@ impl Asker<'_, '_> {
                     | "OpenSSL.SSL.TLS_SERVER_METHOD"
                     | "OpenSSL.SSL.SSLv23_METHOD"
             ) {
-                return None;
+                return Some(TlsVersions::Open(0));
             }
         }
         self.missed("sets a TLS version that could not be read");
-        None
+        Some(TlsVersions::Open(0))
     }
 
     fn found_work(

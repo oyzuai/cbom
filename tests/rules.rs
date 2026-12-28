@@ -960,12 +960,12 @@ fn flexible_tls_settings_leave_versions_open() {
 }
 
 #[test]
-fn saved_tls_allowance_yields_to_a_conflicting_fact() {
+fn saved_tls_lists_keep_allowances_and_conflicting_bounds_stay_open() {
     let allowed = json!({"named":["TLS 1.0"]});
     for (other, broken) in [
         (None, 1),
         (Some(json!({"max":"TLS 1.3"})), 1),
-        (Some(json!({"list":["TLS 1.2"]})), 0),
+        (Some(json!({"list":["TLS 1.2"]})), 1),
         (Some(json!({"min":"TLS 1.2"})), 0),
     ] {
         let mut input = bill(protocol(None, None));
