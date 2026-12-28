@@ -34,19 +34,23 @@ fn names(answer: &Value) -> Vec<&str> {
 
 #[test]
 fn nested_property_groups_qualify_signature_choices() {
-    let example = scan(
-        "application.properties",
-        "examples.signing.signature.algorithm=Falcon-512\n",
-    );
-    assert!(names(&example).is_empty(), "{example}");
-    assert!(unread(&example).contains("not known"), "{example}");
+    for group in ["examples", "example"] {
+        let example = scan(
+            "application.properties",
+            &format!("{group}.signing.signature.algorithm=Falcon-512\n"),
+        );
+        assert!(names(&example).is_empty(), "{example}");
+        assert!(unread(&example).contains("not known"), "{example}");
+    }
 
-    let configured = scan(
-        "application.properties",
-        "settings.signing.signature.algorithm=Falcon-512\n",
-    );
-    assert_eq!(names(&configured), ["Falcon-512"]);
-    assert_eq!(state(&configured), "covered", "{configured}");
+    for group in ["settings", "com.example"] {
+        let configured = scan(
+            "application.properties",
+            &format!("{group}.signing.signature.algorithm=Falcon-512\n"),
+        );
+        assert_eq!(names(&configured), ["Falcon-512"]);
+        assert_eq!(state(&configured), "covered", "{configured}");
+    }
 }
 
 #[test]
