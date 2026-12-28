@@ -1531,25 +1531,23 @@ impl Rules {
         let metadata = document["metadata"]
             .get("component")
             .map_or(&[][..], std::slice::from_ref);
-        let mut offers = if self
-            .rules
-            .iter()
-            .any(|rule| rule.tls_classical_groups.is_some() || rule.exchange_family())
-        {
-            OfferIndex::read(
-                components.iter().chain(metadata),
-                list(document, "dependencies")?,
-                &|n| evaluation.spend(n),
-            )?
-        } else {
-            OfferIndex::default()
-        };
-        evaluation.mark_tls_rules(components.iter().chain(metadata), &mut offers)?;
         let supports_crypto = matches!(document["specVersion"].as_str(), Some("1.6" | "1.7"));
         let own = supports_crypto
             && document["metadata"]["tools"]["components"]
                 .as_array()
                 .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == crate::TOOL));
+        let mut offers = if self
+            .rules
+            .iter()
+            .any(|rule| rule.tls_classical_groups.is_some() || rule.exchange_family())
+        {
+            OfferIndex::read(components.iter().chain(metadata), document, own, &|n| {
+                evaluation.spend(n)
+            })?
+        } else {
+            OfferIndex::default()
+        };
+        evaluation.mark_tls_rules(components.iter().chain(metadata), &mut offers)?;
         for component in components {
             evaluation.component(component, &offers, &mut has_coverage, &mut named_gaps)?;
         }
@@ -1755,7 +1753,11 @@ struct OfferIndex<'a> {
     path_open: bool,
     unread_examples: BTreeSet<String>,
     cited_by_unread: BTreeSet<&'a str>,
+    cited_by_root: BTreeSet<&'a str>,
+    roots: BTreeMap<&'a str, bool>,
+    direct_unread: BTreeSet<&'a str>,
     unscoped_unread: bool,
+    unplaced_unread: bool,
     scoped_unread: bool,
     judged: BTreeSet<OfferKey<'a>>,
 }
@@ -1771,10 +1773,38 @@ fn visit_components<'a>(
     Ok(())
 }
 
+fn visit_coverage<'a>(
+    components: impl IntoIterator<Item = &'a Value>,
+    parent_gap: bool,
+    visit: &mut impl FnMut(&'a Value, bool) -> Result<bool, String>,
+) -> Result<(), String> {
+    for component in components {
+        let gap = visit(component, parent_gap)?;
+        visit_coverage(list(component, "components")?, gap, visit)?;
+    }
+    Ok(())
+}
+
+fn artifact_root(component: &Value) -> Option<&str> {
+    if component["type"] != "file" {
+        return None;
+    }
+    let (index, path) = component["bom-ref"]
+        .as_str()?
+        .strip_prefix("artifact:")?
+        .split_once(':')?;
+    (component["name"] == path
+        && !path.is_empty()
+        && !path.contains('/')
+        && index.parse::<usize>().is_ok_and(|index| index > 0))
+    .then_some(path)
+}
+
 impl<'a> OfferIndex<'a> {
     fn read(
         components: impl Iterator<Item = &'a Value> + Clone,
-        dependencies: &'a [Value],
+        document: &'a Value,
+        own: bool,
         spend: &impl Fn(usize) -> Result<(), String>,
     ) -> Result<Self, String> {
         let mut index = Self::default();
@@ -1846,7 +1876,7 @@ impl<'a> OfferIndex<'a> {
         if index.sets.is_empty() {
             return Ok(index);
         }
-        index.read_gaps(components.clone(), dependencies, spend)?;
+        index.read_gaps(components.clone(), document, own, spend)?;
         visit_components(components, &mut |component| {
             spend(16)?;
             if component["type"] != "cryptographic-asset" || tls_component(component) {
@@ -1890,13 +1920,42 @@ impl<'a> OfferIndex<'a> {
     fn read_gaps(
         &mut self,
         components: impl IntoIterator<Item = &'a Value>,
-        dependencies: &'a [Value],
+        document: &'a Value,
+        own: bool,
         spend: &impl Fn(usize) -> Result<(), String>,
     ) -> Result<(), String> {
-        let mut owners = BTreeSet::new();
-        let mut locators = None;
-        visit_components(components, &mut |component| {
+        let mut compositions = BTreeSet::new();
+        for composition in list(document, "compositions")? {
             spend(16)?;
+            if composition["aggregate"] == "complete" {
+                continue;
+            }
+            let assemblies = list(composition, "assemblies")?;
+            let dependencies = list(composition, "dependencies")?;
+            for item in assemblies.iter().chain(dependencies) {
+                let reference = item
+                    .as_str()
+                    .ok_or("CBOM dependency reference must be text")?;
+                spend(16 + reference.len())?;
+                compositions.insert(reference);
+            }
+            if assemblies.is_empty()
+                && dependencies.is_empty()
+                && composition.get("vulnerabilities").is_none()
+            {
+                self.unscoped_unread = true;
+            }
+        }
+        let mut owners = BTreeMap::new();
+        let mut locators = None;
+        visit_coverage(components, false, &mut |component, parent_gap| {
+            spend(16)?;
+            let reference = component["bom-ref"]
+                .as_str()
+                .filter(|reference| !reference.is_empty());
+            let composition_gap = reference.is_some_and(|reference| compositions.remove(reference));
+            let coverage_gap =
+                properties(component, "oyzu-cbom:coverage").any(|word| word != "covered");
             let mut localized = BTreeMap::new();
             for value in property_values(component, "oyzu-cbom:not-read-detail") {
                 let Some(text) = value.as_str().filter(|text| text.len() <= 16 * 1024) else {
@@ -1931,7 +1990,10 @@ impl<'a> OfferIndex<'a> {
                     .and_modify(|known| *known = None)
                     .or_insert(example);
             }
-            for value in property_values(component, "oyzu-cbom:not-read") {
+            let mut notes = property_values(component, "oyzu-cbom:not-read").peekable();
+            // Our writer's aggregate status summarizes its coverage notes.
+            let mut gap = (coverage_gap || composition_gap) && !(own && notes.peek().is_some());
+            for value in notes {
                 let note = value.as_str().unwrap_or_default();
                 spend(16 + note.len())?;
                 if non_tls_gap(note) {
@@ -1939,43 +2001,119 @@ impl<'a> OfferIndex<'a> {
                 }
                 if let Some(Some(example)) = localized.get(note) {
                     self.unread_examples.insert(example.clone());
-                } else if let Some(owner) = component["bom-ref"].as_str() {
-                    spend(owner.len())?;
-                    owners.insert(owner);
+                } else {
+                    gap = true;
+                }
+            }
+            let root = if own { artifact_root(component) } else { None };
+            if let Some(root) = root {
+                spend(16 + root.len())?;
+                *self.roots.entry(root).or_default() |= gap || parent_gap;
+            }
+            if (gap || parent_gap) && component["type"] == "cryptographic-asset" {
+                if let Some(reference) = reference.filter(|_| tls_component(component)) {
+                    spend(reference.len())?;
+                    self.direct_unread.insert(reference);
+                }
+                for occurrence in list(&component["evidence"], "occurrences")? {
+                    spend(16)?;
+                    if let Some(key) = offer_key(occurrence) {
+                        spend(32 + key.0.len() + key.2.len())?;
+                        self.unread_examples.insert(setting_example(key));
+                    }
+                }
+            }
+            if gap {
+                if let Some(reference) = reference {
+                    spend(reference.len())?;
+                    owners
+                        .entry(reference)
+                        .and_modify(|rooted| *rooted &= root.is_some())
+                        .or_insert(root.is_some());
                 } else {
                     self.unscoped_unread = true;
                 }
             }
-            Ok(())
+            Ok(gap || parent_gap)
         })?;
+        for reference in compositions {
+            owners.entry(reference).or_insert(false);
+        }
         self.scoped_unread = !owners.is_empty();
         let mut resolved = BTreeSet::new();
-        for dependency in dependencies {
+        for dependency in list(document, "dependencies")? {
             spend(16)?;
-            let Some(owner) = dependency["ref"]
-                .as_str()
-                .filter(|owner| owners.contains(owner))
-            else {
+            let Some(owner) = dependency["ref"].as_str() else {
+                continue;
+            };
+            spend(owner.len())?;
+            let Some(&rooted) = owners.get(owner) else {
                 continue;
             };
             let Some(uses) = dependency["dependsOn"].as_array() else {
                 continue;
             };
-            for value in uses
+            for item in uses
                 .iter()
                 .chain(dependency["provides"].as_array().into_iter().flatten())
             {
-                let Some(reference) = value.as_str() else {
-                    self.unscoped_unread = true;
+                let Some(reference) = item.as_str() else {
+                    if rooted {
+                        self.unplaced_unread = true;
+                    } else {
+                        self.unscoped_unread = true;
+                    }
                     continue;
                 };
                 spend(16 + reference.len())?;
-                self.cited_by_unread.insert(reference);
+                if rooted {
+                    self.cited_by_root.insert(reference);
+                } else {
+                    self.cited_by_unread.insert(reference);
+                }
             }
             resolved.insert(owner);
         }
-        self.unscoped_unread |= !owners.is_subset(&resolved);
+        for (owner, rooted) in owners {
+            if !resolved.contains(owner) && !self.direct_unread.contains(owner) {
+                if rooted {
+                    self.unplaced_unread = true;
+                } else {
+                    self.unscoped_unread = true;
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn coverage_open(&self, set: &OfferedSet<'_>, key: OfferKey<'_>) -> bool {
+        if self.unscoped_unread
+            || set.reference.is_some_and(|reference| {
+                self.direct_unread.contains(reference) || self.cited_by_unread.contains(reference)
+            })
+            || !self.unread_examples.is_empty()
+                && self.unread_examples.contains(&setting_example(key))
+        {
+            return true;
+        }
+        let (root, nested) = key
+            .0
+            .split_once('/')
+            .map_or((key.0, false), |(root, _)| (root, true));
+        // An archive boundary is written as !/. A directory name can itself end in !.
+        let archive = nested.then(|| root.strip_suffix('!')).flatten();
+        let candidates = [
+            self.roots.get(root),
+            archive.and_then(|name| self.roots.get(name)),
+        ];
+        if candidates.iter().any(Option::is_some) {
+            return candidates.into_iter().flatten().any(|gap| *gap);
+        }
+        self.unplaced_unread
+            || self.scoped_unread
+                && set
+                    .reference
+                    .is_none_or(|reference| self.cited_by_root.contains(reference))
     }
 
     fn may_be_setting(&self, occurrence: &Value) -> bool {
@@ -2007,13 +2145,7 @@ impl<'a> OfferIndex<'a> {
                 || set.named != set.allowed
                 || set.allowed & self.unplaced != 0
                 || *groups == 0
-                || self.unscoped_unread
-                || self.scoped_unread
-                    && set
-                        .reference
-                        .is_none_or(|reference| self.cited_by_unread.contains(reference))
-                || !self.unread_examples.is_empty()
-                    && self.unread_examples.contains(&setting_example(*key))
+                || self.coverage_open(set, *key)
             {
                 return Some(TlsOffer::Open);
             }
