@@ -7,7 +7,7 @@ use crate::{
         algorithms::{hash, hmac, named, size, token, Algorithm},
         library_meanings::{
             matches, reveal, Class,
-            Meaning::{Algorithms, Token, Unknown},
+            Meaning::{Algorithms, Partial, Token, Unknown},
             Rule,
         },
     },
@@ -18,11 +18,38 @@ macro_rules! symbols {
     ($($name:literal),* $(,)?) => { &[$(&turned($name)),*] };
 }
 
+macro_rules! parameter_spec {
+    ($owner:literal, $methods:expr, $($field:literal => $algorithm:literal),+ $(,)?) => {
+        Class {
+            owners: symbols!($owner),
+            methods: $methods,
+            constants: &[$(Rule::new(symbols!($field), Algorithms(&[$algorithm]))),+],
+        }
+    };
+}
+
+macro_rules! operations {
+    ($owner:literal, $algorithm:literal, [$($quiet:literal),+], $($method:literal),+ $(,)?) => {
+        Class {
+            owners: symbols!($owner),
+            methods: &[
+                Rule::new(symbols!($($quiet),+), QUIET),
+                Rule::new(symbols!($($method),+), Algorithms(&[$algorithm])),
+            ],
+            constants: &[],
+        }
+    };
+}
+
 const QUIET: crate::crypto::library_meanings::Meaning = Algorithms(&[]);
 const HASH_BUILDER: &[u8] = &turned(b"com/password4j/HashBuilder");
 const JSCH_SESSION: &[u8] = &turned(b"com/jcraft/jsch/Session");
 const JWT_BUILDER: &[u8] = &turned(b"io/jsonwebtoken/JwtBuilder");
 const MINA_CLIENT: &[u8] = &turned(b"org/apache/sshd/client/SshClient");
+const MASTER_KEY: &[u8] = &turned(b"androidx/security/crypto/MasterKey");
+const MASTER_KEY_BUILDER: &[u8] = &turned(b"androidx/security/crypto/MasterKey$Builder");
+const ENCRYPTED_FILE: &[u8] = &turned(b"androidx/security/crypto/EncryptedFile");
+const ENCRYPTED_FILE_BUILDER: &[u8] = &turned(b"androidx/security/crypto/EncryptedFile$Builder");
 
 // Names and overloads checked against the versioned Maven Central source jars.
 const CLASSES: &[Class] = &[
@@ -337,6 +364,567 @@ const CLASSES: &[Class] = &[
         methods: &[Rule::new(symbols!(b"isEnabled", b"log"), QUIET)],
         constants: &[],
     },
+    // OpenJDK 26, NamedParameterSpec. These fields are parameter selections.
+    Class {
+        owners: symbols!(b"java/security/spec/NamedParameterSpec"),
+        methods: &[Rule::new(symbols!(b"<init>", b"getName"), QUIET)],
+        constants: &[
+            Rule::new(symbols!(b"ML_DSA_44"), Algorithms(&["ML-DSA-44"])),
+            Rule::new(symbols!(b"ML_DSA_65"), Algorithms(&["ML-DSA-65"])),
+            Rule::new(symbols!(b"ML_DSA_87"), Algorithms(&["ML-DSA-87"])),
+            Rule::new(symbols!(b"ML_KEM_512"), Algorithms(&["ML-KEM-512"])),
+            Rule::new(symbols!(b"ML_KEM_768"), Algorithms(&["ML-KEM-768"])),
+            Rule::new(symbols!(b"ML_KEM_1024"), Algorithms(&["ML-KEM-1024"])),
+            Rule::new(symbols!(b"X25519"), QUIET),
+            Rule::new(symbols!(b"X448"), QUIET),
+            Rule::new(symbols!(b"ED25519"), QUIET),
+            Rule::new(symbols!(b"ED448"), QUIET),
+        ],
+    },
+    // Bouncy Castle 1.82. Private constructors don't take a parameter choice.
+    parameter_spec!(
+        b"org/bouncycastle/jcajce/spec/MLKEMParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"ml_kem_512" => "ML-KEM-512",
+        b"ml_kem_768" => "ML-KEM-768",
+        b"ml_kem_1024" => "ML-KEM-1024",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/jcajce/spec/MLDSAParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"ml_dsa_44" => "ML-DSA-44",
+        b"ml_dsa_65" => "ML-DSA-65",
+        b"ml_dsa_87" => "ML-DSA-87",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/jcajce/spec/SLHDSAParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"slh_dsa_sha2_128f" => "SLH-DSA-SHA2-128f",
+        b"slh_dsa_sha2_128s" => "SLH-DSA-SHA2-128s",
+        b"slh_dsa_sha2_192f" => "SLH-DSA-SHA2-192f",
+        b"slh_dsa_sha2_192s" => "SLH-DSA-SHA2-192s",
+        b"slh_dsa_sha2_256f" => "SLH-DSA-SHA2-256f",
+        b"slh_dsa_sha2_256s" => "SLH-DSA-SHA2-256s",
+        b"slh_dsa_shake_128f" => "SLH-DSA-SHAKE-128f",
+        b"slh_dsa_shake_128s" => "SLH-DSA-SHAKE-128s",
+        b"slh_dsa_shake_192f" => "SLH-DSA-SHAKE-192f",
+        b"slh_dsa_shake_192s" => "SLH-DSA-SHAKE-192s",
+        b"slh_dsa_shake_256f" => "SLH-DSA-SHAKE-256f",
+        b"slh_dsa_shake_256s" => "SLH-DSA-SHAKE-256s",
+    ),
+    // Bouncy Castle 1.77 and 1.82 use these legacy spellings.
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/KyberParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"kyber512" => "Kyber512",
+        b"kyber768" => "Kyber768",
+        b"kyber1024" => "Kyber1024",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/DilithiumParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"dilithium2" => "Dilithium2",
+        b"dilithium3" => "Dilithium3",
+        b"dilithium5" => "Dilithium5",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/SPHINCSPlusParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"sha2_128f_robust" => "SPHINCS+-SHA2-128f-robust",
+        b"sha2_128s_robust" => "SPHINCS+-SHA2-128s-robust",
+        b"sha2_192f_robust" => "SPHINCS+-SHA2-192f-robust",
+        b"sha2_192s_robust" => "SPHINCS+-SHA2-192s-robust",
+        b"sha2_256f_robust" => "SPHINCS+-SHA2-256f-robust",
+        b"sha2_256s_robust" => "SPHINCS+-SHA2-256s-robust",
+        b"sha2_128f" => "SPHINCS+-SHA2-128f-simple",
+        b"sha2_128s" => "SPHINCS+-SHA2-128s-simple",
+        b"sha2_192f" => "SPHINCS+-SHA2-192f-simple",
+        b"sha2_192s" => "SPHINCS+-SHA2-192s-simple",
+        b"sha2_256f" => "SPHINCS+-SHA2-256f-simple",
+        b"sha2_256s" => "SPHINCS+-SHA2-256s-simple",
+        b"shake_128f_robust" => "SPHINCS+-SHAKE-128f-robust",
+        b"shake_128s_robust" => "SPHINCS+-SHAKE-128s-robust",
+        b"shake_192f_robust" => "SPHINCS+-SHAKE-192f-robust",
+        b"shake_192s_robust" => "SPHINCS+-SHAKE-192s-robust",
+        b"shake_256f_robust" => "SPHINCS+-SHAKE-256f-robust",
+        b"shake_256s_robust" => "SPHINCS+-SHAKE-256s-robust",
+        b"shake_128f" => "SPHINCS+-SHAKE-128f-simple",
+        b"shake_128s" => "SPHINCS+-SHAKE-128s-simple",
+        b"shake_192f" => "SPHINCS+-SHAKE-192f-simple",
+        b"shake_192s" => "SPHINCS+-SHAKE-192s-simple",
+        b"shake_256f" => "SPHINCS+-SHAKE-256f-simple",
+        b"shake_256s" => "SPHINCS+-SHAKE-256s-simple",
+        b"haraka_128f" => "SPHINCS+-Haraka-128f-robust",
+        b"haraka_128s" => "SPHINCS+-Haraka-128s-robust",
+        b"haraka_256f" => "SPHINCS+-Haraka-256f-robust",
+        b"haraka_256s" => "SPHINCS+-Haraka-256s-robust",
+        b"haraka_192f" => "SPHINCS+-Haraka-192f-robust",
+        b"haraka_192s" => "SPHINCS+-Haraka-192s-robust",
+        b"haraka_128f_simple" => "SPHINCS+-Haraka-128f-simple",
+        b"haraka_128s_simple" => "SPHINCS+-Haraka-128s-simple",
+        b"haraka_192f_simple" => "SPHINCS+-Haraka-192f-simple",
+        b"haraka_192s_simple" => "SPHINCS+-Haraka-192s-simple",
+        b"haraka_256f_simple" => "SPHINCS+-Haraka-256f-simple",
+        b"haraka_256s_simple" => "SPHINCS+-Haraka-256s-simple",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/FalconParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"falcon_512" => "Falcon-512",
+        b"falcon_1024" => "Falcon-1024",
+    ),
+    // RFC 8391 and the Bouncy Castle 1.82 factories for its parameter sets.
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/XMSSParameterSpec",
+        &[Rule::new(symbols!(b"<init>"), Partial(&["XMSS"])), Rule::new(symbols!(b"getTreeDigest", b"getHeight"), QUIET)],
+        b"SHA2_10_256" => "XMSS-SHA2_10_256",
+        b"SHA2_16_256" => "XMSS-SHA2_16_256",
+        b"SHA2_20_256" => "XMSS-SHA2_20_256",
+        b"SHAKE_10_256" => "XMSS-SHAKE_10_256",
+        b"SHAKE_16_256" => "XMSS-SHAKE_16_256",
+        b"SHAKE_20_256" => "XMSS-SHAKE_20_256",
+        b"SHA2_10_512" => "XMSS-SHA2_10_512",
+        b"SHA2_16_512" => "XMSS-SHA2_16_512",
+        b"SHA2_20_512" => "XMSS-SHA2_20_512",
+        b"SHAKE_10_512" => "XMSS-SHAKE_10_512",
+        b"SHAKE_16_512" => "XMSS-SHAKE_16_512",
+        b"SHAKE_20_512" => "XMSS-SHAKE_20_512",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/XMSSMTParameterSpec",
+        &[Rule::new(symbols!(b"<init>"), Partial(&["XMSSMT"])), Rule::new(symbols!(b"getTreeDigest", b"getHeight", b"getLayers"), QUIET)],
+        b"XMSSMT_SHA2_20d2_256" => "XMSSMT-SHA2_20/2_256",
+        b"XMSSMT_SHA2_20d4_256" => "XMSSMT-SHA2_20/4_256",
+        b"XMSSMT_SHA2_40d2_256" => "XMSSMT-SHA2_40/2_256",
+        b"XMSSMT_SHA2_40d4_256" => "XMSSMT-SHA2_40/4_256",
+        b"XMSSMT_SHA2_40d8_256" => "XMSSMT-SHA2_40/8_256",
+        b"XMSSMT_SHA2_60d3_256" => "XMSSMT-SHA2_60/3_256",
+        b"XMSSMT_SHA2_60d6_256" => "XMSSMT-SHA2_60/6_256",
+        b"XMSSMT_SHA2_60d12_256" => "XMSSMT-SHA2_60/12_256",
+        b"XMSSMT_SHA2_20d2_512" => "XMSSMT-SHA2_20/2_512",
+        b"XMSSMT_SHA2_20d4_512" => "XMSSMT-SHA2_20/4_512",
+        b"XMSSMT_SHA2_40d2_512" => "XMSSMT-SHA2_40/2_512",
+        b"XMSSMT_SHA2_40d4_512" => "XMSSMT-SHA2_40/4_512",
+        b"XMSSMT_SHA2_40d8_512" => "XMSSMT-SHA2_40/8_512",
+        b"XMSSMT_SHA2_60d3_512" => "XMSSMT-SHA2_60/3_512",
+        b"XMSSMT_SHA2_60d6_512" => "XMSSMT-SHA2_60/6_512",
+        b"XMSSMT_SHA2_60d12_512" => "XMSSMT-SHA2_60/12_512",
+        b"XMSSMT_SHAKE_20d2_256" => "XMSSMT-SHAKE_20/2_256",
+        b"XMSSMT_SHAKE_20d4_256" => "XMSSMT-SHAKE_20/4_256",
+        b"XMSSMT_SHAKE_40d2_256" => "XMSSMT-SHAKE_40/2_256",
+        b"XMSSMT_SHAKE_40d4_256" => "XMSSMT-SHAKE_40/4_256",
+        b"XMSSMT_SHAKE_40d8_256" => "XMSSMT-SHAKE_40/8_256",
+        b"XMSSMT_SHAKE_60d3_256" => "XMSSMT-SHAKE_60/3_256",
+        b"XMSSMT_SHAKE_60d6_256" => "XMSSMT-SHAKE_60/6_256",
+        b"XMSSMT_SHAKE_60d12_256" => "XMSSMT-SHAKE_60/12_256",
+        b"XMSSMT_SHAKE_20d2_512" => "XMSSMT-SHAKE_20/2_512",
+        b"XMSSMT_SHAKE_20d4_512" => "XMSSMT-SHAKE_20/4_512",
+        b"XMSSMT_SHAKE_40d2_512" => "XMSSMT-SHAKE_40/2_512",
+        b"XMSSMT_SHAKE_40d4_512" => "XMSSMT-SHAKE_40/4_512",
+        b"XMSSMT_SHAKE_40d8_512" => "XMSSMT-SHAKE_40/8_512",
+        b"XMSSMT_SHAKE_60d3_512" => "XMSSMT-SHAKE_60/3_512",
+        b"XMSSMT_SHAKE_60d6_512" => "XMSSMT-SHAKE_60/6_512",
+        b"XMSSMT_SHAKE_60d12_512" => "XMSSMT-SHAKE_60/12_512",
+    ),
+    // RFC 8554. The constructors combine several arguments to choose a set.
+    Class {
+        owners: symbols!(b"org/bouncycastle/pqc/jcajce/spec/LMSKeyGenParameterSpec"),
+        methods: &[Rule::new(symbols!(b"<init>"), Partial(&["LMS"]))],
+        constants: &[],
+    },
+    Class {
+        owners: symbols!(b"org/bouncycastle/pqc/jcajce/spec/LMSParameterSpec"),
+        methods: &[Rule::new(symbols!(b"<init>"), Partial(&["LMS"]))],
+        constants: &[],
+    },
+    Class {
+        owners: symbols!(b"org/bouncycastle/pqc/jcajce/spec/LMSHSSKeyGenParameterSpec"),
+        methods: &[Rule::new(symbols!(b"<init>"), Partial(&["HSS"]))],
+        constants: &[],
+    },
+    Class {
+        owners: symbols!(b"org/bouncycastle/pqc/jcajce/spec/LMSHSSParameterSpec"),
+        methods: &[Rule::new(symbols!(b"<init>"), Partial(&["HSS"]))],
+        constants: &[],
+    },
+    // Bouncy Castle 1.82, the named sets in each parameter specification.
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/HQCParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"hqc128" => "HQC-128",
+        b"hqc192" => "HQC-192",
+        b"hqc256" => "HQC-256",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/BIKEParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"bike128" => "BIKE-128",
+        b"bike192" => "BIKE-192",
+        b"bike256" => "BIKE-256",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/CMCEParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"mceliece348864" => "Classic-McEliece-348864",
+        b"mceliece348864f" => "Classic-McEliece-348864f",
+        b"mceliece460896" => "Classic-McEliece-460896",
+        b"mceliece460896f" => "Classic-McEliece-460896f",
+        b"mceliece6688128" => "Classic-McEliece-6688128",
+        b"mceliece6688128f" => "Classic-McEliece-6688128f",
+        b"mceliece6960119" => "Classic-McEliece-6960119",
+        b"mceliece6960119f" => "Classic-McEliece-6960119f",
+        b"mceliece8192128" => "Classic-McEliece-8192128",
+        b"mceliece8192128f" => "Classic-McEliece-8192128f",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/FrodoParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"frodokem640aes" => "FrodoKEM-640-AES",
+        b"frodokem640shake" => "FrodoKEM-640-SHAKE",
+        b"frodokem976aes" => "FrodoKEM-976-AES",
+        b"frodokem976shake" => "FrodoKEM-976-SHAKE",
+        b"frodokem1344aes" => "FrodoKEM-1344-AES",
+        b"frodokem1344shake" => "FrodoKEM-1344-SHAKE",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/SNTRUPrimeParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"sntrup653" => "sntrup653",
+        b"sntrup761" => "sntrup761",
+        b"sntrup857" => "sntrup857",
+        b"sntrup953" => "sntrup953",
+        b"sntrup1013" => "sntrup1013",
+        b"sntrup1277" => "sntrup1277",
+    ),
+    parameter_spec!(
+        b"org/bouncycastle/pqc/jcajce/spec/NTRULPRimeParameterSpec",
+        &[Rule::new(symbols!(b"getName"), QUIET)],
+        b"ntrulpr653" => "ntrulpr653",
+        b"ntrulpr761" => "ntrulpr761",
+        b"ntrulpr857" => "ntrulpr857",
+        b"ntrulpr953" => "ntrulpr953",
+        b"ntrulpr1013" => "ntrulpr1013",
+        b"ntrulpr1277" => "ntrulpr1277",
+    ),
+    // Bouncy Castle 1.77 lightweight submission implementations.
+    operations!(
+        b"org/bouncycastle/pqc/crypto/crystals/kyber/KyberKeyPairGenerator",
+        "Kyber",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/crystals/kyber/KyberKEMGenerator",
+        "Kyber",
+        [b"<init>"],
+        b"generateEncapsulated"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/crystals/kyber/KyberKEMExtractor",
+        "Kyber",
+        [b"<init>", b"getEncapsulationLength"],
+        b"extractSecret"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/crystals/dilithium/DilithiumKeyPairGenerator",
+        "Dilithium",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/crystals/dilithium/DilithiumSigner",
+        "Dilithium",
+        [b"<init>", b"init"],
+        b"generateSignature",
+        b"verifySignature"
+    ),
+    // Bouncy Castle 1.82 lightweight implementations under the pqc package.
+    operations!(
+        b"org/bouncycastle/pqc/crypto/bike/BIKEKeyPairGenerator",
+        "BIKE",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/bike/BIKEKEMGenerator",
+        "BIKE",
+        [b"<init>"],
+        b"generateEncapsulated"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/bike/BIKEKEMExtractor",
+        "BIKE",
+        [b"<init>", b"getEncapsulationLength"],
+        b"extractSecret"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/cmce/CMCEKeyPairGenerator",
+        "Classic-McEliece",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/cmce/CMCEKEMGenerator",
+        "Classic-McEliece",
+        [b"<init>"],
+        b"generateEncapsulated"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/cmce/CMCEKEMExtractor",
+        "Classic-McEliece",
+        [b"<init>", b"getEncapsulationLength"],
+        b"extractSecret"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/frodo/FrodoKeyPairGenerator",
+        "FrodoKEM",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/frodo/FrodoKEMGenerator",
+        "FrodoKEM",
+        [b"<init>"],
+        b"generateEncapsulated"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/frodo/FrodoKEMExtractor",
+        "FrodoKEM",
+        [b"<init>", b"getEncapsulationLength"],
+        b"extractSecret"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/hqc/HQCKeyPairGenerator",
+        "HQC",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/hqc/HQCKEMGenerator",
+        "HQC",
+        [b"<init>"],
+        b"generateEncapsulated"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/hqc/HQCKEMExtractor",
+        "HQC",
+        [b"<init>", b"getEncapsulationLength"],
+        b"extractSecret"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/ntruprime/NTRULPRimeKeyPairGenerator",
+        "NTRU LPRime",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/ntruprime/NTRULPRimeKEMGenerator",
+        "NTRU LPRime",
+        [b"<init>"],
+        b"generateEncapsulated"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/ntruprime/NTRULPRimeKEMExtractor",
+        "NTRU LPRime",
+        [b"<init>", b"getEncapsulationLength"],
+        b"extractSecret"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/falcon/FalconKeyPairGenerator",
+        "Falcon",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/falcon/FalconSigner",
+        "Falcon",
+        [b"<init>", b"init"],
+        b"generateSignature",
+        b"verifySignature"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/lms/LMSKeyPairGenerator",
+        "LMS",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/lms/LMSSigner",
+        "LMS",
+        [b"<init>", b"init"],
+        b"generateSignature",
+        b"verifySignature"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/lms/HSSKeyPairGenerator",
+        "HSS",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/lms/HSSSigner",
+        "HSS",
+        [b"<init>", b"init"],
+        b"generateSignature",
+        b"verifySignature"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/xmss/XMSSKeyPairGenerator",
+        "XMSS",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    Class {
+        owners: symbols!(b"org/bouncycastle/pqc/crypto/xmss/XMSSSigner"),
+        methods: &[
+            Rule::new(
+                symbols!(
+                    b"<init>",
+                    b"init",
+                    b"getUpdatedPrivateKey",
+                    b"getUsagesRemaining"
+                ),
+                QUIET,
+            ),
+            Rule::new(
+                symbols!(b"generateSignature", b"verifySignature"),
+                Algorithms(&["XMSS"]),
+            ),
+        ],
+        constants: &[],
+    },
+    operations!(
+        b"org/bouncycastle/pqc/crypto/xmss/XMSSMTKeyPairGenerator",
+        "XMSSMT",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    Class {
+        owners: symbols!(b"org/bouncycastle/pqc/crypto/xmss/XMSSMTSigner"),
+        methods: &[
+            Rule::new(
+                symbols!(
+                    b"<init>",
+                    b"init",
+                    b"getUpdatedPrivateKey",
+                    b"getUsagesRemaining"
+                ),
+                QUIET,
+            ),
+            Rule::new(
+                symbols!(b"generateSignature", b"verifySignature"),
+                Algorithms(&["XMSSMT"]),
+            ),
+        ],
+        constants: &[],
+    },
+    operations!(
+        b"org/bouncycastle/pqc/crypto/sphincsplus/SPHINCSPlusKeyPairGenerator",
+        "SPHINCS+",
+        [b"<init>", b"init"],
+        b"generateKeyPair"
+    ),
+    operations!(
+        b"org/bouncycastle/pqc/crypto/sphincsplus/SPHINCSPlusSigner",
+        "SPHINCS+",
+        [b"<init>", b"init"],
+        b"generateSignature",
+        b"verifySignature"
+    ),
+    // AndroidX Security Crypto 1.1.0.
+    Class {
+        owners: symbols!(b"androidx/security/crypto/EncryptedFile$FileEncryptionScheme"),
+        methods: &[],
+        constants: &[Rule::new(
+            symbols!(b"AES256_GCM_HKDF_4KB"),
+            Algorithms(&["AES-GCM-256"]),
+        )],
+    },
+    Class {
+        owners: symbols!(b"androidx/security/crypto/MasterKey$KeyScheme"),
+        methods: &[],
+        constants: &[Rule::new(
+            symbols!(b"AES256_GCM"),
+            Algorithms(&["AES-GCM-256"]),
+        )],
+    },
+    Class {
+        owners: symbols!(b"androidx/security/crypto/MasterKeys"),
+        methods: &[Rule::new(symbols!(b"getOrCreate"), QUIET)],
+        constants: &[Rule::new(
+            symbols!(b"AES256_GCM_SPEC"),
+            Algorithms(&["AES-GCM-256"]),
+        )],
+    },
+    Class {
+        owners: &[MASTER_KEY],
+        methods: &[Rule::new(
+            symbols!(
+                b"getKeyAlias",
+                b"isKeyStoreBacked",
+                b"isUserAuthenticationRequired",
+                b"getUserAuthenticationValidityDurationSeconds",
+                b"isStrongBoxBacked"
+            ),
+            QUIET,
+        )],
+        constants: &[Rule::new(symbols!(b"DEFAULT_MASTER_KEY_ALIAS"), QUIET)],
+    },
+    Class {
+        owners: &[MASTER_KEY_BUILDER],
+        methods: &[
+            Rule::new(symbols!(b"<init>"), QUIET),
+            Rule::new(
+                symbols!(
+                    b"setUserAuthenticationRequired",
+                    b"setRequestStrongBoxBacked"
+                ),
+                QUIET,
+            )
+            .returning(MASTER_KEY_BUILDER),
+            Rule::new(symbols!(b"setKeyScheme"), Token("A256GCM")).returning(MASTER_KEY_BUILDER),
+            Rule::new(symbols!(b"setKeyGenParameterSpec"), Unknown).returning(MASTER_KEY_BUILDER),
+            Rule::new(symbols!(b"build"), QUIET).returning(MASTER_KEY),
+        ],
+        constants: &[],
+    },
+    Class {
+        owners: &[ENCRYPTED_FILE],
+        methods: &[Rule::new(
+            symbols!(b"openFileInput", b"openFileOutput"),
+            Token("A256GCM"),
+        )],
+        constants: &[],
+    },
+    Class {
+        owners: &[ENCRYPTED_FILE_BUILDER],
+        methods: &[
+            Rule::new(symbols!(b"<init>"), Token("A256GCM")),
+            Rule::new(symbols!(b"setKeysetAlias", b"setKeysetPrefName"), QUIET)
+                .returning(ENCRYPTED_FILE_BUILDER),
+            Rule::new(symbols!(b"build"), QUIET).returning(ENCRYPTED_FILE),
+        ],
+        constants: &[],
+    },
+    // AndroidX Security Crypto KTX 1.1.0. Kotlin writes these facades for the wrappers.
+    Class {
+        owners: symbols!(b"androidx/security/crypto/MasterKeyKt"),
+        methods: &[Rule::new(
+            symbols!(b"MasterKey", b"MasterKey$default"),
+            Token("A256GCM"),
+        )
+        .returning(MASTER_KEY)],
+        constants: &[],
+    },
+    Class {
+        owners: symbols!(b"androidx/security/crypto/EncryptedFileKt"),
+        methods: &[Rule::new(
+            symbols!(b"EncryptedFile", b"EncryptedFile$default"),
+            Token("A256GCM"),
+        )
+        .returning(ENCRYPTED_FILE)],
+        constants: &[],
+    },
 ];
 
 fn class_info(class: &str) -> Option<&'static Class> {
@@ -561,10 +1149,35 @@ pub(super) fn has_methods(class: &str) -> bool {
     is_accounted(class) || METHODS.iter().any(|(known, _)| *known == class)
 }
 
+pub(super) fn has_simple_class(name: &str) -> bool {
+    METHODS
+        .iter()
+        .filter_map(|(class, _)| class.rsplit_once('/'))
+        .any(|(_, simple)| simple == name)
+}
+
+/// Methods whose names can identify a use even when dispatch has no owner.
+pub(super) fn has_call_name(method: &str) -> bool {
+    [
+        "org/apache/commons/codec/digest/DigestUtils",
+        "org/apache/commons/codec/digest/HmacUtils",
+        "com/google/common/hash/Hashing",
+        "org/springframework/util/DigestUtils",
+        super::GROOVY_ENCODING,
+    ]
+    .iter()
+    .any(|class| by_call(class, method).is_some_and(|algorithms| !algorithms.is_empty()))
+}
+
 /// Whether this is a method of a known class that nobody has looked at.
 pub(super) fn is_left(class: &str, method: &str) -> bool {
-    if is_accounted(class) {
-        return !COMMON.contains(&method) && by_call(class, method).is_none();
+    if let Some(info) = class_info(class) {
+        return !COMMON.contains(&method)
+            && info
+                .methods
+                .iter()
+                .find(|rule| matches(rule.symbols, method))
+                .is_none_or(|rule| matches!(rule.uses, Unknown | Partial(_)));
     }
     let known = METHODS.iter().find(|(known, _)| *known == class);
     known.is_some_and(|(_, others)| {
@@ -588,6 +1201,71 @@ pub(super) fn is_told(path: &str) -> bool {
 
 pub(super) fn has_constants(class: &str) -> bool {
     CONSTANTS.contains(&class) || class_info(class).is_some_and(|info| !info.constants.is_empty())
+}
+
+pub(super) fn java_field_query(member: &str) -> bool {
+    matches(
+        symbols!(
+            b"getField",
+            b"getDeclaredField",
+            b"getFields",
+            b"getDeclaredFields"
+        ),
+        member,
+    )
+}
+
+pub(super) fn kotlin_class_property(member: &str) -> bool {
+    matches(symbols!(b"members", b"fields", b"declaredFields"), member)
+}
+
+pub(super) fn kotlin_field_extension(package: &str, member: &str) -> bool {
+    matches(symbols!(b"kotlin/reflect/full"), package)
+        && matches(
+            symbols!(
+                b"declaredMembers",
+                b"memberProperties",
+                b"declaredMemberProperties",
+                b"staticProperties"
+            ),
+            member,
+        )
+}
+
+pub(super) fn bytecode_field_query(owner: &str, member: &str) -> bool {
+    if owner == "java/lang/Class" {
+        return java_field_query(member);
+    }
+    (matches(
+        symbols!(
+            b"kotlin/reflect/KClass",
+            b"kotlin/reflect/KDeclarationContainer"
+        ),
+        owner,
+    ) && matches(symbols!(b"getMembers"), member))
+        || (matches(symbols!(b"kotlin/reflect/full/KClasses"), owner)
+            && matches(
+                symbols!(
+                    b"getDeclaredMembers",
+                    b"getMemberProperties",
+                    b"getDeclaredMemberProperties",
+                    b"getStaticProperties"
+                ),
+                member,
+            ))
+}
+
+pub(super) fn class_object_conversion(owner: &str, member: &str) -> bool {
+    (matches(symbols!(b"kotlin/jvm/internal/Reflection"), owner)
+        && matches(
+            symbols!(b"getOrCreateKotlinClass", b"createKotlinClass"),
+            member,
+        ))
+        || (matches(symbols!(b"kotlin/jvm/JvmClassMappingKt"), owner)
+            && matches(
+                symbols!(b"getJavaClass", b"getJavaObjectType", b"getKotlinClass"),
+                member,
+            ))
 }
 
 pub(super) fn constant_is_left(class: &str, name: &str) -> bool {
@@ -685,6 +1363,11 @@ pub(super) fn by_call(class: &str, method: &str) -> Option<Vec<Algorithm>> {
         },
         "org/springframework/util/DigestUtils" => match method {
             "md5Digest" | "md5DigestAsHex" | "appendMd5DigestAsHex" => all(&["MD5"]),
+            _ => None,
+        },
+        super::GROOVY_ENCODING => match method {
+            "md5" => all(&["MD5"]),
+            "sha256" => all(&["SHA-256"]),
             _ => None,
         },
         "org/springframework/security/crypto/argon2/Argon2PasswordEncoder" => all(&["Argon2"]),
@@ -786,8 +1469,44 @@ pub(super) fn symbol(class: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::class::Class;
     use super::*;
+    use crate::Budget;
 
+    #[test]
+    fn published_parameter_classes_agree_with_the_java_table() {
+        for (bytes, owner, parameter_fields) in [
+            (
+                include_bytes!("../../../tests/corpus/published/java-newer-algorithms/FalconParameterSpec.class").as_slice(),
+                "org/bouncycastle/pqc/jcajce/spec/FalconParameterSpec",
+                &[("falcon_512", "Falcon-512"), ("falcon_1024", "Falcon-1024")][..],
+            ),
+            (
+                include_bytes!("../../../tests/corpus/published/java-newer-algorithms/MasterKey$KeyScheme.class").as_slice(),
+                "androidx/security/crypto/MasterKey$KeyScheme",
+                &[("AES256_GCM", "AES-GCM-256")][..],
+            ),
+            (
+                include_bytes!("../../../tests/corpus/published/java-newer-algorithms/EncryptedFile$FileEncryptionScheme.class").as_slice(),
+                "androidx/security/crypto/EncryptedFile$FileEncryptionScheme",
+                &[("AES256_GCM_HKDF_4KB", "AES-GCM-256")][..],
+            ),
+        ] {
+            let budget = Budget::of(1 << 20);
+            let class = Class::read(bytes, &budget).expect("published class");
+            assert_eq!(class.name, owner);
+            assert!(class.methods.iter().any(|method| method.code.is_some()));
+            for &(field, expected) in parameter_fields {
+                let member = class.fields.iter().find(|member| member.name == field).unwrap();
+                assert!(member.is_static());
+                let algorithms: Vec<_> = by_constant(class.name, member.name)
+                    .into_iter()
+                    .map(Algorithm::full_name)
+                    .collect();
+                assert_eq!(algorithms, [expected], "{owner}.{field}");
+            }
+        }
+    }
     #[test]
     fn library_words_need_identifier_boundaries() {
         for path in [

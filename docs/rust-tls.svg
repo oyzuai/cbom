@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 135" role="img" aria-labelledby="title">
+  <title id="title">How the Rust source reader identifies TLS</title>
+  <g fill="#f8fafc" stroke="#475569">
+    <rect x="10" y="12" width="208" height="105" rx="8"/>
+    <rect x="276" y="12" width="208" height="105" rx="8"/>
+    <rect x="542" y="12" width="208" height="105" rx="8"/>
+    <path d="M218 64h57l-8-5v10l8-5M484 64h57l-8-5v10l8-5" fill="none"/>
+  </g>
+  <g fill="#0f172a" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15">
+    <text x="114" y="46">Rust source</text>
+    <text x="114" y="72">Call path and scoped imports</text>
+    <text x="114" y="95">Types written in this file</text>
+    <text x="380" y="46">Library API</text>
+    <text x="380" y="72">Address, transport</text>
+    <text x="380" y="95">or certificate setting</text>
+    <text x="646" y="46">Scan result</text>
+    <text x="646" y="72">TLS and check status</text>
+    <text x="646" y="95">Unread runtime choices</text>
+  </g>
+</svg>
