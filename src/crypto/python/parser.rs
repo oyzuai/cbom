@@ -25,6 +25,8 @@ pub(super) enum Expr {
     Either(Vec<Expr>, Option<Box<Expr>>),
     /// Texts put together.
     Join(Vec<Expr>),
+    /// A possible text format using `%`.
+    Percent(Box<(Expr, Expr)>),
     List(Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
     Named(Sym, Box<Expr>),
@@ -808,22 +810,32 @@ impl<'s> Parser<'s, '_> {
             is_other = true;
         }
         let mut only_adds = true;
+        let (mut only_percent, mut shifted) = (false, false);
         let mut all = vec![self.unary()?];
         loop {
             const OPS: &[&str] = &[
-                "-", "*", "/", "//", "%", "@", "**", "<<", ">>", "&", "|", "^", "<", ">", "<=",
-                ">=", "==", "!=",
+                "-", "*", "/", "//", "@", "**", ">>", "&", "|", "^", "<", ">", "<=", ">=", "==",
+                "!=",
             ];
             if self.kind() == Kind::Op && self.eat("+") {
+                only_percent = false;
+            } else if self.kind() == Kind::Op && self.eat("<<") {
+                shifted = all.len() == 1;
+                only_adds = false;
+            } else if self.kind() == Kind::Op && self.eat("%") {
+                only_percent = all.len() == 1;
+                only_adds = false;
             } else if self.kind() == Kind::Op && OPS.iter().any(|op| self.eat(op))
                 || self.eat("in") && !self.pattern
                 || self.eat("is")
             {
                 only_adds = false;
+                only_percent = false;
                 self.eat("not");
             } else if self.is("not") && self.is_at(self.at + 1, "in") {
                 self.at += 2;
                 only_adds = false;
+                only_percent = false;
             } else {
                 break;
             }
@@ -831,6 +843,20 @@ impl<'s> Parser<'s, '_> {
         }
         if all.len() == 1 && !is_other {
             return all.pop().ok_or(Bad);
+        }
+        if shifted && !is_other {
+            if let [Expr::Int(value), Expr::Int(bits @ 0..64)] = all.as_slice() {
+                if let Ok(shifted) = i64::try_from(i128::from(*value) << *bits) {
+                    return Ok(Expr::Int(shifted));
+                }
+            }
+        }
+        if only_percent && !is_other && all.len() == 2 {
+            let mut values = all.into_iter();
+            return Ok(Expr::Percent(Box::new((
+                values.next().ok_or(Bad)?,
+                values.next().ok_or(Bad)?,
+            ))));
         }
         Ok(if only_adds && !is_other {
             Expr::Join(all)

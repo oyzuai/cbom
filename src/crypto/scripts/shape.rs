@@ -27,6 +27,13 @@ pub(super) struct Function<'a> {
     pub is_final: bool,
 }
 
+impl Function<'_> {
+    /// Its end can be among what was taken for its parameters.
+    fn ends(&mut self, index: u32) {
+        self.body.1 = index.max(self.body.0);
+    }
+}
+
 /// A class, module or package, and the tokens it is made of.
 pub(super) struct Class {
     pub full: String,
@@ -470,7 +477,7 @@ fn ruby<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> 
             },
             b"end" => match blocks.pop() {
                 Some(Block::Class(class)) => shape.classes[class].end = index,
-                Some(Block::Function(function)) => shape.functions[function].body.1 = index,
+                Some(Block::Function(function)) => shape.functions[function].ends(index),
                 Some(_) => {}
                 None => return Some(None),
             },
@@ -553,7 +560,7 @@ fn lua<'a>(program: &Program<'a>, shape: &mut Shape<'a>) -> Option<Option<()>> {
                 _ => return Some(None),
             },
             b"end" => match blocks.pop() {
-                Some(Block::Function(function)) => shape.functions[function].body.1 = index,
+                Some(Block::Function(function)) => shape.functions[function].ends(index),
                 Some(Block::Repeat) | None => return Some(None),
                 Some(_) => {}
             },

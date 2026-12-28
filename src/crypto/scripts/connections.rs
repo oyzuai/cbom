@@ -295,7 +295,7 @@ impl Program<'_> {
         if let Some(text) = self.fixed(start).filter(|_| self.next(start) == end) {
             return out.push(of(text, &[HOLE]));
         }
-        let Values { known, open } = self.value_of(start, end);
+        let Values { known, open, .. } = self.value_of(start, end);
         let mut is_open = open;
         for value in known {
             match value {

@@ -9,7 +9,7 @@ use super::{
     super::{
         algorithms::{curve, ffdhe, size, ssh, tls, Algorithm},
         checks::{self, Checks},
-        Cryptography, Evidence, File, Finding, Occurrence, NO_SETTINGS,
+        Cryptography, Evidence, File, Finding, Occurrence, WorkParameters, WorkValue, NO_SETTINGS,
     },
     java,
     names::{self, Algorithms, Word},
@@ -594,10 +594,19 @@ impl Reader<'_, '_> {
         }
         // Also `name:$2y$...`, as Apache writes them.
         let after = value.split_once(':').map_or("", |(_, after)| after);
-        let Some(name) = kept(value).or_else(|| kept(after)) else {
+        let Some((name, work)) = kept(value).or_else(|| kept(after)) else {
             return false;
         };
-        self.set(&names::algorithms(name).unwrap_or_default(), shown, line);
+        let algorithms = names::algorithms(name).unwrap_or_default();
+        if work.is_empty() {
+            self.set(&algorithms, shown, line);
+            return true;
+        }
+        for algorithm in algorithms {
+            let place = self.place(shown, line, Evidence::Config);
+            self.into
+                .found_with_work(algorithm, None, place, work.clone());
+        }
         true
     }
 
@@ -1705,7 +1714,7 @@ fn is_hash(value: &str) -> bool {
 
 /// How a password is kept, by the start of what is kept of it. The programs that
 /// check it go by the same.
-fn kept(value: &str) -> Option<&'static str> {
+fn kept(value: &str) -> Option<(&'static str, WorkParameters)> {
     if let Some((kind, rest)) = value
         .strip_prefix('{')
         .and_then(|rest| rest.split_once('}'))
@@ -1724,7 +1733,18 @@ fn kept(value: &str) -> Option<&'static str> {
             _ if kind.starts_with("argon2") => "Argon2",
             _ => return None,
         };
-        return (rest.len() > 20).then_some(name);
+        return (rest.len() > 20).then(|| {
+            let work = if rest.starts_with('$')
+                && matches!(name, "bcrypt" | "Argon2" | "scrypt" | "PBKDF2")
+            {
+                kept(rest)
+                    .filter(|(found, _)| *found == name)
+                    .map_or_else(Box::default, |(_, work)| work)
+            } else {
+                Box::default()
+            };
+            (name, work)
+        });
     }
     let (kind, rest) = value.strip_prefix('$')?.split_once('$')?;
     let name = match kind {
@@ -1736,7 +1756,68 @@ fn kept(value: &str) -> Option<&'static str> {
         "argon2i" | "argon2d" | "argon2id" => "Argon2",
         _ => return None,
     };
-    (rest.len() > 20).then_some(name)
+    (rest.len() > 20).then(|| (name, stored_work(kind, rest)))
+}
+
+/// Only parse the fields before the opaque payload.
+fn stored_work(kind: &str, rest: &str) -> WorkParameters {
+    fn decimal(text: &str, limit: usize) -> Option<u64> {
+        (!text.is_empty() && text.len() <= limit && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| text.parse().ok())
+            .flatten()
+    }
+
+    let scheme = match kind {
+        "2" => "bcrypt-2",
+        "2a" => "bcrypt-2a",
+        "2b" => "bcrypt-2b",
+        "2x" => "bcrypt-2x",
+        "2y" => "bcrypt-2y",
+        "argon2i" => "argon2i",
+        "argon2d" => "argon2d",
+        "argon2id" => "argon2id",
+        "5" => "sha256crypt",
+        "6" => "sha512crypt",
+        _ => return Box::default(),
+    };
+    let mut work = vec![("scheme", WorkValue::Scheme(scheme))];
+    let (head, tail) = rest.split_once('$').unwrap_or_default();
+    if scheme.starts_with("bcrypt") {
+        // The two cost digits end before bcrypt's combined opaque field.
+        if head.len() == 2 {
+            work.extend(decimal(head, 2).map(|value| ("cost", WorkValue::Number(value))));
+        }
+    } else if scheme.starts_with("argon2") {
+        let params = match head.strip_prefix("v=") {
+            Some(version) => {
+                work.extend(decimal(version, 3).map(|value| ("version", WorkValue::Number(value))));
+                tail.split_once('$').map_or("", |(params, _)| params)
+            }
+            None => head,
+        };
+        let mut parts = params.split(',');
+        if let (Some(memory), Some(passes), Some(lanes), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            for (field, prefix, name) in [
+                (memory, "m=", "memory-kib"),
+                (passes, "t=", "passes"),
+                (lanes, "p=", "lanes"),
+            ] {
+                if let Some(number) = field
+                    .strip_prefix(prefix)
+                    .and_then(|value| decimal(value, 10))
+                {
+                    work.push((name, WorkValue::Number(number)));
+                }
+            }
+        }
+    } else if let Some(rounds) = head.strip_prefix("rounds=") {
+        work.extend(decimal(rounds, 9).map(|value| ("iterations", WorkValue::Number(value))));
+    } else {
+        work.push(("iterations", WorkValue::Default));
+    }
+    work.into_boxed_slice()
 }
 
 /// Whoever has one of these set for TLS speaks it.

@@ -35,7 +35,7 @@ mod wildfly;
 mod xml;
 mod yaml;
 
-use super::{algorithms::size, material, Cryptography, Evidence, File, Occurrence};
+use super::{algorithms::size, material, Cryptography, File};
 use crate::Budget;
 use aho_corasick::AhoCorasick;
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
@@ -324,7 +324,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     if marks.ssh {
         let show_comment = !generic && !matches!(format, Format::Ini | Format::Env);
         for line in file.bytes.split(|byte| *byte == b'\n') {
-            public_key(into, file, line, show_comment);
+            material::ssh_key(into, file, line, show_comment);
         }
     }
     if file.bytes.len() > MAX_TEXT {
@@ -897,7 +897,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
         if line.len() < 3 && !inside {
             continue;
         }
-        if marks.ssh && public_key(into, file, line, true) {
+        if marks.ssh && material::ssh_key(into, file, line, true) {
             continue;
         }
         if named.is_some() {
@@ -924,31 +924,6 @@ fn is_wireguard(bytes: &[u8]) -> bool {
         lines.any(|line| line.trim_ascii().starts_with(start))
     };
     has(b"[Interface]") && (has(b"PrivateKey") || has(b"[Peer]"))
-}
-
-/// A key for SSH, if this line is one.
-fn public_key(into: &mut Cryptography, file: &File, line: &[u8], show_comment: bool) -> bool {
-    let Some((algorithm, comment)) = material::ssh_key(line) else {
-        return false;
-    };
-    into.found(
-        algorithm,
-        None,
-        Occurrence {
-            evidence: Evidence::Certificate,
-            location: file.path.to_owned(),
-            line: None,
-            symbol: if show_comment {
-                comment
-            } else {
-                "public-key".into()
-            },
-            caller: None,
-            source: None,
-        },
-    );
-    material::key(into, file, &algorithm.full_name(), "public-key", false);
-    true
 }
 
 /// What of a line is not part of a certificate or key. They can begin and end
