@@ -112,7 +112,10 @@ quoting its value.
 
 An Android text `network_security_config.xml` with a `pin` inside its `pin-set`
 reports SHA-256 over the public key and a TLS finding at the attribute. Reports
-omit the pin value. Cleartext and trust-anchor policy produce no crypto findings.
+omit the pin value. The digest name uses Android's case-insensitive comparison.
+The report records a pin set's stated expiration date without evaluating it.
+Trust in user certificates and a certificate source that can override pins each
+produce a reason. Cleartext and debug overrides are outside the pin report.
 An unknown pin digest, a resource reference or malformed XML gives a reason.
 The text reader allows 1 MiB and 64 levels. Compiled Android XML still gives an
 unread reason for the network security resource. The binary reader reads its

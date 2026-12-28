@@ -30,6 +30,10 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     static PIN_SET: [u8; 7] = crate::turned(b"pin-set");
     static PIN: [u8; 3] = crate::turned(b"pin");
     static DIGEST: [u8; 6] = crate::turned(b"digest");
+    static CERTIFICATES: [u8; 12] = crate::turned(b"certificates");
+    static OVERRIDE: [u8; 12] = crate::turned(b"overridePins");
+    static SRC: [u8; 3] = crate::turned(b"src");
+    static EXPIRATION: [u8; 10] = crate::turned(b"expiration");
     let (root, pin_set, pin, digest) = (
         crate::mark(&ROOT),
         crate::mark(&PIN_SET),
@@ -40,6 +44,10 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
         return reader.missed("", 1, TOO_MUCH);
     }
     let mut xml = Xml::new(text);
+    let certificates = crate::mark(&CERTIFICATES);
+    let override_pins = crate::mark(&OVERRIDE);
+    let src = crate::mark(&SRC);
+    let expiration = crate::mark(&EXPIRATION);
     let mut parents: Vec<&str> = Vec::new();
     let mut seen_root = false;
     while let Some(event) = xml.next() {
@@ -78,7 +86,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                             if parents
                                 .last()
                                 .is_some_and(|parent| parent.as_bytes() == pin_set)
-                                && attr.value == "SHA-256" =>
+                                && attr.value.eq_ignore_ascii_case("SHA-256") =>
                         {
                             reader.tls("pin.digest", attr.line);
                             reader.set(
@@ -91,6 +99,36 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                             reader.missed("pin.digest", attr.line, CHOSEN);
                         }
                         _ => reader.missed("pin.digest", line, UNKNOWN),
+                    }
+                } else if name.as_bytes() == certificates {
+                    for attr in attributes {
+                        if attr.name.as_bytes() == override_pins && attr.value == "true" {
+                            reader.missed(
+                                "certificates.overridePins",
+                                attr.line,
+                                "can override public-key pins",
+                            );
+                        } else if attr.name.as_bytes() == src && attr.value == "user" {
+                            reader.missed(
+                                "certificates.src",
+                                attr.line,
+                                "trusts user certificates",
+                            );
+                        }
+                    }
+                } else if name.as_bytes() == pin_set {
+                    for attr in attributes
+                        .iter()
+                        .filter(|attr| attr.name.as_bytes() == expiration)
+                    {
+                        if date_shape(attr.value.as_bytes()) {
+                            reader.into.note(
+                                reader.file.path,
+                                format!("pin-set expiration is {}", attr.value),
+                            );
+                        } else if !is_open(&attr.value) {
+                            reader.missed("pin-set.expiration", attr.line, UNKNOWN);
+                        }
                     }
                 }
                 parents.push(name);
@@ -109,6 +147,11 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     if !seen_root {
         reader.missed("", 1, BROKEN);
     }
+}
+
+fn date_shape(value: &[u8]) -> bool {
+    matches!(value, [year @ .., b'-', m1, m2, b'-', d1, d2]
+        if year.len() == 4 && year.iter().chain([m1, m2, d1, d2]).all(u8::is_ascii_digit))
 }
 
 /// It ends at the end of the text, or with an error where it isn't XML.

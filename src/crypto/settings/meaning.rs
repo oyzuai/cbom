@@ -550,6 +550,7 @@ impl Reader<'_, '_> {
         let purpose = choice
             || is_crypto(name)
             || chooses(name)
+            || signature_list(&leaf)
             || checks::is_setting(&leaf)
             || path.tls
                 && matches!(
@@ -752,11 +753,24 @@ impl Reader<'_, '_> {
             is_any: mode != SettingMode::Known,
             of: setting,
         };
+        if signature_list(&low) && !ignored(setting.name, &low) {
+            return self.schemes(&one);
+        }
         if !ignored(setting.name, &low) && !is_name(&low) {
             if let Some(found) = super::signature_names::lookup(value, setting.shown) {
                 let shown = super::super::name(setting.shown);
                 return match found {
                     Ok(algorithm) => self.set(&[algorithm], &shown, setting.line),
+                    Err(())
+                        if scheme_words(value).next().is_some_and(|first| {
+                            matches!(
+                                super::signature_names::lookup(first, setting.shown),
+                                Some(Ok(_))
+                            )
+                        }) && scheme_words(value).nth(1).is_some() =>
+                    {
+                        self.schemes(&one)
+                    }
                     Err(()) => self.missed(&shown, setting.line, reason(value)),
                 };
             }
@@ -964,8 +978,6 @@ impl Reader<'_, '_> {
         ]) || one.tls && (low.ends_with("curves") || low == "groups")
         {
             self.groups(one);
-        } else if ends(&["signaturealgorithms", "sigalgs"]) {
-            self.schemes(one);
         } else if ends(&[
             "sslpolicy",
             "tlspolicy",
@@ -1077,9 +1089,12 @@ impl Reader<'_, '_> {
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`
     fn schemes(&mut self, one: &One) {
         let Setting { shown, line, .. } = *one.of;
-        for word in one.value.split([':', ',', ' ']) {
-            let word = word.trim_start_matches('?');
-            if word.is_empty() {
+        for word in scheme_words(one.value) {
+            if let Some(found) = super::signature_names::lookup(word, shown) {
+                match found {
+                    Ok(algorithm) => self.set(&[algorithm], shown, line),
+                    Err(()) => self.missed(shown, line, reason(word)),
+                }
                 continue;
             }
             match names::ssh(word).or_else(|| names::algorithms(word)) {
@@ -1369,6 +1384,19 @@ impl Reader<'_, '_> {
             self.missed(shown, line, UNKNOWN);
         }
     }
+}
+
+fn signature_list(name: &str) -> bool {
+    ["signaturealgorithms", "signatureschemes", "sigalgs"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
+fn scheme_words(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | ',' | ';'))
+        .map(|word| word.trim_start_matches('?'))
+        .filter(|word| !word.is_empty())
 }
 
 struct One<'a, 's> {

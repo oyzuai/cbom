@@ -460,6 +460,7 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- Android cleartext policy and debug overrides are outside the public-key pin report.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - A tar that ends exactly between two of its files looks like a whole one,
