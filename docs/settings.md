@@ -175,9 +175,12 @@ by purpose. The values of key and secret settings stay out of the report.
 
 ### Caddyfile
 
-The HTTP Caddyfile reader follows words, double quotes, backticks, heredocs,
-escapes, comments, continued lines and named blocks. It understands global
-options, braced sites, a single unbraced site and ordinary handler nesting.
+The HTTP Caddyfile reader tokenizes words, quotes, backticks, heredocs, escapes,
+comments and continued lines. It tracks a leading global block, site blocks
+that open on the address line, and a single unbraced site. It follows
+`handle`, `handle_path`, `handle_errors`, `route` and `handle_response`
+blocks under proxies and `intercept`.
+
 Named site addresses can supply TLS, including local names and IP addresses.
 An HTTP scheme or an explicit HTTP port leaves automatic HTTPS out. A bare
 port supplies no hostname. `auto_https off` leaves automatic HTTPS out,
@@ -196,7 +199,8 @@ imports, snippet arguments and import blocks. Snippet definitions supply
 settings only through an import. Named route invocations, environment
 substitutions in directive positions or TLS settings, client certificate
 policies, unmodeled TLS options and custom directives also get a reason.
-Invalid TLS arguments and unclosed blocks have line-specific reasons.
+Invalid TLS arguments, unsupported block layouts and unclosed blocks have
+line-specific reasons.
 The key type stays open when Caddy chooses it.
 [Automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Caddy 2.11.4 HTTPS source](https://github.com/caddyserver/caddy/blob/v2.11.4/modules/caddyhttp/autohttps.go) · [Caddy 2.11.4 adapter source](https://github.com/caddyserver/caddy/tree/v2.11.4/caddyconfig/httpcaddyfile)
 

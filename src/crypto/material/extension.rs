@@ -53,7 +53,9 @@ fn in_xpi_metadata(path: &str) -> bool {
 
 /// The manifest made for the COSE signature in a Mozilla extension.
 pub(in crate::crypto) fn is_cose_manifest(file: &File) -> bool {
-    if !file.name().eq_ignore_ascii_case("cose.manifest") || !in_xpi_metadata(file.path) {
+    if !file.name().eq_ignore_ascii_case("cose.manifest")
+        || file.budget.xpi_manifest.borrow().as_deref() != Some(file.path)
+    {
         return false;
     }
     let Ok(text) = std::str::from_utf8(file.bytes) else {

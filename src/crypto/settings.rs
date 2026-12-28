@@ -387,6 +387,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         depth: 0,
         installed: false,
         said: 0,
+        reason_limit: None,
     };
     match filled(&mut reader, &text, format) {
         Some(text) => of(&mut reader, &text, format),
@@ -483,6 +484,7 @@ pub(super) fn started(
         depth: 0,
         installed: place.installed,
         said: 0,
+        reason_limit: None,
     };
     for (name, value) in place.settings {
         let work = 16 * (name.len() + value.len());
@@ -537,6 +539,7 @@ pub(super) fn command(
         depth: 1,
         installed: false,
         said: 0,
+        reason_limit: None,
     };
     if file.budget.spend(text.len()).is_none() {
         return reader.missed("", 1, TOO_MUCH);
@@ -634,6 +637,7 @@ fn embedded(
         depth: reader.depth + 1,
         installed: reader.installed,
         said: 0,
+        reason_limit: None,
     };
     let known = known.or_else(|| format(name, text.as_bytes()));
     let fits =

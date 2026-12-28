@@ -339,6 +339,8 @@ pub(super) struct Reader<'a, 'f> {
     pub installed: bool,
     /// How much was said so far.
     pub said: usize,
+    /// An optional limit and count for the current settings text.
+    pub reason_limit: Option<(usize, usize)>,
 }
 
 impl Reader<'_, '_> {
@@ -485,6 +487,12 @@ impl Reader<'_, '_> {
 
     fn missed_in(&mut self, name: &str, line: u32, reason: &str, distinct: bool) {
         self.said += 1;
+        if let Some((limit, count)) = &mut self.reason_limit {
+            *count += 1;
+            if *count > *limit {
+                return;
+            }
+        }
         let line = self.at(line);
         let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
         let place = match &*name {
@@ -493,7 +501,7 @@ impl Reader<'_, '_> {
             "" => format!("{}:{line}", self.file.path),
             name => format!("{}:{line} ({name})", self.file.path),
         };
-        if distinct {
+        if distinct || self.reason_limit.is_some() {
             self.into.missed_at(&place, reason);
         } else {
             self.into.missed(&place, reason);

@@ -212,8 +212,8 @@ it is, and has a reader for each:
   stack. It reads site addresses and TLS blocks, HTTPS upstreams, HTTP
   transport settings, certificate authorities, ECH settings and password
   hashes. Imports and named route invocations, dynamic directives and values,
-  client certificate policies, ECH publication modules and other TLS options
-  leave unread reasons. Settings from reusable blocks are only active at a
+  unsupported block layouts, client certificate policies, ECH publication modules
+  and other TLS options leave unread reasons. Settings from reusable blocks are only active at a
   use of the block.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
