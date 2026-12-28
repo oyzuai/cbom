@@ -893,7 +893,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let algorithm = rust::algorithm(name).expect("marks have known names");
         into.found(algorithm, None, place);
     }
-    let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    // The calls that stretch a password, and what each was told as.
+    let mut derived = Vec::new();
     for (index, method) in assembly.methods.iter().enumerate() {
         let kind = &method.kind;
         // It contains every algorithm it offers, which says nothing about use.
@@ -919,6 +920,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             curve: None,
             digest: None,
             cipher: None,
+            derived: None,
         };
         if evidence == Evidence::OwnCall {
             for found in checks::found(&assembly, method, file.budget).ok_or(SPENT)? {
@@ -939,9 +941,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 }
                 match assembly.members.get(&token) {
                     Some(member) => {
-                        let iterations = openings.iterations.get(&(index, offset)).copied();
-                        let work = password_work(member, iterations, assembly.made_for);
-                        reader.member(member, number, bits, text.as_deref(), work);
+                        reader.member(member, number, bits, text.as_deref(), None);
+                        if let Some(found) = reader.derived.take() {
+                            derived.push(((index, offset), member, found));
+                        }
                     }
                     None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
                 }
@@ -980,6 +983,14 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 Step::Number(number) => Some(number),
                 _ => None,
             };
+        }
+    }
+    // Last, so that all of the above is told when this is too much.
+    let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    for (at, member, (algorithm, place)) in derived {
+        let iterations = openings.iterations.get(&at).copied();
+        if let Some(work) = password_work(member, iterations, assembly.made_for) {
+            into.give_work(algorithm, place, Box::new([("iterations", work)]));
         }
     }
     if openings.is_handed {
@@ -1122,7 +1133,6 @@ const NEUTRAL: &[&str] = &[
     "ToBase64Transform",
 ];
 
-/// Reads one method, and remembers what belongs to a later call.
 fn is_password_call(member: &Member) -> bool {
     member.namespace == CRYPTOGRAPHY
         && member.kind == "Rfc2898DeriveBytes"
@@ -1151,6 +1161,7 @@ fn password_work(
     Some(work)
 }
 
+/// Reads one method, and remembers what belongs to a later call.
 struct Reader<'a> {
     into: &'a mut Cryptography,
     place: Occurrence,
@@ -1160,6 +1171,8 @@ struct Reader<'a> {
     digest: Option<&'static str>,
     /// The mode is set on a cipher that was made before.
     cipher: Option<Algorithm>,
+    /// What the last call was told as, if it stretches a password.
+    derived: Option<(Algorithm, Occurrence)>,
 }
 
 impl Reader<'_> {
@@ -1342,9 +1355,13 @@ impl Reader<'_> {
             let parameters: super::WorkParameters = Box::new([("iterations", work)]);
             parameters
         });
-        let finding =
-            self.into
-                .found_with_work(algorithm.with(parameter), function(name), place, work);
+        let algorithm = algorithm.with(parameter);
+        if is_password_call(member) {
+            self.derived = Some((algorithm, place.clone()));
+        }
+        let finding = self
+            .into
+            .found_with_work(algorithm, function(name), place, work);
         if matches!(name, "set_EnabledSslProtocols" | "set_SecurityProtocol") {
             finding.versions.extend(versions(bits));
         }

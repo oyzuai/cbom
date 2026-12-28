@@ -421,3 +421,44 @@ fn a_number_for_when_nothing_else_is_set_is_not_told_as_fixed() {
         "chosen when it runs"
     );
 }
+
+#[test]
+fn django_takes_the_iterations_before_the_length() {
+    let python = "from django.utils.crypto import pbkdf2\n\
+                  def a(p, s): return pbkdf2(p, s, 720000, 32)\n\
+                  def b(p, s): return pbkdf2(p, s, iterations=1000)\n";
+    let answer = scan(python.as_bytes(), "a.py");
+    let work: Vec<_> = occurrences(&answer, "PBKDF2")
+        .iter()
+        .map(|place| place["password_stretching"]["iterations"].clone())
+        .collect();
+    assert_eq!(work, [720000, 1000]);
+}
+
+#[test]
+fn a_dotnet_program_keeps_its_names_when_its_numbers_are_too_much() {
+    let bytes = include_bytes!("corpus/built/Planted.dll");
+    let scan = |work| {
+        let limits = Limits {
+            work,
+            ..Limits::default()
+        };
+        let mut reader = Cryptography::new([]);
+        walk::bytes(bytes, "Planted.dll", &mut [&mut reader], limits)
+    };
+    let work = |answer: &Value| {
+        let all = answer["findings"]["cryptography"].as_array().unwrap();
+        let mut places = all
+            .iter()
+            .filter(|finding| finding["name"] == "PBKDF2-SHA-256")
+            .flat_map(|finding| finding["occurrences"].as_array().unwrap());
+        places
+            .next()
+            .map(|place| place["password_stretching"].is_object())
+    };
+    // From too little for anything to enough for all of it.
+    let steps: Vec<_> = (1..200).map(|step| work(&scan(step * 5000))).collect();
+    let first = |wanted| steps.iter().position(|step| *step == wanted).unwrap();
+    assert!(first(None) < first(Some(false)), "{steps:?}");
+    assert!(first(Some(false)) < first(Some(true)), "{steps:?}");
+}

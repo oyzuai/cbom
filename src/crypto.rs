@@ -606,6 +606,28 @@ impl Cryptography {
         )
     }
 
+    /// The work of a call that was already told without it.
+    fn give_work(&mut self, algorithm: Algorithm, place: Occurrence, work: WorkParameters) {
+        let mut told = place.clone();
+        told.evidence = self.evidence(&told);
+        told.symbol = shown(&told.symbol);
+        told.caller = told.caller.as_deref().map(shown);
+        if let Some(finding) = self.findings.get_mut(&algorithm) {
+            let key = (told, WorkParameters::default());
+            if finding.places.all.remove(&key).is_some() {
+                self.kept = self.kept.saturating_sub(Places::size(&key.0, &key.1));
+            }
+        }
+        self.found_with_work(algorithm, None, place, work);
+    }
+
+    fn evidence(&self, place: &Occurrence) -> Evidence {
+        match place.evidence {
+            Evidence::OwnCall if self.is_source => Evidence::Source,
+            other => other,
+        }
+    }
+
     fn add(
         &mut self,
         algorithm: Algorithm,
@@ -615,9 +637,7 @@ impl Cryptography {
         checks: Checks,
         work: WorkParameters,
     ) -> &mut Finding {
-        if self.is_source && place.evidence == Evidence::OwnCall {
-            place.evidence = Evidence::Source;
-        }
+        place.evidence = self.evidence(&place);
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();

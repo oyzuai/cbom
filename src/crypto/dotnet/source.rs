@@ -1217,6 +1217,7 @@ impl<'a> Follower<'a> {
                 curve: None,
                 digest: None,
                 cipher: None,
+                derived: None,
             };
             let unchecked = checks::written(&names, body, code, self.words, &self.budget);
             for found in unchecked.unwrap_or_default() {
@@ -1255,6 +1256,7 @@ impl<'a> Follower<'a> {
                 curve: None,
                 digest: None,
                 cipher: None,
+                derived: None,
             };
             let mut walker = Walker::new(self, file, number, (0, 0));
             walker.reader = Some(&mut reader);

@@ -1038,9 +1038,10 @@ impl Asker<'_, '_> {
     fn work(&mut self, path: &str, call: (u32, u32)) -> WorkParameters {
         // Paths here have already been resolved by the library reader.
         let parameters: &[(&str, Arg, bool)] = match path {
-            "hashlib.pbkdf2_hmac" | "_hashlib.pbkdf2_hmac" | "django.utils.crypto.pbkdf2" => {
+            "hashlib.pbkdf2_hmac" | "_hashlib.pbkdf2_hmac" => {
                 &[("iterations", Arg(3, "iterations"), false)]
             }
+            "django.utils.crypto.pbkdf2" => &[("iterations", Arg(2, "iterations"), false)],
             "hashlib.scrypt" | "_hashlib.scrypt" => &[
                 ("n", Arg(usize::MAX, "n"), false),
                 ("r", Arg(usize::MAX, "r"), false),
