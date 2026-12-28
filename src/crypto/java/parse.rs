@@ -506,8 +506,7 @@ pub(super) struct Unit {
     /// The same for `Name { a, b -> true }` and `verify(a: String, b: Name)` in
     /// Kotlin, where another file says what type the name is.
     pub unnamed: Vec<(u32, u32, Name, bool)>,
-    /// What may be a constant, and the method and line it is in.
-    pub constants: Vec<(Id, u32, u32)>,
+    pub references: Vec<Reference>,
     /// The same for what follows `case`.
     pub cases: Vec<(Name, u32, u32)>,
     /// Names of algorithms, and the class and line they are in.
@@ -528,6 +527,14 @@ pub(super) struct Unit {
     pub(super) spans: Vec<(Id, u32)>,
     pub(super) nodes: Vec<Node>,
     pub(super) lists: Vec<Id>,
+}
+
+/// A name in an expression, before its declaring type is known.
+pub(super) struct Reference {
+    pub id: Id,
+    pub method: u32,
+    pub line: u32,
+    pub is_qualifier: bool,
 }
 
 impl Unit {
@@ -564,7 +571,7 @@ impl Unit {
             + size_of_val(self.imports.as_slice())
             + size_of_val(self.names.as_slice())
             + size_of_val(self.marks.as_slice())
-            + size_of_val(self.constants.as_slice())
+            + size_of_val(self.references.as_slice())
             + size_of_val(self.unchecked.as_slice())
             + size_of_val(self.unnamed.as_slice())
             + size_of_val(self.spans.as_slice())
@@ -608,6 +615,7 @@ struct Parser<'a, 'b> {
     budget: &'b Budget,
     program: &'b mut Program,
     unit: Unit,
+    imports_members: bool,
     /// The variables that can be seen, by the block they are in.
     scopes: Vec<HashMap<&'a str, u32>>,
     /// The method and class that is being read.
@@ -758,6 +766,7 @@ pub(super) fn parse(
         budget,
         program,
         unit: Unit::default(),
+        imports_members: false,
         scopes: Vec::new(),
         method: 0,
         class: None,
@@ -922,6 +931,7 @@ impl<'a> Parser<'a, '_> {
                         continue;
                     }
                     let is_static = self.takes_word("static")?;
+                    self.imports_members |= is_static;
                     let path = self.dotted()?;
                     let is_all = self.takes(b'*')?;
                     self.wants(b';')?;
@@ -2308,7 +2318,7 @@ impl<'a> Parser<'a, '_> {
                         Some(variable) => Node::Local(*variable),
                         None => {
                             let name = self.number_of(word);
-                            return Ok(self.maybe_constant(word, Node::Name(name), line));
+                            return Ok(self.reference(Node::Name(name), line));
                         }
                     }
                 }
@@ -2318,10 +2328,15 @@ impl<'a> Parser<'a, '_> {
         Ok(self.node(node))
     }
 
-    fn maybe_constant(&mut self, word: &str, node: Node, line: u32) -> Id {
+    fn reference(&mut self, node: Node, line: u32) -> Id {
         let id = self.node(node);
-        if is_constant(word) {
-            self.unit.constants.push((id, self.method, line));
+        if matches!(node, Node::Field(..)) || self.imports_members {
+            self.unit.references.push(Reference {
+                id,
+                method: self.method,
+                line,
+                is_qualifier: self.is(b'.'),
+            });
         }
         id
     }
@@ -2458,7 +2473,7 @@ impl<'a> Parser<'a, '_> {
                         }
                         _ => {
                             let name = self.number_of(word);
-                            self.maybe_constant(word, Node::Field(value, name), line)
+                            self.reference(Node::Field(value, name), line)
                         }
                     };
                 }
@@ -2529,7 +2544,7 @@ fn wide(number: &str) -> Option<u64> {
 }
 
 /// Whether this may be a constant that a library has for an algorithm.
-pub(super) fn is_constant(word: &str) -> bool {
+fn is_constant(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_uppercase())
         && (word.contains(|c: char| c.is_ascii_digit())
             || matches!(word, "ECDH_ES" | "EdDSA" | "RSA_OAEP"))

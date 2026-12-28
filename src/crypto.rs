@@ -338,6 +338,9 @@ impl Finding {
             "protocol"
         };
         let mut out = json!({"kind": kind, "name": algorithm.full_name()});
+        if let Some(successor) = algorithm.standardized_as() {
+            out["standardized_as"] = json!(successor);
+        }
         if algorithm.is_generator() {
             out["generator_for_secrets"] = json!(false);
             out["description"] = json!(algorithms::GENERATOR_NOTE);
