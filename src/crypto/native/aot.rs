@@ -591,6 +591,84 @@ fn cng(
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn newer_runtime_exports_name_algorithm_families() {
+    for (export, algorithm) in [
+        ("HkdfDeriveKey", "HKDF"),
+        ("HkdfExpand", "HKDF"),
+        ("HkdfExtract", "HKDF"),
+        ("MLDsaSignPure", "ML-DSA"),
+        ("MLDsaGenerateKey", "ML-DSA"),
+        ("SlhDsaVerifyPure", "SLH-DSA"),
+        ("SlhDsaGenerateKey", "SLH-DSA"),
+        ("EvpKemEncapsulate", "ML-KEM"),
+        ("EvpKemDecapsulate", "ML-KEM"),
+        ("EvpKemGeneratePkey", "ML-KEM"),
+        ("KbkdfHmacOneShot", "SP800-108"),
+        ("EvpMacFetch", "KMAC"),
+        ("EvpMacInit", "KMAC"),
+        ("EvpMacOneShot", "KMAC"),
+    ] {
+        let result = shim(export).unwrap_or_else(|| panic!("{export}"));
+        assert_eq!(result.name, algorithm, "{export}");
+        assert_eq!(result.parameter, None, "{export}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dotnet_10_exports_are_accounted_for() {
+    // The algorithm depends on the supplied key, provider or certificate.
+    const OPEN: &[&str] = &[
+        "EvpKdfFetch",
+        "EvpPKeySignPreEncoded",
+        "EvpPKeySignPure",
+        "EvpPKeyVerifyPreEncoded",
+        "EvpPKeyVerifyPure",
+        "X509VerifyCert",
+        "X509ChainVerifyOcsp",
+    ];
+    let exports: BTreeSet<_> = include_str!("dotnet-10.0.1-exports.txt")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert_eq!(exports.len(), 384);
+    let open: BTreeSet<_> = exports
+        .iter()
+        .copied()
+        .filter(|name| shim(name).is_none() && !support_shim(name))
+        .collect();
+    assert_eq!(open, OPEN.iter().copied().collect());
+    assert!(!support_shim("X509FutureExport"));
+}
+
+#[cfg(test)]
+#[test]
+fn frozen_cng_names_include_the_windows_aliases() {
+    for name in [
+        "3DES_112", "DESX", "ECDH", "ECDSA", "MD2", "MD4", "ML-DSA", "ML-KEM", "RSA_SIGN",
+    ] {
+        let bytes: Vec<_> = (name.len() as u32)
+            .to_le_bytes()
+            .into_iter()
+            .chain(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes))
+            .collect();
+        let file = File {
+            path: "app",
+            bytes: &bytes,
+            budget: &crate::Budget::of(1024),
+        };
+        let mut findings = BTreeSet::new();
+        cng(&file, &bytes, &mut findings).unwrap();
+        let expected = windows(name).first().unwrap().0;
+        assert!(
+            findings.iter().any(|(algorithm, _)| *algorithm == expected),
+            "{name}"
+        );
+    }
+}
+
 fn heap(
     object: &object::File,
     file: &File,
@@ -738,28 +816,44 @@ impl Sbom {
             }
             json.extend_from_slice(&chunk[..count]);
         }
-        let bom: Value = serde_json::from_slice(&json).map_err(|_| UNREAD)?;
-        if bom["bomFormat"] != "CycloneDX" {
-            return Err(UNREAD.into());
-        }
-        let Some(components) = bom.get("components") else {
-            return Ok(());
-        };
-        for component in components.as_array().ok_or(UNREAD)? {
-            file.budget.spend(16).ok_or(SPENT)?;
-            if matches!(
-                component["group"].as_str(),
-                Some(
-                    "org.bouncycastle"
-                        | "com.google.crypto.tink"
-                        | "org.conscrypt"
-                        | "org.openjsse"
-                )
-            ) {
-                into.missed(file.path, "names a cryptography package in its GraalVM SBOM, whose algorithms are not told by the SBOM");
-                break;
-            }
+        if sbom_has_crypto(&json, file.budget)? {
+            into.missed(file.path, "names a cryptography package in its GraalVM SBOM, whose algorithms are not told by the SBOM");
         }
         Ok(())
     }
+}
+
+fn sbom_has_crypto(json: &[u8], budget: &crate::Budget) -> Result<bool, &'static str> {
+    const UNREAD: &str = "has a GraalVM SBOM that could not be read";
+    let bom: Value = serde_json::from_slice(json).map_err(|_| UNREAD)?;
+    if bom["bomFormat"] != "CycloneDX" {
+        return Err(UNREAD);
+    }
+    let Some(components) = bom.get("components") else {
+        return Ok(false);
+    };
+    for component in components.as_array().ok_or(UNREAD)? {
+        budget.spend(16).ok_or(SPENT)?;
+        if matches!(
+            component["group"].as_str(),
+            Some("org.bouncycastle" | "com.google.crypto.tink" | "org.conscrypt" | "org.openjsse")
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+#[test]
+fn a_graalvm_sbom_can_name_a_nested_maven_package_by_purl() {
+    for components in [
+        r#"[{"purl":"pkg:maven/org.bouncycastle/bcprov-jdk18on@1.80"}]"#,
+        r#"[{"name":"app","components":[{"purl":"pkg:maven/org.conscrypt/conscrypt-openjdk@2.5.2"}]}]"#,
+    ] {
+        let bom = format!(r#"{{"bomFormat":"CycloneDX","components":{components}}}"#);
+        assert!(sbom_has_crypto(bom.as_bytes(), &crate::Budget::of(4096)).unwrap());
+    }
+    let other = br#"{"bomFormat":"CycloneDX","components":[{"purl":"pkg:npm/org.bouncycastle/not-maven"}]}"#;
+    assert!(!sbom_has_crypto(other, &crate::Budget::of(4096)).unwrap());
 }
