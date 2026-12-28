@@ -494,12 +494,13 @@ def snapshot(pull):
     return (pull["state"], branches, pull["title"], pull["body"], pull["changed_files"])
 
 
-def inspect(api, head, repository_id, reviews=None):
+def inspect(api, head, repository_id, reviews=None, *, expected=None):
     found = find_pull(api, head, repository_id)
     endpoint = f"pulls/{int(found['number'])}"
     pull = api.get(endpoint)
     if (pull["state"] != "open" or pull["head"]["sha"] != head
-            or (pull["head"]["repo"] or {}).get("id") != repository_id):
+            or (pull["head"]["repo"] or {}).get("id") != repository_id
+            or (expected is not None and snapshot(pull) != expected)):
         raise Problem("The pull request changed while the guard was reading it.")
     changes = get_changes(api, pull)
     findings = [Finding("unreadable", "Pull request", reason) for reason in changes.unreadable]
@@ -593,16 +594,21 @@ def set_status(api, target, url, state, description, *, expected=None):
 WAITS = (10, 30)
 
 
-def run_check(api, target, url):
-    pull = current_pull(api, target)
-    expected = snapshot(pull)
+def read_reviews(api, target, pull):
+    """Return the reviews and the receipt for them and this state of the pull request."""
     reviews = pull_reviews(api, pull)
     review_keys = sorted(
         ((item["id"], item["state"], item["commit_id"], (item["user"] or {}).get("id")) for item in reviews),
         key=lambda item: item[0],
     )
-    digest = hashlib.sha256(json.dumps([target.number, expected, review_keys]).encode()).hexdigest()
-    receipt = f"Checked PR {target.number} · {digest[:24]}"
+    digest = hashlib.sha256(json.dumps([target.number, snapshot(pull), review_keys]).encode()).hexdigest()
+    return reviews, f"Checked PR {target.number} · {digest[:24]}"
+
+
+def run_check(api, target, url):
+    pull = current_pull(api, target)
+    expected = snapshot(pull)
+    reviews, receipt = read_reviews(api, target, pull)
     previous = latest_status(api, target)
     if (previous.get("description") == receipt and previous.get("state") in ("success", "failure")
             and (previous.get("creator") or {}).get("login") == "github-actions[bot]"):
@@ -616,7 +622,9 @@ def run_check(api, target, url):
     # Right after a push, GitHub doesn't have all of a pull request yet.
     for wait in (*WAITS, None):
         try:
-            result = inspect(api, target.head, target.repo, reviews)
+            if reviews is None:  # A review can be withdrawn during the wait.
+                reviews, receipt = read_reviews(api, target, pull)
+            result = inspect(api, target.head, target.repo, reviews, expected=expected)
             break
         except Problem as error:
             if wait is None:
@@ -624,6 +632,7 @@ def run_check(api, target, url):
                 receipt = "Guard could not complete the check"
             else:
                 sleep(wait)
+                reviews = None
     set_status(api, target, url, "success" if result.passed else "failure", receipt, expected=expected)
     return result
 
