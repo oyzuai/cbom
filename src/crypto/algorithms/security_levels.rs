@@ -10,10 +10,6 @@ pub(crate) struct Details {
 }
 
 impl Details {
-    pub(crate) fn classical(&self) -> Option<u16> {
-        self.classical
-    }
-
     pub(crate) fn write_levels(self, properties: &mut Value) {
         if let Some(bits) = self.classical {
             properties["classicalSecurityLevel"] = json!(bits);
