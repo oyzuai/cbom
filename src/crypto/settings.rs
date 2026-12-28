@@ -26,6 +26,7 @@ mod puppet;
 mod recipe;
 mod shell;
 mod sql;
+mod stunnel;
 mod suites;
 mod template;
 mod terraform;
@@ -195,6 +196,7 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name == "jvm.options"
         || name.ends_with(".vmoptions")
         || path.contains("jvm.options.d/") && name.ends_with(".options")
+        || java::arguments::is_file(name, bytes)
     {
         return Some(Format::JvmOptions);
     }
@@ -558,7 +560,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
-        Format::Stunnel => lines::stunnel(reader, &text),
+        Format::Stunnel => stunnel::read(reader, &text),
         Format::Postfix | Format::PostfixMaster => {
             postfix::read(reader, &text, format == Format::PostfixMaster);
         }
@@ -578,7 +580,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             reader.missed("", 1, HIDDEN);
         }
         Format::Properties => java::properties(reader, &text),
-        Format::JvmOptions => java::vm_options(reader, &text),
+        Format::JvmOptions => java::arguments::read(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),

@@ -204,10 +204,15 @@ it is, and has a reader for each:
   final value in their own service. Whole parameter references resolve once
   within that scope. Missing, nested and conditional references, unknown TLS
   parameters and values, and malformed override syntax leave unread reasons.
+  The stunnel reader applies verification and pre-shared key settings in
+  written order, starting each service with the global defaults. Includes
+  and unfamiliar OpenSSL commands leave unread reasons. Secret settings
+  supply a fixed label without their value.
   The Caddyfile reader walks logical lines and directive blocks with a bounded
-  stack. It reads site TLS settings, the global key type, HTTP transport TLS
-  settings and password hashes. Imports and named route invocations, dynamic
-  directives and values, client certificate policies and other TLS options
+  stack. It reads site addresses and TLS blocks, HTTPS upstreams, HTTP
+  transport settings, certificate authorities, ECH settings and password
+  hashes. Imports and named route invocations, dynamic directives and values,
+  client certificate policies, ECH publication modules and other TLS options
   leave unread reasons. Settings from reusable blocks are only active at a
   use of the block.
   The stored password reader takes numbers from the bcrypt, Argon2 and
@@ -963,8 +968,12 @@ file identifies its own SunJSSE list. With several JDKs, the finding says
 that it cannot tell which one runs the classes. A class that calls
 `SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
 property takes precedence. The reader also recognizes that property in
-`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
-reader or reports that the program's choice was not followed.
+`jvm.options`, `*.vmoptions`, and Java launcher argument files. The settings
+reader understands quoting, comments, line continuation and version prefixes
+in VM option files. It reads VM properties before the class, JAR or module
+entry point. A static `java @file` names an argument file in the scan. A
+missing or dynamic file leaves a coverage reason. The Java launcher does not
+recursively expand argument files.
 
 For rustls, a crate path in the program gives the crate version, and linked
 crate evidence can identify ring or AWS-LC. The reader follows an implicit

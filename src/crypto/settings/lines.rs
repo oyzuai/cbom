@@ -320,7 +320,7 @@ fn plain_text<'t>(text: &'t str, depth: &mut usize) -> (&'t str, bool) {
 }
 
 /// The names that OpenSSL's own commands have in its settings.
-const COMMANDS: &[&str] = &[
+pub(super) const COMMANDS: &[&str] = &[
     "ciphers",
     "cipherstring",
     "ciphersuites",
@@ -346,49 +346,6 @@ pub(super) fn tls_setting(reader: &mut Reader, name: &str, shown: &str, value: &
         kind: "",
         beside: &alone,
     });
-}
-
-pub(super) fn stunnel(reader: &mut Reader, text: &str) {
-    if reader.file.budget.spend(text.len()).is_none()
-        || text.lines().take(MAX_ROWS + 1).count() > MAX_ROWS
-    {
-        return reader.missed("", 1, TOO_MUCH);
-    }
-    for (line, row) in (1..).zip(text.lines()) {
-        let row = row.trim();
-        if row.is_empty()
-            || row.starts_with([';', '#'])
-            || row.starts_with('[') && row.ends_with(']')
-        {
-            continue;
-        }
-        let Some((name, value)) = row.split_once('=') else {
-            if names_any(row) {
-                reader.missed("", line, OTHER_SETTINGS);
-            }
-            continue;
-        };
-        let (name, value) = (name.trim(), value.trim());
-        let known = low(name);
-        match known.as_str() {
-            // Its older name.
-            "curve" => tls_setting(reader, "curves", name, value, line),
-            "curves" | "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin"
-            | "sslversionmax" => {
-                tls_setting(reader, name, name, value, line);
-            }
-            "config" => match value.split_once(':') {
-                Some((command, value)) if COMMANDS.contains(&low(command).as_str()) => {
-                    tls_setting(reader, command.trim(), name, value.trim(), line);
-                }
-                _ => reader.missed(name, line, UNKNOWN),
-            },
-            "include" => reader.includes(&variables(value), line),
-            "options" if !value.is_empty() => reader.missed(name, line, UNKNOWN),
-            _ if names_any(name) => reader.missed(name, line, UNKNOWN),
-            _ => {}
-        }
-    }
 }
 
 /// `[section]` and `name = value`, as OpenSSL and MySQL write them.
@@ -536,6 +493,7 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
                     reader.includes(path, line);
                 }
             }
+            _ if reader.go_curves(name, value, name, line) => {}
             _ if names_any(name) => reader.missed(name, line, UNKNOWN),
             _ => {}
         }

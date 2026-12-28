@@ -303,6 +303,7 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
             }
         }
         _ if HOW.iter().any(|start| known.starts_with(start)) => {}
+        _ if reader.go_curves(name, &value, name, line) => {}
         _ if names_any(name) || known.starts_with("nsscipher") => {
             reader.missed(name, line, UNKNOWN);
         }

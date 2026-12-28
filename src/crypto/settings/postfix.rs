@@ -256,7 +256,9 @@ fn read_settings(reader: &mut Reader, settings: &Settings<'_>) {
                 Ok(value) => setting(reader, name, parameter, value, line),
                 Err(reason) => reader.missed(name, line, reason),
             }
-        } else if names_any(name) || names::version(value, false).is_some() {
+        } else if !reader.go_curves(name, value, name, line)
+            && (names_any(name) || names::version(value, false).is_some())
+        {
             reader.missed(name, line, UNKNOWN);
         }
     }

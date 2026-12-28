@@ -115,14 +115,16 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
   OpenSSL `Groups` and `Curves`, and HAProxy `curves` and `ssl-default-*`
   settings use the same group and cipher-suite interpretation.
 - Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists.
-- stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
-  commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
-  there gets a reason.
+- Go's exported TLS curve names are read in group settings and as literal
+  choices in other settings. [Go 1.27.5 crypto/tls](https://pkg.go.dev/crypto/tls@go1.27.5#CurveID)
 - Java reads `jdk.tls.namedGroups`, `jdk.tls.client.protocols` and TLS cipher-suite
   properties in supported command lines, `JAVA_TOOL_OPTIONS`, `jvm.options`,
   `jvm.options.d/*.options` and `*.vmoptions`. Version prefixes in options files
   identify conditional options. The result includes their choices without deciding
-  which Java version runs.
+  which Java version runs. Java launcher argument files use the same property
+  reader. The scan recognizes launcher options in text files, including quoted
+  arguments and continuations. A `java @file` command looks for that file in the
+  scan. [Java 25 launcher argument files](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html#java-command-line-argument-files)
 
 Unknown names get a reason at the directive. A removed group does not count as an
 offer. A default group list is left to the software that supplies it.
@@ -154,14 +156,39 @@ this reading. Postfix's `may` and `encrypt` levels do not check the peer
 certificate. The report treats them as mail TLS levels.
 [Postfix 3.11.7 parameter source](https://github.com/vdukhovni/postfix/blob/v3.11.7/postfix/proto/postconf.proto)
 
+### stunnel
+
+The reader reads `curves`, `curve`, `ciphers`, `ciphersuites`, `sslVersion*`
+and recognized TLS commands under `config = COMMAND:VALUE`. An empty curve
+list adds no group. Its handling is left open because stunnel passes the
+list to the linked OpenSSL build. Unknown OpenSSL commands leave a reason.
+
+Client certificate checks use `client`, `verifyChain`, `verifyPeer`, and
+the legacy `verify` levels. Each service starts with the settings above the
+first section and can override them. An include leaves the effective
+service settings open. A pre-shared key is an authentication option.
+
+The report records `securityLevel = 0`, the requested FIPS mode, and use of
+the legacy OpenSSL provider. `PSKsecrets` and session ticket keys are recorded
+by purpose. The values of key and secret settings stay out of the report.
+[stunnel 5.77 manual source](https://github.com/mtrojnar/stunnel/blob/stunnel-5.77/doc/stunnel.8.in)
+
 ### Caddyfile
 
 The HTTP Caddyfile reader follows words, double quotes, backticks, heredocs,
 escapes, comments, continued lines and named blocks. It understands global
 options, braced sites, a single unbraced site and ordinary handler nesting.
-It reads `curves`, `ciphers` and `protocols` in site `tls` blocks. `key_type`
-is read there and in the global options. For outbound HTTP transports it
-reads `tls`, `tls_curves` and `tls_insecure_skip_verify`.
+Named site addresses can supply TLS, including local names and IP addresses.
+An HTTP scheme or an explicit HTTP port leaves automatic HTTPS out. A bare
+port supplies no hostname. `auto_https off` leaves automatic HTTPS out,
+while `disable_certs` and `disable_redirects` still allow it. A site's
+explicit `tls` directive supplies the finding when present.
+
+The reader reads `curves`, `ciphers` and `protocols` in site `tls` blocks.
+`key_type` is read there and in global options. It recognizes HTTPS
+upstreams, including `to` entries, and the HTTP transport's TLS and
+proxy URL settings. The global `ech` option reports Encrypted ClientHello,
+and `pki ca` reports a configured certificate authority.
 `basic_auth` accounts report their password hash schemes.
 
 Imports leave an unread reason at each site of use, including file and glob
@@ -170,7 +197,8 @@ settings only through an import. Named route invocations, environment
 substitutions in directive positions or TLS settings, client certificate
 policies, unmodeled TLS options and custom directives also get a reason.
 Invalid TLS arguments and unclosed blocks have line-specific reasons.
-Caddy supplies its runtime defaults.
+The key type stays open when Caddy chooses it.
+[Automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Caddy 2.11.4 HTTPS source](https://github.com/caddyserver/caddy/blob/v2.11.4/modules/caddyhttp/autohttps.go) · [Caddy 2.11.4 adapter source](https://github.com/caddyserver/caddy/tree/v2.11.4/caddyconfig/httpcaddyfile)
 
 The reported real-file sample counts and resource measurements were taken at
 `8dbcfeef`. The settings branch underneath this change was at `4053911c`.

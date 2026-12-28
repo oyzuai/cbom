@@ -974,7 +974,6 @@ impl Detector for Cryptography {
             }
         }
         native::openssl::package(self, file)?;
-        java::runtime::options(self, file)?;
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,

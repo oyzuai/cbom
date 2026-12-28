@@ -249,6 +249,7 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
         // They say how it is used, and not what.
         _ if base == "ssl" || HOW.iter().any(|start| base.starts_with(start)) => {}
         _ if OTHERS.contains(&base) => {}
+        _ if reader.go_curves(name, &value, name, line) => {}
         _ => {
             let is_named =
                 |value: &String| names_any(value) && !super::meaning::is_place(&low(name), value);

@@ -431,6 +431,24 @@ impl Reader<'_, '_> {
         self.into.found(tls(), None, place);
     }
 
+    pub(super) fn go_curves(&mut self, name: &str, value: &str, shown: &str, line: u32) -> bool {
+        let low = low(name);
+        if is_prose(&low) || is_secret(&low) {
+            return false;
+        }
+        let value = value.trim().trim_matches(['\'', '"']).trim();
+        let mut words = value
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ':'))
+            .filter(|word| !word.is_empty());
+        if words.next().and_then(names::go_curve).is_none()
+            || !words.all(|word| names::go_curve(word).is_some())
+        {
+            return false;
+        }
+        super::tls_groups::offers(self, value, shown, line);
+        true
+    }
+
     pub(super) fn at_setting(&mut self, context: String, read: impl FnOnce(&mut Self)) {
         let full = match &self.caller {
             Some(caller) => format!("{context} in {caller}"),
@@ -613,7 +631,9 @@ impl Reader<'_, '_> {
             && (!specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
-            self.unnamed(path, name, &leaf, value, line);
+            if !self.go_curves(name, value, &path.shown(name), line) {
+                self.unnamed(path, name, &leaf, value, line);
+            }
             return;
         }
         let shown = path.shown(name);
@@ -789,6 +809,9 @@ impl Reader<'_, '_> {
             of: setting,
         };
         if self.by_own_name(&one) || self.by_name(&one) {
+            return;
+        }
+        if self.go_curves(setting.name, value, setting.shown, setting.line) {
             return;
         }
         // Any program that takes such a name means the algorithm.

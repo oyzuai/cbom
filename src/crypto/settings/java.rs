@@ -16,6 +16,8 @@ use super::{
 };
 use std::collections::HashSet;
 
+pub(super) mod arguments;
+
 /// What Java and others in it take from properties, by how a name ends, that
 /// uses nothing: what is refused, how much one key may encrypt, whose
 /// implementation is taken, and what a log has in it.
@@ -177,37 +179,6 @@ pub(super) fn option(word: &str) -> Option<(&str, &str)> {
     let is_part = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
     let is_java = name.bytes().all(is_part) && name.contains('.') && !name.starts_with('.');
     is_java.then(|| (name, value.trim_end_matches(['"', '\''])))
-}
-
-/// One VM argument per line. Elasticsearch can prefix it with a Java version range.
-pub(super) fn vm_options(reader: &mut Reader, text: &str) {
-    if reader.file.budget.spend(text.len()).is_none() {
-        return reader.missed("", 1, super::meaning::TOO_MUCH);
-    }
-    for (line, row) in (1..).zip(text.lines()) {
-        let row = super::lines::uncommented(row.trim()).trim();
-        if row.is_empty() {
-            continue;
-        }
-        let argument = row.split_once(':').map_or(row, |(range, rest)| {
-            if range.starts_with(|c: char| c.is_ascii_digit())
-                && range.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            {
-                rest.trim_start()
-            } else {
-                row
-            }
-        });
-        if let Some((name, value)) = option(argument) {
-            if low(name) == "jdktlsnamedgroups" && value.trim_matches(['\'', '"']).is_empty() {
-                reader.missed(name, line, LEFT);
-            } else {
-                property(reader, name, value, line);
-            }
-        } else if names_any(row) {
-            reader.missed("", line, UNKNOWN);
-        }
-    }
 }
 
 /// What a setting has that is only written in this way for Java. `path` is its
