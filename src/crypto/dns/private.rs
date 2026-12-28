@@ -117,7 +117,8 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     if whole || line != 1 || has_material {
         identity(into, file, line, code, modulus);
     }
-    let redacted = (!whole && has_material).then(|| {
+    whole &= code.is_some();
+    let redacted = (!whole && has_material && code.is_some()).then(|| {
         let mut bytes = file.bytes.to_vec();
         for row in bytes.split_mut(|&byte| byte == b'\n') {
             let Some((tag, value)) = field(row) else {
