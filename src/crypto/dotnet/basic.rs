@@ -77,6 +77,10 @@ pub(super) struct Names {
 }
 
 impl Names {
+    pub fn is_pristine(&self) -> bool {
+        self.local.is_empty()
+    }
+
     pub fn word(&mut self, words: &mut Words, text: &str) -> Word {
         let text = super::short(text);
         let folded = text.to_lowercase();

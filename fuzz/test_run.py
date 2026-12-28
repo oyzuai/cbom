@@ -15,7 +15,15 @@ SLOW = b"==1== ERROR: libFuzzer: timeout after 6 seconds\n"
 
 
 def tool(content):
-    """Slow for a large file with SLOW in it, and broken by a short one."""
+    """Slow for a large file with SLOW in it, and broken by a short one. OTHER breaks it elsewhere."""
+    if b"OTHER" in content:
+        return 77, PANIC.replace(b"planted", b"another")
+    if b"QUOTES" in content:
+        return 77, PANIC + SLOW
+    if b"SAYS" in content:
+        return 77, PANIC.replace(b"planted", SLOW.strip())
+    if b"INLINE" in content:
+        return 77, b"it said " + SLOW
     if b"BREAKS" in content or b"SLOW" in content and len(content) < 100:
         return 77, PANIC
     return (70, SLOW) if b"SLOW" in content else (0, b"")
@@ -50,6 +58,17 @@ class Night(unittest.TestCase):
         self.assertEqual(self.shrunk("timeout-1", large, b"\0SLOW"), large)
         smaller = b"\0SLOW" + bytes(200)
         self.assertEqual(self.shrunk("timeout-2", large, smaller), smaller)
+
+    def test_a_crash_stays_the_same_crash(self):
+        large = b"\0BREAKS" + bytes(1000)
+        self.assertEqual(self.shrunk("crash-1", large, b"\0OTHER"), large)
+        self.assertEqual(self.shrunk("crash-2", large, b"\0BREAKS"), b"\0BREAKS")
+
+    def test_only_the_fuzzer_itself_says_that_a_file_is_slow(self):
+        for content, how in {b"SLOW" + bytes(100): "timeout", b"QUOTES": "crash", b"SAYS": "crash", b"INLINE": "crash"}.items():
+            path = self.folder / "crash-said"
+            path.write_bytes(content)
+            self.assertEqual(run.Find("keys", path, time.monotonic() + 100).how, how, content)
 
     def test_the_first_byte_comes_back_unless_the_find_began_there(self):
         self.assertEqual(self.shrunk("crash-1", b"\1" + bytes(1000) + b"BREAKS", b"\0BREAKS"), b"\1BREAKS")

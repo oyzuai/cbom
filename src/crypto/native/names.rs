@@ -817,13 +817,27 @@ fn start(name: &str) -> Option<Meaning> {
     if name.starts_with("crypto_") && (name.ends_with("bytes") || name.ends_with("_primitive")) {
         return None;
     }
-    let rows = STARTS.iter().filter(|row| name.starts_with(row.0));
-    let (_, algorithms, function) = rows.max_by_key(|row| row.0.len())?;
+    let (_, algorithms, function) = row(name)?;
     let all: Vec<_> = algorithms
         .iter()
         .filter_map(|name| Some((sized(name)?, *function)))
         .collect();
     (!all.is_empty()).then_some(Meaning::Uses(all))
+}
+
+fn row(name: &str) -> Option<&'static Row> {
+    let rows = STARTS.iter().filter(|row| name.starts_with(row.0));
+    rows.max_by_key(|row| row.0.len())
+}
+
+/// Whether more letters follow right behind a name that ends in small letters or
+/// digits. Rust and Go write texts without an end, so the next one follows, as in
+/// `crypto_sign_openis_used`.
+pub(super) fn runs_on(name: &str) -> bool {
+    row(name).is_some_and(|(start, ..)| {
+        start.ends_with(|last: char| last.is_ascii_lowercase() || last.is_ascii_digit())
+            && name[start.len()..].starts_with(|next: char| next.is_ascii_lowercase())
+    })
 }
 
 /// An algorithm of the tables here, which write a mode and a size behind it.
@@ -888,7 +902,6 @@ pub(super) fn spelled(text: &str) -> Vec<Known> {
         "argon2d" | "argon2i" | "argon2id" => "Argon2",
         "blake2bmac" => "BLAKE2b",
         "blake2smac" => "BLAKE2s",
-        "blake2b-160" | "blake2b-256" | "blake2b-384" | "blake2b-512" => "BLAKE2b",
         "chacha20-poly1305" => "ChaCha20-Poly1305",
         "xchacha20-poly1305" => "XChaCha20-Poly1305",
         "cmac" => "CMAC",
@@ -1208,7 +1221,7 @@ mod tests {
             ("EVP_md5", &["MD5"][..]),
             ("EVP_sha3_256", &["SHA3-256"]),
             ("EVP_sha512_256", &["SHA-512/256"]),
-            ("EVP_blake2b512", &["BLAKE2b"]),
+            ("EVP_blake2b512", &["BLAKE2b-512"]),
             ("EVP_md5_sha1", &["MD5", "SHA-1"]),
             ("EVP_aes_256_gcm", &["AES-GCM-256"]),
             ("EVP_aes_128_cfb8", &["AES-CFB-128"]),
@@ -1274,6 +1287,22 @@ mod tests {
             ("hash", &[]),
         ] {
             assert_eq!(names(&spelled(text)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_runs_into_the_next_text_is_seen() {
+        for (name, expected) in [
+            ("crypto_sign_openis_used_elsewhere", true),
+            ("crypto_sign_open", false),
+            ("crypto_sign_open_detached", false),
+            ("crypto_auth_hmacsha512256", false),
+            ("AES_cbc_encrypt", false),
+            ("SHA256_Init", false),
+            ("wc_AesGcmEncrypt", false),
+            ("printf", false),
+        ] {
+            assert_eq!(runs_on(name), expected, "{name}");
         }
     }
 

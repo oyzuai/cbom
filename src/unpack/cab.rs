@@ -10,7 +10,7 @@ use super::{
 };
 use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     io::{self, Read},
 };
 
@@ -33,7 +33,7 @@ pub fn size(head: &[u8]) -> Option<u64> {
 }
 
 /// By what they are called in a cabinet, the names of files where they belong.
-pub type Names = HashMap<String, String>;
+pub type Names = BTreeMap<String, String>;
 
 struct Folder {
     start: u64,

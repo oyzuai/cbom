@@ -682,6 +682,7 @@ fn of_text(text: &str) -> u8 {
 #[derive(Default)]
 pub(super) struct Openings {
     pub calls: Vec<Opening>,
+    pub iterations: BTreeMap<(usize, usize), i64>,
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
     /// The programs that it starts, with the index of the method.
@@ -698,7 +699,11 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     };
     let mut members = assembly.members.values();
     let is_started = assembly.members.values().any(starts);
-    if !is_started && !members.any(|member| opens(member).is_some() || is_client(member)) {
+    if !is_started
+        && !members.any(|member| {
+            opens(member).is_some() || is_client(member) || super::is_password_call(member)
+        })
+    {
         return Some(Openings::default());
     }
     let mut program = Program::default();
@@ -706,6 +711,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let mut found = Vec::new();
     let mut reached = Vec::new();
     let mut handed = Vec::new();
+    let mut iterations = BTreeMap::new();
     for (index, method) in assembly.methods.iter().enumerate() {
         budget.spend(8 * method.code.len())?;
         let mut run = Run {
@@ -721,6 +727,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             found: &mut found,
             reached: &mut reached,
             handed: &mut handed,
+            iterations: &mut iterations,
         };
         run.follow(method.code, method.token)?;
     }
@@ -778,6 +785,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     });
     Some(Openings {
         calls: known.collect(),
+        iterations,
         is_handed: handed.iter().any(|value| program.is_tls(value)),
         commands,
     })
@@ -803,6 +811,7 @@ struct Run<'a, 'b> {
     reached: &'b mut Vec<u32>,
     /// What is given to something that may connect to it.
     handed: &'b mut Vec<Value>,
+    iterations: &'b mut BTreeMap<(usize, usize), i64>,
 }
 
 impl Run<'_, '_> {
@@ -1133,6 +1142,21 @@ impl Run<'_, '_> {
         given.reverse();
         let value = match self.assembly.members.get(&token) {
             Some(member) => {
+                if super::is_password_call(member) {
+                    let index = if member.name == ".ctor" || shape.arguments.get(2) == Some(&0x08) {
+                        2
+                    } else {
+                        3
+                    };
+                    if shape.arguments.get(index) == Some(&0x08) {
+                        let own = given.len() - shape.arguments.len();
+                        if let Some(number) = given.get(own + index).and_then(|value| value.number)
+                        {
+                            self.budget.spend(64)?;
+                            self.iterations.insert((self.method, at), i64::from(number));
+                        }
+                    }
+                }
                 let text = match command_member(member) {
                     Some(called) if self.program.notes.is_on => self.noted(called, shape, &given),
                     _ => Text::Open,
