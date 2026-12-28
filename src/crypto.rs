@@ -788,22 +788,24 @@ impl Cryptography {
 }
 
 /// Something about files, how many there are, and the first one.
-type Reasons = BTreeMap<(String, Option<String>), (usize, String)>;
+type Reasons = BTreeMap<String, (usize, String)>;
 
 fn add(reasons: &mut Reasons, path: &str, reason: &str, distinct: bool) {
-    let mut key = (
-        shortened(reason, MAX_NAME).into_owned(),
-        distinct.then(|| path.to_owned()),
-    );
+    let mut key = shortened(reason, MAX_NAME).into_owned();
+    if distinct {
+        key.push('\0');
+        key.push_str(path);
+    }
     if reasons.len() >= MAX_REASONS && !reasons.contains_key(&key) {
-        key = ("could not be read for yet other reasons".into(), None);
+        key = "could not be read for yet other reasons".into();
     }
     let entry = reasons.entry(key);
     entry.or_insert_with(|| (0, path.to_owned())).0 += 1;
 }
 
 fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
-    let lines = reasons.iter().map(|((reason, _), (count, first))| {
+    let lines = reasons.iter().map(|(key, (count, first))| {
+        let reason = key.split('\0').next().unwrap_or_default();
         let prefix = if *count == 1 {
             String::new()
         } else {
@@ -813,7 +815,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
             let path = crate::text::coverage_path(first, &prefix, reason);
             if path.is_empty() {
                 return match count {
-                    1 => reason.clone(),
+                    1 => reason.to_owned(),
                     _ => format!("{count} times: {reason}"),
                 };
             }

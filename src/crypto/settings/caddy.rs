@@ -379,17 +379,10 @@ fn directive(
             }
             Scope::Tls
         }
-        (Scope::Tls | Scope::Global, "key_type") => {
-            list(reader, name, name, args, line, opens, KEYS, 1);
-            Scope::Other
-        }
-        (Scope::Tls, "curves" | "ciphers" | "protocols") | (Scope::Http, "tls_curves") => {
-            let (known, words, max) = match name {
-                "curves" | "tls_curves" => ("curves", CURVES, MAX_WORDS),
-                "ciphers" => ("ciphers", CIPHERS, MAX_WORDS),
-                _ => ("protocols", PROTOCOLS, 2),
-            };
-            list(reader, known, name, args, line, opens, words, max);
+        (Scope::Tls | Scope::Global, "key_type")
+        | (Scope::Tls, "curves" | "ciphers" | "protocols")
+        | (Scope::Http, "tls_curves") => {
+            list(reader, name, args, line, opens);
             Scope::Other
         }
         (Scope::Tls, "client_auth") => {
@@ -400,63 +393,8 @@ fn directive(
             );
             Scope::Deferred
         }
-        (
-            Scope::Tls,
-            "alpn"
-            | "ca"
-            | "ca_root"
-            | "dns"
-            | "dns_ttl"
-            | "dns_challenge_override_domain"
-            | "eab"
-            | "force_automate"
-            | "get_certificate"
-            | "insecure_secrets_log"
-            | "issuer"
-            | "load"
-            | "on_demand"
-            | "propagation_delay"
-            | "propagation_timeout"
-            | "renewal_window_ratio"
-            | "resolvers"
-            | "reuse_private_keys",
-        ) => {
-            reader.missed_at(name, line, "sets a Caddy TLS option that is not read yet");
-            Scope::Deferred
-        }
-        (Scope::Tls, _) => {
-            reader.missed_at(name, line, UNKNOWN);
-            Scope::Deferred
-        }
-        (
-            Scope::Global,
-            "auto_https"
-            | "cert_issuer"
-            | "acme_ca"
-            | "acme_ca_root"
-            | "acme_dns"
-            | "acme_eab"
-            | "cert_lifetime"
-            | "default_sni"
-            | "dns"
-            | "ech"
-            | "fallback_sni"
-            | "local_certs"
-            | "ocsp_interval"
-            | "ocsp_stapling"
-            | "on_demand_tls"
-            | "pki"
-            | "preferred_chains"
-            | "renew_interval"
-            | "renewal_window_ratio"
-            | "skip_install_trust"
-            | "storage"
-            | "storage_clean_interval"
-            | "tls_automate_names"
-            | "tls_resolvers",
-        )
-        | (Scope::Other, "listener_wrappers" | "strict_sni_host")
-            if parent == "servers" || scope == Scope::Global =>
+        (Scope::Tls, _) | (Scope::Other, "listener_wrappers" | "strict_sni_host")
+            if scope == Scope::Tls || parent == "servers" =>
         {
             reader.missed_at(name, line, "sets a Caddy TLS option that is not read yet");
             Scope::Deferred
@@ -526,58 +464,27 @@ fn directive(
             }
             Scope::Deferred
         }
-        (
-            Scope::Site | Scope::Handlers,
-            "abort"
-            | "bind"
-            | "copy_response"
-            | "copy_response_headers"
-            | "encode"
-            | "error"
-            | "file_server"
-            | "fs"
-            | "header"
-            | "intercept"
-            | "log"
-            | "log_append"
-            | "log_level"
-            | "log_name"
-            | "log_skip"
-            | "map"
-            | "method"
-            | "metrics"
-            | "php_fastcgi"
-            | "push"
-            | "redir"
-            | "request_body"
-            | "request_header"
-            | "respond"
-            | "rewrite"
-            | "root"
-            | "templates"
-            | "timeouts"
-            | "tracing"
-            | "try_files"
-            | "uri"
-            | "vars",
-        ) => Scope::Other,
         (Scope::Site | Scope::Handlers, name) if !name.starts_with('@') => {
-            reader.missed_at(name, line, "uses a Caddy directive that is not read yet");
-            Scope::Deferred
+            let ordinary = "abort bind copy_response copy_response_headers encode error file_server
+                fs header intercept log log_append log_level log_name log_skip map method metrics
+                php_fastcgi push redir request_body request_header respond rewrite root templates
+                timeouts tracing try_files uri vars";
+            if !ordinary.split_ascii_whitespace().any(|known| name == known) {
+                reader.missed_at(name, line, "uses a Caddy directive that is not read yet");
+            }
+            Scope::Other
         }
-        (
-            Scope::Global,
-            "admin" | "debug" | "default_bind" | "email" | "events" | "filesystem" | "grace_period"
-            | "http_port" | "https_port" | "log" | "metrics" | "order" | "persist_config"
-            | "servers" | "shutdown_delay",
-        ) => Scope::Other,
-        (Scope::Global, _) => {
-            reader.missed_at(
-                name,
-                line,
-                "uses a Caddy global option that is not read yet",
-            );
-            Scope::Deferred
+        (Scope::Global, name) => {
+            let ordinary = "admin debug default_bind email events filesystem grace_period http_port
+                https_port log metrics order persist_config servers shutdown_delay";
+            if !ordinary.split_ascii_whitespace().any(|known| name == known) {
+                reader.missed_at(
+                    name,
+                    line,
+                    "uses a Caddy global option that is not read yet",
+                );
+            }
+            Scope::Other
         }
         (_, name) if !name.starts_with('@') && names_any(name) => {
             reader.missed_at(name, line, UNKNOWN);
@@ -587,17 +494,13 @@ fn directive(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn list(
-    reader: &mut Reader,
-    known: &str,
-    name: &str,
-    args: &[Word<'_>],
-    line: u32,
-    opens: bool,
-    supported: &[&str],
-    max: usize,
-) {
+fn list(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32, opens: bool) {
+    let (known, supported, max) = match name {
+        "key_type" => (name, KEYS, 1),
+        "curves" | "tls_curves" => ("curves", CURVES, MAX_WORDS),
+        "ciphers" => (name, CIPHERS, MAX_WORDS),
+        _ => ("protocols", PROTOCOLS, 2),
+    };
     if opens || args.is_empty() || args.len() > max {
         return reader.missed_at(name, line, BROKEN);
     }

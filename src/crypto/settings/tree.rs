@@ -109,8 +109,14 @@ impl Tree {
         self.leaves.len()
     }
 
-    pub(super) fn envoy_list(&self, level: usize, name: Option<&str>) -> Option<&'static str> {
-        if !matches!(&*self.levels[level].name, "tls_params" | "tlsParams") {
+    pub(super) fn envoy_list(
+        &self,
+        level: usize,
+        name: Option<&str>,
+        envoy_file: bool,
+    ) -> Option<&'static str> {
+        let scope = &*self.levels[level].name;
+        if !(matches!(scope, "tls_params" | "tlsParams") || envoy_file && scope.is_empty()) {
             return None;
         }
         match name {

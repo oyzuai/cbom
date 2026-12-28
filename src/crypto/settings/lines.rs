@@ -403,6 +403,10 @@ pub(super) fn postfix(reader: &mut Reader, text: &str) {
     let mut value = String::new();
     let mut last = BTreeMap::new();
     for (line, row) in (1..).zip(text.lines()) {
+        if line as usize > MAX_ROWS {
+            // An unread row could override one already seen.
+            return reader.missed("", line, TOO_MUCH);
+        }
         let part = row.trim();
         if part.is_empty() || part.starts_with('#') {
             continue;

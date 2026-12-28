@@ -45,6 +45,7 @@ struct Yaml<'t> {
     envoy_lists: BTreeMap<usize, (&'static str, u32)>,
     envoy_scalars: Vec<(&'static str, u32)>,
     is_template: bool,
+    envoy_file: bool,
     budget: &'t Budget,
     /// Brackets in brackets.
     deep: u16,
@@ -66,6 +67,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     };
     let is_template = is_template || text.contains([OPEN, OPEN_NAMED]);
     let mut yaml = Yaml::new(reader.file.budget, text, is_template);
+    yaml.envoy_file = matches!(
+        reader.file.name(),
+        "envoy.yaml" | "envoy.yml" | "envoy.json"
+    );
     match yaml.all() {
         Ok(()) => {}
         Err(Stop::Broken(line)) => reader.missed("", line, BROKEN),
@@ -112,6 +117,7 @@ impl<'t> Yaml<'t> {
             envoy_lists: BTreeMap::new(),
             envoy_scalars: Vec::new(),
             is_template,
+            envoy_file: false,
             budget,
             deep: 0,
         }
@@ -360,7 +366,7 @@ impl<'t> Yaml<'t> {
             if let Some(key) = key {
                 let made = self.tree.inside(level, Some(key));
                 let inner = self.full(made)?;
-                if let Some(name) = self.tree.envoy_list(level, Some(key)) {
+                if let Some(name) = self.tree.envoy_list(level, Some(key), self.envoy_file) {
                     self.envoy_lists.insert(inner, (name, line));
                 }
                 self.open.push(Entry {
@@ -409,7 +415,7 @@ impl<'t> Yaml<'t> {
             }
             _ => (self.plain(indent), line, false),
         };
-        if let Some(name) = self.tree.envoy_list(level, key) {
+        if let Some(name) = self.tree.envoy_list(level, key, self.envoy_file) {
             self.envoy_scalars.push((name, line));
             return Ok(());
         }
@@ -565,7 +571,11 @@ impl<'t> Yaml<'t> {
         let is_list = self.peek() == Some(b'[');
         if is_list && key.is_none() {
             self.envoy_lists.remove(&level);
-        } else if let Some(name) = self.tree.envoy_list(level, key).filter(|_| !is_list) {
+        } else if let Some(name) = self
+            .tree
+            .envoy_list(level, key, self.envoy_file)
+            .filter(|_| !is_list)
+        {
             self.envoy_scalars.push((name, self.line));
         }
         self.deep += 1;
@@ -628,7 +638,7 @@ impl<'t> Yaml<'t> {
                 (word, false)
             }
         };
-        if let Some(name) = self.tree.envoy_list(level, key) {
+        if let Some(name) = self.tree.envoy_list(level, key, self.envoy_file) {
             self.envoy_scalars.push((name, line));
             return Ok(());
         }
