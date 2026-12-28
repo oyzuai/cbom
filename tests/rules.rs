@@ -387,6 +387,223 @@ fn nist_all_classical_tls_groups_and_a_mixed_list() {
     );
 }
 
+fn offered_group_place(line: u64) -> Value {
+    json!({"location":"nginx.conf","line":line,"symbol":"ssl_ecdh_curve","additionalContext":"config"})
+}
+
+fn offered_x25519(lines: &[u64]) -> Value {
+    let mut component = algorithm(
+        "X25519",
+        json!({
+            "primitive":"key-agree","algorithmFamily":"ECDH","parameterSetIdentifier":"X25519",
+            "classicalSecurityLevel":128
+        }),
+    );
+    component["evidence"]["occurrences"] = json!(lines
+        .iter()
+        .copied()
+        .map(offered_group_place)
+        .collect::<Vec<_>>());
+    component
+}
+
+fn offered_modern(name: &str, line: u64) -> Value {
+    let properties = if name.starts_with("ML-KEM-") {
+        json!({"primitive":"kem","algorithmFamily":"ML-KEM","parameterSetIdentifier":"768"})
+    } else {
+        json!({"primitive":"key-agree"})
+    };
+    let mut component = algorithm(name, properties);
+    component["evidence"]["occurrences"] = json!([offered_group_place(line)]);
+    component
+}
+
+/// The protocol asset in #175 aggregates group names. Each group asset carries
+/// the place where that group was offered.
+fn offered_tls(lines: &[u64], groups: &[&str]) -> Value {
+    let mut component = protocol(None, None);
+    component["evidence"]["occurrences"] = json!(lines
+        .iter()
+        .copied()
+        .map(offered_group_place)
+        .collect::<Vec<_>>());
+    component["cryptoProperties"]["protocolProperties"]["cipherSuites"] =
+        json!([{"tlsGroups":groups}]);
+    let mut properties = vec![json!({"name":"oyzu-cbom:groups-from","value":"config"})];
+    properties.extend(
+        groups
+            .iter()
+            .map(|group| json!({"name":"oyzu-cbom:group-allowed","value":group})),
+    );
+    component["properties"] = json!(properties);
+    component
+}
+
+fn check_offered_tls(files: &Files, components: &[Value]) -> Value {
+    let mut saved = bill(Value::Null);
+    saved["components"] = json!(components);
+    let input = files.write("offered.cdx.json", saved.to_string());
+    dated_check(&input, "nist-ir-8547".as_ref(), Some("2036-01-01"))
+}
+
+#[test]
+fn saved_tls_group_offers_follow_the_choices_in_each_setting() {
+    let files = Files::new("saved-tls-offers");
+    let classical = offered_x25519(&[3]);
+    let hybrid = offered_modern("X25519 + ML-KEM-768", 3);
+    let mixed_groups = &["X25519", "X25519MLKEM768"];
+    let report = check_offered_tls(
+        &files,
+        &[
+            offered_tls(&[3], mixed_groups),
+            classical.clone(),
+            hybrid.clone(),
+        ],
+    );
+    assert_eq!(report["status"], 0, "{report}");
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["unknown"], 1, "{tls}");
+    assert!(
+        tls["unknown_at"]
+            .to_string()
+            .contains("offers both classical and hybrid"),
+        "{tls}"
+    );
+    let ecdh = rule(&report, "ecdh-transition");
+    assert_eq!(ecdh["broken"], 0, "{ecdh}");
+    assert!(
+        ecdh["unknown_at"].to_string().contains("nginx.conf:3"),
+        "{ecdh}"
+    );
+    assert!(
+        ecdh["unknown_at"]
+            .to_string()
+            .contains("offers both classical and hybrid"),
+        "{ecdh}"
+    );
+
+    let report = check_offered_tls(&files, &[classical, offered_tls(&[3], &["X25519"])]);
+    assert_eq!(report["status"], 3, "{report}");
+    assert_eq!(rule(&report, "tls-key-exchange-transition")["broken"], 1);
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 0);
+
+    for (names, algorithm) in [
+        (&["X25519MLKEM768"][..], hybrid.clone()),
+        (&["MLKEM768"][..], offered_modern("ML-KEM-768", 3)),
+    ] {
+        let report = check_offered_tls(&files, &[algorithm, offered_tls(&[3], names)]);
+        assert_eq!(report["status"], 0, "{report}");
+        let tls = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(tls["unknown"], 0, "{tls}");
+        assert_eq!(tls["kept"], 2, "{tls}");
+    }
+
+    let report = check_offered_tls(
+        &files,
+        &[
+            offered_tls(&[3, 9], mixed_groups),
+            offered_x25519(&[3, 9]),
+            hybrid,
+        ],
+    );
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["broken_at"], json!(["nginx.conf:9"]), "{tls}");
+    assert!(
+        tls["unknown_at"].to_string().contains("nginx.conf:3"),
+        "{tls}"
+    );
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 0, "{report}");
+}
+
+#[test]
+fn saved_tls_offers_leave_program_calls_independent() {
+    let files = Files::new("saved-tls-and-call");
+    let mut x25519 = offered_x25519(&[3]);
+    x25519["evidence"]["occurrences"].as_array_mut().unwrap().push(json!({
+        "location":"server.go","line":7,"symbol":"crypto/ecdh.X25519","additionalContext":"own-call"
+    }));
+    let report = check_offered_tls(
+        &files,
+        &[
+            x25519,
+            offered_tls(&[3], &["X25519", "X25519MLKEM768"]),
+            offered_modern("X25519 + ML-KEM-768", 3),
+        ],
+    );
+    assert_eq!(report["status"], 3, "{report}");
+    let ecdh = rule(&report, "ecdh-transition");
+    assert_eq!(ecdh["broken_at"], json!(["server.go:7"]), "{ecdh}");
+    assert_eq!(
+        rule(&report, "tls-key-exchange-transition")["broken"],
+        0,
+        "{report}"
+    );
+}
+
+#[test]
+fn unlinked_or_omitted_tls_group_places_stay_unknown() {
+    let files = Files::new("saved-tls-unlinked");
+    let tls = offered_tls(&[3, 9], &["X25519", "X25519MLKEM768"]);
+    let hybrid = offered_modern("X25519 + ML-KEM-768", 3);
+    let mut without_line = offered_x25519(&[3]);
+    without_line["evidence"]["occurrences"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("line");
+    let mut omitted = offered_x25519(&[3]);
+    omitted["properties"] =
+        json!([{"name":"oyzu-cbom:occurrences","value":"2 in nginx.conf, 1 listed"}]);
+    for classical in [without_line, omitted] {
+        let report = check_offered_tls(&files, &[tls.clone(), classical, hybrid.clone()]);
+        assert_eq!(report["status"], 0, "{report}");
+        for id in ["ecdh-transition", "tls-key-exchange-transition"] {
+            let row = rule(&report, id);
+            assert_eq!(row["broken"], 0, "{row}");
+            assert!(
+                row["unknown_at"]
+                    .to_string()
+                    .contains("cannot tell which TLS groups belong"),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn saved_tls_hybrids_use_exact_aliases() {
+    let files = Files::new("saved-tls-aliases");
+    for (compact, expanded) in [
+        ("X25519MLKEM768", "X25519 + ML-KEM-768"),
+        ("SecP256r1MLKEM768", "secp256r1 + ML-KEM-768"),
+        ("SecP384r1MLKEM1024", "secp384r1 + ML-KEM-1024"),
+    ] {
+        for (named, reported) in [(compact, expanded), (expanded, compact)] {
+            let report = check_offered_tls(
+                &files,
+                &[offered_tls(&[3], &[named]), offered_modern(reported, 3)],
+            );
+            assert_eq!(report["status"], 0, "{report}");
+            assert_eq!(
+                rule(&report, "tls-key-exchange-transition")["unknown"],
+                0,
+                "{report}"
+            );
+            assert_eq!(rule(&report, "ecdh-transition")["kept"], 1, "{report}");
+        }
+    }
+    let fake = "X25519 + ML-KEM-512";
+    let report = check_offered_tls(
+        &files,
+        &[offered_tls(&[3], &[fake]), offered_modern(fake, 3)],
+    );
+    assert_eq!(
+        rule(&report, "tls-key-exchange-transition")["unknown"],
+        1,
+        "{report}"
+    );
+    assert_eq!(rule(&report, "ecdh-transition")["kept"], 0, "{report}");
+}
+
 #[test]
 fn nist_cipher_and_hash_rows_distinguish_legacy_use() {
     let files = Files::new("nist-symmetric");
