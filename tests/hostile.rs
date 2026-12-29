@@ -6245,6 +6245,7 @@ fn csharp_source_is_read_as_csharp_reads_it() {
     for (text, names) in [
         ("using X = System.Security.Cryptography.MD5; class A { object a = X.Create(); }", &["MD5"][..]),
         ("using static System.Security.Cryptography.MD5; class A { object a = Create(); }", &["MD5"]),
+        ("using Sodium; class A { byte[] F(byte[] a) => CryptoHash.Sha256(a); }", &["SHA-256"]),
         ("namespace System.Security.Cryptography; class A { object a = MD5.Create(); }", &["MD5"]),
         ("namespace System.Security { using Cryptography; class A { object a = MD5.Create(); } }", &["MD5"]),
         ("using System.Security.Cryptography; class MD5 { static object Create() => null; }
@@ -6276,6 +6277,7 @@ fn csharp_source_says_what_it_does_not_follow() {
         "using System.Security.Cryptography; class A { void F(string a) { HashAlgorithm.Create(a); } }",
         "using System.Security.Cryptography; class A { void F(string a) { ECCurve.CreateFromFriendlyName(a); } }",
         "using BCrypt.Net; class A { void F(string a) { BCrypt.HashPassword(a); } }",
+        "using Sodium; class A { string F(byte[] a) => Utilities.BinaryToHex(a); }",
         "using System.Runtime.InteropServices; class A { [DllImport(\"libcrypto\")] static extern int MD5(); }",
         "namespace Org.BouncyCastle.Crypto { class A { } }",
     ] {
@@ -12146,6 +12148,266 @@ fn source_that_is_all_numbers_is_cheap() {
 }
 
 #[test]
+fn csharp_library_calls_resolve_their_owners() {
+    let mut detector = Cryptography::of_source([]);
+    let name = "dotnet-library-calls.zip";
+    let answer = walk::bytes(&built(name), name, &mut [&mut detector], Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "bcrypt", "{answer}");
+    let places = found[0]["occurrences"].as_array().unwrap();
+    let lines: BTreeSet<_> = places.iter().map(|p| p["line"].as_u64().unwrap()).collect();
+    assert_eq!(lines, BTreeSet::from([8, 9, 10]), "{answer}");
+    let parts = unread(&answer);
+    assert!(parts.contains("Example.Unlisted.Jwt"), "{answer}");
+    assert!(
+        parts.contains("Example.Vendor.Cryptography.Tool"),
+        "{answer}"
+    );
+    assert!(parts.contains("Sodium.Utilities"), "{answer}");
+}
+
+#[test]
+fn assembly_library_calls_use_the_same_meanings() {
+    let one = Assembly {
+        uses: ("BCrypt.Net", "BCrypt"),
+        member: "HashPassword",
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &one.build(), Limits::default());
+    assert!(finds(&answer, "bcrypt"), "{answer}");
+    let unknown = Assembly {
+        uses: ("Sodium", "Utilities"),
+        member: "BinaryToHex",
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &unknown.build(), Limits::default());
+    assert!(unread(&answer).contains("Sodium.Utilities"), "{answer}");
+
+    let digest = Assembly {
+        uses: ("Org.BouncyCastle.Crypto.Digests", "Sha256Digest"),
+        member: ".ctor",
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &digest.build(), Limits::default());
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "SHA-256", "{answer}");
+    assert_eq!(
+        found[0]["occurrences"].as_array().unwrap().len(),
+        1,
+        "{answer}"
+    );
+}
+
+#[test]
+fn csharp_known_imports_keep_their_coverage_reason() {
+    for (source, library) in [
+        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object F(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); }", "NSec.Cryptography"),
+        ("using Sodium; using Microsoft.Extensions.Logging; class A { string F(byte[] b) => Utilities.BinaryToHex(b); }", "Sodium"),
+        ("using HashLib; using Newtonsoft.Json; class A { object F() => HashFactory.Crypto.CreateSHA256(); }", "HashLib"),
+        ("using Isopoh.Cryptography.Argon2; using Newtonsoft.Json; class A { object F() => new Argon2Config(); }", "Isopoh.Cryptography"),
+        ("using MimeKit.Cryptography; using Microsoft.Extensions.Logging; class A { object F() => new TemporarySecureMimeContext(); }", "MimeKit.Cryptography"),
+        ("using Microsoft.AspNetCore.Authentication.JwtBearer; using Microsoft.Extensions.Logging; class A { void F(Services s) => s.AddAuthentication().AddJwtBearer(); }", "Microsoft.AspNetCore.Authentication.JwtBearer"),
+        ("using Org.BouncyCastle.Crypto.Engines; using Newtonsoft.Json; class A { object F() => new CamelliaLightEngine(); }", "Org.BouncyCastle"),
+        ("using Org.BouncyCastle.Security; using Microsoft.Extensions.Logging; class A { object F() => new SecureRandom(); }", "Org.BouncyCastle"),
+        ("using NSec.Cryptography; class A { int F() => 1; }", "NSec.Cryptography"),
+        ("using N = NSec.Cryptography; using Newtonsoft.Json; class A { int F() => 1; }", "NSec.Cryptography"),
+        ("using static NSec.Cryptography.HashAlgorithm; class A { int F() => 1; }", "NSec.Cryptography"),
+        ("namespace App { using NSec.Cryptography; using Newtonsoft.Json; class A { object F(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); } }", "NSec.Cryptography"),
+        ("using NSec.Cryptography; using Newtonsoft.Json; class A { object Known => HashAlgorithm.Sha256; object Other(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); }", "NSec.Cryptography"),
+        ("using static NSec.Cryptography.HashAlgorithm; class A { object Known => Sha256; object Other => NewHashAlgorithm(); }", "NSec.Cryptography"),
+    ] {
+        let answer = csharp_source(source);
+        assert_eq!(state(&answer), "partial", "{source}\n{answer}");
+        assert!(unread(&answer).contains(library), "{source}\n{answer}");
+    }
+
+    let clean = csharp_source("using Newtonsoft.Json; using Microsoft.Extensions.Logging; class A { object F() => JsonConvert.SerializeObject(1); }");
+    assert_eq!(state(&clean), "covered", "{clean}");
+    assert!(used(&clean).is_empty(), "{clean}");
+    let mapped = csharp_source("using NSec.Cryptography; using Newtonsoft.Json; class A { object F() => HashAlgorithm.Sha256; }");
+    assert_eq!(state(&mapped), "covered", "{mapped}");
+    assert_eq!(used(&mapped), ["SHA-256"], "{mapped}");
+}
+
+#[test]
+fn csharp_extern_aliases_name_the_assembly_root() {
+    let answer = csharp_source(
+        "extern alias Bouncy;
+         using Bouncy::Org.BouncyCastle.Crypto.Engines;
+         class A { object F() => new RC4Engine(); object D() => new Bouncy::Org.BouncyCastle.Crypto.Engines.DesEngine(); }",
+    );
+    assert_eq!(used(&answer), ["DES", "RC4"], "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn csharp_nsecs_truncated_sha512_has_a_distinct_name() {
+    let answer =
+        csharp_source("class A { object F() => NSec.Cryptography.HashAlgorithm.Sha512_256; }");
+    assert_eq!(
+        used(&answer),
+        ["SHA-512 (truncated to 256 bits)"],
+        "{answer}"
+    );
+}
+
+#[test]
+fn csharp_global_using_reaches_the_file_with_the_call() {
+    let bytes = zip(&[
+        (
+            "Calls.cs",
+            b"using Newtonsoft.Json; class A { object F(AeadAlgorithm a, Key k) => a.Encrypt(k, null, null, null); }",
+        ),
+        ("Imports.cs", b"global using NSec.Cryptography;"),
+    ]);
+    let mut detector = Cryptography::of_source([]);
+    let answer = walk::bytes(
+        &bytes,
+        "global.zip",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let parts = unread(&answer);
+    assert!(
+        parts.contains("Calls.cs") && parts.contains("NSec.Cryptography"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn dotnet_assembly_library_reasons_use_one_example() {
+    let bytes = Assembly {
+        uses: ("Sodium", "Utilities"),
+        member: "BinaryToHex",
+        methods: 5,
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &bytes.build(), Limits::default());
+    let why = unread(&answer);
+    assert!(why.contains("Sodium.Utilities"), "{answer}");
+    assert!(!why.contains("5 times"), "{answer}");
+
+    let bytes = Assembly {
+        uses: ("Microsoft.IdentityModel.Tokens", "EpochTime"),
+        member: "GetIntDate",
+        ..Assembly::default()
+    };
+    let answer = scan("calls.dll", &bytes.build(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(used(&answer).is_empty(), "{answer}");
+}
+
+#[test]
+fn dotnet_library_calls_read_literals_at_the_call() {
+    for (expr, expected) in [
+        (
+            r#"Org.BouncyCastle.Security.DigestUtilities.GetDigest("SHA-1")"#,
+            &["SHA-1"][..],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.CipherUtilities.GetCipher("DESEDE/CBC/PKCS5Padding")"#,
+            &["3DES-CBC"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.CipherUtilities.GetCipher("AES/GCM/NoPadding")"#,
+            &["AES-GCM"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.MacUtilities.GetMac("HMACSHA1")"#,
+            &["HMAC-SHA-1"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.MacUtilities.GetMac("HMAC-SHA256")"#,
+            &["HMAC-SHA-256"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.SignerUtilities.GetSigner("SHA1withRSA")"#,
+            &["RSASSA-PKCS1", "SHA-1"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.SignerUtilities.GetSigner("SHA-256withECDSA")"#,
+            &["ECDSA", "SHA-256"],
+        ),
+        (
+            r#"Org.BouncyCastle.Security.GeneratorUtilities.GetKeyPairGenerator("EC")"#,
+            &["EC"],
+        ),
+        (
+            r#"new Microsoft.IdentityModel.Tokens.SigningCredentials(null, "RS256")"#,
+            &["RSASSA-PKCS1", "SHA-256"],
+        ),
+        (
+            r#"new Microsoft.IdentityModel.Tokens.SigningCredentials(null, Microsoft.IdentityModel.Tokens.SecurityAlgorithms.HmacSha256)"#,
+            &["HMAC-SHA-256"],
+        ),
+    ] {
+        let answer = csharp_source(&format!("class A {{ object F() => {expr}; }}"));
+        assert_eq!(used(&answer), expected, "{expr}\n{answer}");
+        assert_eq!(state(&answer), "covered", "{expr}\n{answer}");
+    }
+    for unlisted in [
+        r#"DigestUtilities.GetDigest("unlisted")"#,
+        r#"CipherUtilities.GetCipher("unlisted/CBC/NoPadding")"#,
+        r#"SignerUtilities.GetSigner("SHA1withUNLISTED")"#,
+        r#"SignerUtilities.GetSigner("UNLISTEDwithRSA")"#,
+        r#"MacUtilities.GetMac("HMAC-UNLISTED")"#,
+    ] {
+        let text = format!("class A {{ object F() => Org.BouncyCastle.Security.{unlisted}; }}");
+        let answer = csharp_source(&text);
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+
+    for (api, literal, expected) in [
+        (
+            ("Org.BouncyCastle.Security", "DigestUtilities"),
+            "SHA-1",
+            &["SHA-1"][..],
+        ),
+        (
+            ("Org.BouncyCastle.Security", "CipherUtilities"),
+            "DESEDE/CBC/PKCS5Padding",
+            &["3DES-CBC"][..],
+        ),
+        (
+            ("Microsoft.IdentityModel.Tokens", "SigningCredentials"),
+            "HS256",
+            &["HMAC-SHA-256"][..],
+        ),
+    ] {
+        let is_ctor = api.1 == "SigningCredentials";
+        let mut code = Vec::new();
+        if is_ctor {
+            code.push(0x14); // ldnull, for the key
+        }
+        code.extend([0x72, 1, 0, 0, 0x70]); // ldstr, user string 1
+        code.extend([if is_ctor { 0x73 } else { 0x28 }, 1, 0, 0, 0x0a, 0x2a]);
+        let built = Assembly {
+            uses: api,
+            member: if is_ctor {
+                ".ctor"
+            } else if api.1 == "DigestUtilities" {
+                "GetDigest"
+            } else {
+                "GetCipher"
+            },
+            signature: if is_ctor {
+                &[0x20, 2, 1, 0x12, 5, 0x0e]
+            } else {
+                &[0, 1, 0x1c, 0x0e]
+            },
+            code: &code,
+            literal: Some(literal),
+            ..Assembly::default()
+        };
+        let answer = scan("calls.dll", &built.build(), Limits::default());
+        assert_eq!(used(&answer), expected, "{api:?}\n{answer}");
+        assert_eq!(state(&answer), "covered", "{api:?}\n{answer}");
+    }
+}
+
+#[test]
 fn dotnet_source_stops_at_its_limits() {
     for (name, source) in [
         (
@@ -12160,6 +12422,90 @@ fn dotnet_source_stops_at_its_limits() {
     ] {
         is_cheap_source(name, source.as_bytes());
     }
+}
+
+#[test]
+fn a_text_that_is_one_of_two_leaves_the_algorithm_open() {
+    // `isOld ? "SHA-1" : …`, and a text that only stands in for one that is missing
+    let text = [0x72, 1, 0, 0, 0x70];
+    let call = [0x28, 1, 0, 0, 0x0a, 0x2a];
+    let choice = [&[0x02, 0x2d, 7][..], &text, &[0x2b, 5], &text, &call].concat();
+    let far = [
+        &[0x02, 0x3a, 10, 0, 0, 0][..],
+        &text,
+        &[0x38, 5, 0, 0, 0],
+        &text,
+        &call,
+    ];
+    let or_else = [&[0x02, 0x25, 0x2d, 6, 0x26][..], &text, &call].concat();
+    let ways = [
+        &[0x02, 0x02, 0x45, 1, 0, 0, 0, 6, 0, 0, 0, 0x26][..],
+        &text,
+        &call,
+    ];
+    let before = [&[0x02, 0x2d, 1, 0x00][..], &text, &call].concat();
+    for (code, expected) in [
+        (choice, "partial"),
+        (far.concat(), "partial"),
+        (or_else, "partial"),
+        (ways.concat(), "partial"),
+        (before, "covered"),
+    ] {
+        let built = Assembly {
+            uses: ("Org.BouncyCastle.Security", "DigestUtilities"),
+            member: "GetDigest",
+            signature: &[0, 1, 0x1c, 0x0e],
+            code: &code,
+            literal: Some("SHA-1"),
+            ..Assembly::default()
+        };
+        let answer = scan("calls.dll", &built.build(), Limits::default());
+        assert_eq!(state(&answer), expected, "{code:x?}\n{answer}");
+    }
+}
+
+#[test]
+fn csharp_library_catalog_reads_more_verified_members() {
+    for (expr, expected) in [
+        ("NSec.Cryptography.AeadAlgorithm.Aes256Gcm", "AES-GCM-256"),
+        (
+            "NSec.Cryptography.SignatureAlgorithm.Ed25519ph",
+            "Ed25519ph",
+        ),
+        (
+            "NSec.Cryptography.KeyDerivationAlgorithm.HkdfSha256",
+            "HKDF-SHA-256",
+        ),
+        ("Jose.JwsAlgorithm.RS384", "RSASSA-PKCS1"),
+        ("Jose.JweEncryption.A128GCM", "AES-GCM-128"),
+        (
+            "Microsoft.IdentityModel.Tokens.SecurityAlgorithms.Sha384Digest",
+            "SHA-384",
+        ),
+        ("new JWT.Algorithms.RS384Algorithm(null)", "RSASSA-PKCS1"),
+        (
+            "Sodium.StreamEncryption.EncryptXChaCha20(b, b, b)",
+            "XChaCha20",
+        ),
+        (
+            "BCrypt.Net.BCrypt.EnhancedHashPassword(\"example\", BCrypt.Net.HashType.SHA512)",
+            "SHA-512",
+        ),
+    ] {
+        let answer = csharp_source(&format!("class A {{ object F(byte[] b) => {expr}; }}"));
+        assert!(
+            used(&answer).iter().any(|name| name == expected),
+            "{expr}\n{answer}"
+        );
+    }
+}
+
+#[test]
+fn repeated_external_csharp_names_take_bounded_work() {
+    let calls = "External.Cryptography.Tool.Run();\n".repeat(100_000);
+    let source = format!("class A {{ void Run() {{ {calls} }} }}");
+    let said = is_cheap_source("A.cs", source.as_bytes());
+    assert!(said.contains("External.Cryptography.Tool"), "{said}");
 }
 
 #[test]

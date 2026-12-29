@@ -151,14 +151,39 @@ the cipher is made, or a key size that is a constant, is told alike in both.
 
 - `api.txt` has the types and members of .NET's own cryptography, with what they give back.
   Nothing is asked from the machine that the tool runs on.
+- `libraries.rs` gives source and assemblies the same meanings for calls of third-party
+  types. Source binds constructors, static and instance calls, method references, and
+  properties or constants through the types it knows. This includes fully qualified
+  names, `global::`, declared `extern alias` roots, namespace and type aliases, and
+  `using static`. This includes imports from another file's `global using` directives.
+  Name lookup follows the scope of the declaration or import. Project imports that
+  cannot be resolved leave coverage partial.
+- A known library import with no bound use in a file gives a reason, including when the
+  file imports another package. A call with an ambiguous owner can still give a reason
+  when other uses of the same library were bound. Both readers give one reason per known
+  library per file, with an example. A known data-only member needs no reason.
+- Calls of a known library without a matching rule give a reason. Some rules name an
+  algorithm family because the overload, argument or settings choose the variant.
+  A factory or builder can carry a known return type while its algorithm is still
+  unknown. Both readers can use a recognized string argument in selected calls, such as
+  a Bouncy Castle digest or cipher name or a signing algorithm in `SigningCredentials`.
+  The assembly reader can see that string even when the compiler inlines it. It does not
+  infer an enum choice from an untyped integer, or an algorithm from an arbitrary
+  run-time string. A call whose meaning depends on that choice still gives a reason.
+- Imports and qualified names outside the checkout can point to an unlisted library
+  when a name segment says `Crypto`, `Cryptography`, `BCrypt`, `SCrypt`,
+  `Argon2`, `JWT` or `Jose`. A declaration of the namespace alone does not account
+  for a qualified external type. The scan cannot restore generated declarations or
+  implicit imports that are absent from the checkout.
 - Of an `#if`, all choices are read when each is whole by itself. Otherwise it is the one
   that a current .NET is built with, and the file is reported as read in part if another one
   may use cryptography.
 - Lambdas, local functions, iterators and `async` methods are named after the method around
   them, in the source and in the assembly. The compiler makes types of their own from them.
-- What another library gives back isn't known. A call on it with a telling name, such as
-  `SignData`, is reported. So is a file that uses one of a list of libraries for
-  cryptography, and one that calls native code for it.
+- Calls through `dynamic`, reflection, delegates without a resolved target, external
+  extension methods and return values of other libraries can have an unknown owner.
+  A call on an unknown value with a telling name, such as `SignData`, is reported.
+  A file that calls native cryptography is also reported.
 - Names are followed through locals, constants, fields and what methods give back. What a
   method is given by those who call it is open, and is reported where an algorithm depends
   on it.

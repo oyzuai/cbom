@@ -8,6 +8,7 @@ mod checks;
 mod commands;
 mod declare;
 mod derives;
+mod libraries;
 mod numbers;
 mod pages;
 mod runtime;
@@ -30,7 +31,7 @@ use super::{
 use crate::{join::within, Budget, SPENT};
 use runtime::Version;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -172,6 +173,7 @@ struct Member {
     /// Whether it takes one of the newer types, such as `HashAlgorithmName`.
     /// Without one, a method is from before there was a choice.
     takes_value_type: bool,
+    library_options_known: bool,
 }
 
 /// A type of the assembly itself.
@@ -529,6 +531,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                     .and_then(|rest| Some(compressed(rest)?.1)),
                 ends_with_choice: signature.ends_with(&[0x02]),
                 takes_value_type: signature.contains(&0x11),
+                library_options_known: false,
             },
         );
     }
@@ -735,6 +738,27 @@ fn step_at(code: &[u8], at: usize) -> Option<usize> {
     step(code, at).map(|(next, _)| next)
 }
 
+/// Where the jumps of a method lead that can leave something on the stack.
+fn jumps(code: &[u8]) -> BTreeSet<usize> {
+    let mut all = BTreeSet::new();
+    let mut at = 0;
+    while let Some(next) = step_at(code, at) {
+        match code[at] {
+            opcode @ 0x2b..=0x44 => {
+                all.extend(addresses::target(code, at, next, opcode < 0x38));
+            }
+            0x45 => {
+                let (ways, _) = code.get(at + 5..next).unwrap_or_default().as_chunks();
+                let by = ways.iter().map(|way| i32::from_le_bytes(*way));
+                all.extend(by.filter_map(|by| next.checked_add_signed(by as isize)));
+            }
+            _ => {}
+        }
+        at = next;
+    }
+    all
+}
+
 /// One instruction, and where the next one is.
 fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
     let opcode = *code.get(at)?;
@@ -901,6 +925,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let algorithm = rust::algorithm(name).expect("marks have known names");
         into.found(algorithm, None, place);
     }
+    let mut library_gaps = libraries::Gaps::default();
     // The calls that stretch a password, and what each was told as.
     let mut derived = Vec::new();
     for (index, method) in assembly.methods.iter().enumerate() {
@@ -917,6 +942,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let caller = method.caller();
         let mut reader = Reader {
             into,
+            library_gaps: &mut library_gaps,
             place: Occurrence {
                 evidence,
                 location: file.path.to_owned(),
@@ -936,6 +962,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
         }
         let mut text = None;
+        let mut has_argument_text = false;
+        // Where jumps of the method lead, once a text needs it.
+        let mut joins = None;
         let mut number = None;
         // The numbers that each variable was set to, where each bit has a
         // meaning, and what the last instruction read of them.
@@ -949,7 +978,19 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 }
                 match assembly.members.get(&token) {
                     Some(member) => {
-                        reader.member(member, number, bits, text.as_deref(), None);
+                        file.budget
+                            .spend(member.namespace.len() + member.kind.len() + member.name.len())
+                            .ok_or(SPENT)?;
+                        // `isOld ? "SHA-1" : "SHA-256"` leaves one of two.
+                        let is_only = has_argument_text && text.is_some() && {
+                            if joins.is_none() {
+                                file.budget.spend(4 * method.code.len()).ok_or(SPENT)?;
+                            }
+                            let joins = joins.get_or_insert_with(|| jumps(method.code));
+                            !joins.contains(&offset)
+                        };
+                        let argument_text = text.as_deref().filter(|_| is_only);
+                        reader.member(member, number, bits, text.as_deref(), argument_text, None);
                         if let Some(found) = reader.derived.take() {
                             derived.push(((index, offset), member, found));
                         }
@@ -979,6 +1020,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 Step::Member(_) | Step::Store(_) => text = None,
                 _ => {}
             }
+            has_argument_text = matches!(step, Step::Text(_));
             if let (Step::Store(variable), Some(number)) = (&step, number) {
                 *variables.entry(*variable).or_insert(0) |= number;
             }
@@ -993,6 +1035,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             };
         }
     }
+    library_gaps.report(into, file.path);
     // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
     for (method, token, digest) in openings.signature_hashes {
@@ -1184,6 +1227,7 @@ fn password_work(
 /// Reads one method, and remembers what belongs to a later call.
 struct Reader<'a> {
     into: &'a mut Cryptography,
+    library_gaps: &'a mut libraries::Gaps,
     place: Occurrence,
     /// A curve is named before the key that uses it.
     curve: Option<&'static str>,
@@ -1220,15 +1264,47 @@ impl Reader<'_> {
     /// `number` is the one that was written right before the call, and `bits`
     /// those that can be set in it, also when it is in a variable.
     /// `text` is the last one that was written for it.
+    /// `argument_text` is known to be the final argument.
     fn member(
         &mut self,
         member: &Member,
         number: Option<i32>,
         bits: i32,
         text: Option<&str>,
+        argument_text: Option<&str>,
         work: Option<WorkValue>,
     ) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
+        let class = libraries::class(namespace, kind);
+        let library = || {
+            libraries::catalog(namespace)
+                .or_else(|| class.and_then(|_| libraries::catalog(&format!("{namespace}.{kind}"))))
+        };
+        if let Some(meaning) = class.and_then(|class| libraries::meaning(class, name)) {
+            let algorithms = meaning.algorithms().or_else(|| {
+                libraries::by_text(namespace, kind, name, member.arguments, argument_text?)
+            });
+            let unresolved = algorithms.is_none()
+                || !member.library_options_known
+                    && (libraries::checks_pre_hash(namespace, kind, name, member.arguments)
+                        || libraries::checks_prf(namespace, kind, name)
+                        || libraries::checks_variant(namespace, kind, name));
+            if let Some(algorithms) = algorithms {
+                for algorithm in algorithms {
+                    let mut place = self.place.clone();
+                    place.symbol = format!("{kind}.{name}");
+                    self.into.found(algorithm, function(name), place);
+                }
+            }
+            if unresolved {
+                if let Some(library) = library() {
+                    self.library_gaps.add(library, || {
+                        format!("uses {namespace}.{kind}.{name}, whose algorithm depends on its arguments or settings")
+                    });
+                }
+            }
+            return;
+        }
         let tail = name.strip_prefix("get_").unwrap_or(name);
         let known = match (namespace, kind) {
             (_, "NamedCurves") => {
@@ -1353,6 +1429,10 @@ impl Reader<'_> {
                 } else if !NEUTRAL.contains(&kind) && !kind.starts_with("Cng") {
                     self.unsure(member, "is not known");
                 }
+            } else if let Some(library) = library() {
+                self.library_gaps.add(library, || {
+                    libraries::reason(&format!("{namespace}.{kind}"))
+                });
             }
             return;
         };
@@ -1772,6 +1852,7 @@ mod tests {
             arguments: Some(arguments),
             ends_with_choice: false,
             takes_value_type: false,
+            library_options_known: false,
         };
         for (text, expected) in [
             ("SHA1", Some("SHA-1")),

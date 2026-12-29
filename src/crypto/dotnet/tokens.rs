@@ -3,7 +3,7 @@
 
 use super::{api, checks};
 use crate::Budget;
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 /// Each token takes many times what the text of a short one does.
 const MAX_TOKENS: usize = 4 << 20;
@@ -530,18 +530,24 @@ impl<'a> Scanner<'a, '_> {
                     let number = self.number();
                     self.push(number, line)?;
                 }
-                _ if is_word(byte) || byte == b'@' => {
+                _ if is_word(byte) || matches!(byte, b'@' | b'\\') => {
                     let is_plain = byte == b'@';
                     self.at += usize::from(is_plain);
                     let length = self.rest().iter().take_while(|b| is_word(**b)).count();
-                    let text = self.text.get(self.at..self.at + length);
-                    let text = text.filter(|text| !text.is_empty()).ok_or(NOT_WHOLE)?;
-                    let text = super::short(text);
+                    let text = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
+                    self.at += length;
+                    let mut text = Cow::Borrowed(text);
+                    if self.peek(0) == b'\\' || !text.is_ascii() {
+                        text = Cow::Owned(self.spelled(&text)?);
+                    }
+                    if text.is_empty() {
+                        return Err(NOT_WHOLE);
+                    }
+                    let text = super::short(&text);
                     let mut word = self.words.number(&text);
                     if is_plain && (word as usize) < WORDS.len() {
                         word = self.words.number(&format!("@{text}"));
                     }
-                    self.at += length;
                     self.push(What::Name(word), line)?;
                 }
                 _ => {
@@ -783,6 +789,27 @@ impl<'a> Scanner<'a, '_> {
         self.push(What::Text(word), line)
     }
 
+    /// A name that goes on after `start`, as the compiler compares it: letters can
+    /// be written by their numbers, and those that only say how to join or break
+    /// text don't count.
+    fn spelled(&mut self, start: &str) -> Result<String, &'static str> {
+        let mut name = start.to_owned();
+        while self.peek(0) == b'\\' {
+            if !matches!(self.peek(1), b'u' | b'U') {
+                return Err(NOT_WHOLE);
+            }
+            let mut letter = String::new();
+            self.escape(&mut letter)?;
+            let length = self.rest().iter().take_while(|b| is_word(**b)).count();
+            let more = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
+            name.push_str(&letter);
+            name.push_str(more);
+            self.at += length;
+        }
+        name.retain(|c| !is_format(c));
+        Ok(name)
+    }
+
     fn escape(&mut self, value: &mut String) -> Result<(), &'static str> {
         let kind = self.peek(1);
         self.at += 2;
@@ -820,6 +847,14 @@ impl<'a> Scanner<'a, '_> {
 
 fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+/// The characters of Unicode's class for these (Cf) that text has in practice.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+        | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
 fn memchr(byte: u8, bytes: &[u8]) -> Option<usize> {
