@@ -47,6 +47,7 @@ const RAW_BREAKS: &str = "has a raw text with a backslash at the end of a line";
 const QUOTES: &str = "has quotes that not every version of C and C++ reads the same way";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
 const BRACES: &str = "has braces that don't match, so not every call is clear";
+const BODY: &str = "has a return outside visible braces, so a declaration may be a call";
 const NESTING: &str = "has braces nested deeper than is followed";
 /// How the names of cryptographic functions start, for those that are only
 /// complete once a macro was used.
@@ -818,6 +819,7 @@ impl<'a> Reader<'a, '_> {
         let mut around: Around = None;
         let mut sides: Vec<Sides> = Vec::new();
         let mut matches = true;
+        let mut outside_return = false;
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
@@ -959,6 +961,12 @@ impl<'a> Reader<'a, '_> {
                 Sign(b'=') => is_value = true,
                 Word(word) => {
                     self.file.budget.spend(32)?;
+                    // Braces supplied by another file need not leave any unmatched
+                    // brace here. A return statement still needs a function body.
+                    outside_return |= around.is_none()
+                        && brackets == 0
+                        && at == head
+                        && matches!(*word, "return" | "co_return");
                     let innermost = around.as_deref();
                     let caller = innermost.and_then(|inside| inside.function.clone());
                     // Outside of functions, what has a type in front of it is a
@@ -984,6 +992,8 @@ impl<'a> Reader<'a, '_> {
         matches &= braces(&around) == 0;
         if self.is_unclear && !matches {
             self.reasons.insert(BRACES);
+        } else if self.is_unclear && outside_return {
+            self.reasons.insert(BODY);
         }
         Some(())
     }

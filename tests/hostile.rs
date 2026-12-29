@@ -10454,6 +10454,27 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
 }
 
 #[test]
+fn a_return_can_reveal_a_function_whose_braces_are_elsewhere() {
+    for name in ["a.c", "a.cpp"] {
+        for call in ["MD5_Init(b * c)", "MD5_Init(CTX p)"] {
+            let source = format!(
+                "#define CTX (MD5_CTX *)\nint f(int n) OPEN int a = n; a * {call}; return a; CLOSE"
+            );
+            let answer = scan(name, source.as_bytes(), Limits::default());
+            assert_eq!(state(&answer), "partial", "{source}: {answer}");
+            assert!(
+                unread(&answer).contains("return outside visible braces"),
+                "{answer}"
+            );
+        }
+    }
+    let header = "#define DONE return 0\nint MD5_Init(MD5_CTX *c);";
+    let answer = scan("a.h", header.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(!finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
 fn source_that_compilers_read_in_two_ways_says_so() {
     let raw = "auto s = R\"x(a)x\\\n\"); g(0); )x\"; int f() { g(EVP_md5()); } // \"";
     let answer = scan("a.cpp", raw.as_bytes(), Limits::default());

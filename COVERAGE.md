@@ -551,8 +551,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 - nginx and Apache don't check the certificate of a server behind them unless they are
   told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with
   `none` or `optional_no_ca`, is written (#46).
-- In C and C++ source, a call can be taken for a declaration if the braces of its
-  function come from another file or a macro (#83).
+- In C and C++ source, a call can still look like a declaration when a macro
+  supplies the braces and there is no visible return statement.
 - Bytes behind the end of a program for Windows that has no code of its own aren't
   told (#95). For other programs the answer always says that they were read in part.
 - The times, numbers and marks that a file system keeps of each file can hold

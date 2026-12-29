@@ -2137,8 +2137,8 @@ the lists under the table say what is known to go wrong.
          - nginx and Apache don't check the certificate of a server behind them unless they are\n\
          \x20 told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with\n\
          \x20 `none` or `optional_no_ca`, is written (#46).\n\
-         - In C and C++ source, a call can be taken for a declaration if the braces of its\n\
-         \x20 function come from another file or a macro (#83).\n\
+         - In C and C++ source, a call can still look like a declaration when a macro\n\
+         \x20 supplies the braces and there is no visible return statement.\n\
          - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
          \x20 told (#95). For other programs the answer always says that they were read in part.\n\
          - The times, numbers and marks that a file system keeps of each file can hold\n\
