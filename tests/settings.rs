@@ -2553,7 +2553,7 @@ fn vpn_and_kerberos_choices() {
         ("krb5.conf", "[libdefaults]\nallow_weak_crypto = true"),
     ] {
         let answer = scan(file, text);
-        assert_eq!(state(&answer), "partial", "{answer}");
+        assert_eq!(state(&answer), "not-covered", "{answer}");
         assert!(names(&answer).is_empty());
         assert!(!written(file, text).contains("PRIVATE_MARKER"));
     }
