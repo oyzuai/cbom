@@ -1839,8 +1839,8 @@ impl<'a> Follower<'a> {
                 return None;
             }
         }
-        let mut tokens = tokens().peekable();
-        while let Some(token) = tokens.next() {
+        let mut tokens = (span.0..span.1).zip(tokens()).peekable();
+        while let Some((at, token)) = tokens.next() {
             match token {
                 What::Number(_)
                 | What::Text(_)
@@ -1850,15 +1850,93 @@ impl<'a> Follower<'a> {
                     b'(' | b')' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!'
                     | b'~' | FLOAT_DIV | INT_DIV | BASIC_MOD | SHIFT,
                 ) => {}
-                What::Name(name) if is_free(name) && tokens.peek() != Some(&What::Sign(b'(')) => {
-                    // The expression names a constant directly in its declaring type.
-                    let dependency = *self.fields.get(&(node, name))?;
+                What::Name(name) if is_free(name) => {
+                    let mut last = at;
+                    let mut names = Vec::new();
+                    while matches!(tokens.peek(), Some((_, What::Sign(b'.' | SCOPE)))) {
+                        if names.len() == MAX_LINE {
+                            return None;
+                        }
+                        if names.is_empty() {
+                            names.push(name);
+                        }
+                        tokens.next();
+                        let (position, What::Name(next)) = tokens.next()? else {
+                            return None;
+                        };
+                        names.push(next);
+                        last = position;
+                    }
+                    if matches!(tokens.peek(), Some((_, What::Sign(b'(')))) {
+                        return None;
+                    }
+                    let dependency = if names.is_empty() {
+                        *self.fields.get(&(node, name))?
+                    } else {
+                        self.qualified_constant(file, field.kind, (at, last - 1), &names)?
+                    };
                     self.invariant_constant(dependency, depth + 1)?;
                 }
                 _ => return None,
             }
         }
         Some(())
+    }
+
+    fn qualified_constant(
+        &self,
+        file: usize,
+        kind: u32,
+        qualifier: Span,
+        names: &[Word],
+    ) -> Option<At> {
+        // Type lookup uses the same declarations and imports in each variant.
+        fn fields<'a>(
+            unit: &'a Unit,
+            names: &'a [Word],
+        ) -> impl Iterator<Item = (u32, Word, &'a Written)> + 'a {
+            unit.fields
+                .iter()
+                .filter(move |field| names.contains(&field.name))
+                .map(|field| (field.kind, field.name, &field.of))
+        }
+        for (source, alternatives) in self.basic_variants {
+            let primary = &self.primary_sources[*source].unit;
+            for variant in alternatives {
+                let other = &variant.unit;
+                self.budget
+                    .spend(primary.size().saturating_add(other.size()))?;
+                if primary.left_out.is_some()
+                    || other.left_out.is_some()
+                    || primary.kinds != other.kinds
+                    || primary.usings != other.usings
+                    || primary.globals != other.globals
+                    || !fields(primary, names).eq(fields(other, names))
+                    || !primary
+                        .methods
+                        .iter()
+                        .filter(|method| names.contains(&method.name))
+                        .eq(other
+                            .methods
+                            .iter()
+                            .filter(|method| names.contains(&method.name)))
+                {
+                    return None;
+                }
+            }
+        }
+        let mut walker = Walker::new(self, file, kind, qualifier);
+        walker.qualifying = true;
+        let value = walker.expression(None);
+        if !value.is_type || walker.at != qualifier.1 as usize {
+            return None;
+        }
+        let owner = self.own(&value.of)?;
+        let name = *names.last()?;
+        if self.below(owner, name, 0).is_some() {
+            return None;
+        }
+        self.field(owner, name)
     }
 
     /// Which methods make one kind of cipher and give it back.
@@ -2296,6 +2374,7 @@ struct Walker<'a, 'b, 'c> {
     returned: Option<Taker>,
     /// Finds are only noted with one.
     reader: Option<&'b mut Reader<'c>>,
+    qualifying: bool,
     /// The ciphers that are made.
     made: Vec<Algorithm>,
     /// The number of the last line where a program is started or made ready.
@@ -2322,6 +2401,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             given: Type::unknown(),
             returned: None,
             reader: None,
+            qualifying: false,
             made: Vec::new(),
             spot: None,
             caller: None,
@@ -4191,6 +4271,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
+        if self.qualifying {
+            return Value::unknown();
+        }
         let about = &self.all.unit(field.0).fields[field.1];
         if about.constant.is_some()
             && self
