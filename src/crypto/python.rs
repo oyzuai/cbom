@@ -750,17 +750,40 @@ pub(super) fn finish(into: &mut Cryptography) {
         Program::new(&modules, &folders, &mut later.names, later.loose)
     });
     time_read("resolve", || ask::everything(into, program, &of_library));
+    READ_TIMES.with_borrow_mut(|times| {
+        for (stage, elapsed) in std::mem::take(times) {
+            eprintln!("cbom-python-time {stage} {}", elapsed.as_micros());
+        }
+    });
+}
+
+static MEASURE_PYTHON: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("CBOM_MEASURE_PYTHON_TEST").is_some());
+
+thread_local! {
+    static READ_TIMES: std::cell::RefCell<
+        std::collections::BTreeMap<&'static str, std::time::Duration>
+    > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
 fn time_read<T>(stage: &str, work: impl FnOnce() -> T) -> T {
-    static ENABLED: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("CBOM_MEASURE_PYTHON_TEST").is_some());
-    if !*ENABLED {
+    if !*MEASURE_PYTHON {
         return work();
     }
     let start = std::time::Instant::now();
     let result = work();
     eprintln!("cbom-python-time {stage} {}", start.elapsed().as_micros());
+    result
+}
+
+fn time_resolution<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
+    if !*MEASURE_PYTHON {
+        return work();
+    }
+    let start = std::time::Instant::now();
+    let result = work();
+    let elapsed = start.elapsed();
+    READ_TIMES.with_borrow_mut(|times| *times.entry(stage).or_default() += elapsed);
     result
 }
 
