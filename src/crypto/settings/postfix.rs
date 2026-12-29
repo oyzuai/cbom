@@ -274,16 +274,17 @@ fn read_settings(reader: &mut Reader, settings: &Settings<'_>, service: bool) {
             | "tls_eecdh_strong_curve"
             | "tls_eecdh_ultra_curve"
             | "tls_ffdhe_auto_groups" => true,
-            "cert_file"
-            | "key_file"
-            | "chain_files"
-            | "CAfile"
-            | "CApath"
-            | "dcert_file"
-            | "dkey_file"
-            | "eccert_file"
-            | "eckey_file"
-            | "session_cache_database"
+            "cert_file" | "key_file" | "chain_files" | "CAfile" | "CApath" | "dcert_file"
+            | "dkey_file" | "eccert_file" | "eckey_file" | "trust_anchor_file" => {
+                if !family.is_empty()
+                    && !value.is_empty()
+                    && !(family == "smtpd_" && parameter == "cert_file" && value == "none")
+                {
+                    reader.missed_at(name, line, "names TLS material that was not read");
+                }
+                continue;
+            }
+            "session_cache_database"
             | "session_cache_timeout"
             | "loglevel"
             | "loglevel_parameter"

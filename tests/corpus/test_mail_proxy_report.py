@@ -27,7 +27,10 @@ class MailProxyReportTests(unittest.TestCase):
                 {
                     "type": "file",
                     "bom-ref": "artifact:1:sample",
-                    "properties": [{"name": "oyzu-cbom:coverage", "value": "covered"}],
+                    "properties": [
+                        {"name": "oyzu-cbom:coverage", "value": "partial"},
+                        {"name": "oyzu-cbom:not-read", "value": "sample:3 (option) is unresolved"},
+                    ],
                 },
                 {
                     "type": "cryptographic-asset",
@@ -49,9 +52,10 @@ class MailProxyReportTests(unittest.TestCase):
         self.assertEqual(
             read_report(bill),
             (
-                "covered",
+                "partial",
                 {("TLS", "asset", "protocol"), ("TLS", "group", "X25519"), ("TLS", "suite", "TLS_AES_128_GCM_SHA256")},
                 {("TLS", 3, "tls", "config")},
+                ["sample:3 (option) is unresolved"],
             ),
         )
         self.assertTrue(coverage_reduced("covered", "partial"))

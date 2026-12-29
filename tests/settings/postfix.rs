@@ -15,7 +15,11 @@ fn postfix_package_settings() {
          smtp_tls_session_cache_database = btree:${data_directory}/smtp_scache\n",
     );
     assert_eq!(names(&answer), ["TLS"], "{answer}");
-    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(
+        unread(&answer).contains("names TLS material that was not read"),
+        "{answer}"
+    );
     assert!(answer["findings"]["cryptography"][0]["certificate_check"].is_null());
 }
 
@@ -83,7 +87,11 @@ fn postfix_parameters_and_references() {
          smtpd_tls_chain_files = /etc/ssl/aes256.pem\n\
          smtpd_tls_loglevel = 1\n",
     );
-    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(
+        unread(&answer).contains("names TLS material that was not read"),
+        "{answer}"
+    );
     assert_eq!(names(&answer), ["SHA-256", "TLS"], "{answer}");
     let tls = &answer["findings"]["cryptography"][1];
     assert_eq!(tls["versions"], json!(["1.2", "1.3"]), "{answer}");
