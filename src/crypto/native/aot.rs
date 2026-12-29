@@ -674,6 +674,7 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
     for export in [
         "CryptoNative_EvpDigestOneShot",
         "CryptoNative_EvpCipherCreate2",
+        "CryptoNative_GetRandomBytes",
         "CryptoNative_X509FutureExport",
     ] {
         let mut into = Cryptography::new([]);
@@ -774,6 +775,7 @@ fn dotnet_10_exports_are_accounted_for() {
         "EvpPKeySignPure",
         "EvpPKeyVerifyPreEncoded",
         "EvpPKeyVerifyPure",
+        "GetRandomBytes",
         "LoadKeyFromProvider",
         "LoadPrivateKeyFromEngine",
         "LoadPublicKeyFromEngine",
