@@ -633,3 +633,32 @@ fn what_is_behind_a_gap_or_in_an_unread_attribute_is_not_gone() {
     assert!(states(&report).contains(&("MD5", "not-read")), "{report}");
     assert!(!states(&report).contains(&("MD5", "gone")), "{report}");
 }
+
+#[test]
+fn a_settings_gap_keeps_a_previous_finding_open() {
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("settings-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Caddyfile");
+    let scan = |input: &str| {
+        fs::write(&path, input).unwrap();
+        run(&["scan", path.to_str().unwrap()])
+    };
+    let old = write(
+        "settings-old",
+        &scan("example.test {\n tls {\n  curves x25519\n }\n}\n"),
+    );
+    let current = scan("example.test {\n import extra\n}\n");
+    assert!(
+        json_of(&current)
+            .to_string()
+            .contains("Caddyfile:2 (import)"),
+        "{}",
+        String::from_utf8_lossy(&current)
+    );
+    let current = write("settings-new", &current);
+    let report = json_of(&run(&["diff", &old, &current, "--format", "json"]));
+    let changes = states(&report);
+    assert!(changes.contains(&("X25519", "not-read")), "{report}");
+    assert!(!changes.contains(&("X25519", "gone")), "{report}");
+}

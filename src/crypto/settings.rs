@@ -7,6 +7,7 @@
 mod apache;
 mod batch;
 mod bicep;
+mod caddy;
 mod chef;
 mod docker;
 mod dotnet;
@@ -29,6 +30,7 @@ mod sql;
 mod suites;
 mod template;
 mod terraform;
+mod tls_groups;
 mod tomcat;
 mod toml;
 mod tree;
@@ -40,6 +42,7 @@ mod yaml;
 use super::{algorithms::size, material, Cryptography, File};
 use crate::Budget;
 use aho_corasick::AhoCorasick;
+pub(super) use caddy::CertificateFiles;
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
 use meaning::{Reader, BROKEN, NOT_READ, OTHER_SETTINGS, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
@@ -54,6 +57,9 @@ pub(super) enum Format {
     Nginx,
     Apache,
     Haproxy,
+    Stunnel,
+    Postfix,
+    Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Plain,
@@ -78,6 +84,7 @@ pub(super) enum Format {
     /// `name=value` in lines, as Java has them.
     Properties,
     AndroidPins,
+    JvmOptions,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
     /// XML of other servers for Java.
@@ -176,6 +183,21 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
+    }
+    if name.starts_with("stunnel") && name.ends_with(".conf") {
+        return Some(Format::Stunnel);
+    }
+    if name == "main.cf" {
+        return Some(Format::Postfix);
+    }
+    if name == "caddyfile" || name.ends_with(".caddyfile") {
+        return Some(Format::Caddy);
+    }
+    if name == "jvm.options"
+        || name.ends_with(".vmoptions")
+        || path.contains("jvm.options.d/") && name.ends_with(".options")
+    {
+        return Some(Format::JvmOptions);
     }
     if name == "pipfile" {
         return Some(Format::Toml);
@@ -388,6 +410,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         installed: false,
         said: 0,
         next_key: 0,
+        reason_limit: None,
     };
     match filled(&mut reader, &text, format) {
         Some(text) => of(&mut reader, &text, format),
@@ -485,6 +508,7 @@ pub(super) fn started(
         installed: place.installed,
         said: 0,
         next_key: 0,
+        reason_limit: None,
     };
     for (name, value) in place.settings {
         let work = 16 * (name.len() + value.len());
@@ -540,6 +564,7 @@ pub(super) fn command(
         installed: false,
         said: 0,
         next_key: 0,
+        reason_limit: None,
     };
     if file.budget.spend(text.len()).is_none() {
         return reader.missed("", 1, TOO_MUCH);
@@ -563,6 +588,9 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
+        Format::Stunnel => lines::stunnel(reader, &text),
+        Format::Postfix => lines::postfix(reader, &text),
+        Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
         Format::Plain | Format::Ipsec | Format::Ini | Format::Env => {
             lines::plain(reader, &text, format)
@@ -581,6 +609,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         }
         Format::Properties => java::properties(reader, &text),
         Format::AndroidPins => xml::android_pins(reader, &text),
+        Format::JvmOptions => java::vm_options(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),
@@ -635,6 +664,7 @@ fn embedded(
         installed: reader.installed,
         said: 0,
         next_key: reader.next_key,
+        reason_limit: None,
     };
     let known = known.or_else(|| format(name, text.as_bytes()));
     let fits =

@@ -186,7 +186,6 @@ const STARTS: &[Row] = &[
     ("SHA512_256", &["SHA-512/256"], None),
     ("WHIRLPOOL", &["Whirlpool"], None),
     ("X25519", &["X25519"], None),
-    ("X25519_keypair", &["X25519"], Some("keygen")),
     // libsodium. The plain names stand for what it takes by itself.
     ("crypto_aead_aes256gcm", &["AES-GCM-256"], None),
     ("crypto_aead_chacha20poly1305", &["ChaCha20-Poly1305"], None),
@@ -663,6 +662,16 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
 fn exact(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
+    if name.starts_with("X25519_") {
+        static KEYPAIR: [u8; 14] = crate::turned(b"X25519_keypair");
+        static PUBLIC: [u8; 26] = crate::turned(b"X25519_public_from_private");
+        if name.as_bytes() == crate::mark(&KEYPAIR) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, Some("keygen"))]));
+        }
+        if name.as_bytes() == crate::mark(&PUBLIC) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, None)]));
+        }
+    }
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
             let all = spelled(rest.strip_prefix("aead_").unwrap_or(rest));

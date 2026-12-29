@@ -15,10 +15,11 @@ and the folder beside it.
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
+| stunnel, Postfix, Caddy | `stunnel*.conf`, `main.cf`, and the HTTP Caddyfile |
 | OpenSSL and MySQL | `.cnf` |
 | Plain lines | `.conf`, `.cfg`, `.ini`, `.env` when no program-specific reader applies |
 | TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
-| Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
+| Java | `.properties`, `java.security`, VM options files and arguments, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
 | Android network settings | Text `network_security_config.xml` |
 | IPsec | `ipsec.conf` and `ipsec.d/*.conf` public keys and authentication settings |
 | Jetty, WildFly, Liberty | Jetty's XML and `start.d/*.ini`; `standalone.xml`, `domain.xml`, `wildfly-config.xml` and scripts for `jboss-cli`, also of JBoss EAP; `server.xml` of Liberty |
@@ -94,7 +95,8 @@ Credential values themselves are never quoted in findings or unread reasons.
 Each reader only takes its language apart. What a setting means is in one place,
 `settings/meaning.rs`, because `ssl_ciphers`, `sslCiphers` and
 `nginx.ingress.kubernetes.io/ssl-ciphers` are the same thing. Names of algorithms,
-suites and groups are in `settings/names.rs`.
+suites and groups are in `settings/names.rs`. The group code points and the
+interpretation of group lists are in `settings/tls_groups.rs`.
 
 A list of cipher suites is taken apart: each finding of TLS has the suites, and the
 algorithms in them are findings of their own at the same place. Such a finding has the
@@ -137,6 +139,62 @@ include the key algorithm and any established size, and omit the key bytes.
 References to certificates, DNS, key identifiers and separate key files give
 an unread reason. Authentication settings can identify a signature algorithm
 independently of the key.
+
+## Allowed TLS groups and suites
+
+The TLS finding lists the configured groups as allowed. Each named group also
+has its own algorithm finding with configuration evidence. These settings say
+what can be offered for negotiation. The list's order and the outcome of any
+handshake are outside the file. The IANA code points are 256–260 for the five
+`ffdhe` groups, 4587 for `SecP256r1MLKEM768`, 4588 for `X25519MLKEM768`,
+and 4589 for `SecP384r1MLKEM1024`. The reader accepts these in decimal or hex.
+See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8).
+
+- nginx `ssl_ecdh_curve` and `ssl_conf_command`, Apache `SSLOpenSSLConfCmd`,
+  OpenSSL `Groups` and `Curves`, and HAProxy `curves` and `ssl-default-*`
+  settings use the same group and cipher-suite interpretation.
+- Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists of strings.
+  Unread entries get a reason, and the reader retains the entries it understood.
+  Other YAML settings use their ordinary interpretation.
+- stunnel reads `curves`, `ciphers`, `ciphersuites`, `sslVersion*` and the TLS
+  commands it recognizes under `config = COMMAND:VALUE`. An unknown OpenSSL command
+  there gets a reason. Postfix uses the final assignment of each parameter and
+  reads explicit group lists, cipher lists and plain protocol lists. Cipher grades
+  and protocol expressions get a reason.
+- Java reads `jdk.tls.namedGroups`, `jdk.tls.client.protocols` and TLS cipher-suite
+  properties in supported command lines, `JAVA_TOOL_OPTIONS`, `jvm.options`,
+  `jvm.options.d/*.options` and `*.vmoptions`. Version prefixes in options files
+  identify conditional options. The result includes their choices without deciding
+  which Java version runs.
+
+Unknown names get a reason at the directive. A removed group does not count as an
+offer. A default group list is left to the software that supplies it.
+On a line with several nginx settings, each group selector has its own byte
+column in the occurrence context. The TLS finding and the individual group
+findings share that context.
+
+### Caddyfile
+
+The HTTP Caddyfile reader tokenizes words, quotes, backticks, heredocs, escapes,
+comments and continued lines. It tracks a leading global block, site blocks
+that open on the address line, and a single unbraced site. It follows
+`handle`, `handle_path`, `handle_errors`, `route` and `handle_response`
+blocks under proxies and `intercept`. It reports password hash schemes from
+`basic_auth` accounts.
+
+It reads `curves`, `ciphers` and `protocols` in site `tls` blocks, and
+`key_type` there and in the global options. It recognizes HTTPS upstreams
+and the HTTP transport's `tls`, final `tls_curves` list and
+`tls_insecure_skip_verify`. Caddy supplies its runtime defaults.
+
+The reader leaves coverage reasons for imports and named route invocations,
+unresolved directive and TLS choices, client certificate policies, unmodeled
+TLS options and custom directives. Settings in snippets and named routes
+remain deferred until their use can be resolved. Invalid TLS arguments, unsupported block layouts and
+unclosed blocks also get coverage reasons.
+
+The reported real-file sample counts and resource measurements were taken at
+`8dbcfeef`. The settings branch underneath this change was at `4053911c`.
 
 ## What isn't known
 
@@ -386,8 +444,8 @@ are no such numbers for the others, so their place is a judgement.
 | 4 | Make (23%), Maven (16%), Gradle (14%), CMake, Jenkins | `Makefile`, `pom.xml`, `build.gradle`, `CMakeLists.txt`, `Jenkinsfile` | Commands in them, checksums, signing. The reader for shell can be used again |
 | 5 | systemd | `*.service` | The command and variables of each program |
 | 6 | Oracle (11%) | `sqlnet.ora` | Encryption and checksums of its connections |
-| 7 | Mail: Exim, Postfix, Dovecot | `exim.conf`, `main.cf`, `master.cf`, `dovecot.conf` | TLS, how passwords are kept |
-| 8 | Proxies: Traefik, Caddy, Squid, stunnel | `traefik.toml`, `Caddyfile`, `squid.conf`, `stunnel.conf` | Settings that need the proxy's own syntax or meanings |
+| 7 | Mail: Exim, Dovecot and Postfix service overrides | `exim.conf`, `dovecot.conf`, `master.cf` | TLS, how passwords are kept |
+| 8 | Proxies: Traefik and Squid | `traefik.toml`, `squid.conf` | Settings that need the proxy's own syntax or meanings |
 | 9 | VPN: OpenVPN, WireGuard, strongSwan | `*.ovpn`, `server.conf`, `wg0.conf`, `ipsec.conf`, `swanctl.conf` | Ciphers, digests and groups |
 | 10 | Names and accounts: Samba, Kerberos, OpenLDAP, BIND | `smb.conf`, `krb5.conf`, `slapd.conf`, `named.conf` | Kinds of tickets, signing, TLS, DNSSEC |
 | 11 | More servers for Java: Spring's XML, WebLogic, traditional WebSphere, ActiveMQ | `applicationContext.xml`, `config.xml`, `security.xml`, `broker.xml` | TLS, how passwords are kept |

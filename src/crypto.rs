@@ -144,6 +144,12 @@ struct Occurrence {
 }
 
 impl Occurrence {
+    fn limit_text(&mut self) {
+        self.symbol = shown(&self.symbol);
+        self.caller = self.caller.as_deref().map(shown);
+        self.source = self.source.as_deref().map(shown);
+    }
+
     /// What it takes in memory.
     fn size(&self) -> usize {
         let more = [&self.caller, &self.source].into_iter().flatten();
@@ -460,9 +466,7 @@ impl Places {
         dotnet: Option<&mut dotnet::Files>,
     ) -> bool {
         self.checks = self.checks.max(facts.checks);
-        place.symbol = shown(&place.symbol);
-        place.caller = place.caller.as_deref().map(shown);
-        place.source = place.source.as_deref().map(shown);
+        place.limit_text();
         let size = Self::size(&place, &work);
         let key = (place, work);
         // The first few are what a reader needs most.
@@ -645,16 +649,22 @@ impl Finding {
                 out[key] = json!(value);
             }
         }
-        // What is set takes the place of what a program does by itself.
-        let (groups, from) = if !self.set_groups.is_empty() {
-            (&self.set_groups, "config")
-        } else if self.key_exchange_defaults.values().any(|entry| {
+        let runtime_source = if self.key_exchange_defaults.values().any(|entry| {
             let status = entry["status"].as_str().unwrap_or_default();
             status.starts_with(knowledge::key_exchange::BUILD)
         }) {
-            (&self.groups, "build")
+            "build"
         } else {
-            (&self.groups, "default")
+            "default"
+        };
+        let (groups, from) = if self.set_groups.is_empty() {
+            (&self.groups, runtime_source)
+        } else {
+            if !self.groups.is_empty() {
+                out["runtime_groups"] = json!(self.groups);
+                out["runtime_groups_from"] = json!(runtime_source);
+            }
+            (&self.set_groups, "config")
         };
         for (key, values) in [
             ("functions", &self.functions),
@@ -672,6 +682,9 @@ impl Finding {
         }
         if !groups.is_empty() {
             out["groups_from"] = json!(from);
+            if from == "config" {
+                out["groups_usage"] = json!("allowed");
+            }
         }
         if !self.key_exchange_defaults.is_empty() {
             let mut client_kex = false;
@@ -696,8 +709,7 @@ impl Finding {
                 .values()
                 .cloned()
                 .map(|mut entry| {
-                    let configured = !self.set_groups.is_empty()
-                        || (entry["role"] == "client" && client_kex)
+                    let configured = (entry["role"] == "client" && client_kex)
                         || (entry["role"] == "server" && server_kex);
                     if configured
                         && (entry["status"] == knowledge::key_exchange::DEFAULT
@@ -745,6 +757,8 @@ pub struct Cryptography {
         deserialize_with = "absorb::keys"
     )]
     keys: BTreeMap<(&'static str, material::KeyId), material::Key>,
+    #[serde(skip)]
+    caddy_files: settings::CertificateFiles,
     /// The names of the artifact's dependencies, in lower case, to tell their
     /// code from the project's own.
     packages: BTreeSet<String>,
@@ -1305,24 +1319,31 @@ impl Cryptography {
     }
 
     fn missed(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
-        let reason: Cow<'static, str> = reason.into();
+        self.record_missed(path, reason.into(), false);
+    }
+
+    fn missed_at(&mut self, path: &str, reason: Cow<'static, str>) {
+        self.record_missed(path, reason, true);
+    }
+
+    fn record_missed(&mut self, path: &str, reason: Cow<'static, str>, distinct: bool) {
         // All that an archive has was read, also if one of its links leads out of it.
         let leads_out = reason.starts_with("has ") && reason.ends_with(LEADS_OUT);
         if let Some(paths) = self.unread_paths.as_mut().filter(|_| !leads_out) {
             paths.mark_unread(path);
         }
         self.libraries.partial_source(path);
-        self.unread.record(path, reason, false);
+        self.unread.record(path, reason, false, distinct);
     }
 
     fn note(&mut self, path: &str, note: impl Into<Cow<'static, str>>) {
-        self.notes.record(path, note.into(), true);
+        self.notes.record(path, note.into(), true, false);
     }
 }
 
 #[derive(Default)]
 struct Reasons {
-    entries: BTreeMap<String, Reason>,
+    entries: BTreeMap<(String, Option<String>), Reason>,
     free: usize,
 }
 
@@ -1341,29 +1362,34 @@ impl Reasons {
         self.entries.is_empty()
     }
 
-    fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool) {
+    fn has(&self, text: &str) -> bool {
+        self.entries.contains_key(&(text.to_owned(), None))
+    }
+
+    fn record(&mut self, path: &str, reason: Cow<'static, str>, note: bool, distinct: bool) {
         let fixed = match reason {
-            Cow::Borrowed(text) => Some(text),
-            Cow::Owned(_) => None,
+            Cow::Borrowed(text) if !distinct => Some(text),
+            _ => None,
         };
-        let text = shortened(&reason, MAX_NAME);
+        let text = shortened(&reason, MAX_NAME).into_owned();
+        let key = (text, distinct.then(|| path.to_owned()));
         let is_full = fixed.is_none() && self.free >= MAX_REASONS;
-        if is_full && !self.entries.contains_key(text.as_ref()) {
+        if is_full && !self.entries.contains_key(&key) {
             let other = if note { OTHER_NOTES } else { OTHER_REASONS };
-            self.add(other.to_owned(), Some(other), 1, || path.to_owned());
+            self.add((other.to_owned(), None), Some(other), 1, || path.to_owned());
             return;
         }
-        self.add(text.into_owned(), fixed, 1, || path.to_owned());
+        self.add(key, fixed, 1, || path.to_owned());
     }
 
     fn add(
         &mut self,
-        text: String,
+        key: (String, Option<String>),
         fixed: Option<&'static str>,
         count: usize,
         path: impl FnOnce() -> String,
     ) {
-        match self.entries.entry(text) {
+        match self.entries.entry(key) {
             Entry::Occupied(mut entry) => {
                 let reason = entry.get_mut();
                 reason.count = reason.count.saturating_add(count);
@@ -1388,7 +1414,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
     let lines = reasons
         .entries
         .iter()
-        .map(|(reason, Reason { count, first, .. })| {
+        .map(|((reason, _), Reason { count, first, .. })| {
             let prefix = if *count == 1 {
                 String::new()
             } else {
@@ -1684,6 +1710,9 @@ impl Detector for Cryptography {
 
     fn file(&mut self, file: &File) -> Look {
         let look = self.look(file);
+        if look.is_ok() {
+            settings::CertificateFiles::remember(self, file);
+        }
         if self.is_full {
             self.missed(file.path, NO_ROOM);
         }
@@ -1699,6 +1728,7 @@ impl Detector for Cryptography {
     }
 
     fn finish(&mut self) -> Outcome {
+        settings::CertificateFiles::finish(self);
         java::finish(self);
         native::finish(self);
         go::finish(self);
@@ -1724,7 +1754,7 @@ impl Detector for Cryptography {
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");
         }
-        if self.is_full && !self.unread.entries.contains_key(NO_ROOM) {
+        if self.is_full && !self.unread.has(NO_ROOM) {
             let mut places = self.findings.values().flat_map(|one| one.places.all.keys());
             let path = places.next().map(|(place, _)| place.location.clone());
             self.missed(&path.unwrap_or_default(), NO_ROOM);
@@ -1926,7 +1956,8 @@ const LICENCES: &[&str] = &[
 ];
 
 /// Documentation and lists, among files that are text to their end.
-fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
+fn is_prose(file: &File, name: &str, extension: &str) -> bool {
+    let bytes = file.bytes;
     const ENDS: &[&str] = &["md", "rst", "adoc", "css", "map", "sf"];
     const NAMES: &[&str] = &[
         "manifest.mf",
@@ -1944,6 +1975,7 @@ fn is_prose(bytes: &[u8], name: &str, extension: &str) -> bool {
     ];
     ENDS.contains(&extension)
         || NAMES.contains(&name)
+        || material::extension::is_cose_manifest(file)
         || LICENCES.contains(&name) && licence::is_one(bytes)
         || PACKAGES.contains(&name)
         // With places that Helm's own tools fill in.
@@ -2119,7 +2151,7 @@ fn kind(file: &File) -> Kind {
     let is_inert = if is_text {
         // The linker of GNU takes these for a library.
         let is_script = extension == "so" && bytes.starts_with(b"/* GNU ld script");
-        is_script || is_prose(bytes, name, extension)
+        is_script || is_prose(file, name, extension)
     } else {
         is_system_data(bytes, file.path)
             || is_media(bytes, extension)

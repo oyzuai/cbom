@@ -186,6 +186,37 @@ pub(super) fn option(word: &str) -> Option<(&str, &str)> {
     is_java.then(|| (name, value.trim_end_matches(['"', '\''])))
 }
 
+/// One VM argument per line. Elasticsearch can prefix it with a Java version range.
+pub(super) fn vm_options(reader: &mut Reader, text: &str) {
+    if reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, super::meaning::TOO_MUCH);
+    }
+    for (line, row) in (1..).zip(text.lines()) {
+        let row = super::lines::uncommented(row.trim()).trim();
+        if row.is_empty() {
+            continue;
+        }
+        let argument = row.split_once(':').map_or(row, |(range, rest)| {
+            if range.starts_with(|c: char| c.is_ascii_digit())
+                && range.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            {
+                rest.trim_start()
+            } else {
+                row
+            }
+        });
+        if let Some((name, value)) = option(argument) {
+            if low(name) == "jdktlsnamedgroups" && value.trim_matches(['\'', '"']).is_empty() {
+                reader.missed(name, line, LEFT);
+            } else {
+                property(reader, name, value, line);
+            }
+        } else if names_any(row) {
+            reader.missed("", line, UNKNOWN);
+        }
+    }
+}
+
 /// What a setting has that is only written in this way for Java. `path` is its
 /// name with those it is in, in small letters and digits.
 pub(super) fn setting(reader: &mut Reader, of: &Setting, path: &str, value: &str) -> bool {
