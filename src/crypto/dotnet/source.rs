@@ -369,6 +369,10 @@ fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
+fn archive_folder(path: &str) -> &str {
+    path.rfind("!/").map_or("", |end| &path[..=end])
+}
+
 #[derive(Default)]
 struct BasicProject {
     root: Vec<Word>,
@@ -386,15 +390,16 @@ pub(in crate::crypto) fn basic_project(
     let before = into.dotnet.words.kept + into.dotnet.basic_names.kept;
     let project = read_basic_project(&text, &mut into.dotnet, file);
     let kept = into.dotnet.words.kept + into.dotnet.basic_names.kept - before;
-    if !into.keep(kept + file.path.len() + file.bytes.len()) {
+    let folder = folder(file.path);
+    if !into.keep(kept + file.path.len() + file.bytes.len() + folder.len()) {
         return Err(MORE_PLACES);
     }
+    into.dotnet.projects.insert(folder.to_owned());
     let (project, incomplete) = project?;
     if incomplete {
         into.missed(file.path, basic::PROJECT);
     }
-    let folder = folder(file.path).to_owned();
-    match into.dotnet.basic_projects.entry(folder) {
+    match into.dotnet.basic_projects.entry(folder.to_owned()) {
         std::collections::btree_map::Entry::Vacant(entry) => {
             entry.insert(project);
         }
@@ -911,8 +916,9 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
 }
 
 fn project_folder<'a>(projects: &BTreeSet<String>, path: &'a str) -> &'a str {
+    let root = archive_folder(path);
     let mut at = folder(path);
-    while !at.is_empty() && !projects.contains(at) {
+    while at != root && !projects.contains(at) {
         at = folder(at);
     }
     at
@@ -938,7 +944,9 @@ impl Files {
             .collect();
         let mut declared_projects = BTreeSet::new();
         for source in &self.sources {
-            if source.unit.globals.iter().any(interesting) {
+            if matches!(source.format, DotnetSource::Csharp)
+                && source.unit.globals.iter().any(interesting)
+            {
                 declared_projects.insert(project_folder(&self.projects, &source.path).to_owned());
             }
         }
@@ -948,7 +956,8 @@ impl Files {
             .filter(|source| source.deferred.is_some())
         {
             let mut at = folder(&source.path);
-            while !at.is_empty() && !folders.contains(at) {
+            let root = archive_folder(&source.path);
+            while at != root && !folders.contains(at) {
                 at = folder(at);
             }
             if !folders.contains(at)
@@ -996,12 +1005,13 @@ fn basic_project_of<'a>(
     projects: &'a BTreeMap<String, BasicProject>,
     path: &str,
 ) -> Option<&'a BasicProject> {
+    let root = archive_folder(path);
     let mut at = folder(path);
     loop {
         if let Some(project) = projects.get(at) {
             return Some(project);
         }
-        if at.is_empty() {
+        if at == root {
             return None;
         }
         at = folder(at);
@@ -1206,7 +1216,7 @@ impl<'a> Follower<'a> {
         }
         let mut declared: BTreeMap<&str, Vec<&Using>> = BTreeMap::new();
         for source in self.files {
-            if !source.unit.globals.is_empty() {
+            if matches!(source.format, DotnetSource::Csharp) && !source.unit.globals.is_empty() {
                 let all = declared
                     .entry(project_folder(projects, &source.path))
                     .or_default();
@@ -1233,15 +1243,22 @@ impl<'a> Follower<'a> {
                     }
                 }
             }
-            let globals = declared
-                .get(project_folder(projects, &source.path))
-                .map_or(&[][..], Vec::as_slice);
+            let globals = if matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
+                && !source.basic
+            {
+                declared
+                    .get(project_folder(projects, &source.path))
+                    .map_or(&[][..], Vec::as_slice)
+            } else {
+                &[]
+            };
             if self.budget.spend(globals.len()).is_some() {
                 usings.extend(globals);
             } else {
                 into.missed(&source.path, SPENT);
             }
             let mut at = folder(&source.path);
+            let root = archive_folder(&source.path);
             let mut read_bodies = unit.read_bodies || !globals.is_empty();
             loop {
                 let all = shared.get(at).map_or(&[][..], Vec::as_slice);
@@ -1256,7 +1273,7 @@ impl<'a> Follower<'a> {
                 }
                 usings.extend(all);
                 usings.extend(razor);
-                if at.is_empty() {
+                if at == root {
                     break;
                 }
                 at = folder(at);
@@ -1353,6 +1370,18 @@ impl<'a> Follower<'a> {
         offset: u32,
     ) -> Option<(Node, Option<Word>)> {
         self.budget.spend(8)?;
+        let scoped_alias =
+            if depth < 4 && !self.files[file].basic && !self.unit(file).scoped_usings.is_empty() {
+                self.usings(file, offset)
+                    .find_map(|(namespace, using)| match using {
+                        Using::Alias(alias, written) if *alias == name && !namespace.is_empty() => {
+                            Some((self.space(ROOT, namespace)??, written))
+                        }
+                        _ => None,
+                    })
+            } else {
+                None
+            };
         let mut at = node;
         let mut catalog = None;
         loop {
@@ -1370,6 +1399,11 @@ impl<'a> Follower<'a> {
                             return Some((found, None));
                         }
                     }
+                }
+            }
+            if let Some((scope, written)) = scoped_alias {
+                if scope == at {
+                    return self.walk_binding(file, at, written, depth + 1);
                 }
             }
             if at == ROOT {
