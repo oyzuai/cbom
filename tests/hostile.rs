@@ -15854,7 +15854,10 @@ fn native_allocated_clients_share_the_receiver_limit() {
     let code = format!("#include <QSslSocket>\nvoid f() {{ {assignments} }}");
     let answer = scan("example.cpp", code.as_bytes(), Limits::default());
     assert!(!finds(&answer, "TLS"), "{answer}");
-    assert!(unread(&answer).contains("connects to an address"), "{answer}");
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
 }
 
 #[test]
