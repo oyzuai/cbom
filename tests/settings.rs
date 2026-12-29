@@ -1652,6 +1652,25 @@ fn what_apache_and_haproxy_have_of_their_own() {
 }
 
 #[test]
+fn cloud_tls_cloudfront_groups_are_service_capabilities() {
+    for policy in ["TLSv1.2_2021", "TLSv1.3_2025"] {
+        let answer = scan("a.yaml", &format!("MinimumProtocolVersion: {policy}\n"));
+        let tls = &answer["findings"]["cryptography"][0];
+        assert!(tls["versions"].to_string().contains("1.3"), "{answer}");
+        assert!(!tls.to_string().contains("X25519"), "{answer}");
+        let reason = unread(&answer);
+        for text in [
+            "service",
+            "X25519MLKEM768",
+            "SecP256r1MLKEM768",
+            "TLS 1.3 only",
+        ] {
+            assert!(reason.contains(text), "{answer}");
+        }
+    }
+}
+
+#[test]
 fn cloud_tls_policy_names() {
     for (file,text,name,suite) in [
         ("a.tf", "resource \"aws_lb_listener\" \"a\" {\n ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}", "ELBSecurityPolicy-2016-08","TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),

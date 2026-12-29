@@ -54,6 +54,14 @@ class Releases(unittest.TestCase):
         with self.assertRaises(ValueError):
             cloud_tls.fingerprint(b"no table")
 
+    def test_cloudfront_watch_includes_the_service_lists_and_version_note(self):
+        page = (b"<table><tr><td>policy</td></tr></table>"
+                b"<ul><li>group-A<p>TLS 1.3 only</p></li></ul>")
+        digest = cloud_tls.fingerprint(page, lists=True)
+        for change in [page.replace(b"group-A", b"group-B"), page.replace(b"1.3", b"1.2")]:
+            self.assertNotEqual(cloud_tls.fingerprint(change, lists=True), digest)
+            self.assertEqual(cloud_tls.fingerprint(change), cloud_tls.fingerprint(page))
+
     def test_newest_of_each_line(self):
         go = ["1.27", "1.27.5", "1.27.10", "1.28rc1", "1.28beta2", "1.26.12", "1.25.9"]
         self.assertEqual(releases.newest(go, {"lines": 2, "keep": 3}), ["1.28rc1", "1.27.10", "1.26.12"])
