@@ -40,7 +40,7 @@ fn bzip2(bytes: &[u8]) -> Vec<u8> {
 
 /// A frame of LZ4 with these blocks, each as it is.
 fn lz4(blocks: &[&[u8]]) -> Vec<u8> {
-    let mut out = vec![0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0];
+    let mut out = vec![0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82];
     for block in blocks {
         out.extend((block.len() as u32 | 1 << 31).to_le_bytes());
         out.extend(*block);
@@ -229,6 +229,80 @@ fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
         is_covered("a.tar.x", &whole);
         is_reported("a.tar.x", &whole[..whole.len() - 3], "damaged");
     }
+}
+
+#[test]
+fn compressed_frames_check_sums_without_losing_their_contents() {
+    use twox_hash::{XxHash32, XxHash64};
+
+    let content = tar(&[("A.class", &md5())]);
+    let mut zstd = frame(&content);
+    zstd[4] |= 4;
+    let sum = XxHash64::oneshot(0, &content) as u32;
+    zstd.extend(sum.to_le_bytes());
+    let mut lz = vec![4, 0x22, 0x4d, 0x18, 0x7c, 0x40];
+    lz.extend((content.len() as u64).to_le_bytes());
+    lz.push((XxHash32::oneshot(0, &lz[4..]) >> 8) as u8);
+    let mut checks = vec![14];
+    for part in content.chunks(256) {
+        let packed = lz4_flex::block::compress(part);
+        lz.extend((packed.len() as u32).to_le_bytes());
+        lz.extend(&packed);
+        checks.push(lz.len());
+        lz.extend(XxHash32::oneshot(0, &packed).to_le_bytes());
+    }
+    lz.extend([0; 4]);
+    checks.push(lz.len());
+    lz.extend(XxHash32::oneshot(0, &content).to_le_bytes());
+
+    for (bytes, positions) in [(&zstd, vec![zstd.len() - 4]), (&lz, checks)] {
+        assert!(!unread(&scan("a.tar.x", bytes)).contains("checksum"));
+        for position in positions {
+            let mut changed = bytes.clone();
+            changed[position] ^= 1;
+            is_reported("a.tar.x", &changed, "wrong checksum");
+            is_found("a.tar.x", &changed);
+        }
+    }
+}
+
+#[test]
+fn compressed_frames_report_a_late_checksum_error() {
+    // Empty frame produced by zstd, with the checksum of an empty string.
+    let empty = [
+        0x28, 0xb5, 0x2f, 0xfd, 0x24, 0, 1, 0, 0, 0x99, 0xe9, 0xd8, 0x51,
+    ];
+    let content = tar(&[("hello.txt", b"hello")]);
+    for (mut many, last) in [
+        (empty.repeat(24), frame(&content)),
+        (lz4(&[]).repeat(24), lz4(&[&content])),
+    ] {
+        let at = many.len() - if many[0] == 4 { 5 } else { 1 };
+        many.extend(last);
+        is_covered("a.tar.x", &many);
+        many[at] ^= 1;
+        is_reported("a.tar.x", &many, "wrong checksum");
+    }
+}
+
+#[test]
+fn gzip_reports_unusual_flags_systems_and_changing_dates() {
+    let content = tar(&[("a.txt", b"hello")]);
+    let mut member = gzip(&content);
+    member[4..8].copy_from_slice(&1_700_000_000_u32.to_le_bytes());
+    is_covered("a.tar.gz", &member);
+    for at in [8, 9] {
+        let mut unusual = member.clone();
+        unusual[at] = 99;
+        is_reported("a.tar.gz", &unusual, "gzip header fields");
+    }
+    let mut many = Vec::new();
+    for (i, part) in content.chunks(64).enumerate() {
+        let mut member = gzip(part);
+        member[4..8].copy_from_slice(&(1_700_000_000 + i as u32).to_le_bytes());
+        many.extend(member);
+    }
+    is_reported("a.tar.gz", &many, "gzip header fields");
 }
 
 /// Every unpacker skips it, so nobody would know that it is there.

@@ -555,10 +555,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   function come from another file or a macro (#83).
 - Bytes behind the end of a program for Windows that has no code of its own aren't
   told (#95). For other programs the answer always says that they were read in part.
-- Times and sums that nothing checks, in gzip, Zstandard and LZ4 files
-  and the tables of numbers in an msi, can be made to hold something (#80,
-  #114). So can the times, numbers and marks that a file system keeps of each file
-  (#115).
+- The tables of numbers in an msi can hold something (#80). So can the times,
+  numbers and marks that a file system keeps of each file (#115).
 - The sums that packages keep of their files aren't told (#32).
 - On Windows, a file that someone else changes while it is read, and then gives its
   old time, can have the digest of other contents than those that were read (#67).
@@ -641,9 +639,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
-- The sums in LZ4 and Zstandard files, dmg images and packages
-  are not checked, so a change there isn't noticed. What is in them is read
-  as it is.
+- The sums in dmg images and packages are not checked, so a change there
+  is not noticed. What is in them is read as it is.
 - A disk image that changes while it is read is told by its size and its times. On
   a file system that only keeps whole seconds, two changes in one second are one.
 - What was deleted from a file system, such as in blocks that no file has, is not

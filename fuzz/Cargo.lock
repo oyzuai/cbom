@@ -373,6 +373,7 @@ dependencies = [
  "sha1",
  "sha2",
  "syn 2.0.119",
+ "twox-hash",
  "unicode-normalization",
  "zip",
 ]

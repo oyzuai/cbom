@@ -389,6 +389,12 @@ const SHORT: usize = 1 << 10;
 
 /// What a stream says besides what is packed in it. `file` is what the whole is called.
 pub fn aside(aside: &compress::Aside, file: &str, out: &mut dyn Out) {
+    if aside.wrong_checksum {
+        out.missed("(aside)", "has a wrong checksum");
+    }
+    if aside.unusual_gzip {
+        out.missed("(aside)", "has unusual or varying gzip header fields");
+    }
     // The usual name is that of the file before it was packed.
     let file = file.rsplit('/').next().unwrap_or_default();
     let before = file.rsplit_once('.').map_or(file, |(name, _)| name);
