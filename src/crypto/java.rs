@@ -988,7 +988,18 @@ fn uses(
     if sizes.is_empty() {
         sizes.push(None);
     }
-    for algorithm in meaning(on, name) {
+    let algorithms = meaning(on, name);
+    let password_scheme = algorithms
+        .first()
+        .is_some_and(|algorithm| match algorithm.name {
+            "PBES1" => algorithms.len() > 1,
+            "PBES2" => {
+                names::standard_pbes2(on, name)
+                    || on == "AlgorithmParameters" && name.eq_ignore_ascii_case("PBES2")
+            }
+            _ => false,
+        });
+    for algorithm in algorithms {
         if algorithm.uses_named_parameters() && !parameters.is_empty() {
             into.missed(&at.location, CHOSEN_SIZE);
             into.found(
@@ -1000,8 +1011,22 @@ fn uses(
         }
         for size in &sizes {
             let function = on.ends_with("Generator").then_some("keygen");
-            let finding = into.found(algorithm.with(*size), function, at.clone());
-            if on == "Cipher" {
+            let algorithm = algorithm.with(*size);
+            let finding = if matches!(algorithm.name, "PBES1" | "PBES2")
+                && password_scheme
+                && at.evidence != Evidence::LibraryName
+            {
+                into.found_password_scheme(algorithm, at.clone())
+            } else {
+                into.found(algorithm, function, at.clone())
+            };
+            if on == "Cipher"
+                && (matches!(algorithm.name, "PBES1" | "PBES2" | "RSA")
+                    || matches!(
+                        algorithm.primitive,
+                        Some("ae" | "block-cipher" | "key-wrap" | "pke" | "stream-cipher")
+                    ))
+            {
                 finding.paddings.extend(padding(name));
             }
             if on == "SSLContext" {

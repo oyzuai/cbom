@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="310" viewBox="0 0 820 310"
+     role="img" aria-labelledby="title description">
+  <title id="title">How rules affect a scan</title>
+  <desc id="description">Scan writes the CBOM independently. Check reads a saved CBOM.
+    The gate uses explicitly named rules, reports three answers and unread parts,
+    and returns 3 for any broken rule, 4 for a strict unknown, or 0 otherwise.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#405673"/>
+    </marker>
+  </defs>
+  <rect width="820" height="310" rx="12" fill="#f5f7fb"/>
+  <g fill="#fff" stroke="#405673" stroke-width="1.5">
+    <rect x="28" y="30" width="165" height="46" rx="8"/>
+    <rect x="28" y="102" width="165" height="46" rx="8"/>
+    <rect x="28" y="174" width="165" height="46" rx="8"/>
+    <rect x="263" y="30" width="190" height="46" rx="8"/>
+    <rect x="263" y="102" width="190" height="118" rx="8"/>
+    <rect x="524" y="102" width="268" height="118" rx="8"/>
+  </g>
+  <g fill="none" stroke="#405673" stroke-width="1.5" marker-end="url(#arrow)">
+    <path d="M193 53H260"/><path d="M207 53v54h53"/>
+    <path d="M193 125h67"/><path d="M193 197h67"/><path d="M453 161h68"/>
+  </g>
+  <g fill="#172949" font-family="system-ui,sans-serif" font-size="15" text-anchor="middle">
+    <text x="110" y="58">Scan an artifact</text>
+    <text x="110" y="130">Check a saved CBOM</text>
+    <text x="110" y="202">Named rules</text>
+    <text x="358" y="58">Write the CBOM</text>
+    <text x="358" y="146" font-weight="600">Evaluate observations</text>
+    <text x="358" y="171">Broken · Kept · Unknown</text>
+    <text x="358" y="194">Report unread parts</text>
+  </g>
+  <g fill="#172949" font-family="system-ui,sans-serif" font-size="15">
+    <text x="543" y="133">3   At least one broken rule</text>
+    <text x="543" y="163">4   Strict mode with unknowns</text>
+    <text x="543" y="193">0   Otherwise</text>
+    <text x="28" y="272">An input or output error exits with 1. An invalid command line exits with 2.</text>
+  </g>
+</svg>

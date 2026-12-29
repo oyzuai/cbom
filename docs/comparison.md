@@ -17,7 +17,8 @@ December 27, 2026, with the versions [listed below](#the-tools).
   of the tools that work alone.
 - **You want to know which libraries could do cryptography, used or not.** `qnsqy-cbom`.
 - **You want one document with all of your dependencies too.** `cdxgen`, which makes a full SBOM.
-- **You want to hold a list against rules, or look for passwords and tokens.** CBOMkit.
+- **You want to check a CBOM against rules.** Use [oyzu-cbom](rules.md) or CBOMkit.
+  CBOMkit also looks for passwords and tokens.
 - **You want to test live servers.** OQS Scanner, KVANT and pqaudit can. `oyzu-cbom` never uses
   the network.
 

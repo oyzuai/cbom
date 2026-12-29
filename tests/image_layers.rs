@@ -65,6 +65,72 @@ fn unread_paths_survive_parallel_and_kept_layers() {
     let warm = scan(&path, Some(&folder));
     assert!(String::from_utf8_lossy(&warm.stderr).contains("layers from --kept"));
     assert_eq!(without_reuse(&cold.stdout), without_reuse(&warm.stdout));
+
+    let bill: serde_json::Value = serde_json::from_slice(&warm.stdout).unwrap();
+    let artifact = &bill["components"][0];
+    assert!(artifact["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|prop| {
+            prop["name"] == "oyzu-cbom:unread-path"
+                && prop["value"].as_str().unwrap().ends_with("/partial.sh")
+        }));
+    assert!(bill["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|prop| { prop["name"] == "oyzu-cbom:kept-layers" && prop["value"] != "0" }));
+    let saved = scratch.0.join("saved.cdx.json");
+    fs::write(&saved, &warm.stdout).unwrap();
+    let program = env!("CARGO_BIN_EXE_oyzu-cbom");
+    let check = |format| {
+        Command::new(program)
+            .arg("check")
+            .arg(&saved)
+            .args(["--rules", "broken-today", "--strict", "--format", format])
+            .output()
+            .unwrap()
+    };
+    let verdict = check("json");
+    assert!(matches!(verdict.status.code(), Some(3 | 4)), "{verdict:?}");
+    let report: serde_json::Value = serde_json::from_slice(&verdict.stdout).unwrap();
+    assert!(report["unread"].as_u64().unwrap() > 0, "{report}");
+    let text = String::from_utf8(check("text").stdout).unwrap();
+    let reports = scratch.0.join("reports");
+    let mut sarif = Vec::new();
+    for format in ["json", "text", "cyclonedx", "sarif", "reports"] {
+        let mut command = Command::new(program);
+        command
+            .arg("scan")
+            .arg(&path)
+            .arg("--kept")
+            .arg(&folder)
+            .args(["--rules", "broken-today", "--strict", "--format", format]);
+        if format == "reports" {
+            command.arg("--output").arg(&reports);
+        }
+        let live = command.output().unwrap();
+        assert_eq!(live.status, verdict.status, "{format}: {live:?}");
+        let stderr = String::from_utf8(live.stderr).unwrap();
+        assert!(stderr.contains("layers from --kept"), "{stderr}");
+        if format != "json" {
+            assert!(stderr.contains(&text), "{format}: {stderr}");
+        }
+        match format {
+            "json" => assert_eq!(live.stdout, verdict.stdout),
+            "cyclonedx" => assert_eq!(live.stdout, warm.stdout),
+            "sarif" => sarif = live.stdout,
+            "reports" => {
+                assert_eq!(
+                    fs::read(reports.join("cbom.cdx.json")).unwrap(),
+                    warm.stdout
+                );
+                assert_eq!(fs::read(reports.join("cbom.sarif")).unwrap(), sarif);
+            }
+            _ => {}
+        }
+    }
 }
 
 struct Scratch(PathBuf);
@@ -411,4 +477,61 @@ fn password_presets_survive_layer_absorption_and_replay() {
     let second = scan(&path, Some(&folder));
     assert!(String::from_utf8_lossy(&second.stderr).contains("reused 2 image layers"));
     assert_eq!(without_reuse(&first.stdout), without_reuse(&second.stdout));
+}
+
+#[test]
+fn rules_keep_tls_configuration_with_its_cached_layer() {
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
+    let scratch = Scratch::new();
+    let path = scratch.0.join("tls.tar");
+    let end = vec![0; 1024];
+    let mut image = Vec::new();
+    let mut layers = Vec::new();
+    for (name, bytes) in [
+        (
+            "nginx.conf",
+            &b"server {\n ssl_protocols TLSv1.2 TLSv1.3;\n}\n"[..],
+        ),
+        (
+            "request.py",
+            &b"import requests\nrequests.get('https://example.com')\n"[..],
+        ),
+    ] {
+        let layer = [made::entry(name, b'0', bytes), end.clone()].concat();
+        let digest = Sha256::digest(&layer);
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let blob = format!("blobs/sha256/{hex}");
+        image.extend(made::entry(&blob, b'0', &layer));
+        layers.push(blob);
+    }
+    let manifest = serde_json::json!([{"Config":"none.json","Layers":layers}]);
+    image.extend(made::entry(
+        "manifest.json",
+        b'0',
+        manifest.to_string().as_bytes(),
+    ));
+    image.extend(end);
+    fs::write(&path, image).unwrap();
+
+    let folder = scratch.0.join("kept");
+    scan(&path, Some(&folder));
+    let warm = scan(&path, Some(&folder));
+    assert!(String::from_utf8_lossy(&warm.stderr).contains("reused 2 image layers"));
+    let cold = scan(&path, None);
+    assert_eq!(without_reuse(&warm.stdout), without_reuse(&cold.stdout));
+    let rules = oyzu_cbom::rules::Rules::load(Path::new("broken-today")).unwrap();
+    let report = serde_json::to_value(rules.check_bytes(&warm.stdout, false).unwrap()).unwrap();
+    let row: &Value = report["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "tls10")
+        .unwrap();
+    assert_eq!(row["kept"], 1, "{row}");
+    assert!(
+        row["unknown_at"].to_string().contains("request.py"),
+        "{row}"
+    );
 }

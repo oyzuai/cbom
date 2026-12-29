@@ -621,6 +621,13 @@ struct Found {
     work: WorkParameters,
 }
 
+type SignatureUse = (
+    &'static str,
+    Option<Algorithm>,
+    Cow<'static, str>,
+    Option<&'static str>,
+);
+
 /// A name of another package, and the first token behind it.
 struct Reference<'a> {
     what: Known<'a>,
@@ -1103,6 +1110,39 @@ impl<'a> Source<'a> {
         let mut brackets: Vec<bool> = Vec::new();
         // Where the settings of a connection with TLS begin, and how deep.
         let mut configs: Vec<(usize, usize)> = Vec::new();
+        let mut certificates = Vec::new();
+        let mut signature_open = false;
+        // Qualified uses alone cannot declare a binding of the package name.
+        file.budget.spend(self.tokens.len()).ok_or(SPENT)?;
+        let possible_shadow: HashSet<_> = self
+            .tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(at, token)| {
+                let What::Name(name) = token.what else {
+                    return None;
+                };
+                (self.imports.contains_key(name)
+                    && !(self.is(at + 1, b'.') && matches!(self.what(at + 2), Some(What::Name(_)))))
+                .then_some(name)
+            })
+            .collect();
+        let scopes = std::cell::OnceCell::new();
+        let binding_open = std::cell::Cell::new(false);
+        let binding = |at| {
+            let What::Name(name) = self.what(at)? else {
+                return None;
+            };
+            if self.imports.contains_key(name) && !possible_shadow.contains(name) {
+                return Some(true);
+            }
+            let resolved = scopes
+                .get_or_init(|| Flow::read(self, file))
+                .as_ref()
+                .and_then(|flow| flow.imported(at));
+            binding_open.set(binding_open.get() || resolved.is_none());
+            resolved
+        };
         // How deep the items of lists of them are, and how many lists are in
         // each other from there on.
         let mut lists: Vec<(usize, usize)> = Vec::new();
@@ -1113,6 +1153,15 @@ impl<'a> Source<'a> {
                 What::Sign(b'(') => brackets.push(self.is_call(at)),
                 What::Sign(sign @ (b'[' | b'{')) => {
                     if sign == b'{' {
+                        if self
+                            .qualified(at.wrapping_sub(3), "crypto/x509")
+                            .is_some_and(|name| {
+                                matches!(name, "Certificate" | "CertificateRequest")
+                            })
+                            && binding(at - 3) == Some(true)
+                        {
+                            certificates.push(brackets.len() + 1);
+                        }
                         // `{` or `"name": {` in a list of them.
                         let item = lists.last().filter(|(depth, _)| *depth == brackets.len());
                         let within = match self.is_config(at) {
@@ -1129,6 +1178,7 @@ impl<'a> Source<'a> {
                 }
                 What::Sign(b')' | b']' | b'}') => {
                     brackets.pop();
+                    certificates.pop_if(|depth| *depth > brackets.len());
                     configs.pop_if(|(_, depth)| *depth >= brackets.len());
                     lists.pop_if(|(depth, _)| *depth > brackets.len());
                 }
@@ -1171,6 +1221,49 @@ impl<'a> Source<'a> {
                 }
                 _ => {}
             }
+            if let Some((scheme, digest, symbol, function)) = self
+                .signature_at(
+                    at,
+                    certificates.last() == Some(&brackets.len()),
+                    file,
+                    &binding,
+                )
+                .ok_or(SPENT)?
+            {
+                for algorithm in [named(scheme), digest].into_iter().flatten() {
+                    let found = Found {
+                        at,
+                        algorithm: algorithm.for_signature(),
+                        function: function.filter(|_| algorithm.primitive == Some("signature")),
+                        checks: Checks::Unseen,
+                        is_open: false,
+                        symbol: symbol.clone(),
+                        line: self.tokens[at].line,
+                        caller: caller.clone(),
+                        work: Box::default(),
+                    };
+                    if !room(&found) {
+                        return Err(MORE_PLACES);
+                    }
+                    out.push(found);
+                }
+                signature_open |= digest.is_none();
+                continue;
+            }
+            if (certificates.last() == Some(&brackets.len())
+                && at >= 2
+                && self.what(at - 2) == Some(What::Name("SignatureAlgorithm"))
+                && self.is(at - 1, b':'))
+                || (brackets.last() == Some(&true)
+                    && self.qualified(at, "crypto/x509").is_some_and(|member| {
+                        matches!(
+                            member,
+                            "MD5WithRSA" | "SHA1WithRSA" | "DSAWithSHA1" | "ECDSAWithSHA1"
+                        )
+                    }))
+            {
+                signature_open = true;
+            }
             if has_hash_type
                 && self.is(at + 1, b'.')
                 && self.what(at + 2) == Some(What::Name("New"))
@@ -1185,6 +1278,9 @@ impl<'a> Source<'a> {
             let Some(reference) = self.reference(at) else {
                 continue;
             };
+            if !(at > 0 && self.is(at - 1, b'.')) && binding(at) != Some(true) {
+                continue;
+            }
             let behind = reference.behind;
             let (algorithm, function, symbol): (_, _, Cow<'static, str>) = match reference.what {
                 Known::Package(path, member, algorithm) if self.is(behind, b'(') => {
@@ -1235,7 +1331,7 @@ impl<'a> Source<'a> {
             out.push(found);
         }
         settle(&mut out, &mut waiting, &of_function);
-        let coverage = if method_limit {
+        let mut coverage = if method_limit {
             DigestCoverage {
                 limited: true,
                 ..DigestCoverage::default()
@@ -1243,7 +1339,100 @@ impl<'a> Source<'a> {
         } else {
             self.follow_digests(file, &mut out, methods, room)
         };
+        coverage.chosen |= signature_open;
+        coverage.limited |= binding_open.get();
         Ok((out, coverage))
+    }
+
+    fn qualified(&self, at: usize, path: &str) -> Option<&'a str> {
+        if at > 0 && self.is(at - 1, b'.') {
+            return None;
+        }
+        let What::Name(alias) = self.what(at)? else {
+            return None;
+        };
+        if self.imports.get(alias)?.path != path || !self.is(at + 1, b'.') {
+            return None;
+        }
+        match self.what(at + 2)? {
+            What::Name(member) => Some(member),
+            _ => None,
+        }
+    }
+
+    fn signature_at(
+        &self,
+        at: usize,
+        certificate: bool,
+        file: &File,
+        binding: &impl Fn(usize) -> Option<bool>,
+    ) -> Option<Option<SignatureUse>> {
+        if self.is(at + 3, b'(') {
+            if let Some(method) = self.qualified(at, "crypto/rsa") {
+                let (scheme, index, function) = match method {
+                    "SignPKCS1v15" => ("RSASSA-PKCS1", 2, "sign"),
+                    "VerifyPKCS1v15" => ("RSASSA-PKCS1", 1, "verify"),
+                    "SignPSS" => ("RSASSA-PSS", 2, "sign"),
+                    "VerifyPSS" => ("RSASSA-PSS", 1, "verify"),
+                    _ => return Some(None),
+                };
+                if binding(at) != Some(true) {
+                    return Some(None);
+                }
+                let args = self.arguments(at + 3, file)?;
+                let digest = args.get(index).and_then(|&(from, to)| {
+                    if to != from + 3 || binding(from) != Some(true) {
+                        return None;
+                    }
+                    let member = self.qualified(from, "crypto")?;
+                    HASHES.iter().find_map(|(symbol, digest)| {
+                        (symbol.strip_prefix("crypto.") == Some(member))
+                            .then(|| hash(digest))
+                            .flatten()
+                    })
+                });
+                return Some(Some((
+                    scheme,
+                    digest,
+                    format!("crypto/rsa.{method}").into(),
+                    Some(function),
+                )));
+            }
+        }
+        if certificate
+            && at >= 2
+            && self.is(at - 1, b':')
+            && self.what(at - 2) == Some(What::Name("SignatureAlgorithm"))
+        {
+            if let Some(member) = self.qualified(at, "crypto/x509") {
+                if binding(at) != Some(true) {
+                    return Some(None);
+                }
+                let (scheme, digest) = match member {
+                    "MD5WithRSA" => ("RSASSA-PKCS1", "MD5"),
+                    "SHA1WithRSA" => ("RSASSA-PKCS1", "SHA-1"),
+                    "SHA256WithRSA" => ("RSASSA-PKCS1", "SHA-256"),
+                    "SHA384WithRSA" => ("RSASSA-PKCS1", "SHA-384"),
+                    "SHA512WithRSA" => ("RSASSA-PKCS1", "SHA-512"),
+                    "DSAWithSHA1" => ("DSA", "SHA-1"),
+                    "ECDSAWithSHA1" => ("ECDSA", "SHA-1"),
+                    "ECDSAWithSHA256" => ("ECDSA", "SHA-256"),
+                    "ECDSAWithSHA384" => ("ECDSA", "SHA-384"),
+                    "ECDSAWithSHA512" => ("ECDSA", "SHA-512"),
+                    "SHA256WithRSAPSS" => ("RSASSA-PSS", "SHA-256"),
+                    "SHA384WithRSAPSS" => ("RSASSA-PSS", "SHA-384"),
+                    "SHA512WithRSAPSS" => ("RSASSA-PSS", "SHA-512"),
+                    _ => return Some(None),
+                };
+                return Some(Some((
+                    scheme,
+                    hash(digest),
+                    format!("crypto/x509.{member}").into(),
+                    None,
+                )));
+            }
+        }
+        Some(None)
     }
 
     fn follow_digests(

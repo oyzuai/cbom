@@ -1061,6 +1061,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             source: None,
         }
     };
+    for (method, token, digest) in openings.signature_hashes {
+        let member = &assembly.members[&token];
+        let symbol = format!("{}.{}", member.kind, member.name);
+        signature_hash(into, place(method, symbol), digest);
+    }
     for (method, offset) in key_derivations {
         let work = openings.password.get(&(method, offset));
         let digest = match work.and_then(|work| work.prf) {
@@ -1476,7 +1481,10 @@ impl Reader<'_> {
                 None
             }
             (CRYPTOGRAPHY, "RSACryptoServiceProvider") => {
-                if let Some(digest) = text.and_then(hash) {
+                if let Some(digest) = text
+                    .filter(|_| !takes_signature_hash(member))
+                    .and_then(hash)
+                {
                     let mut place = self.place.clone();
                     place.symbol = format!("{kind}.{name}");
                     self.into.found(digest, None, place);
@@ -1563,6 +1571,46 @@ impl Reader<'_> {
         if matches!(name, "set_EnabledSslProtocols" | "set_SecurityProtocol") {
             finding.versions.extend(versions(bits));
         }
+    }
+}
+
+fn takes_signature_hash(member: &Member) -> bool {
+    if member.namespace != CRYPTOGRAPHY {
+        return false;
+    }
+    let method = member.name.strip_prefix("Try").unwrap_or(&member.name);
+    if matches!(method, "SignHash" | "VerifyHash") {
+        return matches!(
+            member.kind.as_str(),
+            "RSA" | "RSACryptoServiceProvider" | "RSACng"
+        );
+    }
+    matches!(method, "SignData" | "VerifyData")
+        && matches!(
+            member.kind.as_str(),
+            "RSA" | "DSA" | "ECDsa" | "RSACryptoServiceProvider" | "RSACng" | "ECDsaCng"
+        )
+}
+
+fn legacy_signature_index(member: &Member) -> Option<usize> {
+    if member.kind != "RSACryptoServiceProvider" {
+        return None;
+    }
+    Some(match (member.name.as_str(), member.arguments?) {
+        ("SignData" | "SignHash", 2) | ("VerifyData" | "VerifyHash", 3) => 1,
+        ("SignData", 4) => 3,
+        _ => return None,
+    })
+}
+
+fn signature_hash(into: &mut Cryptography, place: Occurrence, digest: Option<&str>) {
+    if let Some(algorithm) = digest.and_then(hash) {
+        into.found(algorithm.for_signature(), None, place);
+    } else {
+        into.missed(
+            &place.location,
+            "uses a .NET signature whose hash could not be read",
+        );
     }
 }
 
