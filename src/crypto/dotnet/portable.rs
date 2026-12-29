@@ -19,6 +19,23 @@ pub(crate) struct Lines {
 }
 
 impl Lines {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.names.capacity() * size_of::<Option<String>>()
+            + self
+                .names
+                .iter()
+                .flatten()
+                .map(String::capacity)
+                .sum::<usize>()
+            + self.methods.capacity() * size_of::<Vec<Point>>()
+            + self
+                .methods
+                .iter()
+                .map(|v| v.capacity() * size_of::<Point>())
+                .sum::<usize>()
+    }
+
     pub(crate) fn at(&self, token: u32, offset: usize, budget: &Budget) -> Option<String> {
         let row = token.checked_sub(METHOD + 1)? as usize;
         let points = self.methods.get(row)?;
