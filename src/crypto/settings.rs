@@ -185,6 +185,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return Some(Format::Lines);
     }
     if name.starts_with("stunnel") && name.ends_with(".conf") {
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+        if ipsec::has_connections(&text) {
+            return Some(Format::Ipsec);
+        }
         return Some(Format::Stunnel);
     }
     if name == "main.cf" {

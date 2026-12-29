@@ -1276,9 +1276,17 @@ impl Reader<'_, '_> {
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`
     fn schemes(&mut self, one: &One, signature_excluded: bool) {
-        let Setting { shown, line, .. } = *one.of;
+        let Setting {
+            name, shown, line, ..
+        } = *one.of;
+        let lookup = |word| super::signature_names::lookup(word, shown);
         for word in scheme_words(one.value) {
-            if let Some(found) = super::signature_names::lookup(word, shown) {
+            let found = lookup(word).or_else(|| {
+                (name != shown)
+                    .then(|| super::signature_names::lookup(word, name))
+                    .flatten()
+            });
+            if let Some(found) = found {
                 self.new_signature(found, shown, line, word, signature_excluded);
                 continue;
             }
@@ -1605,8 +1613,11 @@ pub(super) fn signature_list(name: &str) -> bool {
     let mut parts = name.rsplit(['.', '/', ':']);
     let leaf = parts.next().unwrap_or(name);
     let leaf = leaf.split_once('[').map_or(leaf, |(name, _)| name);
-    let normalized = low(leaf);
-    if normalized.ends_with("signaturealgorithms") || normalized.ends_with("sigalgs") {
+    let has_suffix = |name| {
+        let normalized = low(name);
+        normalized.ends_with("signaturealgorithms") || normalized.ends_with("sigalgs")
+    };
+    if has_suffix(name) || leaf != name && has_suffix(leaf) {
         return true;
     }
     let (before, last) =
