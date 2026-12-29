@@ -143,9 +143,9 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
         ),
         (
             "envoy.yaml",
-            "tls_params:\n  ecdh_curves: [ffdhe4096]\n",
-            "ffdhe4096",
-            "DH-ffdhe4096",
+            "tls_params:\n  ecdh_curves: [P-384]\n",
+            "P-384",
+            "ECDH-P-384",
         ),
         (
             "postfix/main.cf",

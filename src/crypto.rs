@@ -499,7 +499,6 @@ pub struct Cryptography {
     )]
     needed: BTreeMap<(String, &'static str), String>,
     texts: BTreeSet<String>,
-    caddy_files: Vec<settings::CaddyFiles>,
     #[serde(with = "crate::wire::paths")]
     assemblies: BTreeSet<String>,
     read: usize,
@@ -1339,7 +1338,6 @@ impl Detector for Cryptography {
         rust::finish(self);
         linux_kernel::source_code::finish(self);
         self.look_for_needed();
-        settings::finish_caddy(self);
         java::runtime::finish(self);
         node::runtime::finish(self);
         for launcher in std::mem::take(&mut self.launchers) {

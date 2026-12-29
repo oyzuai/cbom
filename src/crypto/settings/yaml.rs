@@ -41,6 +41,7 @@ struct CheckedList {
     line: u32,
     sequence: bool,
     malformed: bool,
+    supported_groups: bool,
     items: usize,
     texts: usize,
     saved: Option<Vec<String>>,
@@ -54,6 +55,7 @@ impl CheckedList {
             line,
             sequence: false,
             malformed: false,
+            supported_groups: true,
             items: 0,
             texts: 0,
             saved: anchored.then(Vec::new),
@@ -63,6 +65,7 @@ impl CheckedList {
 
     fn text(&mut self, value: &str) {
         self.texts += 1;
+        self.supported_groups &= super::tls_groups::envoy_groups_supported(value);
         if let Some(saved) = &mut self.saved {
             self.cost += value.len() + size_of::<String>();
             saved.push(value.trim_end().to_owned());
@@ -130,10 +133,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         None
     };
     for (level, list) in yaml.lists {
-        if list.field
-            && (list.malformed || !list.sequence || list.items != list.texts)
-            && yaml.tree.envoy_field(level, &types, document)
-        {
+        if !list.field || !yaml.tree.envoy_field(level, &types, document) {
+            continue;
+        }
+        if list.malformed || !list.sequence || list.items != list.texts {
             if list.malformed || !list.sequence {
                 yaml.tree.skip_level(level);
             }
@@ -141,6 +144,17 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 &yaml.tree.field_location(level),
                 list.line,
                 "has a TLS list that could not be read completely",
+            );
+        }
+        if list.sequence
+            && !list.malformed
+            && !list.supported_groups
+            && yaml.tree.keep_envoy_group_inventory(level)
+        {
+            reader.missed_at(
+                &yaml.tree.field_location(level),
+                list.line,
+                "names groups that the TLS backend does not recognize",
             );
         }
     }
@@ -548,7 +562,17 @@ impl<'t> Yaml<'t> {
         if let Some(list) = self.lists.get_mut(&level) {
             let readable = item && envoy_text(&value, quoted, properties.tag);
             if readable {
-                list.text(&value);
+                let strip = row.starts_with(['|', '>'])
+                    && is_header(row)
+                    && row
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|header| header.contains('-'));
+                list.text(if strip {
+                    value.trim_end_matches('\n')
+                } else {
+                    &value
+                });
                 if list.field {
                     value.truncate(value.trim_end().len());
                     line = list.line;
@@ -746,6 +770,7 @@ impl<'t> Yaml<'t> {
             if let Some(words) = &found.saved {
                 self.full(self.budget.spend(found.cost))?;
                 list.malformed = found.malformed;
+                list.supported_groups = found.supported_groups;
                 list.items = found.items;
                 list.texts = found.texts;
                 for word in words {
@@ -812,10 +837,11 @@ impl<'t> Yaml<'t> {
                 Some(b'}') if !is_list => break,
                 Some(b']' | b'}') => return self.broken(),
                 _ if is_list => {
-                    after_item = true;
                     if let Some(list) = self.lists.get_mut(&inner) {
+                        list.malformed |= after_item;
                         list.items += 1;
                     }
+                    after_item = true;
                     self.part(inner, None)?;
                 }
                 Some(_) => {

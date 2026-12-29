@@ -171,7 +171,6 @@ impl Cryptography {
             launchers,
             needed,
             texts,
-            caddy_files,
             assemblies,
             read,
             is_source,
@@ -253,7 +252,6 @@ impl Cryptography {
             }
         }
         self.launchers.extend(launchers);
-        self.caddy_files.extend(caddy_files);
         for text in texts {
             if self.texts.contains(&text) {
                 duplicate += text.len() + size_of::<String>();

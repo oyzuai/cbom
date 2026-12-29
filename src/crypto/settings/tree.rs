@@ -49,6 +49,7 @@ struct Level {
     named: bool,
     /// What is in it only says what something is called.
     is_label: bool,
+    group_inventory: bool,
     /// What belongs together: a resource, or a document.
     thing: usize,
     /// It is in a list of tasks, as Ansible has them.
@@ -95,6 +96,7 @@ impl Tree {
                 tls: false,
                 named: false,
                 is_label: false,
+                group_inventory: false,
                 thing: 0,
                 is_task: false,
                 start: 0,
@@ -164,6 +166,13 @@ impl Tree {
                     || document.is_some_and(|doc| self.levels[doc].thing == parent.thing))
     }
 
+    pub(super) fn keep_envoy_group_inventory(&mut self, level: usize) -> bool {
+        let level = &mut self.levels[level];
+        let curves = matches!(&*level.name, "ecdh_curves" | "ecdhCurves");
+        level.group_inventory = curves;
+        curves
+    }
+
     pub(super) fn field_location(&self, level: usize) -> String {
         self.shown_name(level, &self.levels[level].name)
     }
@@ -183,6 +192,7 @@ impl Tree {
             tls: above.tls || name.is_some_and(meaning::is_tls),
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
+            group_inventory: false,
             name: name.map_or_else(|| above.name.clone(), Into::into),
             thing: above.thing,
             is_task: false,
@@ -467,7 +477,16 @@ impl Tree {
                             setting.value = values;
                         }
                         reader.at_setting(format!("setting {}", at - count + 1), |reader| {
-                            self.one(reader, &setting, leaf, script);
+                            if level.group_inventory {
+                                super::tls_groups::group_inventory(
+                                    reader,
+                                    setting.value,
+                                    setting.shown,
+                                    setting.line,
+                                );
+                            } else {
+                                self.one(reader, &setting, leaf, script);
+                            }
                         });
                         break;
                     } else {

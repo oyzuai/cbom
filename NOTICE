@@ -9,3 +9,9 @@ providers/common/capabilities.c.
 
 Copyright 2019-2025 The OpenSSL Project Authors. All Rights Reserved.
 Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The Envoy group reader uses the group and alias names from BoringSSL
+58f3bc83230d2958bb9710bc910972c4f5d382dc, ssl/ssl_key_share.cc.
+
+Copyright (c) 2015, Google Inc. ISC license.
+https://github.com/google/boringssl/blob/58f3bc83230d2958bb9710bc910972c4f5d382dc/ssl/ssl_key_share.cc

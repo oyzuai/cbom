@@ -405,8 +405,8 @@ are no such numbers for the others, so their place is a judgement.
 | 4 | Make (23%), Maven (16%), Gradle (14%), CMake, Jenkins | `Makefile`, `pom.xml`, `build.gradle`, `CMakeLists.txt`, `Jenkinsfile` | Commands in them, checksums, signing. The reader for shell can be used again |
 | 5 | systemd | `*.service` | The command and variables of each program |
 | 6 | Oracle (11%) | `sqlnet.ora` | Encryption and checksums of its connections |
-| 7 | Mail: Exim, Postfix, Dovecot | `exim.conf`, `main.cf`, `master.cf`, `dovecot.conf` | TLS, how passwords are kept |
-| 8 | Proxies: Traefik, Caddy, Squid, stunnel | `traefik.toml`, `Caddyfile`, `squid.conf`, `stunnel.conf` | Settings that need the proxy's own syntax or meanings |
+| 7 | Mail: Exim, Dovecot and Postfix service overrides | `exim.conf`, `dovecot.conf`, `master.cf` | TLS, how passwords are kept |
+| 8 | Proxies: Traefik and Squid | `traefik.toml`, `squid.conf` | Settings that need the proxy's own syntax or meanings |
 | 9 | VPN: OpenVPN, WireGuard, strongSwan | `*.ovpn`, `server.conf`, `wg0.conf`, `ipsec.conf`, `swanctl.conf` | Ciphers, digests and groups |
 | 10 | Names and accounts: Samba, Kerberos, OpenLDAP, BIND | `smb.conf`, `krb5.conf`, `slapd.conf`, `named.conf` | Kinds of tickets, signing, TLS, DNSSEC |
 | 11 | More servers for Java: Spring's XML, WebLogic, traditional WebSphere, ActiveMQ | `applicationContext.xml`, `config.xml`, `security.xml`, `broker.xml` | TLS, how passwords are kept |

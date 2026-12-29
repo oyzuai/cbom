@@ -799,37 +799,6 @@ fn key(
     );
 }
 
-pub(super) fn tls_files(
-    into: &Cryptography,
-    wanted: &BTreeSet<&str>,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    fn paths<'a>(
-        places: impl Iterator<Item = &'a Places>,
-        wanted: &BTreeSet<&str>,
-    ) -> BTreeSet<String> {
-        places
-            .flat_map(|places| places.all.keys())
-            .filter(|(place, _)| wanted.contains(place.location.as_str()))
-            .map(|(place, _)| place.location.clone())
-            .collect()
-    }
-
-    let certificates = into
-        .certificates
-        .values()
-        .filter_map(|(certificate, places)| {
-            (certificate.signature.is_ok()
-                && certificate.key.algorithm.is_ok()
-                && !certificate.key.unread
-                && !certificate.chrome_unread)
-                .then_some(places)
-        });
-    let keys = into.keys.iter().filter_map(|((kind, _), key)| {
-        (*kind == "private-key" && key.clear && !key.encrypted).then_some(&key.places)
-    });
-    (paths(certificates, wanted), paths(keys, wanted))
-}
-
 pub(super) fn keys(into: &Cryptography, findings: &mut Vec<Value>, named: usize) {
     let certified: BTreeSet<_> = into
         .certificates

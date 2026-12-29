@@ -111,6 +111,48 @@ fn openssl_group(name: &str) -> Option<&'static str> {
         .and_then(names::group)
 }
 
+pub(super) fn envoy_groups_supported(value: &str) -> bool {
+    value.split(':').all(|name| {
+        matches!(
+            name,
+            "P-224"
+                | "secp224r1"
+                | "P-256"
+                | "prime256v1"
+                | "P-384"
+                | "secp384r1"
+                | "P-521"
+                | "secp521r1"
+                | "X25519"
+                | "x25519"
+                | "X25519Kyber768Draft00"
+                | "X25519MLKEM768"
+        )
+    })
+}
+
+pub(super) fn group_inventory(reader: &mut Reader, value: &str, shown: &str, line: u32) {
+    reader.group_setting(shown, line);
+    if value.len() > MAX_VALUE
+        || reader
+            .file
+            .budget
+            .spend(value.len().saturating_mul(17))
+            .is_none()
+    {
+        return reader.missed(shown, line, TOO_MUCH);
+    }
+    let words = value.split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | ',' | '/'));
+    for (index, name) in words.filter(|word| !word.is_empty()).enumerate() {
+        if index == MAX_GROUPS {
+            return reader.missed(shown, line, TOO_MUCH);
+        }
+        if let Some(algorithm) = group(name).and_then(agreement) {
+            reader.set(&[algorithm], shown, line);
+        }
+    }
+}
+
 pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, openssl: bool) {
     reader.group_setting(shown, line);
     let work = value.len().saturating_mul(if openssl { 17 } else { 1 });

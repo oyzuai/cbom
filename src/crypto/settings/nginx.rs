@@ -206,7 +206,12 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
             }
         }
         "ssl_protocols" | "ssl_ciphers" => setting(name, &value),
-        "ssl_ecdh_curve" if value == "auto" => reader.missed(name, line, super::meaning::LEFT),
+        "ssl_ecdh_curve" if value == "auto" => {
+            reader.at_setting(format!("column {column}"), |reader| {
+                reader.group_setting(name, line);
+                reader.missed(name, line, super::meaning::LEFT);
+            })
+        }
         "ssl_ecdh_curve" => reader.at_setting(format!("column {column}"), |reader| {
             super::tls_groups::offers(reader, &value, name, line, true);
         }),
