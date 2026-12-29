@@ -582,7 +582,7 @@ enum Action<'a> {
     Key(u8, &'a [&'a str], usize),
     Ds(u8, u8, usize),
     Sig(u8, usize),
-    Nsec(u8),
+    Nsec(u8, bool),
     Tlsa(u8, u8, u8, usize),
     Sshfp(u8, u8, usize),
     Ech(&'a [&'a str]),
@@ -666,7 +666,9 @@ fn nsec3<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
                 && types.iter().all(|kind| rrtype(kind))
         }
     };
-    (next && (*salt == "-" || hex_len(&[*salt]).is_some())).then_some(Action::Nsec(algorithm))
+    let valid_length = algorithm != 1 || rest.first().is_none_or(|hash| hash.len() == 32);
+    (next && (*salt == "-" || hex_len(&[*salt]).is_some()))
+        .then_some(Action::Nsec(algorithm, valid_length))
 }
 
 fn tlsa<'a>(data: &[&str]) -> Option<Action<'a>> {
@@ -841,11 +843,21 @@ impl Action<'_> {
                     missed(into, file, line, "has a DNS digest with an invalid length");
                 }
             }
-            Self::Nsec(code) => report(
-                "hash algorithm",
-                code,
-                if code == 1 { &["SHA-1"] } else { &[] },
-            ),
+            Self::Nsec(code, valid_length) => {
+                report(
+                    "hash algorithm",
+                    code,
+                    if code == 1 { &["SHA-1"] } else { &[] },
+                );
+                if !valid_length {
+                    missed(
+                        into,
+                        file,
+                        line,
+                        "has an NSEC3 next owner hash with an invalid length",
+                    );
+                }
+            }
             Self::Tlsa(usage, selector, matching, length) => {
                 if usage > 3 {
                     report("certificate usage", usage, &[]);
