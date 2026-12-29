@@ -464,7 +464,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala | Jars with JVM classes | **Started** | Not yet |
-| Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
+| Groovy | Jars with JVM classes, including the two call-site formats | **Started** | **Started** |
 | Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Third-party .NET cryptography calls | Assembly references | **Started** | **Started** |
@@ -719,6 +719,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   row or empty field means unknown. Availability alone never creates a finding.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
+- Groovy source, build.gradle and Jenkinsfile follow direct Java factories,
+  named constructors and selected string, URL and TLS operations. Dynamic
+  calls, slashy strings and unresolved interpolations can leave a choice open.
+  Gradle and Jenkins plugins are not executed.
 - Java that opens an address is known by a list of what does that in Java
   itself and in well known libraries. A library that isn't in it can connect
   with TLS without being listed.
