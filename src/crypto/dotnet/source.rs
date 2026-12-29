@@ -900,6 +900,8 @@ struct Follower<'a> {
     /// The names of types that take others, as they are declared.
     generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
     constants: RefCell<HashMap<At, Value>>,
+    invariant_constants: RefCell<HashMap<At, bool>>,
+    inherited_constants: RefCell<HashMap<(Node, At), bool>>,
     constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
     primary_sources: &'a [Source],
     basic_variants: &'a [(usize, Vec<Source>)],
@@ -1206,6 +1208,8 @@ fn follow_sources(
         above: RefCell::default(),
         generic: RefCell::default(),
         constants: RefCell::default(),
+        invariant_constants: RefCell::default(),
+        inherited_constants: RefCell::default(),
         constant_readers,
         primary_sources: imports.primary_sources,
         basic_variants: imports.basic_variants,
@@ -1853,6 +1857,30 @@ impl<'a> Follower<'a> {
         .narrow_basic_integer(self.files[at.0].basic);
         self.constants.borrow_mut().insert(at, value.clone());
         value
+    }
+
+    fn constant_stays(&self, field: At) -> bool {
+        if let Some(&stays) = self.invariant_constants.borrow().get(&field) {
+            return stays;
+        }
+        let stays = self.invariant_constant(field, 0).is_some();
+        if !self.budget.is_spent() {
+            self.invariant_constants.borrow_mut().insert(field, stays);
+        }
+        stays
+    }
+
+    fn inherited_constant_stays(&self, node: Node, name: Word, field: At) -> bool {
+        if let Some(&stays) = self.inherited_constants.borrow().get(&(node, field)) {
+            return stays;
+        }
+        let stays = self.lookup_stays(node, None, &[name]).is_some() && self.constant_stays(field);
+        if !self.budget.is_spent() {
+            self.inherited_constants
+                .borrow_mut()
+                .insert((node, field), stays);
+        }
+        stays
     }
 
     fn invariant_constant(&self, (file, at): At, depth: usize) -> Option<()> {
@@ -4418,11 +4446,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             readers.extend(kinds.iter().map(|&(file, _)| file));
         }
         let agrees = readers.iter().all(|&file| self.configuration_agrees(file));
-        if found
-            && !agrees
-            && self.all.lookup_stays(node, None, &[name]).is_some()
-            && self.all.invariant_constant(field, 0).is_some()
-        {
+        if found && !agrees && self.all.inherited_constant_stays(node, name, field) {
             return true;
         }
         for file in readers {
@@ -4449,7 +4473,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             return Value::unknown();
         }
         let agrees = self.configuration_agrees(field.0);
-        if !agrees && self.all.invariant_constant(field, 0).is_none() {
+        if !agrees && !self.all.constant_stays(field) {
             self.unresolved_binding(line);
             self.reads_value(field.0, line);
             return Value::unknown();
