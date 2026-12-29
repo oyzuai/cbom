@@ -81,8 +81,8 @@ Start with **Solidity**. The scanner called a contract completely read while
 missing two digest calls. **Julia** comes second. Its SHA import was easy to
 identify and the scanner already reported the file as unread.
 
-The [sample and method](language-sample/README.md) cover one query per
-language and [one file scan per row](language-sample/scans.tsv). Counts are
+The [sample and method](language-sample/README.md) cover ten code searches and
+[twelve scans](language-sample/scans.tsv), one per language or format. Counts are
 distinct repositories with a matching reference among the first 100 files.
 They do not measure adoption. Imports alone do not establish use. A dash
 means the available data did not support a project count.
