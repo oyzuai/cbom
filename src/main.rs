@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Seek, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -444,7 +444,13 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = path_text(Path::new(name));
         let state = |path: &Path| walk::state(&path.metadata()?);
-        let before = state(&path).map_err(failed)?;
+        let metadata = path.metadata().map_err(failed)?;
+        let before = walk::state(&metadata).map_err(failed)?;
+        let mut file = metadata
+            .is_file()
+            .then(|| walk::open(&path))
+            .transpose()
+            .map_err(failed)?;
         let mut detector = match is_source {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
@@ -462,7 +468,16 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if is_text && !track {
             detector = detector.shortening_coverage_paths();
         }
-        let (mut answer, reused) = if is_source {
+        let (mut answer, reused) = if let Some(input) = &file {
+            walk::opened(
+                input,
+                &name,
+                &mut detector,
+                Limits::default(),
+                is_source,
+                cache.as_ref(),
+            )
+        } else if is_source {
             (
                 walk::artifact(&path, &name, &mut [&mut detector], Limits::default()),
                 0,
@@ -479,8 +494,10 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if track {
             answer["unread_paths"] = detector.unread_paths();
         }
-        if answer["artifact_sha256"].is_null() && !path.is_dir() && !holds_a_key(&answer) {
-            answer["artifact_sha256"] = json!(digest(&path).map_err(failed)?);
+        if let Some(input) = &mut file {
+            if answer["artifact_sha256"].is_null() && !holds_a_key(&answer) {
+                answer["artifact_sha256"] = json!(digest(input).map_err(failed)?);
+            }
         }
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
@@ -551,12 +568,12 @@ fn holds_a_key(answer: &Value) -> bool {
             })
 }
 
-fn digest(path: &Path) -> io::Result<String> {
+fn digest(file: &mut File) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    let mut file = File::open(path)?;
+    file.rewind()?;
     let mut buffer = vec![0; 1 << 16];
     loop {
-        let count = io::Read::read(&mut file, &mut buffer)?;
+        let count = io::Read::read(file, &mut buffer)?;
         if count == 0 {
             break;
         }

@@ -371,6 +371,7 @@ impl Detector for Meddler<'_> {
             {
                 use std::{os::windows::fs::OpenOptionsExt, time::Duration};
 
+                assert_writes_denied(self.0);
                 // The reader denies writes to the data but allows metadata access.
                 const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
                 let file = fs::OpenOptions::new()
@@ -392,6 +393,42 @@ impl Detector for Meddler<'_> {
             findings: Vec::new(),
         }
     }
+}
+
+#[cfg(windows)]
+fn assert_writes_denied(path: &Path) {
+    let error = fs::OpenOptions::new().write(true).open(path).unwrap_err();
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_single_file_stays_read_only_until_its_digest_is_made() {
+    use std::io::{Read, Seek};
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("held-{}.txt", std::process::id()));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"one file").unwrap();
+    let mut input = walk::open(&path).unwrap();
+    assert_writes_denied(&path);
+    let mut detector = Cryptography::new([]);
+    walk::opened(
+        &input,
+        "a.txt",
+        &mut detector,
+        Limits::default(),
+        false,
+        None,
+    );
+    assert_writes_denied(&path);
+    input.rewind().unwrap();
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"one file");
+    drop(input);
+    fs::write(&path, b"changed").unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 #[test]

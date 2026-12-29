@@ -558,8 +558,6 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 - The times, numbers and marks that a file system keeps of each file can hold
   something (#115).
 - The sums that packages keep of their files aren't told (#32).
-- On Windows, a file that someone else changes while it is read, and then gives its
-  old time, can have the digest of other contents than those that were read (#67).
 
 ## Known limits
 

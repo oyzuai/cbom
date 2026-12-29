@@ -155,6 +155,34 @@ pub fn artifact_kept(
     .unwrap_or_else(|| (artifact(path, name, &mut [detector], limits), 0))
 }
 
+/// Scan a single file held open by the caller through any retry and digest.
+pub fn opened(
+    file: &std::fs::File,
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+    is_source: bool,
+    cache: Option<&LayerCache>,
+) -> (Value, usize) {
+    let read = |walk: &mut Walk| {
+        let mut input = file;
+        input.rewind()?;
+        walk.read_file(file, name, true)
+    };
+    if !is_source {
+        if let Some(answer) = run_mode(
+            name,
+            Readers::Layered(detector),
+            limits,
+            cache.map(|cache| cache.0.clone()),
+            read,
+        ) {
+            return answer;
+        }
+    }
+    (run(name, &mut [detector], limits, read), 0)
+}
+
 /// The same for an artifact in memory.
 pub fn bytes(
     bytes: &[u8],
@@ -633,10 +661,10 @@ impl Walk<'_, '_> {
     /// to is either a file of the artifact too or not part of it.
     fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
         let mut pending = Vec::new();
-        self.top_entry(path, name, root, &mut pending)?;
+        self.top_entry(path, name, root, true, &mut pending)?;
         while let Some((path, name)) = pending.pop() {
             self.guarded(&name, "could not be read", |walk| {
-                walk.top_entry(&path, &name, root, &mut pending)
+                walk.top_entry(&path, &name, root, false, &mut pending)
             });
         }
         Ok(())
@@ -647,6 +675,7 @@ impl Walk<'_, '_> {
         path: &Path,
         name: &str,
         root: &Path,
+        single: bool,
         pending: &mut Vec<(PathBuf, String)>,
     ) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
@@ -667,41 +696,7 @@ impl Walk<'_, '_> {
                 pending.push((entry.path(), inner));
             }
         } else if kind.is_file() {
-            let mut file = open(path)?;
-            let before = state(&file.metadata()?)?;
-            self.allow(file.metadata()?.len());
-            self.guarded(name, DAMAGED, |walk| {
-                let mut head = Vec::new();
-                (&mut file).take(HEAD).read_to_end(&mut head)?;
-                let inside = walk.contents.inside;
-                // The image of a disk can be larger than memory.
-                let disk = OnDisk::new(file.try_clone()?)?;
-                let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
-                if is_image && walk.image(name, &disk, 0)? {
-                    let mut digest = None;
-                    if root.is_file() || walk.contents.inside > inside {
-                        file.seek(io::SeekFrom::Start(0))?;
-                        digest = Hashed::new(&mut file).finish();
-                    }
-                    // Both have to be about the same bytes.
-                    if state(&file.metadata()?)? != before {
-                        walk.unread(name, CHANGED);
-                    } else if let Some(digest) = digest {
-                        walk.contents.add(name, Content::new(digest, false));
-                    }
-                    return Ok(());
-                }
-                file.seek(io::SeekFrom::Start(0))?;
-                if let Some(detector) = walk.layer_detector(name) {
-                    let layer = walk.layer_job().read(name, &mut file, 0, detector);
-                    if walk.absorb_layer(layer).is_none() {
-                        walk.stop();
-                    }
-                    Ok(())
-                } else {
-                    walk.stream(name, &mut file, 0)
-                }
-            });
+            self.read_file(&open(path)?, name, single)?;
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
                 self.unread(name, "is a link to something that is not in the artifact");
@@ -709,6 +704,45 @@ impl Walk<'_, '_> {
         } else {
             self.unread(name, "is not a file or folder");
         }
+        Ok(())
+    }
+
+    fn read_file(&mut self, mut file: &std::fs::File, name: &str, single: bool) -> io::Result<()> {
+        let metadata = file.metadata()?;
+        let before = state(&metadata)?;
+        self.allow(metadata.len());
+        self.guarded(name, DAMAGED, |walk| {
+            let mut head = Vec::new();
+            (&mut file).take(HEAD).read_to_end(&mut head)?;
+            let inside = walk.contents.inside;
+            // The image of a disk can be larger than memory.
+            let disk = OnDisk::new(file.try_clone()?)?;
+            let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
+            if is_image && walk.image(name, &disk, 0)? {
+                let mut digest = None;
+                if single || walk.contents.inside > inside {
+                    file.seek(io::SeekFrom::Start(0))?;
+                    digest = Hashed::new(&mut file).finish();
+                }
+                // Both have to be about the same bytes.
+                if state(&file.metadata()?)? != before {
+                    walk.unread(name, CHANGED);
+                } else if let Some(digest) = digest {
+                    walk.contents.add(name, Content::new(digest, false));
+                }
+                return Ok(());
+            }
+            file.seek(io::SeekFrom::Start(0))?;
+            if let Some(detector) = walk.layer_detector(name) {
+                let layer = walk.layer_job().read(name, &mut file, 0, detector);
+                if walk.absorb_layer(layer).is_none() {
+                    walk.stop();
+                }
+                Ok(())
+            } else {
+                walk.stream(name, &mut file, 0)
+            }
+        });
         Ok(())
     }
 
@@ -1474,7 +1508,7 @@ impl LayerJob {
 }
 
 /// Windows keeps no time that nobody can set back, but it can keep others from writing.
-fn open(path: &Path) -> io::Result<std::fs::File> {
+pub fn open(path: &Path) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     #[cfg(windows)]
     {

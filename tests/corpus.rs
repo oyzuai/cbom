@@ -2144,8 +2144,6 @@ the lists under the table say what is known to go wrong.
          - The times, numbers and marks that a file system keeps of each file can hold\n\
          \x20 something (#115).\n\
          - The sums that packages keep of their files aren't told (#32).\n\
-         - On Windows, a file that someone else changes while it is read, and then gives its\n\
-         \x20 old time, can have the digest of other contents than those that were read (#67).\n\
          \n\
          ## Known limits\n\
          \n\
