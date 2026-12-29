@@ -621,24 +621,46 @@ fn a_nested_seven_larger_than_memory_is_replayed() {
     body.extend(list);
     let inner = seven(&body, &directory);
     let outer = one(&[3, 4, 1, 8], &deflated(&inner), inner.len() as u64);
-    let scan_with = |total| {
+    let scan_with = |outer: &[u8], total| {
         let limits = Limits {
             file: chunk as u64,
             held: 4 << 20,
             total,
             ..Limits::default()
         };
-        walk::bytes(
-            &outer,
-            "outer.7z",
-            &mut [&mut Cryptography::new([])],
-            limits,
-        )
+        walk::bytes(outer, "outer.7z", &mut [&mut Cryptography::new([])], limits)
     };
-    let all = scan_with(32 << 20);
+    let all = scan_with(&outer, 32 << 20);
     assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
     assert!(!unread(&all).contains("too large"), "{all}");
-    let limited = scan_with(8 << 20);
+    let limited = scan_with(&outer, 8 << 20);
+    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+
+    // Rewind past an earlier file in a shared solid folder. After reading the
+    // nested archive the decoder must still deliver the following sibling.
+    let content = [b"first".as_slice(), &inner, CERTIFICATE].concat();
+    let packed = deflated(&content);
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &long(packed.len() as u64),
+        &[0, 7, 11, 1, 0, 1, 3, 4, 1, 8, 12],
+        &long(content.len() as u64),
+        &[0, 8, 13, 3, 9, 5],
+        &long(inner.len() as u64),
+        &[0, 0, 5, 3, 0, 0],
+    ]
+    .concat();
+    let shared = seven(&packed, &list);
+    let all = scan_with(&shared, 32 << 20);
+    let findings = all["findings"].to_string();
+    assert!(findings.contains("outer.7z!/(file 2)!/(file 65)"), "{all}");
+    assert!(findings.contains("outer.7z!/(file 3)"), "{all}");
+    assert!(!unread(&all).contains("too large"), "{all}");
+    let limited = scan_with(&shared, 8 << 20);
     assert!(unread(&limited).contains("is past the limit"), "{limited}");
     assert!(
         !limited["findings"].to_string().contains("rsa.example"),
