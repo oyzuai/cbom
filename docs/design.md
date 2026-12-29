@@ -262,8 +262,9 @@ The interface and names come from the [Linux UAPI header](https://github.com/tor
 The source reader resolves a call's owner before looking up the method or constant.
 It follows qualified calls, static imports, Kotlin import and type aliases, explicit
 and inferred receiver types, constructors and `super`, and callable references.
-It also follows fluent methods whose return types are in the table. The class and
-DEX readers use the same owner and member rules for calls and references.
+It also follows fluent calls with known return types and Kotlin properties backed
+by recognized Java getters.
+The class and DEX readers use the same owner and member rules for calls and references.
 
 A name in a package of the Java platform is the platform's type. This applies
 to names in the current package, explicit, wildcard, and module imports, qualified

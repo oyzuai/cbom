@@ -405,7 +405,7 @@ const OTHER_CALLS: &[(&str, &[&str])] = &[
         &["evaluateResponse", "wrap", "unwrap"],
     ),
     ("javax/xml/crypto/dsig/Reference", &["validate"]),
-    ("javax/xml/crypto/dsig/XMLSignature", &["sign", "validate"]),
+    (XML_SIGNATURE, &["sign", "validate"]),
     (
         "javax/xml/crypto/dsig/XMLSignature$SignatureValue",
         &["validate"],
@@ -570,6 +570,7 @@ const KTOR: &[(&str, &[&str])] = &[
 const KTOR_URL: &str = "HttpRequestBuilder.url";
 const URI_BUILDER: &str = "org/apache/http/client/utils/URIBuilder";
 const URI_BUILDER_5: &str = "org/apache/hc/core5/net/URIBuilder";
+const XML_SIGNATURE: &str = "javax/xml/crypto/dsig/XMLSignature";
 
 /// The class that a known call gives back.
 fn made_by(owner: &str, name: &str) -> Option<&'static str> {
@@ -577,10 +578,8 @@ fn made_by(owner: &str, name: &str) -> Option<&'static str> {
         (
             "javax/xml/crypto/dsig/XMLSignatureFactory",
             "unmarshalXMLSignature" | "newXMLSignature",
-        ) => "javax/xml/crypto/dsig/XMLSignature",
-        ("javax/xml/crypto/dsig/XMLSignature", "getSignatureValue") => {
-            "javax/xml/crypto/dsig/XMLSignature$SignatureValue"
-        }
+        ) => XML_SIGNATURE,
+        (XML_SIGNATURE, "getSignatureValue") => "javax/xml/crypto/dsig/XMLSignature$SignatureValue",
         ("javax/security/sasl/Sasl", "createSaslClient") => "javax/security/sasl/SaslClient",
         ("javax/security/sasl/Sasl", "createSaslServer") => "javax/security/sasl/SaslServer",
         ("java/net/URI", "create" | "normalize" | "resolve" | "relativize")
@@ -1702,6 +1701,12 @@ impl<'a> Follower<'a> {
                         Kind::Class(path)
                     } else if let Some(getter) = self.getter(program, at.0, Some(class), name) {
                         self.kind_of_method(program, getter)
+                    } else if unit.is_kotlin
+                        && matches!(known.kinds[on as usize], Kind::Of(_, 0))
+                        && program.name(name) == "signatureValue"
+                    {
+                        self.signature_value(program, class)
+                            .map_or(Kind::Unknown, |kind| Kind::Of(program.number(kind), 0))
                     } else {
                         Kind::Unknown
                     }
@@ -1751,15 +1756,27 @@ impl<'a> Follower<'a> {
             Target::Outside(owner) => {
                 let name = self.own_name(program, file, call, owner);
                 let path = program.name(owner);
+                let member = program.name(name);
                 let is_made = about.made.is_some() && !path.is_empty();
                 let is_own = is_made
                     || path == "java/lang/String"
                     || program.name(name) == "getInstance"
                     || is_builder(path) && program.name(name) == "append"
                     || is_key_builder(path) && program.name(name).starts_with("set");
-                if let Some(class) = libraries::returns(path, program.name(name)) {
+                let platform_return = || {
+                    made_by(path, member).or_else(|| {
+                        if member == "getSignatureValue"
+                            && self.unit(file).list(about.arguments).is_empty()
+                        {
+                            self.signature_value(program, owner)
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some(class) = libraries::returns(path, member) {
                     Kind::Of(program.number(&class), 0)
-                } else if let Some(class) = made_by(path, program.name(name)) {
+                } else if let Some(class) = platform_return() {
                     Kind::Of(program.number(class), 0)
                 } else if is_own {
                     Kind::Of(owner, 0)
@@ -1800,6 +1817,16 @@ impl<'a> Follower<'a> {
             more.retain(|method| self.all.method(*method).parameters.len() == 1);
             more.first().copied()
         })
+    }
+
+    fn signature_value(&self, program: &Program, class: Name) -> Option<&'static str> {
+        let line = self.line(class);
+        self.budget.spend(8 * line.len())?;
+        let owner = line
+            .iter()
+            .map(|class| program.name(*class))
+            .find(|name| *name == XML_SIGNATURE)?;
+        made_by(owner, "getSignatureValue")
     }
 
     /// The field that a class has by a name, or has from above.
@@ -2066,11 +2093,7 @@ impl<'a> Follower<'a> {
                         let is_class = matches!(known.kinds[on as usize], Kind::Class(_));
                         methods.extend(self.extending(program, (path, is_class), about.name));
                     }
-                    let given = match methods.is_empty() {
-                        true => self.outside_method(program, path, about.name),
-                        false => None,
-                    };
-                    (methods, given.unwrap_or(path))
+                    (methods, path)
                 }
                 Kind::Of(path, _) if program.name(path) == "java/lang/String" => {
                     (Vec::new(), program.number(TEXTS))
@@ -2120,13 +2143,7 @@ impl<'a> Follower<'a> {
                             (self.methods(path, about.name), path)
                         }
                         Some(Kind::Unknown | Kind::Package(_)) => return Target::Anything,
-                        _ => {
-                            let owner = match found.is_empty() {
-                                true => self.outside(program, at, about.name),
-                                false => None,
-                            };
-                            (found, owner.unwrap_or(nowhere))
-                        }
+                        _ => (found, nowhere),
                     }
                 }
             }
@@ -2140,7 +2157,24 @@ impl<'a> Follower<'a> {
             })
             .collect();
         if fits.is_empty() {
-            return Target::Outside(owner);
+            let inherited = if about.made.is_none()
+                && !matches!(program.name(about.name), "<this>" | "<super>")
+            {
+                match about
+                    .on
+                    .or(about.receiver)
+                    .map(|on| known.kinds[on as usize])
+                {
+                    Some(Kind::Of(class, 0) | Kind::Class(class)) => {
+                        self.outside_method(program, class, about.name)
+                    }
+                    None => self.outside(program, at, about.name),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            return Target::Outside(inherited.unwrap_or(owner));
         }
         // `make(String)` and not `make(int)`, where the argument tells.
         let suits = |method: &&At| {
