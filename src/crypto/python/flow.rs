@@ -25,6 +25,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Term {
     Text(Sym),
+    EnumText(Sym, bool),
     Bytes(u32, Sym),
     Int(i64),
     Bool(bool),
@@ -173,6 +174,7 @@ pub(super) struct Program<'p> {
     /// Modules that a file asks for by a name that Python has too, where a file
     /// here could be meant as well.
     pub unclear: BTreeSet<(u32, Sym)>,
+    enumerations: HashMap<(u32, u32), bool>,
     pub(super) children: HashMap<(u32, u32), Vec<(u32, u32)>>,
     pub(super) depth: u32,
     pub steps: u64,
@@ -242,6 +244,7 @@ impl<'p> Program<'p> {
             given: HashMap::new(),
             loose,
             called: HashSet::new(),
+            enumerations: HashMap::new(),
             children: HashMap::new(),
             tops: HashMap::new(),
             depth: 0,
@@ -330,16 +333,28 @@ impl<'p> Program<'p> {
         let mut children: HashMap<_, Vec<_>> = HashMap::new();
         for (number, module) in modules.iter().enumerate() {
             for (scope, here) in module.scopes.iter().enumerate() {
-                let ScopeKind::Class { bases } = &here.kind else {
+                let ScopeKind::Class { bases, .. } = &here.kind else {
                     continue;
                 };
+                let mut enumeration = false;
+                let mut is_text = false;
                 for base in bases {
-                    for term in self.terms(number as u32, *base).iter() {
+                    let base = self.terms(number as u32, *base);
+                    if let [Term::Library { path, from: None }] = base.as_slice() {
+                        let name = self.names.text(*path);
+                        enumeration |= matches!(name, "enum.Enum" | "enum.StrEnum");
+                        is_text |= matches!(name, "builtins.str" | "enum.StrEnum");
+                    }
+                    for term in base.iter() {
                         if let Term::Class(of, class) = term {
                             let all = children.entry((*of, *class)).or_default();
                             all.push((number as u32, scope as u32));
                         }
                     }
+                }
+                if enumeration {
+                    self.enumerations
+                        .insert((number as u32, scope as u32), is_text);
                 }
             }
         }
@@ -418,6 +433,52 @@ impl<'p> Program<'p> {
         self.forget();
     }
 
+    /// The positional and named parameters of a generated dataclass initializer.
+    /// The builder accepts at most 64 fields. Treat omitted, repeated, or spread
+    /// arguments as unknown even if a different caller provided a literal.
+    fn give_fields(
+        &mut self,
+        (module, class): (u32, u32),
+        fields: &[Sym],
+        from: u32,
+        call: &Asks,
+        given: &mut Given,
+    ) -> bool {
+        self.steps = self
+            .steps
+            .saturating_sub((fields.len() * fields.len() + 1) as u64);
+        if self.steps == 0 || fields.len() > 64 || fields.len() != call.args.len() {
+            return false;
+        }
+        let mut seen = 0u64;
+        let mut indexes = [0usize; 64];
+        for (i, (pass, _)) in call.args.iter().enumerate() {
+            let index = match pass {
+                Pass::Place => Some(i),
+                Pass::Name(name) => fields.iter().position(|field| field == name),
+                _ => None,
+            };
+            let Some(index) = index.filter(|n| seen & (1_u64 << n) == 0) else {
+                return false;
+            };
+            seen |= 1_u64 << index;
+            if given
+                .get(&(module, class, fields[index]))
+                .is_some_and(|v| v.len() >= MAX_TERMS)
+            {
+                return false;
+            }
+            indexes[i] = index;
+        }
+        for (index, (_, value)) in indexes.iter().zip(&call.args) {
+            given
+                .entry((module, class, fields[*index]))
+                .or_default()
+                .push((from, *value));
+        }
+        true
+    }
+
     fn give(
         &mut self,
         to: Term,
@@ -429,6 +490,23 @@ impl<'p> Program<'p> {
         let functions = match to {
             Term::Function { .. } => vec![to],
             Term::Class(module, class) => {
+                let here = &self.modules[module as usize].scopes[class as usize];
+                if let ScopeKind::Class {
+                    record: Some(record),
+                    ..
+                } = &here.kind
+                {
+                    let (decorator, fields) = record.as_ref();
+                    if matches!(self.terms(module, *decorator).as_slice(), [Term::Library {path, from: None}] if self.names.text(*path) == "dataclasses.dataclass")
+                    {
+                        if self.give_fields((module, class), fields, from, call, given) {
+                            called.insert((module, class));
+                        } else {
+                            self.loose.insert(here.name);
+                        }
+                        return;
+                    }
+                }
                 let init = self.names.of("__init__");
                 let made = self.member(module, class, init, true);
                 made.iter().copied().collect()
@@ -1591,6 +1669,9 @@ impl<'p> Program<'p> {
 
     fn own_attribute(&mut self, module: u32, of: Term, name: Sym, out: &mut Vec<Term>) {
         match of {
+            Term::EnumText(text, _) if self.names.text(name) == "value" => {
+                out.push(Term::Text(text))
+            }
             Term::Library { path, from } => {
                 let path = self.names.text(path);
                 let is_there = libraries::can_have(path, self.names.text(name));
@@ -1675,10 +1756,17 @@ impl<'p> Program<'p> {
             }
             self.steps -= 1;
             let here = &self.modules[module as usize];
-            if let Some(values) = here.defs.get(&(class, name)) {
+            if made && self.given.contains_key(&(module, class, name)) {
+                out.extend(self.defined(module, class, name).iter());
+            } else if let Some(values) = here.defs.get(&(class, name)) {
+                let enumeration = self.enumerations.get(&(module, class)).copied();
                 for value in values {
                     for term in self.terms(module, *value).iter() {
                         out.push(match term {
+                            Term::Text(text) => match enumeration {
+                                Some(is_text) => Term::EnumText(*text, is_text),
+                                None => *term,
+                            },
                             Term::Function { module, scope, .. } => {
                                 let kind =
                                     &self.modules[*module as usize].scopes[*scope as usize].kind;
@@ -1702,7 +1790,7 @@ impl<'p> Program<'p> {
                     }
                 }
             } else if up {
-                let ScopeKind::Class { bases } = &here.scopes[class as usize].kind else {
+                let ScopeKind::Class { bases, .. } = &here.scopes[class as usize].kind else {
                     continue;
                 };
                 for base in bases {
