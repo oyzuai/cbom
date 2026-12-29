@@ -583,3 +583,44 @@ fn upstream_pq_reviewed_native_banner_does_not_assert_use() {
         }
     }
 }
+
+#[test]
+fn inventory_tables_stale_pins_do_not_replace_the_manifest_or_identify_a_call() {
+    for (required, pin, valid) in [
+        ("4.2.0", "3.1.9", false),
+        ("^4.2.0", "4.1.1", false),
+        ("4.2.0", "4.2.0", true),
+        ("^4.1.0", "4.2.0", true),
+    ] {
+        let manifest = format!(r#"{{"dependencies":{{"crypto-js":"{required}"}}}}"#);
+        let lock = format!(r#"{{"packages":{{"node_modules/crypto-js":{{"version":"{pin}"}}}}}}"#);
+        let bill = report(
+            &[
+                ("package.json", manifest.as_bytes()),
+                ("package-lock.json", lock.as_bytes()),
+                (
+                    "index.js",
+                    br#"const crypto=require('crypto-js'); crypto.SHA256("a");"#,
+                ),
+            ],
+            true,
+        );
+        let locked = libraries(&bill)
+            .find(|lib| lib["purl"] == format!("pkg:npm/crypto-js@{pin}"))
+            .unwrap();
+        assert_eq!(
+            locked["evidence"].to_string().contains("index.js"),
+            valid,
+            "{required} and {pin}: {locked}"
+        );
+        if valid {
+            assert_eq!(libraries(&bill).count(), 1);
+        } else {
+            assert!(locked["properties"].to_string().contains("named-only"));
+            assert!(
+                libraries(&bill).any(|lib| lib["properties"].to_string().contains(required)),
+                "{bill}"
+            );
+        }
+    }
+}

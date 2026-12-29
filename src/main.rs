@@ -214,6 +214,9 @@ fn options() -> Result<Option<Options>, String> {
         }
         return Ok(Some(options));
     }
+    if options.baseline.is_some() && matches!(options.format, Some(Format::Csv | Format::Html)) {
+        return Err("CSV and HTML need a scan without --baseline".into());
+    }
     if options.rules.is_some() && options.baseline.is_some() {
         return Err("--rules and --baseline select different reports".to_owned());
     }
@@ -588,7 +591,10 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if track {
             detector = detector.tracking_paths();
         }
-        if options.source.is_some() {
+        if options.source.is_some()
+            || (options.baseline.is_none()
+                && matches!(format, Format::Csv | Format::Html | Format::Markdown))
+        {
             detector = detector.naming_all();
         }
         let is_text = format == Format::Text && options.baseline.is_none();

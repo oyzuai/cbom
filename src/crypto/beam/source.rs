@@ -6,7 +6,7 @@ use super::{
     terms::{Terms, Value},
     Cryptography, File, SPENT,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const OPEN: &str = "has an Erlang or Elixir expression that could not be followed";
 const LIMIT: &str = "has more Erlang or Elixir source than could be followed";
@@ -24,7 +24,26 @@ fn at<'a>(t: &[Token<'a>], i: usize) -> &'a str {
 fn word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
-fn tokens(src: &str, erl: bool) -> Result<Vec<Token<'_>>> {
+fn interpolation_hint(expression: &str) -> bool {
+    [
+        ":crypto",
+        ":ssl",
+        ":public_key",
+        "Plug.Crypto",
+        "Joken.",
+        "Bcrypt.",
+        "Argon2.",
+        "Finch.",
+        "Req.",
+        "Mint.",
+        ":hackney",
+    ]
+    .iter()
+    .any(|name| expression.contains(name))
+}
+
+fn tokens(src: &str, erl: bool) -> Result<(Vec<Token<'_>>, bool)> {
+    let mut open = false;
     let bytes = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
     let mut stack = vec![];
@@ -43,19 +62,62 @@ fn tokens(src: &str, erl: bool) -> Result<Vec<Token<'_>>> {
             continue;
         }
         let row = line;
-        if matches!(b, b'"' | b'\'') {
-            let triple = bytes.get(n..n + 2) == Some(&[b, b]);
+        // Sigil bodies are data, even when their delimiter is not a quote.
+        let sigil = !erl
+            && b == b'~'
+            && (start == 0 || bytes[start - 1] != b'=')
+            && bytes.get(n).is_some_and(u8::is_ascii_alphabetic);
+        if sigil || matches!(b, b'"' | b'\'') {
+            let interpolate = !erl && (!sigil || bytes[n].is_ascii_lowercase());
+            let delimiter = if sigil {
+                n += 1;
+                let d = *bytes.get(n).ok_or(OPEN)?;
+                n += 1;
+                d
+            } else {
+                b
+            };
+            let close = match delimiter {
+                b'(' => b')',
+                b'[' => b']',
+                b'{' => b'}',
+                b'<' => b'>',
+                b'/' | b'|' | b'"' | b'\'' => delimiter,
+                _ => return Err(OPEN),
+            };
+            let triple =
+                matches!(delimiter, b'"' | b'\'') && bytes.get(n..n + 2) == Some(&[close, close]);
             if triple {
                 n += 2;
             }
+            let mut interpolation = None;
+            let mut depth = 0;
             loop {
                 let c = *bytes.get(n).ok_or(OPEN)?;
                 n += 1;
                 line += u32::from(c == b'\n');
                 if c == b'\\' {
+                    line += u32::from(bytes.get(n) == Some(&b'\n'));
                     n += 1;
-                }
-                if c == b && (!triple || bytes.get(n..n + 2) == Some(&[b, b])) {
+                } else if let Some(first) = interpolation {
+                    match c {
+                        b'{' => {
+                            depth += 1;
+                            if depth > 48 {
+                                return Err(LIMIT);
+                            }
+                        }
+                        b'}' if depth == 0 => {
+                            open |= interpolation_hint(&src[first..n]);
+                            interpolation = None;
+                        }
+                        b'}' => depth -= 1,
+                        _ => {}
+                    }
+                } else if interpolate && c == b'#' && bytes.get(n) == Some(&b'{') {
+                    n += 1;
+                    interpolation = Some(n);
+                } else if c == close && (!triple || bytes.get(n..n + 2) == Some(&[close, close])) {
                     if triple {
                         n += 2;
                     }
@@ -109,7 +171,7 @@ fn tokens(src: &str, erl: bool) -> Result<Vec<Token<'_>>> {
     if !stack.is_empty() {
         return Err(OPEN);
     }
-    Ok(out)
+    Ok((out, open))
 }
 
 type Slice<'t, 'a> = &'t [Token<'a>];
@@ -142,6 +204,7 @@ struct Bindings<'a> {
     aliases: BTreeMap<&'a str, String>,
     imports: BTreeMap<(&'a str, usize), String>,
     all: Vec<String>,
+    excluded: BTreeSet<(usize, &'a str, usize)>,
     values: BTreeMap<&'a str, Value<'a>>,
 }
 
@@ -303,12 +366,27 @@ impl<'a> Reader<'a> {
                 at(t, n)
             };
             self.known.aliases.insert(key, module);
-        } else if at(tail, 0) == "," {
-            if at(tail, 1) == "only" && at(tail, 3) == "[" {
-                self.only(&module, inside(&tail[3..]))?;
-            }
+        } else if at(tail, 0) == "," && at(tail, 1) == "only" && at(tail, 3) == "[" {
+            self.only(&module, inside(&tail[3..]))?;
         } else {
-            if self.known.all.len() >= 32 {
+            let index = self.known.all.len();
+            if at(tail, 0) == "," {
+                if at(tail, 1) != "except" || at(tail, 3) != "[" {
+                    return if calls::only_makes(&module) {
+                        Err(OPEN)
+                    } else {
+                        Ok(())
+                    };
+                }
+                for pair in parts(inside(&tail[3..]))? {
+                    if pair.len() != 3 || pair[1].word != ":" || pair[0].word.len() > 128 {
+                        return Err(OPEN);
+                    }
+                    let arity = pair[2].word.parse().map_err(|_| OPEN)?;
+                    self.known.excluded.insert((index, pair[0].word, arity));
+                }
+            }
+            if index >= 32 {
                 return Err(LIMIT);
             }
             self.known.all.push(module);
@@ -358,7 +436,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
     let erl = file.path.ends_with(".erl") || file.path.ends_with(".hrl");
     let src = std::str::from_utf8(file.bytes).map_err(|_| OPEN)?;
-    let all = tokens(src, erl)?;
+    let (all, mut open) = tokens(src, erl)?;
     let mut reader = Reader {
         erl,
         terms: Terms::default(),
@@ -367,7 +445,6 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let mut module = String::new();
     let mut caller = String::new();
     let mut captures = BTreeMap::new();
-    let mut open = false;
     let mut blocks = Vec::new();
     let mut outer = None;
     let mut previous_caller = None;
@@ -402,6 +479,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                     } else {
                         let count = reader.known.aliases.len()
                             + reader.known.imports.len()
+                            + reader.known.excluded.len()
                             + reader.known.values.len()
                             + reader.known.all.len();
                         copied += count;
@@ -589,7 +667,15 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                     .known
                     .all
                     .iter()
-                    .filter(|path| calls::relevant(target(path.as_str())));
+                    .enumerate()
+                    .filter(|(index, path)| {
+                        calls::relevant(target(path.as_str()))
+                            && !reader
+                                .known
+                                .excluded
+                                .contains(&(*index, function, args.len()))
+                    })
+                    .map(|(_, path)| path);
                 let Some(path) = matches.next() else {
                     continue;
                 };
