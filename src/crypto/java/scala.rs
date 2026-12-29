@@ -80,7 +80,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 binding = None;
                 continue;
             }
-            "macro" | "implicit" | "given" | "reflectiveCalls" | "setEnabledProtocols" => {
+            "macro"
+            | "implicit"
+            | "given"
+            | "reflectiveCalls"
+            | "setEnabledProtocols"
+            | "setEnabledCipherSuites" => {
                 into.missed(file.path, OPEN);
                 continue;
             }
