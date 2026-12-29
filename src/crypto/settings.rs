@@ -116,6 +116,14 @@ const HIDDEN: &str = "is encrypted, so what is in it can't be read";
 const MAX_DEPTH: u8 = 6;
 
 /// The language of a text, by its name and how it begins.
+fn ssh_fragment(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(parent, _)| {
+        parent.split('/').any(|part| {
+            part.eq_ignore_ascii_case("ssh_config.d") || part.eq_ignore_ascii_case("sshd_config.d")
+        })
+    })
+}
+
 pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     let path = path.to_ascii_lowercase();
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
@@ -172,11 +180,7 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return Some(Format::Passwords);
     }
     let is_ssh = |name: &str| name == "sshd_config" || name == "ssh_config";
-    if is_ssh(name)
-        || path.contains("sshd_config.d/")
-        || path.contains("ssh_config.d/")
-        || path.ends_with(".ssh/config")
-    {
+    if is_ssh(name) || ssh_fragment(path) || path.ends_with(".ssh/config") {
         return Some(Format::Ssh);
     }
     if name.starts_with("openssl.c") {

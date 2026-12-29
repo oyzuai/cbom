@@ -47,7 +47,8 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         .filter(|command| command.is_function)
         .filter_map(|command| command.words.first().cloned())
         .collect();
-    for command in script.commands {
+    for (position, mut command) in script.commands.into_iter().enumerate() {
+        command.position = position + 1;
         let name = command.words.first();
         if !name.is_some_and(|name| own.contains(name)) {
             run(reader, &command);
@@ -123,6 +124,7 @@ pub(super) fn program(reader: &mut Reader, words: Vec<String>, line: u32) {
 struct Command {
     words: Vec<String>,
     line: u32,
+    position: usize,
     /// `NAME=value` in front of it, or alone.
     sets: Vec<(String, String)>,
     /// Where its output goes, if that is a file.
@@ -947,6 +949,11 @@ fn ssh_arguments(
     let mut options = Vec::new();
     let mut destination = false;
     let mut terminated = false;
+    let mut boundary_open = false;
+    let last_option = words
+        .iter()
+        .rev()
+        .position(|word| word.len() > 1 && word != "--" && word.starts_with('-'));
     while let Some((word, rest)) = words.split_first() {
         if !terminated && word == "--" {
             terminated = true;
@@ -977,6 +984,11 @@ fn ssh_arguments(
                 }
             }
             continue;
+        } else if !terminated
+            && word.starts_with([OPEN, OPEN_NAMED])
+            && last_option.is_some_and(|at| at < rest.len())
+        {
+            boundary_open = true;
         } else if destination {
             break;
         } else {
@@ -984,7 +996,14 @@ fn ssh_arguments(
         }
         words = rest;
     }
-    (options, Ok(words))
+    (
+        options,
+        if boundary_open {
+            Err(CHOSEN)
+        } else {
+            Ok(words)
+        },
+    )
 }
 
 fn run(reader: &mut Reader, command: &Command) {
@@ -1058,7 +1077,6 @@ fn run(reader: &mut Reader, command: &Command) {
     if let Some((input, start)) = &command.input {
         given(reader, command, &call, input, *start);
     }
-    connects(reader, &call, is_fed);
     // Texts that are run have a depth, and this one is put together again.
     let all = |reader: &mut Reader, words: &[String]| {
         let text = words.join(" ");
@@ -1066,6 +1084,23 @@ fn run(reader: &mut Reader, command: &Command) {
             super::embedded(reader, name, &text, line, false, Some(Format::Shell));
         }
     };
+    if matches!(
+        name,
+        "ssh" | "autossh" | "scp" | "sftp" | "ssh-copy-id" | "ssh-keyscan"
+    ) {
+        let read = |reader: &mut Reader| {
+            connects(reader, &call, is_fed);
+            let remote = connect(reader, &call);
+            all(reader, remote);
+        };
+        if command.position == 0 {
+            read(reader);
+        } else {
+            reader.at_setting(format!("command {}", command.position), read);
+        }
+        return;
+    }
+    connects(reader, &call, is_fed);
     match name {
         _ if is_only_open(name) && !command.is_list => {
             call.missed(reader, RUNS);
@@ -1082,15 +1117,8 @@ fn run(reader: &mut Reader, command: &Command) {
                 script(reader, &call, path);
             }
         }
-        "ssh" | "autossh" => {
-            let command = connect(reader, &call);
-            all(reader, command);
-        }
         "openssl" => openssl(reader, &call),
         "ssh-keygen" => ssh_keygen(reader, &call),
-        "scp" | "sftp" | "ssh-copy-id" | "ssh-keyscan" => {
-            connect(reader, &call);
-        }
         "gpg" | "gpg2" => gpg(reader, &call),
         "keytool" => keytool(reader, &call),
         "cryptsetup" => cryptsetup(reader, &call),
@@ -1824,10 +1852,10 @@ fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
             return;
         }
         let kex = &*name_lower == "kexalgorithms";
-        let choice = if kex && exchange.is_some() {
-            SshChoice::Shadowed
-        } else if kex && precedence_open {
+        let choice = if kex && precedence_open && (exchange.is_none() || remote.is_err()) {
             SshChoice::Unresolved
+        } else if kex && exchange.is_some() {
+            SshChoice::Shadowed
         } else {
             SshChoice::Selected
         };

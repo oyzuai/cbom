@@ -1274,8 +1274,11 @@ settings record whether the complete list is classical-only. Defaults
 and unresolved entries leave the transition answer open. A complete
 mixed list also leaves the answer open because the negotiated group is
 unknown. An unconditional SSH key-exchange list supplies context for the
-other findings in the same configuration file. A command-line list
-supplies context for its SSH invocation.
+other findings in the same configuration file. Standalone fragments
+carry their declared lists with unresolved precedence. Shell invocations
+keep their command positions. When an expansion leaves the argument
+boundary open, the reader records any literal options it can recover
+and leaves their precedence unresolved.
 
 When a CBOM carries an aggregate list of allowed TLS groups and separate
 group findings, the gate joins their configuration occurrences by location,

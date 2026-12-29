@@ -1038,6 +1038,7 @@ impl Rule {
 
     fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
         if self.public_key_transition()
+            && !asset.rsa_signature
             && asset
                 .algorithm
                 .is_some_and(|item| matches!(item.primitive, Some("hash" | "mac" | "kdf")))

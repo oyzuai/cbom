@@ -98,6 +98,9 @@ program=${PROGRAM:-}
 if [ -n "${RULES:-}" ]; then
   help=$("$program" --help 2>/dev/null) || rules_version
   grep -qF -- '--format reports' <<<"$help" || rules_version
+  if [ "$RULES" = nist-ir-8547 ] && ! "$program" check --show nist-ir-8547 >/dev/null 2>&1; then
+    fail "rules requires an oyzu-cbom build that supports nist-ir-8547. Set the program input to that build."
+  fi
   if [ -n "${AS_OF:-}" ] && ! grep -qF -- '--as-of' <<<"$help"; then
     fail "as-of requires an oyzu-cbom build that supports --as-of. Set the program input to that build."
   fi

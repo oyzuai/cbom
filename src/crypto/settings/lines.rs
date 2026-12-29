@@ -686,7 +686,9 @@ fn ssh_rows(text: &str) -> impl Iterator<Item = (u32, &str, &str)> {
 /// `sshd_config` and `ssh_config`.
 pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
     // Look ahead for the first unconditional list, which also covers earlier lines.
-    let global = if reader.file.budget.spend(text.len()).is_some() {
+    let global = if super::ssh_fragment(reader.file.path) {
+        None
+    } else if reader.file.budget.spend(text.len()).is_some() {
         ssh_rows(text)
             .take_while(|(_, name, _)| {
                 !["Host", "Match", "Include"]
