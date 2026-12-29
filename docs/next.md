@@ -74,3 +74,30 @@ See [coverage](../COVERAGE.md) for tested examples and
 - [Concurrent test runs · #61](https://github.com/oyzuai/Cbom/issues/61) \*
 - [Function names across reports · #59](https://github.com/oyzuai/Cbom/issues/59) \*
 - [Paths across reports · #112](https://github.com/oyzuai/Cbom/issues/112) \*
+
+## Which reader to add next
+
+Start with **Solidity**. The scanner called a contract completely read while
+missing two digest calls. **Julia** comes second. Its SHA import was easy to
+identify and the scanner already reported the file as unread.
+
+The [sample and method](language-sample/README.md) cover one query per
+language and [one file scan per row](language-sample/scans.tsv). Counts are
+distinct repositories with a matching reference among the first 100 files.
+They do not measure adoption. Imports alone do not establish use. A dash
+means the available data did not support a project count.
+
+| Language or format | Projects | Name sought | First increment and reason for its position |
+| --- | ---: | --- | --- |
+| Solidity | 81 | `keccak256` | Small. Resolve built-ins and shadowing to close a silent gap. |
+| Julia | 93 | `using SHA` | Small. Start with qualified names and explicit imports in one standard library. |
+| Haskell | 69 | `Crypto.Hash` | Medium. Reuse digest names after resolving qualified imports and types. |
+| D | 47 | `std.digest.sha` | Medium. Standard imports narrow the scope. Templates add work. |
+| R | 25 | `openssl` | Medium. Start with namespace calls. Local bindings can hide functions. |
+| OCaml | 24 | `Mirage_crypto.Hash` | Medium. Direct module paths come before functor applications. |
+| Nim | 19 | `nimcrypto` | Medium. Normalize identifiers and resolve imports before handling macros. |
+| Crystal | 18 | `require "openssl"` | Medium. Check Ruby reader patterns against Crystal syntax before reuse. |
+| Ada | 15 | `GNAT.SHA256` | Medium. Fold case and resolve package renames. |
+| COBOL | 5 | `SHA256` | Large. Fixed and free layouts and external routines need distinct handling. |
+| ONNX | — | Model metadata | Large. Reuse bounded field parsing once there is evidence of a cryptographic operation. |
+| pickle | — | Serialized references | Large. A static opcode reader needs stack and memo limits. Never unpickle the sample. |
