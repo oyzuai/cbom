@@ -879,6 +879,8 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     );
     let constant_readers = constant_readers.into_inner();
     let mut changing = BTreeSet::new();
+    let mut first_change = BTreeMap::new();
+    let mut combinations = BTreeMap::new();
     let mut alternate_reads = BTreeMap::new();
     for (at, variants) in &all.basic_variants {
         let primary = sources[*at];
@@ -897,6 +899,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                     .iter()
                     .any(|variant| different_constants(&variant.unit, &primary.unit)))
         {
+            changing.insert(*at);
             let mut index = 0;
             budget.begin(sources.len());
             while let Some(&source) = selected.get(index) {
@@ -911,13 +914,15 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                         break;
                     }
                     if seen.insert(caller) {
+                        if *first_change.entry(caller).or_insert(*at) != *at {
+                            combinations.entry(caller).or_insert(line);
+                        }
                         selected.push(caller);
                         callers.push((caller, line));
                     }
                 }
                 index += 1;
             }
-            changing.extend(selected.iter().copied());
         }
         let readers = RefCell::new(BTreeMap::new());
         for variant in variants {
@@ -936,12 +941,12 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 Some(&readers),
             );
         }
-        alternate_reads.extend(
-            readers
-                .into_inner()
-                .into_iter()
-                .filter(|&((_, caller), _)| caller == *at),
-        );
+        for (edge, line) in readers.into_inner() {
+            let read = alternate_reads.entry(edge).or_insert((Some(*at), line));
+            if read.0 != Some(*at) {
+                read.0 = None;
+            }
+        }
         if budget.is_over() {
             for (caller, line) in callers {
                 into.missed(
@@ -952,13 +957,25 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
         sources[*at] = primary;
     }
-    for ((provider, caller), line) in alternate_reads {
-        if changing.contains(&provider) {
-            into.missed(
-                &sources[caller].path,
-                format!("conditional value not resolved at line {line}"),
-            );
+    let mut open = BTreeMap::new();
+    for ((provider, caller), (swap, line)) in alternate_reads {
+        if changing.contains(&provider) && swap != Some(provider)
+            || first_change
+                .get(&provider)
+                .is_some_and(|&root| swap != Some(root))
+            || combinations.contains_key(&provider)
+        {
+            open.entry(caller).or_insert(line);
         }
+    }
+    for (caller, line) in open {
+        combinations.entry(caller).or_insert(line);
+    }
+    for (caller, line) in combinations {
+        into.missed(
+            &sources[caller].path,
+            format!("conditional value not resolved at line {line}"),
+        );
     }
 }
 
@@ -2809,7 +2826,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 b'<' | b'>' | LESS | MORE => 10,
                 SHIFT => 11,
                 b'+' | b'-' => 12,
-                b'*' | b'/' | b'%' => 13,
+                b'*' | b'/' | b'%' | FLOAT_DIV => 13,
                 RANGE => 14,
                 _ => break,
             };

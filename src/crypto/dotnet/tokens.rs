@@ -221,6 +221,7 @@ pub(super) const CHANGES: u8 = 143;
 /// Visual Basic `ReDim` and `Erase` replace an array.
 pub(super) const RESIZES: u8 = 144;
 pub(super) const PRESERVES: u8 = 145;
+pub(super) const FLOAT_DIV: u8 = 146;
 
 const SIGNS: &[(&str, u8)] = &[
     // What was there stays possible either way.

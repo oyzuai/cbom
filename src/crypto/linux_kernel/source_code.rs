@@ -5,7 +5,7 @@ use crate::crypto::{dotnet::xml_literal, name, Cryptography, File, MORE_PLACES};
 use crate::{Budget, SPENT};
 use aho_corasick::AhoCorasick;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::LazyLock,
 };
 
@@ -191,6 +191,7 @@ fn scan_raw(
     let mut line_start = true;
     let mut starts_value = false;
     let mut conditional: Vec<Conditional> = Vec::new();
+    let mut symbols = HashMap::new();
     let tokens = std::iter::from_fn(|| loop {
         let bytes = rest.as_bytes();
         let byte = *bytes.first()?;
@@ -229,7 +230,7 @@ fn scan_raw(
                             active: None,
                             remaining: parent,
                         };
-                        arm.choose(csharp_condition(&tail[..after]));
+                        arm.choose(csharp_condition(&tail[..after], &symbols));
                         conditional.push(arm);
                     }
                     "else" | "elif" => {
@@ -237,12 +238,28 @@ fn scan_raw(
                             arm.choose(if directive == "else" {
                                 Some(true)
                             } else {
-                                csharp_condition(&tail[..after])
+                                csharp_condition(&tail[..after], &symbols)
                             });
                         }
                     }
                     "endif" => {
                         conditional.pop();
+                    }
+                    "define" | "undef" => {
+                        let symbol = csharp_argument(&tail[..after]);
+                        if symbol.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                            && symbol.chars().all(|c| c.is_alphanumeric() || c == '_')
+                        {
+                            match conditional.last().map_or(Some(true), |arm| arm.active) {
+                                Some(true) => {
+                                    symbols.insert(symbol, directive == "define");
+                                }
+                                Some(false) => {}
+                                None => {
+                                    symbols.remove(symbol);
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -269,6 +286,17 @@ fn scan_raw(
         if rest.starts_with("/*") && !shell {
             rest = after_comment(&rest[2..], rust);
             continue;
+        }
+        if starts_value
+            && byte == b'_'
+            && extension == "vb"
+            && text[..text.len() - rest.len()].ends_with(char::is_whitespace)
+        {
+            let after = rest[1..].trim_start_matches([' ', '\t']);
+            if lines.width(after.as_bytes()) != 0 || after.starts_with('\'') {
+                rest = &after[lines.offset(after.as_bytes())..];
+                continue;
+            }
         }
         if std::mem::take(&mut starts_value)
             && byte == b'<'
@@ -456,22 +484,32 @@ impl Conditional {
     }
 }
 
-fn csharp_condition(tail: &str) -> Option<bool> {
-    let mut condition = tail
-        .split_once("//")
-        .map_or(tail, |(condition, _)| condition)
-        .trim();
-    while let Some(inner) = condition
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        condition = inner.trim();
+fn csharp_argument(tail: &str) -> &str {
+    tail.split_once("//").map_or(tail, |(code, _)| code).trim()
+}
+
+fn csharp_condition(tail: &str, symbols: &HashMap<&str, bool>) -> Option<bool> {
+    let mut condition = csharp_argument(tail);
+    let mut negated = false;
+    loop {
+        if let Some(inner) = condition.strip_prefix('!') {
+            negated = !negated;
+            condition = inner.trim_start();
+        } else if let Some(inner) = condition
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            condition = inner.trim();
+        } else {
+            break;
+        }
     }
-    match condition {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
+    let value = match condition {
+        "true" => true,
+        "false" => false,
+        _ => *symbols.get(condition)?,
+    };
+    Some(value != negated)
 }
 
 #[derive(Default)]

@@ -452,24 +452,22 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
             let (condition, negated) = condition_parts(condition, budget)?;
             let closed = Guard { yes: 1, no: 1 };
             let known = condition_value(condition, &constants, negated);
-            let (mut yes, mut no) = if let Some(known) = known {
+            let (yes, no) = if let Some(known) = known {
                 if known.is_true() {
                     (Guard::default(), closed)
                 } else {
                     (closed, Guard::default())
                 }
             } else {
-                if !sdk_condition(condition, &constants) {
+                if negated || !sdk_condition(condition, &constants) {
                     result.open_line.get_or_insert(head[1].line);
                 }
-                predicate(condition, &mut predicates, &mut result.uncertain).unwrap_or_else(|| {
-                    result.incomplete = true;
-                    (closed, closed)
-                })
+                predicate(condition, negated, &mut predicates, &mut result.uncertain)
+                    .unwrap_or_else(|| {
+                        result.incomplete = true;
+                        (closed, closed)
+                    })
             };
-            if negated && known.is_none() {
-                std::mem::swap(&mut yes, &mut no);
-            }
             current = remaining.and(yes);
             *remaining = remaining.and(no);
             arms.push(current);
@@ -642,7 +640,8 @@ fn sdk_condition(parts: &[Part<'_>], constants: &BTreeMap<String, Option<Conditi
 
 fn predicate(
     parts: &[Part<'_>],
-    predicates: &mut BTreeMap<Vec<String>, u64>,
+    negated: bool,
+    predicates: &mut BTreeMap<(bool, Vec<String>), u64>,
     uncertain: &mut bool,
 ) -> Option<(Guard, Guard)> {
     *uncertain |= parts.len() != 1 || !parts[0].named();
@@ -656,6 +655,7 @@ fn predicate(
             }
         })
         .collect::<Vec<_>>();
+    let key = (negated, key);
     let next = 1_u64.checked_shl(predicates.len() as u32);
     let bit = match predicates.get(&key) {
         Some(&bit) => bit,
@@ -2575,6 +2575,7 @@ impl<'a> Lower<'a> {
                             b'.'
                         }
                         "&" => b'+',
+                        "/" => FLOAT_DIV,
                         "\\" => b'/',
                         "^" => OTHER_SIGN,
                         "&=" | "+=" | "-=" => CHANGES,
