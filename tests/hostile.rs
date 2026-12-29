@@ -521,6 +521,18 @@ fn a_one_turns_a_setting_on() {
 }
 
 #[test]
+fn vpn_choices_are_bounded() {
+    let text = format!(
+        "data-ciphers {}AES-128-GCM\n",
+        "AES-256-GCM:".repeat(80_000)
+    );
+    let answer = scan("a.ovpn", text.as_bytes(), Limits::default());
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(finds(&answer, "AES-GCM-256"), "{answer}");
+    assert!(!finds(&answer, "AES-GCM-128"), "{answer}");
+}
+
+#[test]
 fn credential_settings_keep_algorithm_names_without_reporting_values() {
     let algorithms = "[signing_key]\nalgorithm = \"RS256\"\n[token]\nalgorithm = \"HS256\"\n[password]\nhash = \"bcrypt\"\n";
     for file in ["credentials.toml", "credentials.ini", "credentials.conf"] {
