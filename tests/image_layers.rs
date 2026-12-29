@@ -536,3 +536,58 @@ fn ssh_hybrid_facts_survive_kept_layers() {
         assert_eq!(row["broken"], 0, "{row}");
     }
 }
+
+#[test]
+fn complete_tls_groups_survive_notes_from_other_image_files() {
+    let scratch = Scratch::new();
+    let image = scratch.0.join("groups.tar");
+    let kept = scratch.0.join("kept");
+    let nist = oyzu_cbom::rules::Rules::load(Path::new("nist-ir-8547"))
+        .unwrap()
+        .as_of(Some("2036-01-01".parse().unwrap()));
+    for (groups, breaks) in [("X25519MLKEM768", 0), ("X25519:prime256v1", 1)] {
+        let nginx = format!("ssl_ecdh_curve {groups};\n");
+        write_rules_image(
+            &image,
+            &[
+                ("etc/nginx/nginx.conf", nginx.as_bytes()),
+                (
+                    "app/runtime_digest.py",
+                    b"import hashlib\ndef digest(name, data):\n    return hashlib.new(name, data).digest()\n",
+                ),
+            ],
+        );
+
+        let cold = scan(&image, None);
+        scan(&image, Some(&kept));
+        let warm = scan(&image, Some(&kept));
+        assert!(String::from_utf8_lossy(&warm.stderr).contains("reused 2 image layers"));
+        assert_eq!(without_reuse(&warm.stdout), without_reuse(&cold.stdout));
+        for bytes in [&warm.stdout, &cold.stdout] {
+            assert!(String::from_utf8_lossy(bytes).contains("tls-groups-complete"));
+            let report = serde_json::to_value(nist.check_bytes(bytes, false).unwrap()).unwrap();
+            assert!(
+                report["unread_at"]
+                    .to_string()
+                    .contains("runtime_digest.py"),
+                "{report}"
+            );
+            let row = report["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "tls-key-exchange-transition")
+                .unwrap();
+            assert_eq!(row["broken"], breaks, "{row}");
+            assert!(
+                !row["unknown_at"].to_string().contains("nginx.conf"),
+                "{row}"
+            );
+            assert_eq!(
+                report["status"],
+                if breaks == 0 { 0 } else { 3 },
+                "{report}"
+            );
+        }
+    }
+}
