@@ -3334,7 +3334,8 @@ impl<'a> Follower<'a> {
                         })
                         .collect();
                     let mutable_prf = encoder == password::Encoder::Pbkdf2
-                        && self.password_prf_can_change(&mut into.java.program, file, call);
+                        && (into.java.program.name(about.name) == "<super>"
+                            || self.password_prf_can_change(&mut into.java.program, file, call));
                     encoder.reads(
                         into,
                         &called,

@@ -303,7 +303,8 @@ In the three-argument PBKDF2 constructor, the iteration count follows the
 secret. In the four-argument forms, it follows the salt length. The two-argument
 constructor uses the library's iteration default. A hash-width argument sets
 the output size. The reader reports the hash when it can resolve the encoder's
-effective configuration. Unknown constructor forms, preset forms and encoder
+effective configuration. Superclass constructor calls leave the hash open.
+Unknown constructor forms, preset forms and encoder
 members are reported as unread. Constructor references and inherited encoders
 identify the algorithm without supplying work parameters. Unresolved inheritance
 and configuration references leave an unread reason. A project
@@ -339,8 +340,9 @@ reasons where the reader needs them to interpret a call.
 The JavaScript reader looks for PBKDF2, scrypt and Argon2 work options on
 resolved `@noble/hashes` calls, including renamed imports and their async
 forms. It reads the PBKDF2 digest when the hash argument resolves to a known
-hash from that package. Unresolved options, including spreads, leave affected
-values open. Literal powers of two are read within the safe integer range.
+hash from that package. Unresolved options leave affected values open. Option
+shapes with unconfirmed required keys leave work parameters unread. Literal
+powers of two are read within the safe integer range.
 Left shifts follow JavaScript number semantics. Unsupported argument forms and
 references whose calls cannot be followed give an unread reason.
 

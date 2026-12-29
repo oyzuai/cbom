@@ -2051,8 +2051,8 @@ impl Reader<'_> {
             let is_open = match asked.arguments {
                 Some(arguments) => {
                     arguments.len() != index + 1
-                        || !has_spread(&self.program, arguments, index)
-                            && self.noble_options_missing(asked, index, required)
+                        || has_spread(&self.program, arguments, index)
+                        || self.noble_options_missing(asked, index, required)
                 }
                 None => !asked.is_open && !self.program.is_followed(asked.token, asked.last),
             };
@@ -2089,12 +2089,14 @@ impl Reader<'_> {
         let here = asked.place(index);
         match options.known.first() {
             Some(Value::Object(open)) => required.iter().any(|&key| {
-                self.program.property(*open, key) == (None, false)
-                    && self
-                        .program
-                        .option(*open, key, here, Program::DEPTH)
-                        .is_none()
-                    && !self.program.is_changed(*open, key, here)
+                let (known, open_keys) = self.program.property(*open, key);
+                known.is_none()
+                    && (open_keys
+                        || self
+                            .program
+                            .option(*open, key, here, Program::DEPTH)
+                            .is_none()
+                            && !self.program.is_changed(*open, key, here))
             }),
             Some(Value::Null | Value::Number(_) | Value::Text(_) | Value::Array(_)) => true,
             _ => false,
