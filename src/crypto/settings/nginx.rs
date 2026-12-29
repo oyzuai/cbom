@@ -91,7 +91,8 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 let name = words.first().map_or("", String::as_str);
                 if letter == '{' && name.ends_with("_by_lua_block") {
                     // Where the code ends can only be told by reading it.
-                    return reader.missed(
+                    return groups.stop(
+                        reader,
                         name,
                         line,
                         "has Lua in it, which is not read yet, and neither is what follows",
@@ -101,16 +102,18 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 if letter != ';' || !groups.read(&words, start, column, block, blocks.len()) {
                     directive(reader, &words, start, column);
                 } else if groups.settings.len() == MAX_GROUP_SETTINGS {
-                    return reader.missed("", start, TOO_MUCH);
+                    return groups.stop(reader, "", start, TOO_MUCH);
                 }
                 words.clear();
                 match letter {
-                    '{' if blocks.len() == MAX_DEPTH => return reader.missed("", line, TOO_MUCH),
+                    '{' if blocks.len() == MAX_DEPTH => {
+                        return groups.stop(reader, "", line, TOO_MUCH);
+                    }
                     '{' => {
                         next_block += 1;
                         blocks.push(next_block);
                     }
-                    '}' if blocks.len() == 1 => return reader.missed("", line, BROKEN),
+                    '}' if blocks.len() == 1 => return groups.stop(reader, "", line, BROKEN),
                     '}' => {
                         blocks.pop();
                     }
@@ -156,7 +159,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     letters.next();
                 }
                 if !closed {
-                    return reader.missed("", start, BROKEN);
+                    return groups.stop(reader, "", start, BROKEN);
                 }
                 words.push(variables(&word));
                 debug_assert!(at < text.len());
@@ -165,9 +168,9 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     }
     if !words.is_empty() || blocks.len() > 1 {
         directive(reader, &words, start, column);
-        return reader.missed("", line, BROKEN);
+        return groups.stop(reader, "", line, BROKEN);
     }
-    groups.tell(reader);
+    groups.tell(reader, true);
 }
 
 const UPSTREAM_SSL: &[&str] = &["proxy_ssl", "grpc_ssl", "uwsgi_ssl", "zone_sync_ssl"];
@@ -238,7 +241,12 @@ impl Groups {
         true
     }
 
-    fn tell(mut self, reader: &mut Reader) {
+    fn stop(self, reader: &mut Reader, name: &str, line: u32, reason: &'static str) {
+        self.tell(reader, false);
+        reader.missed(name, line, reason);
+    }
+
+    fn tell(mut self, reader: &mut Reader, complete: bool) {
         self.settings
             .sort_by_key(|setting| (setting.block, setting.family, setting.command));
         for settings in self
@@ -261,7 +269,7 @@ impl Groups {
             for setting in earlier {
                 valid &= setting.tell(reader, false);
             }
-            last.tell(reader, valid && !duplicates && !uncertain);
+            last.tell(reader, complete && valid && !duplicates && !uncertain);
         }
     }
 }
