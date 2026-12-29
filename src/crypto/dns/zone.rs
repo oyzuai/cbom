@@ -301,6 +301,10 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         if ordinary(kind, data) {
             return if word!(kind, b"SOA") {
                 Row::Anchor
+            } else if word!(kind, b"CAA") {
+                Row::Text(kind, &data[2..], true)
+            } else if word!(kind, b"NAPTR") {
+                Row::Text(kind, &data[2..5], true)
             } else {
                 Row::Plain(true)
             };
