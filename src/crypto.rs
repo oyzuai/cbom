@@ -1114,17 +1114,30 @@ impl Cryptography {
     }
 
     /// The work of a call that was already told without it.
-    fn give_work(&mut self, algorithm: Algorithm, place: Occurrence, work: WorkParameters) {
+    fn give_work(
+        &mut self,
+        base: Algorithm,
+        algorithm: Algorithm,
+        place: Occurrence,
+        work: WorkParameters,
+    ) {
         let mut told = place.clone();
         told.evidence = self.evidence(&told);
         told.symbol = shown(&told.symbol);
         told.caller = told.caller.as_deref().map(shown);
         let mut previous = PlaceFacts::default();
-        if let Some(finding) = self.findings.get_mut(&algorithm.without_use()) {
+        let base = base.without_use();
+        if let Some(finding) = self.findings.get_mut(&base) {
             let key = (told, WorkParameters::default());
             if let Some(facts) = finding.places.all.remove(&key) {
                 previous = facts;
                 self.kept = self.kept.saturating_sub(Places::size(&key.0, &key.1));
+                if base != algorithm.without_use()
+                    && finding.places.all.is_empty()
+                    && finding.aot_places.all.is_empty()
+                {
+                    self.findings.remove(&base);
+                }
             }
         }
         self.add_place(algorithm, None, place, &BTreeSet::new(), previous, work);

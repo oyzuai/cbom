@@ -991,6 +991,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     // The calls that stretch a password, and what each was told as.
     let mut derived = Vec::new();
     let mut key_derivations = Vec::new();
+    let pbkdf2 = named("PBKDF2").expect("known password derivation");
     for (index, method) in assembly.methods.iter().enumerate() {
         let kind = &method.kind;
         // It contains every algorithm it offers, which says nothing about use.
@@ -1045,6 +1046,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 match assembly.members.get(&token) {
                     Some(member) if key_derivation(member) => {
                         if method.code[offset] == 0x28 {
+                            let mut place = reader.place.clone();
+                            place.symbol = "KeyDerivation.Pbkdf2".to_owned();
+                            reader.into.found(pbkdf2, None, place);
                             let at = (index, offset);
                             file.budget.spend(std::mem::size_of_val(&at)).ok_or(SPENT)?;
                             key_derivations.push(at);
@@ -1190,9 +1194,25 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             );
         }
     }
-    library_gaps.report(into, file.path);
     // Last, so that all of the above is told when this is too much.
-    let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    let openings = addresses::openings(&assembly, file.budget);
+    if key_derivations.iter().any(|at| {
+        !matches!(
+            openings
+                .as_ref()
+                .and_then(|openings| openings.password.get(at))
+                .and_then(|work| work.prf),
+            Some(0..=2)
+        )
+    }) {
+        let library = libraries::catalog("Microsoft.AspNetCore.Cryptography.KeyDerivation")
+            .expect("known password derivation library");
+        library_gaps.add(library, || {
+            "uses Microsoft.AspNetCore.Cryptography.KeyDerivation.KeyDerivation.Pbkdf2, whose algorithm depends on its arguments or settings".to_owned()
+        });
+    }
+    library_gaps.report(into, file.path);
+    let openings = openings.ok_or(SPENT)?;
     let mut caller = (usize::MAX, String::new());
     let mut place = |index: usize, symbol: String| {
         if index != caller.0 {
@@ -1224,11 +1244,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             .and_then(|work| work.iterations)
             .filter(|&count| count > 0)
             .map(i64::from);
-        into.found_with_work(
-            named("PBKDF2")
-                .expect("known password derivation")
-                .with(digest),
-            None,
+        into.give_work(
+            pbkdf2,
+            pbkdf2.with(digest),
             place(method, "KeyDerivation.Pbkdf2".to_owned()),
             Box::new([("iterations", WorkValue::number(iterations))]),
         );
@@ -1250,7 +1268,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 work = WorkValue::AtRuntime;
             }
             let symbol = format!("{}.{}", member.kind, member.name);
-            into.give_work(algorithm, place(at.0, symbol), Box::new([(key, work)]));
+            into.give_work(
+                algorithm,
+                algorithm,
+                place(at.0, symbol),
+                Box::new([(key, work)]),
+            );
         }
     }
     if openings.is_handed {
