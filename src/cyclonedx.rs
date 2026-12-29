@@ -681,9 +681,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(answer) = shipping(place) {
                 context = format!("{context}; {answer}");
             }
-            let symbol = place["symbol"].as_str().map(crate::printable);
+            // The symbol is part of the comparison key, like the location.
             let mut occurrence = json!({"location": place["location"],
-                "symbol": symbol, "additionalContext": crate::printable(&context)});
+                "symbol": place["symbol"], "additionalContext": crate::printable(&context)});
             if artifact.answer.get("unread_paths").is_some() {
                 occurrence["bom-ref"] = json!(occurrence_ref(*root, index, id, place));
             }

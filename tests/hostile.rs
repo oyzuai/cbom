@@ -8139,7 +8139,8 @@ fn a_bill_shows_invisible_letters_and_keeps_paths_distinct() {
         [literal, r"odd.zip!/é\\u{202e}\\u{e0041}\\u{7f}.pyx"]
     );
     let place = &components[1]["evidence"]["occurrences"][0];
-    assert_eq!(place["symbol"], r"call\u{2066}");
+    assert_eq!(place["symbol"], "call\u{2066}");
+    assert!(json.contains(r"call\u2066"));
     assert!(place["additionalContext"]
         .as_str()
         .unwrap()
