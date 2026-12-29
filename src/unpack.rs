@@ -62,6 +62,7 @@ impl Meter {
 
 /// Where the files of a package go.
 pub trait Out {
+    fn encryption(&mut self, format: &'static str, header: &[u8]);
     /// A package or file-system digest, identified by its metadata field.
     fn checksum(&mut self, name: &str, algorithm: &'static str, purpose: &'static str);
     /// A file in it, with its name from the top of the package on.
@@ -317,6 +318,28 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
     if let Some((_, read)) = kinds.into_iter().find(|(is, _)| is(disk)) {
         return Some(Box::new(read));
     }
+    if disk::has(disk, 0, b"LUKS\xba\xbe") {
+        return Some(Box::new(|disk, out| {
+            let size = disk.size().min(1 << 20);
+            let first = disk::bytes(disk, 0, size.min(16), &out.meter())?;
+            let wanted = match first.get(6..8) {
+                Some([0, 1]) => 592,
+                Some([0, 2]) if first.len() == 16 => {
+                    u64::from_be_bytes(first[8..].try_into().unwrap())
+                }
+                _ => 0,
+            };
+            if (16..=size).contains(&wanted) {
+                out.hold(wanted)?;
+                let header = disk::bytes(disk, 0, wanted, &out.meter())?;
+                out.encryption("LUKS", &header);
+            } else if wanted > 0 {
+                out.encryption("LUKS", &first);
+            }
+            out.missed("(files)", "is encrypted with LUKS");
+            Ok(())
+        }));
+    }
     let known = UNREAD
         .iter()
         .find(|(at, mark, _)| disk::has(disk, *at, mark));
@@ -330,7 +353,7 @@ pub fn image(disk: &dyn Disk) -> Option<Reader> {
 }
 
 /// File systems that are known by a mark at this place, and nothing more.
-const UNREAD: [(u64, &[u8], &str); 13] = [
+const UNREAD: [(u64, &[u8], &str); 12] = [
     (
         0,
         b"Inno Setup Setup Data (",
@@ -368,7 +391,6 @@ const UNREAD: [(u64, &[u8], &str); 13] = [
         "is an exFAT file system, which is not read yet",
     ),
     (3, b"-FVE-FS-", "is encrypted with BitLocker"),
-    (0, b"LUKS\xba\xbe", "is encrypted with LUKS"),
     (
         512,
         b"LABELONE",

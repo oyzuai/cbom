@@ -603,6 +603,11 @@ fn opened<'a>(
     out: &mut dyn Out,
 ) -> io::Result<Result<Content<'a>, &'static str>> {
     let folder = &streams.folders[folder];
+    for step in &folder.steps {
+        if step.how == [6, 0xf1, 7, 1] {
+            out.encryption("7z", &step.settings);
+        }
+    }
     let inputs = streams.packed.get(first..first + folder.packed.len());
     let inputs = inputs.ok_or_else(damaged)?.to_vec();
     // All of the steps work at the same time.

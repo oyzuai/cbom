@@ -20,6 +20,7 @@ mod android;
 mod beam;
 mod checks;
 mod checksums;
+mod containers;
 mod dart;
 mod derivations;
 mod dns;
@@ -1504,6 +1505,9 @@ impl Cryptography {
                 return Ok(());
             }
         }
+        if containers::read(self, file)? {
+            return Ok(());
+        }
         libraries::read(self, file);
         if self.is_source {
             match file.name() {
@@ -1774,6 +1778,10 @@ impl Detector for Cryptography {
             self.missed(file.path, NO_ROOM);
         }
         look
+    }
+
+    fn encryption(&mut self, path: &str, format: &str, header: &[u8]) {
+        containers::header(self, path, format, header);
     }
 
     fn checksum(&mut self, path: &str, algorithm: &str, purpose: &str) {
