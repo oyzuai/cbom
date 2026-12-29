@@ -522,6 +522,7 @@ struct Place {
     /// The type of .NET that it is.
     known: Option<usize>,
     namespace: bool,
+    local: bool,
     /// Where the checkout declares it, which can be in several files.
     kinds: Vec<At>,
 }
@@ -661,8 +662,7 @@ struct Follower<'a> {
     /// The usings of each file.
     usings: Vec<Vec<&'a Using>>,
     read_bodies: Vec<bool>,
-    /// Libraries available in the file being read. The flag means a static import.
-    imported: BTreeMap<&'static str, bool>,
+    imported: BTreeMap<&'static str, LibraryImport>,
     bound: RefCell<BTreeSet<&'static str>>,
     fields: HashMap<(Node, Word), At>,
     methods: HashMap<(Node, Word), Vec<At>>,
@@ -689,6 +689,12 @@ struct Follower<'a> {
     /// Methods that are handed on, to be called by anyone.
     reached: RefCell<HashSet<At>>,
     basic_unbound: Cell<bool>,
+}
+
+#[derive(Default)]
+struct LibraryImport {
+    is_static: bool,
+    needs_use: bool,
 }
 
 pub(in crate::crypto) fn follow(into: &mut Cryptography) {
@@ -846,26 +852,48 @@ fn place(
 }
 
 impl<'a> Follower<'a> {
-    fn usings(&self, file: usize, at: u32) -> impl Iterator<Item = &'a Using> + '_ {
+    fn usings(&self, file: usize, at: u32) -> impl Iterator<Item = (&'a [Word], &'a Using)> + '_ {
         self.unit(file)
             .scoped_usings
             .iter()
             .rev()
-            .map(move |(scope, using)| (scope.contains(&at), using))
-            .chain(self.usings[file].iter().map(|&using| (true, using)))
-            .scan((), |_, (in_scope, using)| {
+            .map(move |import| {
+                (
+                    import.scope.contains(&at),
+                    import.namespace.as_slice(),
+                    &import.using,
+                )
+            })
+            .chain(
+                self.usings[file]
+                    .iter()
+                    .map(|&using| (true, &[][..], using)),
+            )
+            .scan((), |_, (in_scope, namespace, using)| {
                 self.budget.spend(8)?;
-                Some(in_scope.then_some(using))
+                Some(in_scope.then_some((namespace, using)))
             })
             .flatten()
     }
 
     /// An import names a dependency even when no call to it could be bound.
-    fn libraries(&self, into: &mut Cryptography, file: usize) -> BTreeMap<&'static str, bool> {
+    fn libraries(
+        &self,
+        into: &mut Cryptography,
+        file: usize,
+    ) -> BTreeMap<&'static str, LibraryImport> {
         let source = &self.files[file];
-        let mut imported = BTreeMap::new();
-        let scoped = source.unit.scoped_usings.iter().map(|(_, using)| using);
-        for using in self.usings[file].iter().copied().chain(scoped) {
+        let mut imported: BTreeMap<_, LibraryImport> = BTreeMap::new();
+        let scoped = source
+            .unit
+            .scoped_usings
+            .iter()
+            .map(|import| (import.namespace.as_slice(), &import.using));
+        for (namespace, using) in self.usings[file]
+            .iter()
+            .map(|&using| (&[][..], using))
+            .chain(scoped)
+        {
             if self.budget.spend(4).is_none() {
                 break;
             }
@@ -875,7 +903,11 @@ impl<'a> Follower<'a> {
                         continue;
                     };
                     if let Some(library) = libraries::catalog(&name) {
-                        imported.entry(library).or_insert(false);
+                        let local = !matches!(written.root, Root::External(_))
+                            && self
+                                .import_target(file, namespace, written, 1)
+                                .is_some_and(|(node, _)| self.places[node as usize].local);
+                        imported.entry(library).or_default().needs_use |= !local;
                         continue;
                     }
                     if !libraries::unlisted(&name)
@@ -889,13 +921,17 @@ impl<'a> Follower<'a> {
                     let Some(name) = self.external_path(&written.path, false) else {
                         continue;
                     };
-                    let target = self.walk(file, ROOT, written, 0);
+                    let target = self
+                        .import_target(file, namespace, written, 1)
+                        .map(|(node, _)| node);
                     if let Some(library) = libraries::catalog(&name) {
                         if target.is_none_or(|node| {
                             self.own(&self.type_of(node)).is_none() || !self.is_type(node)
                         }) {
                             let is_static = matches!(using, Using::Static(_));
-                            *imported.entry(library).or_insert(false) |= is_static;
+                            let import = imported.entry(library).or_default();
+                            import.is_static |= is_static;
+                            import.needs_use = true;
                         }
                         continue;
                     }
@@ -1060,6 +1096,7 @@ impl<'a> Follower<'a> {
                 for word in &kind.path {
                     node = place(&mut self.places, &mut self.below, node, *word);
                     self.places[node as usize].namespace = true;
+                    self.places[node as usize].local = true;
                 }
                 self.places[node as usize].kinds.push((file, number));
                 nodes.push(node);
@@ -1140,14 +1177,14 @@ impl<'a> Follower<'a> {
         count: usize,
         depth: usize,
         offset: u32,
-    ) -> Option<Node> {
+    ) -> Option<(Node, Option<Word>)> {
         self.budget.spend(8)?;
         let mut at = node;
         let mut catalog = None;
         loop {
             if let Some(found) = self.below(at, name, count) {
                 if self.is_type(found) || self.places[found as usize].namespace {
-                    return Some(found);
+                    return Some((found, None));
                 }
                 catalog.get_or_insert(found);
             }
@@ -1156,7 +1193,7 @@ impl<'a> Follower<'a> {
                     self.budget.spend(4)?;
                     if let Is::Own(above) = above.is {
                         if let Some(found) = self.below(above, name, count) {
-                            return Some(found);
+                            return Some((found, None));
                         }
                     }
                 }
@@ -1169,7 +1206,7 @@ impl<'a> Follower<'a> {
         }
         if let Some(namespace) = catalog {
             let path = self.path_to(namespace)?;
-            let imported = self.usings(file, offset).any(|using| {
+            let imported = self.usings(file, offset).any(|(_, using)| {
                 let written = match using {
                     Using::Space(written)
                     | Using::Basic(written)
@@ -1179,35 +1216,43 @@ impl<'a> Follower<'a> {
                 !matches!(written.root, Root::External(_)) && written.path.starts_with(&path)
             });
             if imported {
-                return Some(namespace);
+                return Some((namespace, None));
             }
         }
-        for using in self.usings(file, offset) {
+        for (namespace, using) in self.usings(file, offset) {
             let found = match using {
                 Using::Alias(alias, written) if *alias == name && depth < 4 => {
-                    return self.walk(file, ROOT, written, depth + 1);
+                    return self.import_target(file, namespace, written, depth + 1);
                 }
                 Using::Alias(..) => None,
                 Using::Space(written) | Using::Basic(written) => {
                     let space = self.space(node, &written.path)?;
+                    let reference = match written.root {
+                        Root::External(word) => Some(word),
+                        _ => None,
+                    };
                     space
                         .and_then(|space| self.below(space, name, count))
                         .filter(|found| {
                             !matches!(written.root, Root::External(_)) || self.in_reference(*found)
                         })
                         .filter(|found| self.files[file].basic || self.is_type(*found))
+                        .map(|node| (node, reference))
                 }
-                Using::Static(written) if depth < 4 => {
-                    let owner = self.walk(file, ROOT, written, depth + 1);
-                    owner.and_then(|owner| self.below(owner, name, count))
-                }
+                Using::Static(written) if depth < 4 => self
+                    .import_target(file, namespace, written, depth + 1)
+                    .and_then(|(owner, reference)| {
+                        let node = self.below(owner, name, count)?;
+                        (reference.is_none() || self.in_reference(node))
+                            .then_some((node, reference))
+                    }),
                 Using::Static(_) => None,
             };
             if found.is_some() {
                 return found;
             }
         }
-        catalog
+        catalog.map(|node| (node, None))
     }
 
     fn in_reference(&self, node: Node) -> bool {
@@ -1240,24 +1285,56 @@ impl<'a> Follower<'a> {
     }
 
     fn walk(&self, file: usize, node: Node, written: &Written, depth: usize) -> Option<Node> {
+        self.walk_binding(file, node, written, depth)
+            .map(|(node, _)| node)
+    }
+
+    fn import_target(
+        &self,
+        file: usize,
+        namespace: &[Word],
+        written: &Written,
+        depth: usize,
+    ) -> Option<(Node, Option<Word>)> {
+        let node = self.space(ROOT, namespace)??;
+        self.walk_binding(file, node, written, depth)
+    }
+
+    fn walk_binding(
+        &self,
+        file: usize,
+        node: Node,
+        written: &Written,
+        depth: usize,
+    ) -> Option<(Node, Option<Word>)> {
         let (first, rest) = written.path.split_first()?;
         let count = |at: usize| match at + 1 == written.path.len() {
             true => written.arguments.len(),
             false => 0,
         };
-        let external = matches!(written.root, Root::External(_));
         if written.root != Root::Relative {
-            return self
-                .below(ROOT, *first, count(0))
-                .and_then(|found| self.path_after(found, rest, count, external));
+            let reference = match written.root {
+                Root::External(word) => Some(word),
+                _ => None,
+            };
+            let found = self.below(ROOT, *first, count(0))?;
+            return Some((
+                self.path_after(found, rest, count, reference.is_some())?,
+                reference,
+            ));
         }
         let found = self
             .find(file, node, *first, count(0), depth, written.at)
-            .and_then(|found| self.path_after(found, rest, count, false));
+            .and_then(|(found, reference)| {
+                Some((
+                    self.path_after(found, rest, count, reference.is_some())?,
+                    reference,
+                ))
+            });
         if found.is_some() || !self.files[file].basic || rest.is_empty() {
             return found;
         }
-        for using in self.usings(file, written.at) {
+        for (_, using) in self.usings(file, written.at) {
             let Using::Basic(import) = using else {
                 continue;
             };
@@ -1268,7 +1345,7 @@ impl<'a> Follower<'a> {
                 .below(namespace, *first, count(0))
                 .and_then(|found| self.path_after(found, rest, count, false))
             {
-                return Some(found);
+                return Some((found, None));
             }
         }
         None
@@ -1338,8 +1415,8 @@ impl<'a> Follower<'a> {
         };
         if found.is_none() && !is_built_in(*last) {
             out.external = self.unresolved(file, &written.path, written.root, written.at);
-            let root = match (written.root, written.path.as_slice()) {
-                (Root::Relative, [name]) => self
+            let root = match (written.root, written.path.first()) {
+                (Root::Relative, Some(name)) => self
                     .alias_target(file, *name, written.at)
                     .map_or(Root::Relative, |alias| alias.root),
                 (root, _) => root,
@@ -1377,7 +1454,7 @@ impl<'a> Follower<'a> {
     /// The last name of what a file calls so, for a type that isn't of interest by
     /// itself: `using Runs = System.Diagnostics.Process;`
     fn alias_target(&self, file: usize, name: Word, at: u32) -> Option<&'a Written> {
-        self.usings(file, at).find_map(|using| match using {
+        self.usings(file, at).find_map(|(_, using)| match using {
             Using::Alias(alias, written) if *alias == name => Some(written),
             _ => None,
         })
@@ -1793,8 +1870,8 @@ impl<'a> Follower<'a> {
         }
         let mut gaps = libraries::Gaps::default();
         self.read_uses(into, file, &mut gaps);
-        for library in self.imported.keys().copied() {
-            if !self.bound.borrow().contains(library) {
+        for (&library, import) in &self.imported {
+            if import.needs_use && !self.bound.borrow().contains(library) {
                 gaps.add(library, || libraries::reason(library));
             }
         }
@@ -1883,7 +1960,11 @@ impl<'a> Follower<'a> {
                 derived: None,
             };
             let scoped = (!unit.scoped_usings.is_empty()).then(|| {
-                checks::Names::new(self.words, self.usings(file, body.code.0).filter_map(alias))
+                checks::Names::new(
+                    self.words,
+                    self.usings(file, body.code.0)
+                        .filter_map(|(_, using)| alias(using)),
+                )
             });
             let unchecked = checks::written(
                 scoped.as_ref().unwrap_or(&names),
@@ -3699,14 +3780,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         let at = self.at as u32;
-        if let Some(found) = self.all.find(self.file, self.node, name, count, 0, at) {
-            return self.at_node(found);
+        if let Some((found, reference)) = self.all.find(self.file, self.node, name, count, 0, at) {
+            let mut value = self.at_node(found);
+            value.of.reference = reference;
+            return value;
         }
-        for using in self.all.usings(self.file, at) {
+        for (namespace, using) in self.all.usings(self.file, at) {
             let (Using::Static(written) | Using::Basic(written)) = using else {
                 continue;
             };
-            let of = self.all.resolve(self.file, ROOT, written);
+            let node = self.all.space(ROOT, namespace).flatten().unwrap_or(ROOT);
+            let of = self.all.resolve(self.file, node, written);
             let has = match of.is {
                 Is::Known(known) => self.has(known, name),
                 Is::Own(node) => self.all.field(node, name).is_some(),
@@ -3935,11 +4019,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             node = self.all.places[node as usize].up;
         }
-        for using in self.all.usings(self.file, self.at as u32) {
+        for (namespace, using) in self.all.usings(self.file, self.at as u32) {
             let (Using::Static(written) | Using::Basic(written)) = using else {
                 continue;
             };
-            let of = self.all.resolve(self.file, ROOT, written);
+            let node = self.all.space(ROOT, namespace).flatten().unwrap_or(ROOT);
+            let of = self.all.resolve(self.file, node, written);
             let text = self.all.words.text(name);
             let has = match of.is {
                 Is::Known(known) => API.types[known].members.contains_key(text),
@@ -4252,13 +4337,18 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             return self.back(method);
         }
-        if self.external_use(on, line) {
-            self.arguments(&[]);
-            return Value::unknown();
-        }
-        if let Some(extends) = API.extensions.get(text) {
+        let external = self.external_use(on, line);
+        if let Some(extends) = API
+            .extensions
+            .get(text)
+            .filter(|_| !external || !on.is_type && of.reference.is_none())
+        {
             let given = self.arguments(&[]);
             return Value::of(self.known(*extends, text, &given, line));
+        }
+        if external {
+            self.arguments(&[]);
+            return Value::unknown();
         }
         // A name can also name a class with a member the local's type lacks.
         if let Some(local) = on.local.filter(|_| {
@@ -4266,6 +4356,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }) {
             if let Some(node) = all
                 .find(self.file, self.node, local, 0, 0, self.at as u32)
+                .map(|(node, _)| node)
                 .filter(|&node| all.is_type(node))
             {
                 let owner = all.type_of(node);
@@ -4661,11 +4752,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     fn unresolved_imports(&mut self, static_only: bool) {
         if let Some(reader) = &mut self.reader {
-            for (&library, &is_static) in &self.all.imported {
+            for (&library, import) in &self.all.imported {
                 if self.all.budget.spend(4).is_none() {
                     break;
                 }
-                if !static_only || is_static {
+                if !static_only || import.is_static {
                     reader
                         .library_gaps
                         .add(library, || libraries::reason(library));

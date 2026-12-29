@@ -61,6 +61,12 @@ pub(super) enum Using {
     Alias(Word, Written),
 }
 
+pub(super) struct ScopedUsing {
+    pub scope: Range<u32>,
+    pub namespace: Vec<Word>,
+    pub using: Using,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Form {
     Class,
@@ -148,7 +154,7 @@ pub(super) enum Made {
 #[derive(Default)]
 pub(super) struct Unit {
     pub usings: Vec<Using>,
-    pub scoped_usings: Vec<(Range<u32>, Using)>,
+    pub scoped_usings: Vec<ScopedUsing>,
     /// Those that hold for the whole project.
     pub globals: Vec<Using>,
     pub kinds: Vec<Kind>,
@@ -475,7 +481,13 @@ impl Unit {
             + self.fields.len() * (size_of::<Field>() + 32)
             + self.methods.len() * (size_of::<Method>() + 128)
             + self.bodies.len() * (size_of::<Body>() + 64)
-            + self.scoped_usings.len() * (size_of::<(Range<u32>, Using)>() + 64)
+            + self
+                .scoped_usings
+                .iter()
+                .map(|using| {
+                    size_of::<ScopedUsing>() + size_of_val(using.namespace.as_slice()) + 64
+                })
+                .sum::<usize>()
             + size_of_val(self.marks.as_slice())
     }
 }
@@ -720,7 +732,12 @@ impl Parser<'_> {
         if is_global {
             self.unit.globals.push(using);
         } else if let Some(scope) = scope {
-            self.unit.scoped_usings.push((scope.clone(), using));
+            self.budget.spend(self.space.len() * size_of::<Word>());
+            self.unit.scoped_usings.push(ScopedUsing {
+                scope: scope.clone(),
+                namespace: self.space.clone(),
+                using,
+            });
         } else {
             self.unit.usings.push(using);
         }
