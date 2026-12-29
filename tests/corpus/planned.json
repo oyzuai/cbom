@@ -7,6 +7,7 @@
     {"name": "Groovy", "forms": "Jars with JVM classes, including the two call-site formats", "artifact": "Groovy", "source": true},
     {"name": "Clojure", "forms": "Jars with ahead-of-time JVM classes", "artifact": "Clojure", "source": true},
     {"name": "C#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "C#"},
+    {"name": "Third-party .NET cryptography calls", "forms": "Assembly references", "artifact": "Third-party .NET cryptography calls", "source": "C#"},
     {"name": "F#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "F#"},
     {"name": "Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "Visual Basic and ASP.NET pages"},
     {"name": "Classic .NET Framework, C#", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "C#"},
