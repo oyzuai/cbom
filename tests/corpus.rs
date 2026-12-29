@@ -2251,8 +2251,8 @@ the lists under the table say what is known to go wrong.
          \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
          \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
          \x20 them, though, which is more together (#115).\n\
-         - A project's own Rust crate with the name of a well-known one, such as `digest`, is\n\
-         \x20 taken for that one, so its calls are said to be a library's (#23).\n\
+         - A Rust crate with a familiar name can be mistaken for a dependency when neither\n\
+         \x20 a workspace path nor a package list identifies it.\n\
          - A program with very many long names takes 32 bytes of memory for each byte of its\n\
          \x20 own (#60).\n\
          - Archives are opened down to 8 levels, and a program with an archive behind it counts\n\

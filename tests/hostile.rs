@@ -4441,6 +4441,33 @@ fn calls_in_a_rust_program_belong_to_its_functions() {
 }
 
 #[test]
+fn rust_workspace_members_can_share_a_name_with_a_dependency() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [(0, "_RNvC6digest4seal"), (8, "_RNvMC4sha2NtB2_6Sha2563new")];
+    for (source, own) in [
+        ("digest/src/lib.rs", true),
+        ("crates/digest/src/seal.rs", true),
+        (r"crates\digest\src\lib.rs", true),
+        ("vendor/digest/src/lib.rs", false),
+        ("project/third_party/crates/digest/src/lib.rs", false),
+        ("/home/user/project/digest/src/lib.rs", false),
+        (
+            "digest/src/lib.rs\0registry/digest-0.10.7/src/lib.rs",
+            false,
+        ),
+    ] {
+        let mut program = made::rust(&code, &symbols);
+        program.push(0);
+        program.extend(source.as_bytes());
+        let answer = scan("app", &program, Limits::default());
+        let findings = answer["findings"]["cryptography"].to_string();
+        assert!(findings.contains("SHA-256"), "{source}: {answer}");
+        assert_eq!(findings.contains("own-call"), own, "{source}: {answer}");
+        assert_eq!(findings.contains("digest::seal"), own, "{source}: {answer}");
+    }
+}
+
+#[test]
 fn many_functions_with_long_names_end_somewhere() {
     const COUNT: usize = 200_000;
     let name = long_name();

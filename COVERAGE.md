@@ -666,8 +666,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   has of its parts are not files, and nothing says that they weren't read. None
   is longer than 32 bytes but for the names. A disk with many files has many of
   them, though, which is more together (#115).
-- A project's own Rust crate with the name of a well-known one, such as `digest`, is
-  taken for that one, so its calls are said to be a library's (#23).
+- A Rust crate with a familiar name can be mistaken for a dependency when neither
+  a workspace path nor a package list identifies it.
 - A program with very many long names takes 32 bytes of memory for each byte of its
   own (#60).
 - Archives are opened down to 8 levels, and a program with an archive behind it counts

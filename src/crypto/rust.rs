@@ -212,11 +212,12 @@ impl Crates {
 type Source<'a> = (&'a str, Option<&'a str>, &'a str);
 
 /// The files whose names are there for the messages of a panic.
-fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> BTreeSet<Source<'a>> {
+fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> (BTreeSet<Source<'a>>, BTreeSet<&'a str>) {
     static FOLDER: LazyLock<AhoCorasick> =
         LazyLock::new(|| AhoCorasick::new(["/src/", "\\src\\"]).expect("they are fixed and few"));
     let in_name = |byte: &u8| byte.is_ascii_alphanumeric() || b"-_.+".contains(byte);
     let mut out = BTreeSet::new();
+    let mut workspace = BTreeSet::new();
     for found in FOLDER.find_iter(bytes) {
         if budget.spend(384).is_none() {
             break;
@@ -247,9 +248,25 @@ fn sources<'a>(bytes: &'a [u8], budget: &Budget) -> BTreeSet<Source<'a>> {
         });
         if !name.is_empty() && name != "registry" {
             out.insert((name, version, &path[..end]));
+            // Cargo runs rustc at the workspace root. Recognize relative member
+            // paths, but not absolute paths or copies under vendor or third_party.
+            let prefix = &before[..before.len() - folder.len()];
+            let relative = prefix
+                .rsplit(|b| !in_name(b) && !matches!(b, b'/' | b'\\' | b':'))
+                .next()
+                .unwrap_or_default();
+            if version.is_none()
+                && (relative.len() < prefix.len() || before.len() == found.start())
+                && matches!(
+                    relative,
+                    b"" | b"crates/" | b"crates\\" | b"libs/" | b"libs\\"
+                )
+            {
+                workspace.insert(name);
+            }
         }
     }
-    out
+    (out, workspace)
 }
 
 /// An algorithm by its whole name, with a size or curve at the end of it.
@@ -452,7 +469,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(into: &mut Cryptography, file: &'a File<'a>, bytes: &'a [u8]) -> Self {
-        let sources = sources(bytes, file.budget);
+        let (sources, workspace) = sources(bytes, file.budget);
         let plain = |name: &str| name.replace('-', "_");
         let listed = packages::listed(bytes, file.budget);
         for package in listed.iter().flatten().filter(|package| !package.local) {
@@ -480,6 +497,11 @@ impl<'a> Reader<'a> {
         let all = || listed.iter().flatten();
         others.extend(all().filter(|p| !p.local).map(|p| plain(&p.name)));
         own.retain(|name| !is_known(name));
+        // When the package list is absent, a workspace path is stronger
+        // evidence than a crate name. A versioned copy still takes precedence.
+        if listed.is_none() {
+            own.extend(workspace.into_iter().map(plain));
+        }
         // The list knows better than a name that others have too.
         own.extend(all().filter(|p| p.local).map(|p| plain(&p.name)));
         own.retain(|name| !others.contains(name));
@@ -1244,7 +1266,7 @@ mod tests {
             crates/seal/src/a/b.rsC:\\x\\sha2-0.10.9\\src\\sha256.rs";
         let budget = Budget::new(1 << 20);
         budget.begin(bytes.len());
-        let found = sources(bytes, &budget);
+        let (found, _) = sources(bytes, &budget);
         assert!(found.contains(&("md-5", Some("0.10.6"), "lib")));
         assert!(found.contains(&("seal", None, "a/b")));
         assert!(found.contains(&("sha2", Some("0.10.9"), "sha256")));
