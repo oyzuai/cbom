@@ -158,6 +158,12 @@ the cipher is made, or a key size that is a constant, is told alike in both.
   `using static`. This includes imports from another file's `global using` directives.
   Name lookup follows the scope of the declaration or import. Project imports that
   cannot be resolved leave coverage partial.
+- C# project membership follows default compile items and literal `Compile Include`
+  and `Compile Remove` paths. The reader uses global imports from the files in that
+  project, including linked files. It can keep an import when simple conditions on
+  `Compile Remove` guarantee a declaration with the same meaning. It reports
+  uncertain membership and imports that depend on it as partial. It does not run
+  MSBuild to expand item lists, evaluate arbitrary conditions or load imported projects.
 - A known library import with no bound use in a file gives a reason, including when the
   file imports another package. A call with an ambiguous owner can still give a reason
   when other uses of the same library were bound. Both readers give one reason per known

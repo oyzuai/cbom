@@ -735,6 +735,56 @@ impl Inventory {
         Some(imports.is_some_and(|imports| imports.contains(name.as_ref())))
     }
 
+    fn attribute<'a>(
+        &'a self,
+        findings: &BTreeMap<Algorithm, Finding>,
+        projects: &BTreeSet<&str>,
+        work: &Budget,
+        aot: bool,
+        used: &mut BTreeMap<&'a Claim, BTreeSet<String>>,
+        inferred: &mut BTreeMap<Claim, BTreeSet<String>>,
+    ) -> Option<String> {
+        for (algorithm, finding) in findings {
+            let places = if aot {
+                &finding.aot_places
+            } else {
+                &finding.places
+            };
+            if places.all.is_empty() {
+                continue;
+            }
+            let kind = if algorithm.primitive.is_some() {
+                "algorithm"
+            } else {
+                "protocol"
+            };
+            let reference = crate::cyclonedx::reference_of(
+                &json!({"kind": kind, "name": algorithm.full_name()}),
+                // Only keys are told apart by their artifact.
+                0,
+            );
+            for (place, _) in places.all.keys().filter(|(place, _)| {
+                !matches!(place.evidence, Evidence::Config | Evidence::Certificate)
+            }) {
+                let Some(claims) = self.at(place, work, projects) else {
+                    return Some(shown(&place.location));
+                };
+                match claims {
+                    Attribution::Package(claim) => {
+                        used.entry(claim).or_default().insert(reference.clone());
+                    }
+                    Attribution::NoMetadata => {
+                        if let Some(claim) = observed(place) {
+                            inferred.entry(claim).or_default().insert(reference.clone());
+                        }
+                    }
+                    Attribution::Uncertain => {}
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn report(
         &self,
         findings: &BTreeMap<Algorithm, Finding>,
@@ -763,38 +813,10 @@ impl Inventory {
                 }
             }
         }
+        if let Some(path) =
+            self.attribute(findings, &projects, &work, false, &mut used, &mut inferred)
         {
-            'findings: for (algorithm, finding) in findings {
-                let kind = if algorithm.primitive.is_some() {
-                    "algorithm"
-                } else {
-                    "protocol"
-                };
-                let reference = crate::cyclonedx::reference_of(
-                    &json!({"kind": kind, "name": algorithm.full_name()}),
-                    // Only keys are told apart by their artifact.
-                    0,
-                );
-                for (place, _) in finding.places.all.keys().filter(|(place, _)| {
-                    !matches!(place.evidence, Evidence::Config | Evidence::Certificate)
-                }) {
-                    let Some(claims) = self.at(place, &work, &projects) else {
-                        unread = Some(shown(&place.location));
-                        break 'findings;
-                    };
-                    match claims {
-                        Attribution::Package(claim) => {
-                            used.entry(claim).or_default().insert(reference.clone());
-                        }
-                        Attribution::NoMetadata => {
-                            if let Some(claim) = observed(place) {
-                                inferred.entry(claim).or_default().insert(reference.clone());
-                            }
-                        }
-                        Attribution::Uncertain => {}
-                    }
-                }
-            }
+            unread = Some(path);
         }
         let mut unused = BTreeSet::new();
         let used_packages: BTreeSet<_> = used
@@ -803,7 +825,8 @@ impl Inventory {
             .map(|&claim| (claim.kind, claim.package.as_str()))
             .collect();
         for claim in projects
-            .into_iter()
+            .iter()
+            .copied()
             .filter_map(|scope| self.by_scope.get(scope))
             .flatten()
             .filter(|claim| claim.origin.declared() && claim.origin != Origin::Alias)
@@ -828,6 +851,17 @@ impl Inventory {
             }
             used.entry(claim).or_default();
         }
+        if let Some(path) = self.attribute(
+            findings,
+            &projects,
+            &Budget::of(8 << 20),
+            true,
+            &mut used,
+            &mut inferred,
+        ) {
+            unread.get_or_insert(path);
+        }
+        unused.retain(|claim| used.get(claim).is_some_and(BTreeSet::is_empty));
         let report = used
             .iter()
             .map(|(claim, assets)| (*claim, assets))

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="730" height="230" viewBox="0 0 730 230" role="img" aria-labelledby="title">
+  <title id="title">Evidence and unread calls in ahead-of-time compiled programs</title>
+  <rect width="730" height="230" rx="10" fill="#f3f6fa"/>
+  <g fill="#fff" stroke="#476581" stroke-width="1.5">
+    <rect x="28" y="26" width="294" height="62" rx="5"/>
+    <rect x="28" y="108" width="294" height="62" rx="5"/>
+    <rect x="436" y="62" width="266" height="72" rx="5"/>
+  </g>
+  <g fill="none" stroke="#476581" stroke-width="2">
+    <path d="M322 57h57v41h57m-9-5 9 5-9 5"/>
+    <path d="M322 139h57V98"/>
+  </g>
+  <g fill="#20394f" font-family="system-ui, sans-serif" font-size="15">
+    <text x="46" y="51" font-weight="bold">.NET Native AOT</text>
+    <text x="46" y="73">Module header, shims and CNG</text>
+    <text x="46" y="133" font-weight="bold">GraalVM Native Image</text>
+    <text x="46" y="155">Runtime properties, heap and SBOM</text>
+    <text x="454" y="93" font-weight="bold">Native reader</text>
+    <text x="454" y="116">Ordinary findings + runtime evidence</text>
+    <text x="365" y="202" text-anchor="middle" font-weight="bold">Application calls are reported as unread</text>
+  </g>
+</svg>
