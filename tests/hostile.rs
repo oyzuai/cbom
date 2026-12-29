@@ -8147,7 +8147,7 @@ fn a_bill_shows_invisible_letters_and_keeps_paths_distinct() {
     }]);
     let json = String::from_utf8(cyclonedx::encode(&bill).unwrap()).unwrap();
     assert!(!json.contains(['\u{202e}', '\u{e0041}', '\u{7f}', '\u{2066}', '\u{200b}']));
-    assert!(json.contains(r"é\u202e\db40\udc41\u007f"), "{json}");
+    assert!(json.contains(r"é\u202e\udb40\udc41\u007f"), "{json}");
     let decoded: Value = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, bill);
     let components = decoded["components"].as_array().unwrap();
