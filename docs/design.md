@@ -669,7 +669,7 @@ reader does not check which of those files names the wrapper.
 
 Go source reads certificate-check flags, cipher suites and signature algorithms on resolved
 TLS, uTLS and X.509 types. For an unresolved certificate-check receiver, a direct assignment
-of true is recognized from a TLS or uTLS import or a TLS configuration field selector when
+of true is recognized from a standard TLS import or a TLS configuration field selector when
 there is no custom check. The reader follows known constants, slice literals and built-in
 append calls. It names the suites selected by the configuration field and reads settings in
 composite literals, including values sent on channels. It follows local references and reports

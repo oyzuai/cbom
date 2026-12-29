@@ -182,6 +182,7 @@ fn walk(
         changed: HashSet::new(),
         indirect: HashSet::new(),
         imports,
+        standard_tls: source.paths.contains(&"crypto/tls"),
         dots: source.open.iter().fold(0, |bits, import| {
             bits | if import.path.ends_with("/utls") {
                 5
@@ -274,8 +275,8 @@ fn walk(
                         file,
                         start,
                     };
-                    if let Some(owner) = target.owner {
-                        reader.setting(target.field, owner, value, target.indexed, &mut site)?;
+                    if target.owner.is_some() {
+                        reader.setting(target.field, value, target.indexed, &mut site)?;
                     } else if matches!(target.field, Field::Checks) {
                         reader.check_assignment(value, &mut site)?;
                     } else if !reader.is_other_value(value)? {
@@ -342,8 +343,8 @@ fn walk(
                     file,
                     start: open,
                 };
-                if let Some(owner) = owner {
-                    reader.setting(field, owner, value, false, &mut site)?;
+                if owner.is_some() {
+                    reader.setting(field, value, false, &mut site)?;
                 } else {
                     reader.unresolved(report, field, at);
                 }
@@ -387,6 +388,7 @@ struct Reader<'s, 'a> {
     changed: HashSet<Span>,
     indirect: HashSet<(Field, usize)>,
     imports: u8,
+    standard_tls: bool,
     dots: u8,
     /// A list named at many places counts at each. This keeps the sum in
     /// proportion to the file.
@@ -792,7 +794,7 @@ impl<'a> Reader<'_, 'a> {
 
     fn check_assignment(&self, value: Option<Span>, site: &mut Site<'_, '_>) -> Option<()> {
         let source = self.source();
-        let tls_context = self.imports & Field::Checks.import_bit() != 0
+        let tls_context = self.standard_tls
             || site.at.checked_sub(2).is_some_and(|at| {
                 matches!(
                     source.what(at),
@@ -1119,7 +1121,6 @@ impl<'a> Reader<'_, 'a> {
     fn setting(
         &self,
         field: Field,
-        owner: Kind,
         value: Option<Span>,
         indexed: bool,
         site: &mut Site<'_, '_>,
@@ -1135,7 +1136,6 @@ impl<'a> Reader<'_, 'a> {
         let complete = match value {
             Some(span) => self.value(
                 field,
-                owner,
                 span,
                 matches!(field, Field::Suites) && !indexed,
                 0,
@@ -1154,7 +1154,6 @@ impl<'a> Reader<'_, 'a> {
     fn value(
         &self,
         field: Field,
-        owner: Kind,
         span: Span,
         list: bool,
         steps: usize,
@@ -1182,7 +1181,7 @@ impl<'a> Reader<'_, 'a> {
                     if list && self.changed.contains(&value) {
                         return Some(false);
                     }
-                    return self.value(field, owner, value, list, steps + 1, site);
+                    return self.value(field, value, list, steps + 1, site);
                 }
                 return Some(false);
             }
@@ -1213,7 +1212,7 @@ impl<'a> Reader<'_, 'a> {
                     && self.syntax.mate(from + 3) == Some(to - 1)
                 {
                     for item in self.syntax.split((from + 4, to - 1), &self.work)? {
-                        complete &= self.value(field, owner, item, false, steps + 1, site)?;
+                        complete &= self.value(field, item, false, steps + 1, site)?;
                     }
                     return Some(complete);
                 }
@@ -1233,7 +1232,6 @@ impl<'a> Reader<'_, 'a> {
                             last >= first + 3 && (last - 3..last).all(|at| source.is(at, b'.'));
                         complete &= self.value(
                             field,
-                            owner,
                             (first, last - 3 * usize::from(spread)),
                             index == 0 || spread,
                             steps + 1,
@@ -1244,17 +1242,11 @@ impl<'a> Reader<'_, 'a> {
                 }
                 Some(false)
             }
-            _ => self.constant(field, owner, (from, to), site),
+            _ => self.constant(field, (from, to), site),
         }
     }
 
-    fn constant(
-        &self,
-        field: Field,
-        owner: Kind,
-        (from, to): Span,
-        site: &mut Site<'_, '_>,
-    ) -> Option<bool> {
+    fn constant(&self, field: Field, (from, to): Span, site: &mut Site<'_, '_>) -> Option<bool> {
         match field {
             Field::Checks => Some(false),
             Field::Suites => {
@@ -1270,7 +1262,7 @@ impl<'a> Reader<'_, 'a> {
                 let Some((name, algorithms)) = suite(name) else {
                     return Some(false);
                 };
-                if owner == Kind::Tls && !name.contains("_WITH_") {
+                if !name.contains("_WITH_") {
                     return Some(true);
                 }
                 let symbol = format!("crypto/tls.{name}");
