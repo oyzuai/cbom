@@ -1266,6 +1266,8 @@ struct LibraryImport {
     needs_use: bool,
 }
 
+type ProjectSource<'a> = (&'a Source, Option<&'a str>);
+
 pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     let mut all = std::mem::take(&mut into.dotnet);
     if all.sources.is_empty() {
@@ -1313,7 +1315,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         .collect();
     let owners = ProjectOwners::new(&all.projects, &all.compile);
     let mut primary_owners = Vec::with_capacity(sources.len());
-    let mut linked: BTreeMap<&str, Vec<(&Source, Option<&str>)>> = BTreeMap::new();
+    let mut linked: BTreeMap<&str, Vec<ProjectSource<'_>>> = BTreeMap::new();
     for &source in &sources {
         let membership = owners.membership(source);
         if membership.unsure {
@@ -1550,13 +1552,14 @@ fn follow_sources(
     }
     let has = |name| words.find(name).is_some();
     let basic_commands = sources.iter().any(|source| source.basic) && has("Shell");
+    let basic_interaction = basic_commands || has("CreateObject");
     let is_started = basic_commands || has("Diagnostics") && (has(PROCESS) || has(STARTS));
     for id in libraries::signing_constants() {
         words.number(id);
     }
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
-    if basic_commands || has("CreateObject") {
+    if basic_interaction {
         words.number(INTERACTION);
         let microsoft = place(&mut places, &mut below, ROOT, words.number("Microsoft"));
         place(
@@ -2775,7 +2778,7 @@ impl<'a> Follower<'a> {
             let &(file, kind) = self.places[node as usize].kinds.first()?;
             let path = &self.unit(file).kinds[kind].path;
             let binding = self.same_binding_in_variants(field, |variant| {
-                variant.field(variant.path_after(ROOT, path, |_| 0)?, name)
+                variant.field(variant.path_after(ROOT, path, |_| 0, false)?, name)
             })?;
             Some(value.max(binding))
         });
@@ -2873,7 +2876,7 @@ impl<'a> Follower<'a> {
         let (path, field_name) = self.field_name(initializer);
         let field = self.reference_field(initializer, reference)?;
         let check = self.same_binding_in_variants(field, |variant| {
-            let scope = variant.path_after(ROOT, path, |_| 0)?;
+            let scope = variant.path_after(ROOT, path, |_| 0, false)?;
             let origin = *variant.fields.get(&(scope, field_name))?;
             if origin.0 != initializer.0 {
                 return None;
