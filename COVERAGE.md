@@ -722,6 +722,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   table entries are reference data for review. Build options,
   provider selection and distribution backports may change availability. A missing
   row or empty field means unknown. Availability alone never creates a finding.
+- Offline Windows SYSTEM and SOFTWARE hives are partial. Only the selected
+  control set, SCHANNEL protocol and cipher switches, FIPS policy and .NET
+  SchUseStrongCrypto are considered. No transaction log is replayed. Policy
+  switches alone cannot identify which algorithm an application will choose.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
 - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,
