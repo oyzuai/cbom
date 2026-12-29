@@ -354,6 +354,60 @@ fn different_declarations(left: &Unit, right: &Unit) -> bool {
     left.kinds != right.kinds || left.methods != right.methods || !fields(left).eq(fields(right))
 }
 
+fn same_lookup_declarations(
+    left: &Unit,
+    right: &Unit,
+    types: &BTreeSet<Word>,
+    names: &[Word],
+) -> bool {
+    fn includes(path: &[Word], types: &BTreeSet<Word>) -> bool {
+        path.last().is_some_and(|name| types.contains(name))
+    }
+    fn kinds<'a>(
+        unit: &'a Unit,
+        types: &'a BTreeSet<Word>,
+    ) -> impl Iterator<Item = (&'a [Word], Form, &'a [Written])> + 'a {
+        unit.kinds
+            .iter()
+            .filter(move |kind| includes(&kind.path, types))
+            .map(|kind| (kind.path.as_slice(), kind.form, kind.bases.as_slice()))
+    }
+    fn fields<'a>(
+        unit: &'a Unit,
+        types: &'a BTreeSet<Word>,
+        names: &'a [Word],
+    ) -> impl Iterator<Item = (&'a [Word], Word, &'a Written, bool)> + 'a {
+        unit.fields
+            .iter()
+            .filter(move |field| names.contains(&field.name))
+            .filter_map(move |field| {
+                let path = unit.kinds[field.kind as usize].path.as_slice();
+                includes(path, types).then_some((
+                    path,
+                    field.name,
+                    &field.of,
+                    field.constant.is_some(),
+                ))
+            })
+    }
+    fn methods<'a>(
+        unit: &'a Unit,
+        types: &'a BTreeSet<Word>,
+        names: &'a [Word],
+    ) -> impl Iterator<Item = (&'a [Word], Word)> + 'a {
+        unit.methods
+            .iter()
+            .filter(move |method| names.contains(&method.name))
+            .filter_map(move |method| {
+                let path = unit.kinds[method.kind as usize].path.as_slice();
+                includes(path, types).then_some((path, method.name))
+            })
+    }
+    kinds(left, types).eq(kinds(right, types))
+        && fields(left, types, names).eq(fields(right, types, names))
+        && methods(left, types, names).eq(methods(right, types, names))
+}
+
 fn different_constants(left: &Unit, right: &Unit) -> bool {
     left.fields
         .iter()
@@ -1763,6 +1817,13 @@ impl<'a> Follower<'a> {
         self.resolve(at.0, node, written)
     }
 
+    fn variants_of(&self, file: usize) -> &[Source] {
+        self.basic_variants
+            .binary_search_by_key(&file, |(file, _)| *file)
+            .ok()
+            .map_or(&[], |index| self.basic_variants[index].1.as_slice())
+    }
+
     /// What a constant is.
     fn constant(&self, at: At, span: Span) -> Value {
         if let Some(known) = self.constants.borrow().get(&at) {
@@ -1809,13 +1870,8 @@ impl<'a> Follower<'a> {
         {
             return None;
         }
-        let alternatives = self
-            .basic_variants
-            .binary_search_by_key(&file, |(file, _)| *file)
-            .ok()
-            .map_or(&[][..], |index| self.basic_variants[index].1.as_slice());
         let tokens = || constant_tokens(unit, span);
-        for source in std::iter::once(&self.primary_sources[file]).chain(alternatives) {
+        for source in std::iter::once(&self.primary_sources[file]).chain(self.variants_of(file)) {
             let other = &source.unit;
             self.budget.spend(1 + tokens().len())?;
             if other.left_out.is_some() {
@@ -1890,41 +1946,7 @@ impl<'a> Follower<'a> {
         qualifier: Span,
         names: &[Word],
     ) -> Option<At> {
-        // Type lookup uses the same declarations and imports in each variant.
-        fn fields<'a>(
-            unit: &'a Unit,
-            names: &'a [Word],
-        ) -> impl Iterator<Item = (u32, Word, &'a Written)> + 'a {
-            unit.fields
-                .iter()
-                .filter(move |field| names.contains(&field.name))
-                .map(|field| (field.kind, field.name, &field.of))
-        }
-        for (source, alternatives) in self.basic_variants {
-            let primary = &self.primary_sources[*source].unit;
-            for variant in alternatives {
-                let other = &variant.unit;
-                self.budget
-                    .spend(primary.size().saturating_add(other.size()))?;
-                if primary.left_out.is_some()
-                    || other.left_out.is_some()
-                    || primary.kinds != other.kinds
-                    || primary.usings != other.usings
-                    || primary.globals != other.globals
-                    || !fields(primary, names).eq(fields(other, names))
-                    || !primary
-                        .methods
-                        .iter()
-                        .filter(|method| names.contains(&method.name))
-                        .eq(other
-                            .methods
-                            .iter()
-                            .filter(|method| names.contains(&method.name)))
-                {
-                    return None;
-                }
-            }
-        }
+        self.lookup_stays(self.nodes[file][kind as usize], Some(file), names)?;
         let mut walker = Walker::new(self, file, kind, qualifier);
         walker.qualifying = true;
         let value = walker.expression(None);
@@ -1937,6 +1959,124 @@ impl<'a> Follower<'a> {
             return None;
         }
         self.field(owner, name)
+    }
+
+    fn lookup_stays(&self, scope: Node, file: Option<usize>, names: &[Word]) -> Option<()> {
+        let mut types: BTreeSet<_> = names.iter().copied().collect();
+        let mut imports: BTreeSet<_> = file.into_iter().collect();
+        let mut scope = scope;
+        while scope != ROOT {
+            let place = &self.places[scope as usize];
+            self.budget.spend(1 + place.kinds.len())?;
+            for &(file, at) in &place.kinds {
+                types.extend(self.unit(file).kinds[at].path.last().copied());
+            }
+            scope = place.up;
+        }
+        // Bases and imports can introduce names used by the lookup.
+        loop {
+            let before = types.len();
+            for (file, source) in self.files.iter().enumerate() {
+                self.budget.spend(1 + source.unit.kinds.len())?;
+                for kind in &source.unit.kinds {
+                    if !kind.bases.is_empty()
+                        && kind.path.last().is_some_and(|word| types.contains(word))
+                    {
+                        imports.insert(file);
+                        for base in &kind.bases {
+                            self.lookup_type_names(base, &mut types)?;
+                        }
+                    }
+                }
+            }
+            for &file in &imports {
+                let usings = &self.usings[file];
+                self.budget.spend(1 + usings.len())?;
+                for using in usings {
+                    match using {
+                        Using::Alias(name, written) if types.contains(name) => {
+                            self.lookup_type_names(written, &mut types)?;
+                        }
+                        Using::Alias(..) => {}
+                        Using::Basic(written) | Using::Static(written) => {
+                            self.lookup_type_names(written, &mut types)?;
+                        }
+                        Using::Space(path) => {
+                            self.budget.spend(1 + path.len())?;
+                            types.extend(path.iter().copied());
+                        }
+                    }
+                }
+            }
+            if types.len() == before {
+                break;
+            }
+        }
+
+        // A prefix can be supplied by any file that declares it in every variant.
+        let mut possible = BTreeSet::new();
+        let mut certain = BTreeSet::new();
+        for (file, source) in self.primary_sources.iter().enumerate() {
+            let primary = &source.unit;
+            let mut paths = self.lookup_paths(primary, &types)?;
+            possible.extend(paths.iter().copied());
+            for alternative in self.variants_of(file) {
+                let other = &alternative.unit;
+                self.budget
+                    .spend(primary.size().saturating_add(other.size()))?;
+                if primary.left_out.is_some()
+                    || other.left_out.is_some()
+                    || primary.globals != other.globals
+                    || imports.contains(&file) && primary.usings != other.usings
+                    || !same_lookup_declarations(primary, other, &types, names)
+                {
+                    return None;
+                }
+                let other_paths = self.lookup_paths(other, &types)?;
+                possible.extend(other_paths.iter().copied());
+                paths.retain(|path| other_paths.contains(path));
+            }
+            certain.extend(paths);
+        }
+        possible.is_subset(&certain).then_some(())
+    }
+
+    fn lookup_type_names(&self, written: &Written, names: &mut BTreeSet<Word>) -> Option<()> {
+        self.budget.spend(1 + written.path.len())?;
+        names.extend(written.path.iter().copied());
+        if let Some(&word) = written
+            .path
+            .last()
+            .filter(|_| !written.arguments.is_empty())
+        {
+            names.extend(self.words.find(&format!(
+                "{word}`{count}",
+                word = self.words.text(word),
+                count = written.arguments.len()
+            )));
+        }
+        for argument in &written.arguments {
+            self.lookup_type_names(argument, names)?;
+        }
+        Some(())
+    }
+
+    fn lookup_paths<'b>(
+        &self,
+        unit: &'b Unit,
+        names: &BTreeSet<Word>,
+    ) -> Option<BTreeSet<&'b [Word]>> {
+        self.budget.spend(1 + unit.kinds.len())?;
+        let mut paths = BTreeSet::new();
+        for kind in &unit.kinds {
+            self.budget.spend(kind.path.len())?;
+            for (index, name) in kind.path.iter().enumerate() {
+                if names.contains(name) {
+                    paths.insert(&kind.path[..=index]);
+                }
+            }
+        }
+        Some(paths)
     }
 
     /// Which methods make one kind of cipher and give it back.
@@ -4254,20 +4394,32 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let bases = self.all.line(node);
         let lookup = std::iter::once(node).chain(bases.iter().filter_map(|of| self.all.own(of)));
+        let mut readers = BTreeSet::new();
+        let mut found = false;
         for owner in lookup {
             if self.all.fields.get(&(owner, name)) == Some(&field) {
-                return true;
+                found = true;
+                break;
             }
             let kinds = &self.all.places[owner as usize].kinds;
             if self.all.budget.spend(1 + kinds.len()).is_none() {
                 break;
             }
-            for &(file, _) in kinds {
-                self.reads_value(file, line);
-                if !self.agrees_with(file, line) {
-                    return false;
-                }
-            }
+            readers.extend(kinds.iter().map(|&(file, _)| file));
+        }
+        let agrees = readers.iter().all(|&file| self.configuration_agrees(file));
+        if found
+            && !agrees
+            && self.all.lookup_stays(node, None, &[name]).is_some()
+            && self.all.invariant_constant(field, 0).is_some()
+        {
+            return true;
+        }
+        for file in readers {
+            self.reads_value(file, line);
+        }
+        if found && agrees {
+            return true;
         }
         self.unresolved_binding(line);
         false
@@ -4801,6 +4953,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let all = self.all;
         if let Some((node, methods)) = all.own(of).and_then(|node| all.methods(node, name)) {
+            if self.qualifying {
+                return Some(Value::unknown());
+            }
             let called = self.gives_to(methods, None, &Given::default(), line)?;
             self.makes_cipher(node, name, false, line);
             return Some(self.back(Some(called), line));
