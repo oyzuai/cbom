@@ -852,7 +852,7 @@ impl Reader<'_, '_> {
         if signature_list(setting.name) || signature_list(setting.shown) {
             return self.schemes(&one, signature_excluded);
         }
-        if (one.is_cipher_list() || one.is_group_list())
+        if (one.is_cipher_list() || one.is_group_list() || one.is_version())
             && (self.by_own_name(&one) || self.by_name(&one))
         {
             return;
@@ -1510,7 +1510,7 @@ pub(super) fn signature_list(name: &str) -> bool {
 
 fn scheme_words(value: &str) -> impl Iterator<Item = &str> {
     value
-        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | ',' | ';'))
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | ',' | ';' | '|'))
         .map(|word| word.trim_start_matches('?'))
         .filter(|word| !word.is_empty())
 }

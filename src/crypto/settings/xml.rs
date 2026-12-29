@@ -35,6 +35,8 @@ enum AndroidElement {
         has_anchors: bool,
     },
     TrustAnchors,
+    DebugOverrides,
+    DebugAnchors,
     Domain {
         line: u32,
         text: String,
@@ -62,6 +64,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     static DIGEST: [u8; 6] = crate::turned(b"digest");
     static CERTIFICATES: [u8; 12] = crate::turned(b"certificates");
     static TRUST_ANCHORS: [u8; 13] = crate::turned(b"trust-anchors");
+    static DEBUG_OVERRIDES: [u8; 15] = crate::turned(b"debug-overrides");
     static OVERRIDE: [u8; 12] = crate::turned(b"overridePins");
     static SRC: [u8; 3] = crate::turned(b"src");
     static EXPIRATION: [u8; 10] = crate::turned(b"expiration");
@@ -74,6 +77,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     let digest = crate::mark(&DIGEST);
     let certificates = crate::mark(&CERTIFICATES);
     let trust_anchors = crate::mark(&TRUST_ANCHORS);
+    let debug_overrides = crate::mark(&DEBUG_OVERRIDES);
     let override_pins = crate::mark(&OVERRIDE);
     let src = crate::mark(&SRC);
     let expiration = crate::mark(&EXPIRATION);
@@ -138,6 +142,22 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                     },
                     Some(BaseConfig { .. }) if name == domain || name == config => {
                         return reader.missed("base-config", line, BROKEN);
+                    }
+                    Some(Root) if name == debug_overrides => DebugOverrides,
+                    Some(DebugOverrides) if name == trust_anchors => DebugAnchors,
+                    Some(DebugAnchors) if name == certificates => {
+                        let overrides = attributes
+                            .iter()
+                            .find(|attr| attr.name.as_bytes() == override_pins)
+                            .and_then(|attr| pin_override(attr.value.trim()));
+                        if overrides != Some(false) {
+                            reader.missed(
+                                "debug-overrides",
+                                line,
+                                "pin overrides depend on the build mode",
+                            );
+                        }
+                        Other
                     }
                     Some(BaseConfig { has_anchors } | Config { has_anchors, .. })
                         if name == trust_anchors =>

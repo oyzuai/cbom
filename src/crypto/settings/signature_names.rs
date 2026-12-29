@@ -497,9 +497,13 @@ const SPHINCS_SETS: &[Parameter] = parameters!["SPHINCS+";
 
 fn sphincs(value: &str) -> Option<Parameter> {
     parameter(value, SPHINCS_SETS).or_else(|| {
-        // Provider parameter names may omit the default simple variant.
         SPHINCS_SETS.iter().copied().find(|&(_, set)| {
-            set.strip_suffix("-simple")
+            let suffix = if set.starts_with("Haraka-") {
+                "-robust"
+            } else {
+                "-simple"
+            };
+            set.strip_suffix(suffix)
                 .is_some_and(|base| matches_parameter(value, base))
         })
     })
