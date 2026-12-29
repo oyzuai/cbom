@@ -141,9 +141,15 @@ enum Target {
     /// when not even that is known.
     Outside(Name),
     /// An import is possible, but receiver lookup could not settle the call.
-    UnresolvedImport,
+    UnresolvedImport(Vec<At>),
     /// Whatever has a method of that name.
     Anything,
+}
+
+enum ArgumentFit {
+    Yes,
+    No,
+    Uncertain,
 }
 
 struct Index<'a> {
@@ -1847,7 +1853,7 @@ impl<'a> Follower<'a> {
                     Kind::Unknown
                 }
             }
-            Target::Anything | Target::UnresolvedImport => Kind::Unknown,
+            Target::Anything | Target::UnresolvedImport(..) => Kind::Unknown,
         }
     }
 
@@ -2225,9 +2231,10 @@ impl<'a> Follower<'a> {
                             (self.methods(path, about.name), path)
                         }
                         Some(Kind::Unknown | Kind::Package(_)) => {
-                            return self
-                                .outside_by_import(program, file, about.name)
-                                .map_or(Target::Anything, |_| Target::UnresolvedImport);
+                            return self.outside_by_import(program, file, about.name).map_or(
+                                Target::Anything,
+                                |_| Target::UnresolvedImport(Vec::new()),
+                            );
                         }
                         _ => (found, nowhere),
                     }
@@ -2235,13 +2242,22 @@ impl<'a> Follower<'a> {
             }
         };
         let arguments = unit.list(about.arguments);
+        let mut has_certain_fit = false;
         let mut fits: Vec<_> = methods
             .into_iter()
             .filter(|method| {
                 let given = arguments.len() + usize::from(self.is_extended(unit, *method));
-                self.budget.spend(8).is_some()
-                    && self.all.method(*method).fits(given)
-                    && self.arguments_fit(program, known, (file, call), *method)
+                if self.budget.spend(8).is_none() || !self.all.method(*method).fits(given) {
+                    return false;
+                }
+                match self.arguments_fit(program, known, (file, call), *method) {
+                    ArgumentFit::No => false,
+                    ArgumentFit::Uncertain => true,
+                    ArgumentFit::Yes => {
+                        has_certain_fit = true;
+                        true
+                    }
+                }
             })
             .collect();
         let mut possible = None;
@@ -2281,10 +2297,19 @@ impl<'a> Follower<'a> {
                 {
                     Target::Outside(import)
                 } else {
-                    Target::UnresolvedImport
+                    Target::UnresolvedImport(Vec::new())
                 };
             }
             return Target::Outside(inherited.unwrap_or(owner));
+        }
+        if !has_certain_fit
+            && about.made.is_none()
+            && about.on.is_none()
+            && about.receiver.is_some()
+            && possible.is_none()
+            && self.outside_by_import(program, file, about.name).is_some()
+        {
+            return Target::UnresolvedImport(fits);
         }
         // `make(String)` and not `make(int)`, where the argument tells.
         let suits = |method: &&At| {
@@ -2462,7 +2487,7 @@ impl<'a> Follower<'a> {
         known: &Known,
         (file, call): At,
         method: At,
-    ) -> bool {
+    ) -> ArgumentFit {
         let unit = self.unit(file);
         let called = &unit.calls[call as usize];
         let arguments = unit.list(called.arguments);
@@ -2474,14 +2499,20 @@ impl<'a> Follower<'a> {
             && !about.parameters.iter().any(|kind| kind.arrays > 0)
             && !arguments.iter().any(is_array)
         {
-            return true;
+            return ArgumentFit::Yes;
         }
         if self.budget.spend(arguments.len()).is_none() {
-            return true;
+            return if check_text {
+                ArgumentFit::Uncertain
+            } else {
+                ArgumentFit::Yes
+            };
         }
         let is_scalar =
             |name: &str| name == "java/lang/String" || parse::PRIMITIVES.contains(&name);
-        self.given(file, call, method)
+        let mut uncertain = false;
+        let fits = self
+            .given(file, call, method)
             .into_iter()
             .all(|(id, index)| {
                 let Kind::Of(actual, rank) = known.kinds[id as usize] else {
@@ -2496,9 +2527,17 @@ impl<'a> Follower<'a> {
                 {
                     let (path, arrays) = match self.kind(program, (method.0, about.class), expected)
                     {
-                        Kind::Of(path, arrays) => (Some(path), arrays),
+                        Kind::Of(path, arrays) => {
+                            let name = program.name(path);
+                            let known = self.all.classes.contains_key(&path)
+                                || platform_type(name)
+                                || name.starts_with("kotlin/")
+                                || parse::PRIMITIVES.contains(&name);
+                            (known.then_some(path), arrays)
+                        }
                         _ => (None, expected.arrays),
                     };
+                    uncertain |= path.is_none();
                     return arrays.saturating_sub(u8::from(variadic)) == 0
                         && path.is_none_or(|path| {
                             matches!(
@@ -2528,7 +2567,14 @@ impl<'a> Follower<'a> {
                         .is_none_or(|path| !is_scalar(program.name(path))),
                     _ => true,
                 }
-            })
+            });
+        if !fits {
+            ArgumentFit::No
+        } else if uncertain {
+            ArgumentFit::Uncertain
+        } else {
+            ArgumentFit::Yes
+        }
     }
 
     /// Whether a call here writes the first parameter before the name.
@@ -2898,7 +2944,7 @@ impl<'a> Follower<'a> {
                                 (false, _) => unit.list(about.arguments)[index - 1],
                             });
                         }
-                        Target::UnresolvedImport => from.open = true,
+                        Target::UnresolvedImport(..) => from.open = true,
                         Target::Anything => {
                             from.open = true;
                             let place = self.anything(program, name, count, Part::Returned);
@@ -3782,7 +3828,7 @@ impl<'a> Follower<'a> {
             is_class: false,
         };
         self.turns_off(into, call, &target, spot);
-        if !matches!(target, Target::Methods(..) | Target::UnresolvedImport) {
+        if !matches!(target, Target::Methods(..) | Target::UnresolvedImport(..)) {
             self.reflects(into, file, call);
         }
         if let Some(symbol) = self.ktor(&into.java.program, file, call, &target) {
@@ -3927,12 +3973,20 @@ impl<'a> Follower<'a> {
                     self.flows(into, argument, to, spot);
                 }
             }
-            Target::UnresolvedImport => {
+            Target::UnresolvedImport(methods) => {
                 let name = into.java.program.name(about.name);
                 into.missed(
                     &self.all.files[file].path,
                     format!("could not resolve a call to {name} on an implicit receiver"),
                 );
+                if !methods.is_empty() {
+                    self.reaches(
+                        into,
+                        (file, call),
+                        Target::Methods(methods, None),
+                        libraries,
+                    );
+                }
             }
             Target::Anything if arguments.iter().any(|id| unit.named.contains_key(id)) => {
                 // Which of the parameters each is for is only known from those that
@@ -4482,7 +4536,7 @@ impl<'a> Follower<'a> {
         }
         let program = &mut into.java.program;
         let (owner, name) = match target {
-            Target::Methods(..) | Target::UnresolvedImport => return,
+            Target::Methods(..) | Target::UnresolvedImport(..) => return,
             Target::Outside(owner) => {
                 let name = self.own_name(program, spot.file, call, *owner);
                 (Some(program.name(*owner)), name)
@@ -4655,7 +4709,7 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
         let is_open = match target {
-            Target::Methods(..) | Target::UnresolvedImport => false,
+            Target::Methods(..) | Target::UnresolvedImport(..) => false,
             Target::Outside(owner) => {
                 let owner = program.name(*owner);
                 owner.is_empty() || owner.starts_with("io/ktor/client/")
