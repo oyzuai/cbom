@@ -386,21 +386,24 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
         "tlsv13" => Some("1.3"),
         _ => None,
     };
-    let mut words = words.iter().map(String::as_str);
-    while let Some(word) = words.next() {
+    let last_split = words.iter().rposition(|word| word.contains(OPEN_NAMED));
+    let mut words = words.iter().map(String::as_str).enumerate();
+    while let Some((at, word)) = words.next() {
+        let after_split = last_split.is_none_or(|split| split < at);
         match word {
             "ssl" | "check-ssl" => {
                 tls = Some(word);
             }
             "ciphers" | "ciphersuites" | "curves" | "sigalgs" | "client-sigalgs" => {
-                setting(reader, word, word, words.next().unwrap_or_default(), line);
+                let value = words.next().map_or("", |(_, value)| value);
+                setting(reader, word, word, value, line);
             }
             "ecdhe" => {
-                let value = words.next().unwrap_or_default();
+                let value = words.next().map_or("", |(_, value)| value);
                 setting(reader, "curves", word, value, line);
             }
             "ssl-min-ver" | "ssl-max-ver" => {
-                let value = words.next().unwrap_or_default();
+                let value = words.next().map_or("", |(_, value)| value);
                 let version = match value {
                     "SSLv3" => Some("SSL 3.0"),
                     "TLSv1.0" => Some("1.0"),
@@ -409,7 +412,7 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
                     "TLSv1.3" => Some("1.3"),
                     _ => None,
                 };
-                if let Some(version) = version.and_then(tls_version) {
+                if let Some(version) = version.and_then(tls_version).filter(|_| after_split) {
                     named |= 1 << version;
                 }
                 if word == "ssl-min-ver" {
@@ -426,7 +429,7 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
             _ if is_open(word) => open = true,
             _ => {
                 if let Some(version) = word.strip_prefix("force-").and_then(option_version) {
-                    if let Some(index) = tls_version(version) {
+                    if let Some(index) = tls_version(version).filter(|_| after_split) {
                         named |= 1 << index;
                     }
                     (min, max, forced) = (Some(version), Some(version), Some(version));

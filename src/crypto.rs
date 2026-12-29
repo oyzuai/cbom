@@ -449,6 +449,7 @@ struct TlsBounds {
     min: Option<TlsVersions>,
     max: Option<TlsVersions>,
     place: Option<Occurrence>,
+    group: Option<u32>,
     names: BTreeSet<&'static str>,
     excluded: u16,
     enabled: u16,

@@ -12,7 +12,9 @@ use super::{
         MAX_BLOCKS, TOO_MUCH, UNKNOWN,
     },
     names::{self, Algorithms},
+    template::{BRANCH_END, BRANCH_START},
 };
+use std::borrow::Cow;
 
 /// Whether a text is one, by its groups or by names that no other program has.
 /// Where its path says so too, including others is enough.
@@ -112,8 +114,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let (mut secret, mut has_cipher) = (None, false);
     let (mut domain, mut has_keys) = (None, false);
     let mut scopes = vec![Some(ProtocolScope::default())];
+    let mut branch_depth = 0;
     let mut incomplete = false;
     for (line, row) in joined(text) {
+        let (row, templated) = template_row(&row, &mut branch_depth);
         let row = row.trim();
         if row.is_empty() || row.starts_with('#') {
             continue;
@@ -154,7 +158,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         let known = low(name);
         if matches!(&*known, "sslprotocol" | "sslproxyprotocol") {
             let (mut fact, versions, mut missed) = protocols(values);
-            let conditional = scopes.last().is_some_and(Option::is_none);
+            let conditional = templated || scopes.last().is_some_and(Option::is_none);
             let scope = scopes.iter_mut().rev().find_map(Option::as_mut).unwrap();
             let pending = &mut scope.0[usize::from(known == "sslproxyprotocol")];
             if conditional {
@@ -194,6 +198,25 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     if let Some(line) = domain.filter(|_| !has_keys) {
         reader.missed("MDomain", line, KEYED);
     }
+}
+
+fn template_row<'a>(row: &'a str, depth: &mut usize) -> (Cow<'a, str>, bool) {
+    if !row.contains([BRANCH_START, BRANCH_END]) {
+        return (Cow::Borrowed(row), *depth != 0);
+    }
+    let mut content = String::with_capacity(row.len());
+    let mut conditional = false;
+    for letter in row.chars() {
+        match letter {
+            BRANCH_START => *depth += 1,
+            BRANCH_END => *depth = depth.saturating_sub(1),
+            letter => {
+                conditional |= *depth != 0 && !letter.is_whitespace();
+                content.push(letter);
+            }
+        }
+    }
+    (Cow::Owned(content), conditional)
 }
 
 type ProtocolDirective = (
