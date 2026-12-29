@@ -22,16 +22,25 @@ pub(super) fn fill(
 ) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let (mut rest, mut line) = (text, 1);
+    let settings = matches!(format, Some(Format::Apache | Format::Nginx));
+    let mut captured = 0_usize;
     while let Some(at) = rest.find('{') {
         let (before, tail) = rest.split_at(at);
-        line += lines(before);
-        out.push_str(before);
+        let count = lines(before);
+        line += count;
+        if captured == 0 {
+            out.push_str(before);
+        } else {
+            out.extend((0..count).map(|_| '\n'));
+        }
         let end = match tail.as_bytes().get(1) {
             Some(b'{') => "}}",
             Some(b'%') => "%}",
             Some(b'#') if is_jinja => "#}",
             _ => {
-                out.push('{');
+                if captured == 0 {
+                    out.push('{');
+                }
                 rest = &tail[1..];
                 continue;
             }
@@ -45,7 +54,20 @@ pub(super) fn fill(
             out.pop();
         }
         let does = action.trim_start_matches('-').trim_start();
+        let keyword = does
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next();
         match end {
+            "%}" if settings && matches!(keyword, Some("macro" | "call")) => {
+                if captured == 0 && keyword == Some("call") {
+                    out.push(TEMPLATE_OUTPUT);
+                }
+                captured += 1;
+            }
+            "%}" if settings && matches!(keyword, Some("endmacro" | "endcall")) => {
+                captured = captured.saturating_sub(1);
+            }
+            _ if captured != 0 => {}
             "}}" => {
                 for (function, algorithms) in calls(does) {
                     for algorithm in algorithms {
@@ -60,7 +82,6 @@ pub(super) fn fill(
             }
             "#}" => {}
             "%}" => {
-                let keyword = does.split(|c: char| !c.is_ascii_alphabetic()).next();
                 out.extend(match (format, keyword) {
                     (Some(Format::Apache), Some("if" | "for")) => Some(BRANCH_START),
                     (Some(Format::Apache), Some("endif" | "endfor")) => Some(BRANCH_END),
@@ -78,6 +99,9 @@ pub(super) fn fill(
         out.extend((0..count).map(|_| '\n'));
         line += count;
         rest = &tail[length + 4..];
+    }
+    if captured != 0 {
+        return None;
     }
     out.push_str(rest);
     Some(out)

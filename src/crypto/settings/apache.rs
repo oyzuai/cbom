@@ -122,11 +122,18 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     for (line, row) in joined(text) {
         let (row, templated) = template_row(&row, &mut branch_depth);
         let row = row.trim();
-        if row.contains(TEMPLATE_OUTPUT) || row.starts_with([OPEN, OPEN_NAMED]) {
+        let template_output = row.contains(TEMPLATE_OUTPUT);
+        if template_output || row.starts_with([OPEN, OPEN_NAMED]) {
             ambiguous_groups = true;
             scopes.iter_mut().rev().flatten().next().unwrap().reopen();
             reader.missed("", line, CHOSEN);
-            continue;
+            if !row
+                .split_whitespace()
+                .next()
+                .is_some_and(|name| is_protocol(&low(name)))
+            {
+                continue;
+            }
         }
         if row.is_empty() || row.starts_with('#') {
             continue;
@@ -170,8 +177,12 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             continue;
         };
         let known = low(name);
-        if matches!(&*known, "sslprotocol" | "sslproxyprotocol") {
+        if is_protocol(&known) {
             let (mut fact, versions, mut missed) = protocols(values);
+            if template_output {
+                fact = TlsVersions::Open(0);
+                missed = None;
+            }
             let proxy = known == "sslproxyprotocol";
             let index = scopes
                 .iter()
@@ -246,6 +257,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     if let Some(line) = domain.filter(|_| !has_keys) {
         reader.missed("MDomain", line, KEYED);
     }
+}
+
+fn is_protocol(name: &str) -> bool {
+    matches!(name, "sslprotocol" | "sslproxyprotocol")
 }
 
 fn template_row<'a>(row: &'a str, depth: &mut usize) -> (Cow<'a, str>, bool) {
@@ -478,7 +493,7 @@ fn protocols(
         } else {
             (None, word.as_str())
         };
-        if is_open(protocol) {
+        if is_open(protocol) || protocol.contains(TEMPLATE_OUTPUT) {
             allowed.clear();
             excluded = 0;
             complete = false;

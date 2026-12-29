@@ -4,7 +4,7 @@ use super::{
     super::{checks::Checks, Evidence, TlsVersions},
     meaning::{
         alone, is_open, low, names_any, ssl_protocol_version, Reader, Setting, BROKEN, CHOSEN,
-        LEFT, MAX_BLOCKS, OPEN, TOO_MUCH, UNKNOWN,
+        LEFT, MAX_BLOCKS, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN,
     },
     names,
     template::TEMPLATE_OUTPUT,
@@ -85,9 +85,12 @@ const OTHERS: &[&str] = &[
 ];
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
-    let (text, template_output) = text
-        .split_once(TEMPLATE_OUTPUT)
-        .map_or((text, false), |(before, _)| (before, true));
+    let template_output = text.split_once(TEMPLATE_OUTPUT);
+    if let Some((before, _)) = template_output {
+        let line = 1 + before.bytes().filter(|&byte| byte == b'\n').count() as u32;
+        reader.missed("", line, CHOSEN);
+    }
+    let template_output = template_output.is_some();
     let mut words: Vec<String> = Vec::new();
     let mut line = 1;
     let mut start = (1, 0);
@@ -95,7 +98,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut scopes = vec![(0, ProtocolScope::default())];
     let (mut row_at, mut column) = (0, 1);
     let mut next_block = 0;
-    let mut groups = Groups::default();
+    let mut groups = Groups {
+        includes: template_output,
+        ..Groups::default()
+    };
     let mut letters = text.char_indices().peekable();
     let mut stopped = false;
     while let Some((at, letter)) = letters.next() {
@@ -106,6 +112,18 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
             _ if letter.is_whitespace() => {}
             '#' => while letters.next_if(|(_, letter)| *letter != '\n').is_some() {},
+            TEMPLATE_OUTPUT | OPEN | OPEN_NAMED
+                if words.is_empty()
+                    && letters.peek().is_none_or(|&(_, next)| {
+                        next.is_whitespace() || matches!(next, ';' | '}' | TEMPLATE_OUTPUT)
+                    }) =>
+            {
+                if letter != TEMPLATE_OUTPUT {
+                    reader.missed("", line, CHOSEN);
+                    scopes.last_mut().unwrap().1.included = true;
+                    groups.includes = true;
+                }
+            }
             ';' | '{' | '}' => {
                 let name = words.first().map_or("", String::as_str);
                 if letter == '{' && name.ends_with("_by_lua_block") {
@@ -134,6 +152,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                         column,
                         &mut last_version_line,
                         &mut scope.included,
+                        template_output,
                     );
                 }
                 words.clear();
@@ -154,7 +173,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     }
                     '}' => {
                         let (block, protocols) = scopes.pop().unwrap();
-                        tell(reader, block, protocols, false);
+                        tell(reader, block, protocols, template_output);
                     }
                     _ => {}
                 }
@@ -207,10 +226,6 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
         }
     }
-    if !stopped && template_output {
-        reader.missed("", line, CHOSEN);
-        stopped = true;
-    }
     if !stopped && (!words.is_empty() || scopes.len() > 1) {
         let scope = &mut scopes.last_mut().unwrap().1;
         if !protocols(reader, &mut scope.protocols, &words, start.0, true) {
@@ -221,13 +236,14 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 column,
                 &mut last_version_line,
                 &mut scope.included,
+                template_output,
             );
             reader.missed("", line, BROKEN);
         }
         stopped = true;
     }
     for (block, protocols) in scopes {
-        tell(reader, block, protocols, stopped);
+        tell(reader, block, protocols, stopped || template_output);
     }
     groups.tell(reader, !stopped);
 }
@@ -438,7 +454,11 @@ fn variables(word: &str) -> String {
         out.push(OPEN);
     }
     out.push_str(rest);
-    out
+    if out.contains(TEMPLATE_OUTPUT) {
+        out.replace(TEMPLATE_OUTPUT, "\0")
+    } else {
+        out
+    }
 }
 
 fn directive(
@@ -448,6 +468,7 @@ fn directive(
     column: usize,
     last_version_line: &mut Option<u32>,
     included: &mut bool,
+    template_output: bool,
 ) {
     let Some((name, values)) = words.split_first() else {
         return;
@@ -492,7 +513,16 @@ fn directive(
                     let value = if let [arg] = args { arg.as_str() } else { "" };
                     let symbol =
                         version_symbol(command, reader.at(line), offset, last_version_line);
-                    reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
+                    if let Some(version) =
+                        ssl_protocol_version(value, true).filter(|_| template_output)
+                    {
+                        reader
+                            .tls_versions(&symbol, line, TlsVersions::Open(0))
+                            .versions
+                            .insert(version);
+                    } else {
+                        reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
+                    }
                 } else {
                     setting(command, &args.join(" "));
                 }
