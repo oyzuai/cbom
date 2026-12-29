@@ -756,27 +756,23 @@ impl Rule {
             || self.mode.is_some()
             || self.curve.is_some()
             || self.use_as.is_some();
-        let open_scheme = asset
-            .algorithm
-            .is_some_and(|item| matches!(item.name, "PBES1" | "PBES2"))
-            && (self.family.is_some()
-                || self.algorithm.as_deref().is_some_and(|name| {
-                    !matches!(name, "PBES1" | "PBES2")
-                        && crypto::rule_catalog().any(|item| {
-                            item.name == name
-                                && matches!(
-                                    item.primitive,
-                                    Some(
-                                        "hash"
-                                            | "block-cipher"
-                                            | "stream-cipher"
-                                            | "ae"
-                                            | "mac"
-                                            | "kdf"
-                                    )
-                                )
-                        })
-                }));
+        let open_scheme = (self.algorithm.is_some() || self.family.is_some())
+            && asset
+                .algorithm
+                .is_some_and(|item| matches!(item.name, "PBES1" | "PBES2"))
+            && crypto::rule_catalog().any(|item| {
+                matches!(
+                    item.primitive,
+                    Some("hash" | "block-cipher" | "stream-cipher" | "ae" | "mac" | "kdf")
+                ) && self
+                    .algorithm
+                    .as_deref()
+                    .is_none_or(|name| item.name == name)
+                    && self
+                        .family
+                        .as_deref()
+                        .is_none_or(|name| item.family == Some(name))
+            });
         let mut scope = if asks_algorithm && asset.algorithm.is_none() || open_scheme {
             Answer::Unknown
         } else {

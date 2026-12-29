@@ -43,17 +43,26 @@ digest() {
 }
 
 different_outputs() {
-  local output_path sarif_path
+  local output_dir sarif_dir output_name sarif_name probe
   if [ -d "$OUTPUT" ] || [ -d "$SARIF" ]; then
     fail "output and sarif must name files."
   fi
   [ "$OUTPUT" != "$SARIF" ] && ! [ "$OUTPUT" -ef "$SARIF" ] ||
     fail "output and sarif must name different files."
-  mkdir -p -- "$(dirname -- "$OUTPUT")" "$(dirname -- "$SARIF")"
-  output_path=$(cd -P -- "$(dirname -- "$OUTPUT")" && printf '%s/%s' "$PWD" "$(basename -- "$OUTPUT")")
-  sarif_path=$(cd -P -- "$(dirname -- "$SARIF")" && printf '%s/%s' "$PWD" "$(basename -- "$SARIF")")
-  if (shopt -s nocasematch; [[ "$output_path" == "$sarif_path" ]]); then
-    fail "output and sarif must name different files."
+  output_dir=$(dirname -- "$OUTPUT")
+  sarif_dir=$(dirname -- "$SARIF")
+  mkdir -p -- "$output_dir" "$sarif_dir"
+  [ "$output_dir" -ef "$sarif_dir" ] || return 0
+  output_name=$(basename -- "$OUTPUT")
+  sarif_name=$(basename -- "$SARIF")
+  [ "$output_name" != "$sarif_name" ] || fail "output and sarif must name different files."
+  if (shopt -s nocasematch; [[ "$output_name" == "$sarif_name" ]]); then
+    probe=$(cd -P -- "$output_dir" && mktemp "$PWD/.cbom-case.XXXXXXXX")
+    if [ "$probe" -ef "${probe%/*}/.CBOM-CASE.${probe##*.}" ]; then
+      rm -f -- "$probe"
+      fail "output and sarif must name different files."
+    fi
+    rm -f -- "$probe"
   fi
 }
 

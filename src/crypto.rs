@@ -980,6 +980,20 @@ impl Cryptography {
         self.found_in(algorithm, function, place, &BTreeSet::new())
     }
 
+    fn found_password_scheme(&mut self, algorithm: Algorithm, place: Occurrence) -> &mut Finding {
+        self.add_place(
+            algorithm,
+            None,
+            place,
+            &BTreeSet::new(),
+            PlaceFacts {
+                uses: use_bit("password"),
+                ..PlaceFacts::default()
+            },
+            Box::default(),
+        )
+    }
+
     /// TLS in a place that shows how it checks certificates.
     fn found_checked(&mut self, checks: Checks, place: Occurrence) -> &mut Finding {
         self.add(

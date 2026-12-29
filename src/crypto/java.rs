@@ -984,7 +984,9 @@ fn uses(
     if sizes.is_empty() {
         sizes.push(None);
     }
-    for algorithm in meaning(on, name) {
+    let algorithms = meaning(on, name);
+    let has_constituents = algorithms.len() > 1;
+    for algorithm in algorithms {
         if algorithm.uses_named_parameters() && !parameters.is_empty() {
             into.missed(&at.location, CHOSEN_SIZE);
             into.found(
@@ -996,7 +998,15 @@ fn uses(
         }
         for size in &sizes {
             let function = on.ends_with("Generator").then_some("keygen");
-            let finding = into.found(algorithm.with(*size), function, at.clone());
+            let algorithm = algorithm.with(*size);
+            let finding = if algorithm.name == "PBES1"
+                && has_constituents
+                && at.evidence != Evidence::LibraryName
+            {
+                into.found_password_scheme(algorithm, at.clone())
+            } else {
+                into.found(algorithm, function, at.clone())
+            };
             if on == "Cipher" {
                 finding.paddings.extend(padding(name));
             }
