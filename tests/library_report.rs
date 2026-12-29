@@ -478,13 +478,13 @@ fn locked_library_locations_are_evidence_without_algorithm_use() {
         ("mix.lock", "%{\n  \"jose\": {:hex, :jose, \"1.11.10\", \"abcd\", [:mix], [], \"hexpm\", \"xyz\"},\n  \"plug\": {:hex, :plug, \"1.1.1\", \"abc\"}\n}", "hex/jose@1.11.10",2),
     ] {
         for answer in [report(&[(file,text.as_bytes())],true),scan(text.as_bytes(),file,true)] {
-        let libs:Vec<_>=libraries(&answer).collect();
-        assert_eq!(libs.len(),1,"{file} {answer}");
-        let library=libs[0];
-        assert_eq!(library["purl"],format!("pkg:{expected}"),"{file} {answer}");
-        assert_eq!(library["evidence"]["occurrences"][0]["line"],line,"{answer}");
-        assert!(library.to_string().contains("named-only"),"{answer}");
-        assert!(!answer["components"].as_array().unwrap().iter().any(|c|c["type"]=="cryptographic-asset"),"{file} {answer}");
+            let libs:Vec<_>=libraries(&answer).collect();
+            assert_eq!(libs.len(),1,"{file} {answer}");
+            let library=libs[0];
+            assert_eq!(library["purl"],format!("pkg:{expected}"),"{file} {answer}");
+            assert_eq!(library["evidence"]["occurrences"][0]["line"],line,"{answer}");
+            assert!(library.to_string().contains("named-only"),"{answer}");
+            assert!(!answer["components"].as_array().unwrap().iter().any(|c|c["type"]=="cryptographic-asset"),"{file} {answer}");
         }
     }
     let go=report(&[("go.mod",b"module example.com/app\nrequire golang.org/x/crypto v0.31.0\n"),("go.sum",b"other v1.2.3 h1:a\ngolang.org/x/crypto v0.31.0 h1:b\ngolang.org/x/crypto v0.1.0 h1:c\n")],true);
@@ -650,6 +650,7 @@ fn direct_pip_pins_accept_spacing_and_hash_options() {
         "cryptography>=44",
         "cryptography==44.*",
         "cryptography==44.0.0 ,!=44.0.0",
+        "cryptography==44.0.0 \\\n  ,!=44.0.0",
         "cryptography @ https://example.org/release",
     ] {
         let answer = scan(input.as_bytes(), "requirements.txt", true);

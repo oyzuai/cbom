@@ -609,7 +609,10 @@ fn add_named(
         return;
     }
     if origin.declared() {
-        if (!own_source(file.path) || !file.path.contains('/')) && !version.starts_with("npm:") {
+        let direct_lock = into.is_source && matches!(origin, Origin::Locked(_));
+        if (!own_source(file.path) || (!file.path.contains('/') && !direct_lock))
+            && !version.starts_with("npm:")
+        {
             return;
         }
         if into.libraries.declarations >= MAX_DECLARATIONS {
