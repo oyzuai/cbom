@@ -27,6 +27,17 @@ enum Sign {
     Start256,
     Start384,
     Start512,
+    Start512Weak,
+    Start512Low,
+    Stream,
+    ChaChaName,
+    SalsaName,
+    ScryptName,
+    BlakeSigma,
+    Blake2bName,
+    Blake2bText,
+    Scrypt,
+    ScryptShort,
     InnerPad,
     OuterPad,
 }
@@ -55,6 +66,17 @@ enum Numbers {
     Bytes(&'static [u8]),
 }
 use Numbers::*;
+
+const fn sigma<const N: usize>(low: usize) -> [u8; N] {
+    let row = turned(&[14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3]);
+    let mut bytes = [!0; N];
+    let mut index = 0;
+    while index < row.len() {
+        bytes[index * (N / row.len()) + low] = row[index];
+        index += 1;
+    }
+    bytes
+}
 
 /// With each bit turned, or this program would be taken for one that has all of them.
 static SIGNS: &[(Sign, Numbers)] = &[
@@ -134,7 +156,44 @@ static SIGNS: &[(Sign, Numbers)] = &[
             NEAR,
         ),
     ),
-    (Is("ChaCha"), Bytes(&turned(b"expand 32-byte k"))),
+    (Stream, Bytes(&turned(b"expand 32-byte k"))),
+    (Stream, Bytes(&turned(b"expand 16-byte k"))),
+    (
+        Stream,
+        Words(
+            &words([0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574]),
+            NEAR,
+        ),
+    ),
+    (
+        Stream,
+        Words(
+            &words([0x6170_7865, 0x3120_646e, 0x7962_2d36, 0x6b20_6574]),
+            NEAR,
+        ),
+    ),
+    // BLAKE2, second row of the message permutation (RFC 7693).
+    (BlakeSigma, Bytes(&sigma::<16>(0))),
+    (BlakeSigma, Bytes(&sigma::<64>(0))),
+    (BlakeSigma, Bytes(&sigma::<64>(3))),
+    // Optimized implementations can unroll the permutation. Require the IV too.
+    (Blake2bName, Bytes(&turned(b"\0blake2b\0"))),
+    (Blake2bName, Bytes(&turned(b"\0BLAKE2b\0"))),
+    (Blake2bText, Bytes(&turned(b"blake2b"))),
+    (ChaChaName, Bytes(&turned(b"ChaCha20"))),
+    (ChaChaName, Bytes(&turned(b"chacha20"))),
+    (ChaChaName, Bytes(&turned(b"CHACHA20"))),
+    (SalsaName, Bytes(&turned(b"crypto_stream_salsa20"))),
+    (SalsaName, Bytes(&turned(b"crypto_core_salsa20"))),
+    (SalsaName, Bytes(&turned(b"\0Salsa20"))),
+    (SalsaName, Bytes(&turned(b"xsalsa20"))),
+    (ScryptName, Bytes(&turned(b"EVP_PBE_scrypt"))),
+    (ScryptName, Bytes(&turned(b"\0scrypt\0"))),
+    (ScryptName, Bytes(&turned(b"libscrypt_scrypt"))),
+    (ScryptName, Bytes(&turned(b"crypto_pwhash_scrypt"))),
+    // A bare dollar amount isn't the short crypt format.
+    (ScryptShort, Bytes(&turned(b"\0$7$\0"))),
+    (Scrypt, Bytes(&turned(b"$scrypt$"))),
     (
         Is("Poly1305"),
         Longs(&longs([0x0fff_fffc_0fff_ffff, 0x0fff_fffc_0fff_fffc]), NEAR),
@@ -193,6 +252,13 @@ static SIGNS: &[(Sign, Numbers)] = &[
     (
         Start512,
         Longs(&longs([0x6a09_e667_f3bc_c908, 0xbb67_ae85_84ca_a73b]), NEAR),
+    ),
+    (
+        Start512Low,
+        Words(
+            &words([0xf3bc_c908, 0x84ca_a73b, 0xfe94_f82b, 0x5f1d_36f1]),
+            NEAR,
+        ),
     ),
     // GB/T 32905: how SM3 starts.
     (
@@ -331,15 +397,21 @@ struct Search {
     texts: AhoCorasick,
     parts: Vec<Part>,
     /// For numbers that code puts together from pieces.
-    values: HashMap<u64, Part>,
+    values: HashMap<u64, Vec<Part>>,
 }
 
 static SEARCH: LazyLock<Search> = LazyLock::new(|| {
-    let (mut texts, mut parts, mut values) = (Vec::new(), Vec::new(), HashMap::new());
-    for (sign, (_, numbers)) in std::hint::black_box(&SIGNS).iter().enumerate() {
+    let mut texts = Vec::new();
+    let mut parts = Vec::new();
+    let mut values: HashMap<u64, Vec<Part>> = HashMap::new();
+    for (sign, (name, numbers)) in std::hint::black_box(&SIGNS).iter().enumerate() {
         let mut add = |part: usize, value: u64, little: Vec<u8>| {
-            let big = little.iter().rev().copied().collect();
-            values.insert(value, (sign, part));
+            let big: Vec<_> = little.iter().rev().copied().collect();
+            values.entry(value).or_default().push((sign, part));
+            if *name == Stream {
+                let swapped = u64::from((value as u32).swap_bytes());
+                values.entry(swapped).or_default().push((sign, part));
+            }
             texts.extend([little, big]);
             parts.extend([(sign, part); 2]);
         };
@@ -358,8 +430,30 @@ static SEARCH: LazyLock<Search> = LazyLock::new(|| {
             }
             Bytes(bytes) => {
                 let bytes: Vec<u8> = bytes.iter().map(|byte| !byte).collect();
+                if *name == Blake2bText {
+                    // Fold only this name. The other patterns include binary data.
+                    let letters = bytes
+                        .iter()
+                        .filter(|byte| byte.is_ascii_lowercase())
+                        .count();
+                    for mut mask in 0..1 << letters {
+                        let mut spelling = bytes.clone();
+                        for byte in spelling.iter_mut().filter(|byte| byte.is_ascii_lowercase()) {
+                            if mask & 1 != 0 {
+                                byte.make_ascii_uppercase();
+                            }
+                            mask >>= 1;
+                        }
+                        texts.push(spelling);
+                        parts.push((sign, 0));
+                    }
+                    continue;
+                }
                 if let Ok(eight) = <[u8; 8]>::try_from(&*bytes) {
-                    values.insert(u64::from_le_bytes(eight), (sign, 0));
+                    values
+                        .entry(u64::from_le_bytes(eight))
+                        .or_default()
+                        .push((sign, 0));
                 }
                 texts.push(bytes);
                 parts.push((sign, 0));
@@ -456,7 +550,7 @@ impl Table {
 /// Follows the numbers as they come up, from the first to the last.
 struct Tracker {
     /// Where each number of each sign was last.
-    last: Vec<[Option<usize>; 4]>,
+    last: Vec<[Option<(usize, bool)>; 4]>,
     /// Whether these are numbers that code puts together.
     pieces: bool,
     found: BTreeMap<Sign, Vec<usize>>,
@@ -474,19 +568,24 @@ impl Tracker {
         }
     }
 
-    fn number(&mut self, (sign, part): Part, at: usize) {
+    fn number(&mut self, part: Part, at: usize) {
+        self.observed(part, at, false);
+    }
+
+    fn observed(&mut self, (sign, part): Part, at: usize, weak: bool) {
         let (name, numbers) = &SIGNS[sign];
+        let name = *name;
         let (count, near) = match numbers {
             Words(words, near) => (words.len(), *near),
             Longs(longs, near) => (longs.len(), *near),
             Bytes(_) => (1, 0),
         };
         let last = &mut self.last[sign];
-        last[part] = Some(at);
+        last[part] = Some((at, weak));
         let mut places = [0; 4];
         for (place, last) in places.iter_mut().zip(&last[..count]) {
             match last {
-                Some(last) if at - last <= near => *place = *last,
+                Some((last, _)) if at - last <= near => *place = *last,
                 _ => return,
             }
         }
@@ -499,39 +598,133 @@ impl Tracker {
         if !self.pieces && halves && matches!(name, Rounds256 | Start224 | Start256) {
             return;
         }
-        let found = self.found.entry(*name).or_default();
+        let name = if name == Start512 && last[..count].iter().flatten().any(|(_, weak)| *weak) {
+            Start512Weak
+        } else {
+            name
+        };
+        let found = self.found.entry(name).or_default();
         if found.len() < MAX_PLACES && found.last() != Some(&places[0]) {
             found.push(places[0]);
         }
     }
 
-    fn marks(mut self) -> Vec<Mark> {
+    fn marks(
+        &self,
+        rotations: Rotations,
+        script: bool,
+        known: impl IntoIterator<Item = &'static str>,
+    ) -> Vec<Mark> {
         let mut out = Vec::new();
         let mut add = |name: &'static str, places: &[usize]| {
             out.extend(places.iter().map(|at| Mark { name, at: *at }));
         };
         let has = |sign| self.found.contains_key(&sign);
-        // The short and the long digest of each pair differ in how they start.
-        let (short256, long256) = (has(Start224), has(Start256) || !has(Start224));
-        let (short512, long512) = (has(Start384), has(Start512) || !has(Start384));
-        // BLAKE2b starts like SHA-512 and has no such rounds.
-        let blake = !has(Rounds512);
+        let places = |sign| self.found.get(&sign).into_iter().flatten().copied();
+        let (mut chacha_name, mut salsa_name, mut scrypt_name, mut sha512) = (
+            has(ChaChaName),
+            has(SalsaName),
+            has(ScryptName) || has(Scrypt) || has(ScryptShort),
+            has(Rounds512),
+        );
+        for name in known {
+            chacha_name |= is_chacha(name);
+            salsa_name |= name.starts_with("Salsa20") || name.starts_with("XSalsa20");
+            scrypt_name |= name == "scrypt";
+            sha512 |= name == "SHA-512";
+        }
+
+        let (split, initial256): (Vec<_>, Vec<_>) = places(Start256)
+            .partition(|start| script && places(Start512Low).any(|at| at.abs_diff(*start) <= 64));
+        let initial512: Vec<_> = places(Start512)
+            .chain(places(Start512Weak))
+            .chain(split)
+            .collect();
+        let mut blake = [Vec::new(), Vec::new()];
+        for at in places(BlakeSigma) {
+            let starts = [&initial256, &initial512].map(|starts| {
+                starts
+                    .iter()
+                    .copied()
+                    .filter(|start| start.abs_diff(at) <= NEAR)
+                    .min_by_key(|start| start.abs_diff(at))
+            });
+            let distance = starts.map(|start| start.map_or(usize::MAX, |start| start.abs_diff(at)));
+            for width in 0..2 {
+                if let Some(start) = starts[width].filter(|_| distance[width] < distance[1 - width])
+                {
+                    blake[width].push(start);
+                }
+            }
+        }
+        if has(Blake2bName) {
+            blake[1].extend(&initial512);
+        } else {
+            if !sha512 {
+                blake[1].extend(places(Start512));
+            }
+            if has(Blake2bText) {
+                blake[1].extend(places(Start512Weak));
+            }
+        }
+        for (name, starts) in ["BLAKE2s", "BLAKE2b"].into_iter().zip(&mut blake) {
+            starts.sort_unstable();
+            starts.dedup();
+            add(name, starts);
+        }
+
+        let poly = has(Is("Poly1305"));
+        let chacha = rotations
+            .chacha
+            .filter(|_| script || rotations.chacha_rounds >= 2);
+        let salsa = rotations.salsa.filter(|_| {
+            (script || rotations.salsa_rounds >= 2)
+                && (chacha.is_some() && (script || salsa_name)
+                    || chacha.is_none() && !chacha_name && !scrypt_name && !poly)
+        });
+        let aead = stream_with_poly1305(
+            has(Stream) && (chacha_name || chacha.is_some()),
+            poly,
+            salsa.is_some() || salsa_name,
+        );
+        if let Some(stream) = self.found.get(&Stream) {
+            if let Some(aead) = aead {
+                add(aead, stream);
+            } else if chacha.is_none() && salsa.is_none() {
+                add(STREAM, stream);
+            } else {
+                for (name, rotation) in [("ChaCha20", chacha), ("Salsa20", salsa)] {
+                    if let Some(at) = rotation {
+                        let at = if script { at as usize } else { stream[0] };
+                        add(name, &[at]);
+                    }
+                }
+            }
+        }
+
         let hmac = has(InnerPad) && has(OuterPad);
-        for (sign, places) in std::mem::take(&mut self.found) {
+        for (&sign, places) in &self.found {
             match sign {
-                Is(name) => add(name, &places),
+                Is("Poly1305") if aead.is_some() => {}
+                Is(name) => add(name, places),
                 Rounds256 => {
-                    for (is, name) in [(short256, "SHA-224"), (long256, "SHA-256")] {
-                        add(name, if is { &places } else { &[] });
+                    if has(Start224) {
+                        add("SHA-224", places);
+                    }
+                    if has(Start256) || !has(Start224) {
+                        add("SHA-256", places);
                     }
                 }
                 Rounds512 => {
-                    for (is, name) in [(short512, "SHA-384"), (long512, "SHA-512")] {
-                        add(name, if is { &places } else { &[] });
+                    if has(Start384) {
+                        add("SHA-384", places);
+                    }
+                    if !initial512.is_empty() || !has(Start384) {
+                        add("SHA-512", places);
                     }
                 }
-                Start512 if blake => add("BLAKE2b", &places),
-                InnerPad if hmac => add("HMAC", &places),
+                Scrypt | ScryptShort => add("scrypt", places),
+                InnerPad if hmac => add("HMAC", places),
                 _ => {}
             }
         }
@@ -540,44 +733,227 @@ impl Tracker {
     }
 }
 
+pub(super) const STREAM: &str = "ChaCha20 or Salsa20";
+
+/// ChaCha and Poly1305 can name the construction.
+pub(super) fn stream_with_poly1305(chacha: bool, poly: bool, salsa: bool) -> Option<&'static str> {
+    (chacha && poly && !salsa).then_some("ChaCha20-Poly1305")
+}
+
+pub(super) fn is_chacha(name: &str) -> bool {
+    name == "ChaCha" || name.starts_with("ChaCha20") || name.starts_with("XChaCha20")
+}
+
+/// A more precise name for one of the shared stream ciphers.
+pub(super) fn stream_family(name: &str) -> bool {
+    ["ChaCha20", "XChaCha20", "Salsa20", "XSalsa20"]
+        .into_iter()
+        .any(|start| name.starts_with(start))
+}
+
+/// These marks are presence evidence even where another instruction references them.
+pub(super) fn presence_only(name: &str) -> bool {
+    matches!(
+        name,
+        STREAM | "ChaCha20" | "ChaCha20-Poly1305" | "Salsa20" | "BLAKE2b" | "BLAKE2s" | "scrypt"
+    )
+}
+
+/// Only the signatures that the script reader adds to its existing numeric checks.
+/// Place numbers here are token indices. The caller pays for each token and list.
+pub(super) struct ScriptMarks(Tracker);
+
+impl Default for ScriptMarks {
+    fn default() -> Self {
+        let mut tracker = Tracker::new();
+        tracker.pieces = true;
+        Self(tracker)
+    }
+}
+
+impl ScriptMarks {
+    pub(super) fn word(&mut self, value: i64, at: u32) {
+        if let Some(parts) = SEARCH.values.get(&(value as u64)) {
+            for &(sign, part) in parts {
+                if matches!(
+                    SIGNS[sign].0,
+                    Stream | Start256 | Start512 | Start512Low | Rounds512 | Is("Poly1305")
+                ) {
+                    self.0.number((sign, part), at as usize);
+                }
+            }
+        }
+    }
+
+    pub(super) fn literal(&mut self, value: &[u8], at: u32) {
+        let sign = if value == crate::mark(const { &turned(b"$7$") }) {
+            Some(Scrypt)
+        } else if value.eq_ignore_ascii_case(&crate::mark(const { &turned(b"blake2b") })) {
+            Some(Blake2bName)
+        } else {
+            None
+        };
+        if let Some(sign) = sign {
+            self.0
+                .found
+                .entry(sign)
+                .or_insert_with(|| vec![at as usize]);
+        }
+        for found in SEARCH.texts.find_overlapping_iter(value) {
+            let (sign, part) = SEARCH.parts[found.pattern().as_usize()];
+            if matches!(
+                SIGNS[sign].0,
+                Stream | ChaChaName | SalsaName | ScryptName | BlakeSigma | Scrypt
+            ) && matches!(SIGNS[sign].1, Bytes(_))
+            {
+                self.0.number((sign, part), at as usize);
+            }
+        }
+    }
+
+    pub(super) fn marks(
+        self,
+        rotations: Rotations,
+        known: impl IntoIterator<Item = &'static str>,
+    ) -> Vec<Mark> {
+        let mut marks = self.0.marks(rotations, true, known);
+        let ambiguous = marks.iter().any(|mark| mark.name == STREAM);
+        marks.retain(|mark| presence_only(mark.name) || ambiguous && mark.name == "Poly1305");
+        marks
+    }
+}
+
+/// The ordered rotations of a quarter round. Keep the two schedules distinct,
+/// even in a bundle that contains both algorithms.
+#[derive(Default)]
+pub(super) struct Rotations {
+    last: [(u8, u32); 4],
+    pub chacha: Option<u32>,
+    chacha_rounds: u8,
+    pub salsa: Option<u32>,
+    pub salsa_rounds: u8,
+}
+
+impl Rotations {
+    pub(super) fn push(&mut self, rotation: u8, at: u32) {
+        self.last.rotate_left(1);
+        self.last[3] = (rotation, at);
+        let first = self.last[0].1;
+        if at - first > 256 {
+            return;
+        }
+        let found = match self.last.map(|(rotation, _)| rotation) {
+            [16, 12, 8, 7] => {
+                self.chacha_rounds = self.chacha_rounds.saturating_add(1);
+                &mut self.chacha
+            }
+            [7, 9, 13, 18] => {
+                self.salsa_rounds = self.salsa_rounds.saturating_add(1);
+                &mut self.salsa
+            }
+            _ => return,
+        };
+        found.get_or_insert(first);
+    }
+
+    pub(super) fn boundary(&mut self) {
+        self.last = [(0, 0); 4];
+    }
+}
+
 /// The marks in a whole file, by name and then by place. `arm64` is where it has
 /// code for 64-bit ARM, whose instructions hold a number only in pieces.
 pub(super) fn find(bytes: &[u8], arm64: &[Range<usize>]) -> Vec<Mark> {
-    search(bytes, arm64, pieces)
+    find_with_names(bytes, arm64, [])
+}
+
+/// The same, with algorithm names already recognized by the caller.
+pub(super) fn find_with_names(
+    bytes: &[u8],
+    arm64: &[Range<usize>],
+    known: impl IntoIterator<Item = &'static str>,
+) -> Vec<Mark> {
+    search(bytes, arm64, Instructions::Arm64, known)
 }
 
 /// The same for WebAssembly, whose code writes numbers in groups of seven bits.
-pub(super) fn find_in_wasm(bytes: &[u8], code: &[Range<usize>]) -> Vec<Mark> {
-    search(bytes, code, groups)
+pub(super) fn find_in_wasm(
+    bytes: &[u8],
+    code: &[Range<usize>],
+    known: impl IntoIterator<Item = &'static str>,
+) -> Vec<Mark> {
+    search(bytes, code, Instructions::Wasm, known)
 }
 
-/// `numbers` says which numbers the code has, and where.
+type NumberReader = fn(&[u8], &mut dyn FnMut(usize, u64), &mut Rotations);
+
+#[derive(Clone, Copy)]
+enum Instructions {
+    Arm64,
+    Wasm,
+}
+
 fn search(
     bytes: &[u8],
     code: &[Range<usize>],
-    numbers: fn(&[u8], &mut dyn FnMut(usize, u64)),
+    instructions: Instructions,
+    known: impl IntoIterator<Item = &'static str>,
 ) -> Vec<Mark> {
+    let numbers: NumberReader = match instructions {
+        Instructions::Arm64 => pieces,
+        Instructions::Wasm => groups,
+    };
     let mut tracker = Tracker::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
-        tracker.number(SEARCH.parts[found.pattern().as_usize()], found.start());
+        let part = SEARCH.parts[found.pattern().as_usize()];
+        if SIGNS[part.0].0 == ScryptShort && found.len() != bytes.len() {
+            // Three printable neighbours distinguish a C string from e.g. a
+            // little-endian address with the same bytes in an unwind table.
+            let before = &bytes[found.start().saturating_sub(3)..found.start()];
+            let after = bytes.get(found.end()..found.end() + 3).unwrap_or_default();
+            let text = |bytes: &[u8]| bytes.len() == 3 && bytes.iter().all(u8::is_ascii_graphic);
+            if !text(before) && !text(after) {
+                continue;
+            }
+        }
+        // The high significand of a binary128 square root can contain the
+        // same bits as a digest's initial word.
+        let at = found.start();
+        let weak = SIGNS[part.0].0 == Start512
+            && at % 16 == 6
+            && matches!(
+                bytes.get(found.end()..found.end() + 2),
+                Some([0xfd..=0xff, 0x3f | 0xbf])
+            );
+        tracker.observed(part, at, weak);
     }
+    let mut rotations = Rotations::default();
     for range in code {
         // Places have to come in order, so the code is followed by itself.
         tracker.last.fill([None; 4]);
         tracker.pieces = true;
+        rotations.boundary();
         let code = bytes.get(range.clone()).unwrap_or_default();
-        numbers(code, &mut |at, value| {
-            if let Some(part) = SEARCH.values.get(&value) {
-                tracker.number(*part, range.start + at);
+        let mut record = |at, value| {
+            if let Some(parts) = SEARCH.values.get(&value) {
+                for &part in parts {
+                    let weak = matches!(instructions, Instructions::Arm64);
+                    tracker.observed(part, range.start + at, weak);
+                }
             }
-        });
+        };
+        numbers(code, &mut record, &mut rotations);
     }
-    tracker.marks()
+    tracker.marks(
+        rotations,
+        false,
+        known.into_iter().filter(|name| is_chacha(name)),
+    )
 }
 
 /// The numbers in the code of WebAssembly. Any byte that could be the instruction
 /// for one is taken for it: what is wrong by that is never the numbers of a mark.
-fn groups(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
+fn groups(code: &[u8], each: &mut dyn FnMut(usize, u64), _: &mut Rotations) {
     for (at, instruction) in code.iter().enumerate() {
         // i32.const and i64.const
         let (bits, most) = match instruction {
@@ -619,10 +995,18 @@ fn groups(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
 }
 
 /// The numbers that ARM code puts into its registers, after each piece.
-fn pieces(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
+fn pieces(code: &[u8], each: &mut dyn FnMut(usize, u64), rotations: &mut Rotations) {
     let mut registers = [0_u64; 32];
     for (index, word) in code.as_chunks::<4>().0.iter().enumerate() {
         let word = u32::from_le_bytes(*word);
+        if word & 0xffff_fc1f == 0xd65f_0000 {
+            rotations.boundary();
+        }
+        if let Some(left) = arm_rotation(word) {
+            if let Ok(at) = u32::try_from(index * 4) {
+                rotations.push(left, at);
+            }
+        }
         // movi, which puts one byte into all of a register for vectors.
         if word & 0xbff8_fc00 == 0x0f00_e400 {
             let byte = word >> 11 & 0xe0 | word >> 5 & 0x1f;
@@ -649,6 +1033,17 @@ fn pieces(code: &[u8], each: &mut dyn FnMut(usize, u64)) {
     }
 }
 
+/// A scalar W-register rotate, also where the compiler combines it with XOR.
+fn arm_rotation(word: u32) -> Option<u8> {
+    let extract = word & 0xffe0_0000 == 0x1380_0000 && (word >> 16 & 31) == (word >> 5 & 31);
+    let xor = word & 0xffe0_0000 == 0x4ac0_0000;
+    let right = (word >> 10 & 63) as u8;
+    (extract || xor)
+        .then_some(right)
+        .filter(|right| *right < 32)
+        .map(|right| (32 - right) & 31)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,6 +1059,161 @@ mod tests {
     }
 
     const ROUNDS: [u32; 4] = [0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5];
+
+    #[test]
+    fn shared_stream_constants_are_ambiguous() {
+        for bytes in [b"expand 32-byte k", b"expand 16-byte k"] {
+            assert_eq!(names(bytes), ["ChaCha20 or Salsa20"]);
+        }
+        let split = [0x6578_7061, 0x6e64_2031, 0x362d_6279, 0x7465_206b];
+        let bytes: Vec<_> = split
+            .iter()
+            .flat_map(|&word: &u32| word.to_le_bytes().into_iter().chain([0xff]))
+            .collect();
+        assert_eq!(names(&bytes), ["ChaCha20 or Salsa20"]);
+    }
+
+    #[test]
+    fn scalar_arm_rotations_tell_the_stream_ciphers_apart() {
+        for (round, name) in [([16, 12, 8, 7], "ChaCha20"), ([7, 9, 13, 18], "Salsa20")] {
+            let mut bytes = b"expand 32-byte k".to_vec();
+            // ROR W0, W0, right is EXTR W0, W0, W0, right.
+            let code = round.map(|left| 0x1380_0000 | (32 - left) << 10);
+            bytes.extend(words(&code));
+            assert_eq!(
+                find(&bytes, std::slice::from_ref(&(16..32)))[0].name,
+                STREAM
+            );
+            bytes.extend(words(&code));
+            assert_eq!(find(&bytes, std::slice::from_ref(&(16..48)))[0].name, name);
+            assert_eq!(names(&bytes), [STREAM]);
+        }
+    }
+
+    #[test]
+    fn blake_needs_its_own_evidence_beside_sha2() {
+        let sigma = [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3];
+        let mut bytes = words(&[0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a]);
+        bytes.extend(words(&ROUNDS));
+        assert_eq!(names(&bytes), ["SHA-256"]);
+        bytes.extend(sigma);
+        assert_eq!(names(&bytes), ["BLAKE2s", "SHA-256"]);
+        bytes.extend(words(&[0xc105_9ed8, 0x367c_d507, 0x3070_dd17, 0xf70e_5939]));
+        assert_eq!(names(&bytes), ["BLAKE2s", "SHA-224", "SHA-256"]);
+
+        let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
+        let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
+        bytes.extend(sigma);
+        assert_eq!(names(&bytes), ["BLAKE2b"]);
+    }
+
+    #[test]
+    fn an_initial_state_without_sha_rounds_can_name_blake2b() {
+        let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
+        let bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert_eq!(names(&bytes), ["BLAKE2b"]);
+    }
+
+    #[test]
+    fn floating_point_significands_are_not_an_initial_state() {
+        let mut bytes = Vec::new();
+        for word in [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b] {
+            bytes.extend([0; 6]);
+            bytes.extend(word.to_le_bytes());
+            bytes.extend([0xfe, 0x3f]);
+        }
+        assert!(names(&bytes).is_empty());
+    }
+
+    #[test]
+    fn digest_marks_use_rounds_and_initial_words() {
+        let iv = [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b];
+        let mut bytes: Vec<_> = iv.iter().flat_map(|word| word.to_le_bytes()).collect();
+        bytes.extend([14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3]);
+        for word in [
+            0xcbbb_9d5d_c105_9ed8_u64,
+            0x629a_292a_367c_d507,
+            0x428a_2f98_d728_ae22,
+            0x7137_4491_23ef_65cd,
+        ] {
+            bytes.extend(word.to_le_bytes());
+        }
+        assert_eq!(names(&bytes), ["BLAKE2b", "SHA-384", "SHA-512"]);
+    }
+
+    #[test]
+    fn poly1305_needs_chacha_evidence_to_name_the_combination() {
+        let mut bytes = b"expand 32-byte k".to_vec();
+        for word in [0x0fff_fffc_0fff_ffff_u64, 0x0fff_fffc_0fff_fffc] {
+            bytes.extend(word.to_le_bytes());
+        }
+        assert_eq!(names(&bytes), [STREAM, "Poly1305"]);
+        assert_eq!(
+            names(&[bytes.as_slice(), b"unrelated-Chacha-word"].concat()),
+            [STREAM, "Poly1305"]
+        );
+        let start = bytes.len();
+        let round = [16, 12, 8, 7].map(|left| 0x1380_0000 | (32 - left) << 10);
+        bytes.extend(words(&round));
+        bytes.extend(words(&round));
+        let range = start..bytes.len();
+        let found: Vec<_> = find(&bytes, std::slice::from_ref(&range))
+            .into_iter()
+            .map(|mark| mark.name)
+            .collect();
+        assert_eq!(found, ["ChaCha20-Poly1305"]);
+        bytes.truncate(start);
+        bytes.extend(b"ChaCha20");
+        assert_eq!(names(&bytes), ["ChaCha20-Poly1305"]);
+    }
+
+    #[test]
+    fn a_blake2b_name_can_confirm_initial_words_in_instructions() {
+        let mut code = Vec::new();
+        for word in [0x6a09_e667_f3bc_c908_u64, 0xbb67_ae85_84ca_a73b] {
+            for part in 0..4 {
+                let op = if part == 0 { 0xd280_0000 } else { 0xf280_0000 };
+                code.push(op | part << 21 | ((word >> (part * 16)) as u32 & 0xffff) << 5);
+            }
+        }
+        let code = words(&code);
+        let range = 0..code.len();
+        let found = |bytes: &[u8]| -> Vec<_> {
+            find(bytes, std::slice::from_ref(&range))
+                .into_iter()
+                .map(|mark| mark.name)
+                .collect()
+        };
+        assert!(found(&code).is_empty());
+        for name in [b"blake2b_long".as_slice(), b"Blake2bVar", b"BLAKE2B."] {
+            assert!(names(name).is_empty());
+            let with_name = [code.as_slice(), name].concat();
+            assert_eq!(found(&with_name), ["BLAKE2b"]);
+        }
+    }
+
+    #[test]
+    fn a_scrypt_round_does_not_name_the_shared_stream_constant() {
+        let mut bytes = b"expand 32-byte k\0EVP_PBE_scrypt\0".to_vec();
+        let code = [7, 9, 13, 18].map(|left| 0x1380_0000 | (32 - left) << 10);
+        let start = bytes.len();
+        bytes.extend(words(&code));
+        bytes.extend(words(&code));
+        let code = start..bytes.len();
+        let found: Vec<_> = find(&bytes, std::slice::from_ref(&code))
+            .into_iter()
+            .map(|mark| mark.name)
+            .collect();
+        assert_eq!(found, [STREAM]);
+    }
+
+    #[test]
+    fn scrypt_requires_text() {
+        assert_eq!(names(b"\0$7$\0"), ["scrypt"]);
+        assert_eq!(names(b"$scrypt$ln=12,r=8,p=1"), ["scrypt"]);
+        assert!(names(b"costs $7$10").is_empty());
+        assert!(names(b"\x01\x02\x03\0$7$\0\x04\x05\x06").is_empty());
+    }
 
     #[test]
     fn a_table_is_found_in_either_order() {
@@ -736,7 +1286,7 @@ mod tests {
         }
         let find = |code: &[u8]| -> Vec<_> {
             let all = 0..code.len();
-            let found = find_in_wasm(code, &[all]);
+            let found = find_in_wasm(code, &[all], []);
             found.iter().map(|mark| mark.name).collect()
         };
         let mut code = Vec::new();
@@ -744,7 +1294,7 @@ mod tests {
             number(&mut code, 0x41, (word as i32).into());
         }
         assert_eq!(find(&code), ["SHA-256"]);
-        assert!(find_in_wasm(&code, &[]).is_empty());
+        assert!(find_in_wasm(&code, &[], []).is_empty());
         // Two at once.
         let mut code = Vec::new();
         for pair in ROUNDS.chunks(2) {

@@ -20,6 +20,7 @@ pub(super) mod body;
 pub(super) enum Checks {
     #[default]
     Unseen,
+    On,
     /// The certificate has to be a good one, but can be that of anyone.
     HostnameOff,
     Off,
@@ -29,6 +30,7 @@ impl Checks {
     pub(super) fn word(self) -> Option<&'static str> {
         match self {
             Self::Unseen => None,
+            Self::On => Some("on"),
             Self::HostnameOff => Some("hostname-off"),
             Self::Off => Some("off"),
         }

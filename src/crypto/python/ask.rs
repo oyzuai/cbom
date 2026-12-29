@@ -9,7 +9,8 @@ use super::{
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
         settings::{self, Place, Start},
-        shortened, Cryptography, Evidence, Occurrence, WorkParameters, WorkValue, MAX_NAME,
+        shortened, Cryptography, Evidence, Occurrence, TlsVersions, WorkParameters, WorkValue,
+        MAX_NAME,
     },
     checks::{is_client, is_unchecked, Told},
     commands::{self, Settings, Takes},
@@ -17,11 +18,14 @@ use super::{
     derives::Derives,
     flow::{is_table, picks, random_call, takes_range, Program, Term, Terms},
     libraries::{self, Arg, Means},
-    module::{Asks, At, Module, Node, ScopeKind},
+    module::{Asks, At, Module, Node, ScopeKind, Set},
     parser::Pass,
 };
 use crate::Budget;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+#[path = "linux_kernel.rs"]
+mod linux_kernel;
 
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const RUNS: &str = "runs code that it puts together when it runs";
@@ -55,6 +59,7 @@ pub(super) struct Asker<'a, 'p> {
     derives: Derives,
     /// For the commands that are read.
     budget: Budget,
+    kernel_sockets: BTreeMap<(u32, u32), bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,6 +91,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         in_library: false,
         derives: Derives::default(),
         budget: Budget::of(MAX_COMMANDS),
+        kernel_sockets: BTreeMap::new(),
     };
     for (number, module) in modules.iter().enumerate() {
         asker.module = number as u32;
@@ -99,6 +105,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
             asker.into.missed(&module.path, super::FULL);
         }
     }
+    asker.finish_kernel_sockets();
     asker.derived();
     for (number, name) in std::mem::take(&mut asker.program.unclear) {
         let module = &modules[number as usize];
@@ -178,6 +185,7 @@ impl Asker<'_, '_> {
                 let symbol = name.to_owned();
                 self.checked(checks, &symbol, Evidence::Config);
             }
+            self.set_tls_version(set);
         }
         let mut paddings = Vec::new();
         for (number, call) in module.calls.iter().enumerate() {
@@ -232,6 +240,46 @@ impl Asker<'_, '_> {
                     self.imported(&path);
                 }
             }
+        }
+    }
+
+    fn set_tls_version(&mut self, set: &Set) {
+        let Some(name) = set.name.map(|name| self.program.names.text(name)) else {
+            return;
+        };
+        let minimum = match name {
+            "minimum_version" => true,
+            "maximum_version" => false,
+            _ => return,
+        };
+        let objects = self.program.terms(self.module, set.object);
+        let known = matches!(objects.as_slice(), [Term::Library { path, .. }] if matches!(
+            self.program.names.text(*path),
+            "ssl.SSLContext()" | "ssl.create_default_context()" | "ssl._create_unverified_context()"
+        ));
+        let values = self.program.terms(self.module, set.value);
+        if let [Term::Library { path, .. }] = values.as_slice() {
+            let path = self.program.names.text(*path);
+            if path.starts_with("ssl.TLSVersion.") {
+                if known {
+                    if let Some((Means::Tls(Some(version)), length)) = libraries::look_up(path) {
+                        if length == path.len() {
+                            let symbol = path.to_owned();
+                            let place = self.occurrence(&symbol, Evidence::OwnCall);
+                            self.into
+                                .found_versions(place, TlsVersions::bound(version, minimum))
+                                .versions
+                                .insert(version);
+                            return;
+                        }
+                    }
+                }
+                self.missed("sets a TLS version on a context that could not be read");
+                return;
+            }
+        }
+        if known {
+            self.missed("sets a TLS version that could not be read");
         }
     }
 
@@ -437,9 +485,10 @@ impl Asker<'_, '_> {
         }
     }
 
-    pub(super) fn missed(&mut self, reason: impl AsRef<str>) {
+    pub(super) fn missed(&mut self, reason: impl Into<std::borrow::Cow<'static, str>>) {
         // Of these it is said already that not everything is told.
-        if !self.in_library && self.said.insert((self.line, reason.as_ref().to_owned())) {
+        let reason = reason.into();
+        if !self.in_library && self.said.insert((self.line, reason.to_string())) {
             let path = &self.program.modules[self.module as usize].path;
             self.into.missed(path, reason);
         }
@@ -700,6 +749,9 @@ impl Asker<'_, '_> {
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
+        if self.kernel_socket(path, from, number) {
+            return;
+        }
         let inputs: &[(usize, &str)] = match path {
             "hmac.new" | "hmac.HMAC" | "hmac.digest" => &[(0, "key")],
             "hashlib.pbkdf2_hmac" => &[(1, "password"), (2, "salt")],
@@ -772,6 +824,14 @@ impl Asker<'_, '_> {
         // A method of what a call gave.
         let method = libraries::last_name(path).to_owned();
         self.method(&method, call);
+        if matches!(method.as_str(), "sign" | "verify")
+            && name.starts_with("cryptography.hazmat.primitives.asymmetric.rsa.")
+        {
+            let index = if method == "sign" { 2 } else { 3 };
+            for digest in self.hashes((self.module, number), Arg(index, "algorithm"), None) {
+                self.found(digest.for_signature(), None, path, Evidence::OwnCall);
+            }
+        }
         if let Some(function) = libraries::function(&method) {
             let is_direct = rest.matches("()").count() == 1
                 || rest.contains("public_key")
@@ -1248,6 +1308,18 @@ impl Asker<'_, '_> {
                     }
                 }
                 if !known {
+                    self.missed(CHOSEN);
+                }
+            }
+            Means::SignatureHash(scheme, arg) => {
+                if let Some(algorithm) = named(scheme) {
+                    self.found(algorithm.for_signature(), function, path, own);
+                }
+                if let Some(arg) = arg {
+                    for digest in self.hashes(call, arg, None) {
+                        self.found(digest.for_signature(), None, path, own);
+                    }
+                } else {
                     self.missed(CHOSEN);
                 }
             }

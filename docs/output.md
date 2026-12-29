@@ -48,6 +48,54 @@ For the full CycloneDX document, run the scan with --format cyclonedx.
 A scan of a script that uses more than five hashes continues the section with a
 line such as `Also there: SHA-384, SHA-512`.
 
+## Comparing scans
+
+```sh
+oyzu-cbom scan --output old.cdx.json app-1.2.jar
+oyzu-cbom scan --output new.cdx.json app-1.3.jar
+oyzu-cbom diff old.cdx.json new.cdx.json --format markdown
+oyzu-cbom scan --baseline old.cdx.json --format sarif app-1.3.jar
+```
+
+`diff` defaults to text. It also writes JSON, Markdown or SARIF with `--format`.
+`scan --baseline` compares a fresh scan with an earlier oyzu-cbom CycloneDX file.
+It keeps the usual CycloneDX default and also accepts the comparison formats.
+
+A finding keeps its identity when the asset name, artifact, caller and symbol
+stay the same. Line numbers and artifact hashes are ignored. Single artifacts of
+the same kind match across renames. The comparison ignores versions in package
+names and wheel metadata directories, script build hashes, and container layer
+digests. A public key that a certificate or a private key has is compared with that.
+If two single artifacts have different names, not only other versions, the answer says so.
+A second call or a call in another file can be a new place of the same finding.
+
+Text and Markdown begin with what can't be compared and a count of each kind of change,
+and only count what stayed. JSON lists every place. A complete list of unread paths can prove a
+finding is gone when it has neither the file nor a parent directory or archive.
+If the scan cannot tell whether the file still exists, the answer says
+`Gone, or its file is`. A path that the new scan lists as unread is reported as
+`Not read this time`. When both scans read it in part, the answer says
+`Can't tell: read in part both times`. A different scanner version, unclear
+paths, or a limited list of unread paths or occurrences can leave changes
+uncertain. Older bills can still identify matching calls. Their coverage of a
+whole standalone file can prove that the file was read. A bill
+from another tool only supports asset-name matches, with unmatched names listed
+on each side. JSON puts these warnings in `warnings` and gives each reported
+place a `state` in `changes`.
+
+With a baseline, SARIF uses `baselineState` of `new`, `updated`, and `unchanged`
+for new findings, new places of known findings, and stayed places. SARIF from
+`diff` also uses `absent` for gone places. Uncertain comparisons have no
+`baselineState`. Chrome P-256 plan summaries explain why they lack a baseline
+state. They count distinct CA keys and certificates per file, while CycloneDX
+records plan roles on certificate assets. CycloneDX uses
+`oyzu-cbom:baseline-state` on each asset to link
+a state to its occurrence by `bom-ref`, and puts comparison warnings in metadata.
+
+Findings and incomplete comparisons leave the exit status at zero. An unreadable
+or invalid input document is an error. The reader accepts CycloneDX JSON files
+up to 32 MiB and also limits nesting, the number of JSON items and comparison work.
+
 ## How sure a finding is
 
 Each occurrence says how it was seen, first in its `additionalContext`:
@@ -79,7 +127,7 @@ that of the host name (`hostname-off`). The occurrence with that place says it t
 isn't there where nothing of the kind was seen, which doesn't say that the check is on.
 
 In CycloneDX an artifact *depends on* what it uses, and *provides* what is only
-there. It never says whether an algorithm is good or bad: that is for the reader.
+there. The reader or the [rules you give it](rules.md) decide what to allow.
 
 Each find also says what it is inside of. An image's layers, and the jars and programs
 in them, are components of their own with their SHA-256 digests, which are the ones
@@ -185,7 +233,8 @@ shows how to run the scan.
 
 CycloneDX puts published strengths in `algorithmProperties` and a matching object
 identifier in `cryptoProperties.oid`. SARIF puts the two strengths in the rule's
-`properties`. Results still have level `note`.
+`properties`. Results normally have level `note`. A scan with `--rules` can
+raise a result to `error` when that result breaks a rule.
 
 `classicalSecurityLevel` is measured in bits. For hashes it means collision resistance.
 For AES it describes key search against the underlying cipher. The field is absent
@@ -250,6 +299,63 @@ For example, these are the `cryptoProperties` of an AES-128-GCM finding.
 The CycloneDX serial number includes the published levels and OIDs. A different
 value changes the serial number used by BOM-Link.
 
+## Facts at an occurrence
+
+`algorithmProperties.cryptoFunctions` describes the asset as a whole.
+`oyzu-cbom:occurrence-use` is a JSON string with an `occurrence` index into
+the asset's zero-based `evidence.occurrences` array and a `uses` array.
+The array describes the use at that place, such as `["signature"]` on the
+digest that a signature uses. An empty array leaves the use open, even
+if the asset has aggregate functions. A separate digest call is kept
+separate when the same digest also appears in a signature.
+
+`oyzu-cbom:occurrence-ships` and `oyzu-cbom:occurrence-certificate-check` use
+the same index and a `value` string. `oyzu-cbom:occurrence-versions` uses that
+index and a `versions` object with a complete `list`, a `min`, a `max`, or
+both bounds. The aggregate `oyzu-cbom:version-allowed` properties summarize
+the version names found across places. SARIF includes an occurrence's version
+object in the result's `tls_versions` property. A scan writes occurrence facts
+whether or not it evaluates rules.
+
+Compared with v0.2.0, occurrence facts also appear in a scan that runs without
+rules. When the list reaches its display limit, the report gives preference to
+signature evidence and distinct certificate-check settings and shipping answers.
+This can change which places appear in `evidence.occurrences` and the CycloneDX
+serial number. Enabling rules does not change the CycloneDX document for the same
+scan.
+
+`oyzu-cbom:retained-evidence` summarizes algorithm and protocol observations
+that the scan retained beyond the display limit. Its value is a JSON string with
+a common path `prefix` and a `places` object. Each key in `places` encodes a JSON
+object with the remaining path and the known facts, such as use, versions or
+certificate checking. The value counts observations that share those facts.
+`check` evaluates these summaries alongside the displayed occurrences. If the
+scanner could not retain every observation, the report records the resulting gap
+in coverage.
+
+## What TLS and SSH offer by default
+
+The `oyzu-cbom:offers-by-default` property gives the upstream groups for one
+library version at one location. Its value is a JSON object. The
+`version-from` field names the file that supplied the version, and `source`
+links to the maker's release documentation or source. When the table
+distinguishes them, `provider` or `role` identifies which list applies.
+The TLS record says whether that offer includes `X25519MLKEM768`.
+
+For an unchecked patch, `checked-release` identifies the older release of
+the same line that supplies the list. `program-choices` names Go functions
+that may set their own groups for some connections. `possible-program-choices`
+names functions where the reader saw only part of the assignment.
+`program-choices-omitted` counts additional functions outside the display limit.
+Wide Go struct copies can carry a group list into a `tls.Config` without
+a recognizable slice write.
+OpenSSH settings such as `KexAlgorithms` in `/etc/ssh/ssh_config` can change its offer.
+
+The `oyzu-cbom:key-exchange-default` property covers other cases, including
+unknown releases, feature-dependent orders and libraries supplied by the
+machine. These properties describe a library's offer. The peer and any
+distribution or runtime policy determine what gets used.
+
 ## Password stretching
 
 Each `oyzu-cbom:password-stretching` property is a JSON string with an
@@ -280,5 +386,7 @@ part that wasn't read is a property `oyzu-cbom:not-read`.
 What was looked for at all is one property `oyzu-cbom:covers` for each kind, such as `java`
 or `certificates`.
 
-A scan ends with 0 even if it could read nothing. In a script, look at `compositions` to
-know whether everything was read.
+A scan without rules ends with 0 even if it could read nothing. In a script, look at
+`compositions` to know whether everything was read. With [rules](rules.md), `scan` and
+`check` return 3 for a broken rule or 4 when strict mode finds an unknown or unread part.
+Input and output errors return 1, and command-line errors return 2.

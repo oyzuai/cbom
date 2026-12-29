@@ -52,8 +52,8 @@ your app actually supports.
 On Linux or macOS, download it and put it on your path:
 
 ```sh
-name=oyzu-cbom-0.1.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
-curl -fL https://github.com/oyzuai/cbom/releases/download/v0.1.0/$name.tar.gz | tar -xz
+name=oyzu-cbom-0.2.0-x86_64-linux    # or aarch64-linux, x86_64-macos, aarch64-macos
+curl -fL https://github.com/oyzuai/cbom/releases/download/v0.2.0/$name.tar.gz | tar -xz
 sudo mkdir -p /usr/local/bin && sudo install $name/oyzu-cbom /usr/local/bin/
 ```
 
@@ -64,7 +64,7 @@ nothing else to install. Every release is signed, and
 With [Rust](https://rustup.rs) 1.99 or later you can build it yourself instead:
 
 ```sh
-cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.1.0 oyzu-cbom
+cargo install --locked --git https://github.com/oyzuai/cbom --tag v0.2.0 oyzu-cbom
 ```
 
 Then scan something. This is JSch, an SSH library for Java, as it is on Maven Central:
@@ -128,7 +128,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v6
-  - uses: oyzuai/cbom@v0.1.0
+  - uses: oyzuai/cbom@v0.2.0
     with:
       code-scanning: true
 ```
@@ -136,15 +136,12 @@ steps:
 It runs on Linux, macOS and Windows. Add `artifact: dist/server` to scan what the job has
 built. The CBOM is written to `cbom.cdx.json`.
 
-oyzu-cbom reports and leaves the verdict to you, so a scan that finds MD5 still exits with 0.
-A rule of your own is one `jq` command. This one fails if any code calls MD5, RC4 or 3DES:
+By itself oyzu-cbom only reports, so a scan that finds MD5 still exits with 0.
+To fail a build, give it [your own rules or a built-in set](docs/rules.md).
 
 ```sh
 oyzu-cbom scan ./server > cbom.json
-jq -e '[.components[]
-  | select(.name | test("^(MD5|RC4|3DES)"))
-  | select(any(.properties[]?; .value == "own-call" or .value == "dependency-call"))
-] == []' cbom.json
+oyzu-cbom check cbom.json --rules broken-today
 ```
 
 The CBOM also goes into [Dependency-Track](https://dependencytrack.org) 5.1.
