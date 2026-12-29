@@ -1113,6 +1113,23 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
         }
         let (mut says, mut symbol) = source.says(&written, at);
         let qualified = symbol.clone();
+        let candidate = written.parts.last().copied().unwrap_or("");
+        if ["MlKem", "MlDsa", "Sha2_", "Shake", "Kyber", "Dilithium"]
+            .iter()
+            .any(|prefix| {
+                candidate
+                    .strip_prefix(prefix)
+                    .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+            })
+            && source.is_of_crate(&written, at, |root| {
+                matches!(root, "ml_kem" | "ml_dsa" | "slh_dsa" | "oqs")
+            })
+            && !says.iter().any(
+                |s| matches!(s,Says::Is(name,_) if !matches!(*name,"ML-KEM"|"ML-DSA"|"SLH-DSA")),
+            )
+        {
+            source.open = Some("names an unknown parameter set");
+        }
         if says.is_empty() {
             // What is in its angle brackets counts by itself.
             at += match written.inside.first() {

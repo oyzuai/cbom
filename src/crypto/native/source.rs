@@ -5,6 +5,7 @@
 //! This doesn't compile anything. Which side of an `#ifdef` is built depends on
 //! who builds it, so both are read, and macros are followed within one file.
 
+mod clients;
 mod headers;
 pub(super) use headers::{finish, Later};
 
@@ -47,6 +48,7 @@ const RAW_BREAKS: &str = "has a raw text with a backslash at the end of a line";
 const QUOTES: &str = "has quotes that not every version of C and C++ reads the same way";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
 const BRACES: &str = "has braces that don't match, so not every call is clear";
+const BODY: &str = "has a return outside visible braces, so a declaration may be a call";
 const NESTING: &str = "has braces nested deeper than is followed";
 /// How the names of cryptographic functions start, for those that are only
 /// complete once a macro was used.
@@ -576,7 +578,11 @@ fn read_as(
         changed,
         cpp_depth: 0,
         cpp_imports: Vec::new(),
+        clients: clients::Headers::default(),
+        client_receivers: Vec::new(),
         openssl: false,
+        oqs: false,
+        wolf: false,
         version_line: None,
         reasons,
         ends: None,
@@ -739,7 +745,9 @@ fn system_bindings<'a>(
         }
         if kind(at + 1) == Some(&Sign(b'('))
             && is_declared(all, at)
-            && (matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
+            && (word.starts_with("OQS_")
+                || word.starts_with("wc_")
+                || matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
                 || [
                     system::Library::TomCrypt,
                     system::Library::Ssh,
@@ -797,9 +805,13 @@ struct Reader<'a, 'b> {
     headers: headers::Direct,
     local: HashSet<&'a str>,
     changed: HashSet<&'a str>,
+    clients: clients::Headers,
+    client_receivers: Vec<(usize, &'a str, &'a str)>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
+    oqs: bool,
+    wolf: bool,
     version_line: Option<u32>,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
@@ -818,6 +830,7 @@ impl<'a> Reader<'a, '_> {
         let mut around: Around = None;
         let mut sides: Vec<Sides> = Vec::new();
         let mut matches = true;
+        let mut outside_return = false;
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
@@ -831,7 +844,25 @@ impl<'a> Reader<'a, '_> {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
                     match *word {
-                        "include" => self.openssl |= openssl_header(&self.all[at + 1..]),
+                        "include" => {
+                            let tokens = &self.all[at + 1..];
+                            self.openssl |= openssl_header(tokens);
+                            let header = match tokens.first().map(|t| &t.kind) {
+                                Some(Text(path)) if path.len() <= 96 => Some(path.clone()),
+                                Some(Sign(b'<')) => tokens
+                                    .iter()
+                                    .take(12)
+                                    .position(|t| t.kind == Sign(b'>'))
+                                    .and_then(|end| headers::angle_path(&tokens[1..end])),
+                                _ => None,
+                            };
+                            if let Some(path) = header {
+                                self.clients.include(&path);
+                                self.oqs |= path.starts_with("oqs/") && path.ends_with(".h");
+                                self.wolf |=
+                                    path.starts_with("wolfssl/wolfcrypt/") && path.ends_with(".h");
+                            }
+                        }
                         "if" | "ifdef" | "ifndef" => {
                             let is_never = self.is_never(at);
                             sides.push(Sides {
@@ -914,6 +945,15 @@ impl<'a> Reader<'a, '_> {
                         Scope::Function(name) => Scope::Function(short(name)),
                         scope => scope,
                     };
+                    if matches!(scope, Scope::Function(_)) {
+                        for index in head..at {
+                            self.file.budget.spend(1)?;
+                            if matches!(self.all[index].kind,Word(ty) if self.clients.receiver(ty))
+                            {
+                                self.client_receiver(index, depth + 1);
+                            }
+                        }
+                    }
                     around = Some(Rc::new(Inside {
                         depth: depth + 1,
                         braces: braces(&around) + usize::from(!matches!(scope, Scope::Nothing)),
@@ -931,6 +971,13 @@ impl<'a> Reader<'a, '_> {
                     matches &= around.is_some();
                     around = around.and_then(|inside| inside.outer.clone());
                     self.cpp_depth = around.as_ref().map_or(0, |inside| inside.depth);
+                    while self
+                        .client_receivers
+                        .last()
+                        .is_some_and(|(depth, ..)| *depth > self.cpp_depth)
+                    {
+                        self.client_receivers.pop();
+                    }
                     while self
                         .cpp_imports
                         .last()
@@ -959,6 +1006,12 @@ impl<'a> Reader<'a, '_> {
                 Sign(b'=') => is_value = true,
                 Word(word) => {
                     self.file.budget.spend(32)?;
+                    // Braces supplied by another file need not leave any unmatched
+                    // brace here. A return statement still needs a function body.
+                    outside_return |= around.is_none()
+                        && brackets == 0
+                        && at == head
+                        && matches!(*word, "return" | "co_return");
                     let innermost = around.as_deref();
                     let caller = innermost.and_then(|inside| inside.function.clone());
                     // Outside of functions, what has a type in front of it is a
@@ -984,6 +1037,8 @@ impl<'a> Reader<'a, '_> {
         matches &= braces(&around) == 0;
         if self.is_unclear && !matches {
             self.reasons.insert(BRACES);
+        } else if self.is_unclear && outside_return {
+            self.reasons.insert(BODY);
         }
         Some(())
     }
@@ -1326,6 +1381,9 @@ impl<'a> Reader<'a, '_> {
         let Word(word) = self.all[at].kind else {
             return Some(());
         };
+        if self.clients.receiver(word) && caller.is_some() {
+            self.client_receiver(at, self.cpp_depth);
+        }
         let next = self.all.get(at + 1).map(|token| &token.kind);
         let previous = |back| at.checked_sub(back).map(|index| &self.all[index].kind);
         let qualified = next == Some(&Sign(b':'))
@@ -1420,6 +1478,7 @@ impl<'a> Reader<'a, '_> {
         if !runs {
             return Some(());
         }
+        self.client(at, word, caller)?;
         let is_call = next == Some(&Sign(b'('));
         let member = previous(1) == Some(&Sign(b'.'))
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
@@ -1555,6 +1614,53 @@ impl<'a> Reader<'a, '_> {
         }
         let line = self.all[at].line;
         let place = |symbol: &str| place(self.file, Evidence::Source, line, symbol, caller);
+        if is_call
+            && matches!(
+                word.strip_suffix("Async").unwrap_or(word),
+                "Get" | "Post" | "Put" | "Patch" | "Delete" | "Head" | "Options"
+            )
+            && self.clients.cpr
+            && self.scope(at) == "cpr"
+        {
+            // Options may be in any order. An explicit Url wins over the
+            // first argument, which may itself be a variable holding a URL.
+            let (mut argument, mut index, mut depth) = (0, 0, 0_usize);
+            for token in &self.all[at + 2..] {
+                self.file.budget.spend(8)?;
+                match token.kind {
+                    Sign(b'(' | b'[' | b'{') => depth += 1,
+                    Sign(b')' | b']' | b'}') if depth > 0 => depth -= 1,
+                    Sign(b')' | b';') if depth == 0 => break,
+                    Sign(b',') if depth == 0 => index += 1,
+                    Word("Url") if depth == 0 => {
+                        argument = index;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            return self.cpp_address(at, argument, place(&format!("cpr::{word}")));
+        }
+        if is_call
+            && self.clients.qt
+            && member
+            && matches!(
+                word,
+                "get" | "post" | "put" | "head" | "deleteResource" | "sendCustomRequest"
+            )
+        {
+            let receiver = previous(if previous(1) == Some(&Sign(b'.')) {
+                2
+            } else {
+                3
+            });
+            let first = self.all.get(at + 2).map(|token| &token.kind);
+            if first == Some(&Word("QNetworkRequest"))
+                || matches!(receiver, Some(Word(name)) if self.client_receivers.iter().any(|(_, manager,ty)| manager == name && *ty=="QNetworkAccessManager"))
+            {
+                return self.cpp_address(at, 0, place(&format!("QNetworkAccessManager::{word}")));
+            }
+        }
         if is_call && matches!(word, "curl_easy_setopt" | "curl_url_set") {
             return self.curl(at, caller);
         }
@@ -1595,7 +1701,19 @@ impl<'a> Reader<'a, '_> {
             }
             return Some(());
         }
-        let known = function(word);
+        let direct = is_call && plain && !self.local.contains(word);
+        let known = if word.starts_with("OQS_") {
+            (direct && self.oqs).then(|| function(word)).flatten()
+        } else if direct && self.wolf && word.starts_with("wc_") {
+            super::names::parameters::wolf_call(word).or_else(|| function(word))
+        } else if direct
+            && self.openssl
+            && matches!(word, "SSL_CTX_set1_groups_list" | "SSL_set1_groups_list")
+        {
+            Some(Meaning::Chooses(1, By::Parameter("groups")))
+        } else {
+            function(word)
+        };
         if is_call
             && self.openssl
             && plain
@@ -1754,6 +1872,9 @@ impl<'a> Reader<'a, '_> {
                 let (open, at) = (at + 1, usize::from(argument));
                 let written = self.written(open, at)?;
                 let all = self.system_argument(written, by, 0)?;
+                if matches!(by, By::Parameter("groups")) {
+                    self.reasons.insert(super::names::GROUPS);
+                }
                 if all.is_empty() {
                     self.reasons.insert(system::selection_unread(by));
                 }
@@ -2054,6 +2175,45 @@ impl<'a> Reader<'a, '_> {
             }),
             _ => None,
         })
+    }
+
+    fn client_receiver(&mut self, at: usize, depth: usize) {
+        let mut rest = self.all[at + 1..].iter().map(|token| &token.kind);
+        let name = match rest.next() {
+            Some(Sign(b'*' | b'&')) => rest.next(),
+            name => name,
+        };
+        if let Some(Word(name)) = name {
+            if self.client_receivers.len() < 32 {
+                if let Word(ty) = self.all[at].kind {
+                    self.client_receivers.push((depth, name, ty));
+                }
+            } else {
+                self.reasons.insert(ADDRESS);
+            }
+        }
+    }
+
+    fn cpp_address(&mut self, at: usize, index: usize, place: Occurrence) -> Option<()> {
+        let values = self.argument(at + 1, index)?;
+        let mut seen = false;
+        for mut group in values.split(|value| matches!(value, Value::Or)) {
+            while let [Value::Name(
+                "U" | "uri" | "Url" | "QNetworkRequest" | "QUrl" | "QString" | "QStringLiteral"
+                | "fromUserInput",
+            ), rest @ ..] = group
+            {
+                group = rest;
+            }
+            if !group.is_empty() {
+                seen = true;
+                self.address(group, &place);
+            }
+        }
+        if !seen {
+            self.reasons.insert(ADDRESS);
+        }
+        Some(())
     }
 
     /// What libcurl is told, which brings TLS by itself.
@@ -2769,6 +2929,12 @@ pub(in crate::crypto) fn by_argument(value: Result<i64, &str>, by: By) -> Vec<Kn
 fn chosen(value: &Value, by: By) -> Vec<Known> {
     let on_curve = |name: &str| Some((named("EC")?.with(Some(curve(name)?)), Some("keygen")));
     match (value, by) {
+        (Value::Text(text) | Value::Name(text), By::Parameter(family)) => {
+            super::names::parameters::chosen(family, text, None)
+        }
+        (Value::Number(number), By::Parameter(family)) => {
+            super::names::parameters::chosen(family, "", Some(*number))
+        }
         (Value::Text(text), By::Name | By::NameAndMore) => spelled(text),
         (Value::Text(text), By::WideName) => windows(text),
         (Value::Text(text), By::BotanName | By::BotanCppName) => system::botan_name(text),

@@ -158,6 +158,66 @@ impl Header {
         values.map(big).collect()
     }
 
+    /// RPM's rpmtag.h uses OpenPGP digest identifiers (RFC 9580, Table 23).
+    /// Older packages with no FILEDIGESTALGO use MD5. The payload default is SHA-256.
+    fn algorithm(&self, tag: u32, default: u64) -> u64 {
+        match self.value(tag) {
+            (0, []) => default,
+            (4, bytes) if bytes.len() == 4 => big(bytes),
+            _ => 0,
+        }
+    }
+
+    fn checksum(&self, tag: u32, field: &str, id: u64, out: &mut dyn Out) -> io::Result<()> {
+        let (kind, bytes) = self.value(tag);
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        out.pay(bytes.len() + 1)?;
+        let name = format!("(RPM)/{field}");
+        let (algorithm, digits) = match id {
+            1 => ("MD5", 32),
+            2 => ("SHA-1", 40),
+            3 => ("RIPEMD-160", 40),
+            8 => ("SHA-256", 64),
+            9 => ("SHA-384", 96),
+            10 => ("SHA-512", 128),
+            11 => ("SHA-224", 56),
+            12 => ("SHA3-256", 64),
+            14 => ("SHA3-512", 128),
+            _ => {
+                out.missed(&name, super::BAD_SUM);
+                return Ok(());
+            }
+        };
+        let (mut any, mut bad) = (false, false);
+        match kind {
+            7 if tag == 1004 && bytes.len() == 16 => any = true,
+            6 | 8 => {
+                for value in bytes.split(|b| *b == 0).filter(|value| !value.is_empty()) {
+                    if super::hex_sum(value, digits) {
+                        any = true;
+                    } else {
+                        bad = true;
+                    }
+                }
+            }
+            _ => bad = true,
+        }
+        if any {
+            let purpose = if id == 1 {
+                "RPM checksum (damage detection only)"
+            } else {
+                "RPM checksum"
+            };
+            out.checksum(&name, algorithm, purpose);
+        }
+        if bad {
+            out.missed(&name, super::BAD_SUM);
+        }
+        Ok(())
+    }
+
     /// One file for each, whatever is in it. A list of them is one too.
     fn signature(&self, tag: u32, name: &str, out: &mut dyn Out) -> io::Result<()> {
         let (_, bytes) = self.value(tag);
@@ -174,6 +234,9 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
     skip(input, LEAD, out)?;
     let (signature, size) = Header::read(input, out)?;
     skip(input, (8 - size % 8) % 8, out)?;
+    signature.checksum(269, "SHA1HEADER", 2, out)?;
+    signature.checksum(273, "SHA256HEADER", 8, out)?;
+    signature.checksum(1004, "SIGMD5", 1, out)?;
     for tag in signature.tags.keys() {
         if !NO_SIGNATURES.contains(tag) {
             let known = SIGNATURES.iter().find(|(known, _)| known == tag);
@@ -182,6 +245,10 @@ pub fn read(input: &mut dyn Read, out: &mut dyn Out) -> io::Result<()> {
         }
     }
     let (header, _) = Header::read(input, out)?;
+    header.checksum(1035, "FILEDIGESTS", header.algorithm(5011, 1), out)?;
+    let payload_algorithm = header.algorithm(5093, 8);
+    header.checksum(5092, "PAYLOADDIGEST", payload_algorithm, out)?;
+    header.checksum(5097, "PAYLOADDIGESTALT", payload_algorithm, out)?;
     for (tag, name) in FILE_SIGNATURES {
         header.signature(tag, name, out)?;
     }

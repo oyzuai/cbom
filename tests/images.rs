@@ -116,7 +116,8 @@ fn every_form_of_an_image_is_read() {
 /// An image is read in place, and still has the digest of the whole file.
 #[test]
 fn an_image_has_its_digest() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("images-in-a-folder");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("images-in-a-folder-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let names = ["planted.iso", "planted.qcow2", "planted.AppImage"];
@@ -145,6 +146,7 @@ fn an_image_has_its_digest() {
             assert_eq!(one["sha256"], digest(&built(name)).as_str(), "{path}");
         }
     }
+    fs::remove_dir_all(folder).unwrap();
 }
 
 /// Where a link leads is written in a different way in each.
@@ -369,6 +371,7 @@ impl Detector for Meddler<'_> {
             {
                 use std::{os::windows::fs::OpenOptionsExt, time::Duration};
 
+                assert_writes_denied(self.0);
                 // The reader denies writes to the data but allows metadata access.
                 const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
                 let file = fs::OpenOptions::new()
@@ -392,9 +395,47 @@ impl Detector for Meddler<'_> {
     }
 }
 
+#[cfg(windows)]
+fn assert_writes_denied(path: &Path) {
+    let error = fs::OpenOptions::new().write(true).open(path).unwrap_err();
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_single_file_stays_read_only_until_its_digest_is_made() {
+    use std::io::{Read, Seek};
+    let path =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("held-{}.txt", std::process::id()));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"one file").unwrap();
+    let mut input = walk::open(&path).unwrap();
+    assert_writes_denied(&path);
+    let mut detector = Cryptography::new([]);
+    walk::opened(
+        &input,
+        &path,
+        "a.txt",
+        &mut detector,
+        Limits::default(),
+        false,
+        None,
+    );
+    assert_writes_denied(&path);
+    input.rewind().unwrap();
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"one file");
+    drop(input);
+    fs::write(&path, b"changed").unwrap();
+    fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn an_image_that_changes_has_no_digest() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("image-that-changes");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("image-that-changes-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join("a.iso");
@@ -418,6 +459,7 @@ fn an_image_that_changes_has_no_digest() {
     );
     let mut all = answer["containers"].as_array().unwrap().iter();
     assert!(!all.any(|one| one["path"] == "a/a.iso"), "{answer}");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 /// A CD keeps folders that are too deep elsewhere, and marks both places. The marks
@@ -488,6 +530,28 @@ fn a_disk_that_needs_another_file_says_so() {
     }
     let large = whole.replace("100", "10000000");
     is_reported("a.vmdk", &told(&large, 1), "only in part in this file");
+}
+
+#[test]
+fn a_vhdx_uses_only_headers_and_region_tables_whose_sums_check() {
+    let name = "dynamic.vhdx";
+    let mut disk = image(name);
+    let expected = scan(name, &disk)["findings"].clone();
+    assert!(expected.to_string().contains("cert.pem"));
+
+    // Make the newest header claim that it has pending changes.
+    disk[(128 << 10) + 48] = 1;
+    assert_eq!(scan(name, &disk)["findings"], expected);
+    // Even the last byte of the other header is covered by its sum.
+    disk[(68 << 10) - 1] ^= 1;
+    is_reported(name, &disk, "damaged");
+
+    let mut disk = image(name);
+    // Leave the signature intact but move the allocation table.
+    disk[(192 << 10) + 34] ^= 0x20;
+    assert_eq!(scan(name, &disk)["findings"], expected);
+    disk[(320 << 10) - 1] ^= 1;
+    is_reported(name, &disk, "damaged");
 }
 
 /// What a disk was before, and what its tables don't lead to.
@@ -580,17 +644,50 @@ fn extended_attributes_are_read() {
     is_reported("a.img", &sealed, "a.txt (attribute fs-verity)");
 }
 
+#[test]
+fn extended_attributes_require_a_live_inode_and_matching_hashes() {
+    let mut apart = image("apart.ext4");
+    let entry = position(&apart, b"cert") - 16;
+    let value = inode_number(&apart, little(&apart, entry + 4));
+    let broken = "a.txt (attributes): is damaged";
+    let payload = position(&apart, CERTIFICATE);
+    for at in [
+        value + 26,
+        value + 20,
+        value + 36,
+        value + 8,
+        entry + 12,
+        payload,
+    ] {
+        let mut bad = apart.clone();
+        bad[at] ^= 1;
+        is_reported("a.img", &bad, broken);
+        let answer = scan("a.img", &bad);
+        assert!(!answer["findings"].to_string().contains("rsa.example"));
+    }
+    // The same seed, now stored explicitly rather than derived from the UUID.
+    apart[1024 + 97] |= 0x20;
+    apart[1024 + 0x270..1024 + 0x274].copy_from_slice(&0x688c_b585_u32.to_le_bytes());
+    apart[1024 + 104] ^= 1;
+    has_certificate("a.img", &apart, "a.txt (attribute user.cert)");
+    apart[1024 + 0x270] ^= 1;
+    is_reported("a.img", &apart, broken);
+}
+
 fn little(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
 }
 
 /// Where the inode is that this name has, in a file system with one group.
 fn inode(disk: &[u8], name: &[u8]) -> usize {
+    // Its number stands before it, and the sizes of both.
+    inode_number(disk, little(disk, position(disk, name) - 8))
+}
+
+fn inode_number(disk: &[u8], number: usize) -> usize {
     let block = 1024 << little(disk, 1024 + 24);
     let table = little(disk, block.max(2048) + 8) * block;
     let size = little(disk, 1024 + 88) & 0xffff;
-    // Its number stands before it, and the sizes of both.
-    let number = little(disk, position(disk, name) - 8);
     table + (number - 1) * size
 }
 

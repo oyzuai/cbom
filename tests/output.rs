@@ -482,3 +482,114 @@ fn a_text_report_keeps_runtime_notes_separate() {
     assert!(output.matches("  Note: ").count() >= 15);
     assert!(output.lines().all(|line| line.len() <= 80));
 }
+
+#[test]
+fn html_has_places_levels_and_digests_without_running_a_script() {
+    let demo = Demo::new("html");
+    let html = stdout(
+        demo.scan(&["--format", "html", "demo.sh"])
+            .output()
+            .unwrap(),
+    );
+    let digest: String = Sha256::digest(DEMO)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    for expected in [
+        "SHA-256",
+        "128 bits",
+        "used by its own code",
+        "demo.sh:2",
+        &digest,
+        "Content-Security-Policy",
+        "script-src 'sha256-",
+        "default-src 'none'",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    assert!(html.find("Coverage").unwrap() < html.find("Findings").unwrap());
+    assert!(!html.contains("script src="));
+}
+
+#[test]
+fn html_filter_names_are_json_even_if_they_look_like_script_end_tags() {
+    let name = "</ScRiPt><img src=x>";
+    let answer =
+        json!({"findings": {"cryptography": [finding("algorithm", name, "dependency-call")]}});
+    let report = oyzu_cbom::html::report(&[Artifact {
+        name: "sample",
+        sha256: None,
+        answer: &answer,
+        is_source: false,
+    }])
+    .unwrap();
+    let (_, data) = report.split_once("type=\"application/json\">").unwrap();
+    let data = data.split_once("</script>").unwrap().0;
+    assert!(data.contains(r"\u003c/ScRiPt>"));
+    assert!(!data.contains('<'));
+    assert_eq!(serde_json::from_str::<Value>(data).unwrap()[0][0], name);
+}
+
+#[test]
+fn scan_has_csv_markdown_and_cyclonedx_16() {
+    let demo = Demo::new("export");
+    let scan = |args: &[&str]| stdout(demo.scan(args).arg("demo.sh").output().unwrap());
+    let csv = scan(&["--format", "csv"]);
+    assert!(
+        csv.contains("\"demo.sh\",\"SHA-256\",\"demo.sh\",\"2\""),
+        "{csv}"
+    );
+    assert!(csv.contains("\"own-call\""), "{csv}");
+    let markdown = scan(&["--format", "markdown"]);
+    assert!(
+        markdown.contains("SHA-256") && markdown.contains("demo.sh"),
+        "{markdown}"
+    );
+    let read = |args: &[&str]| serde_json::from_str::<Value>(&scan(args)).unwrap();
+    let old = read(&["--spec-version", "1.6"]);
+    let new = read(&[]);
+    assert_eq!(new["specVersion"], "1.7");
+    assert_eq!(old["specVersion"], "1.6");
+    assert_eq!(old["dependencies"], new["dependencies"]);
+    assert_ne!(old["serialNumber"], new["serialNumber"]);
+    for (a, b) in old["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(new["components"].as_array().unwrap())
+    {
+        assert_eq!(a["name"], b["name"]);
+        assert_eq!(a["evidence"], b["evidence"]);
+    }
+}
+
+#[test]
+fn legacy_properties_preserve_newer_fields() {
+    let mut bill = json!({"components":[
+        {"properties":[], "cryptoProperties":{"algorithmProperties":{"primitive":"key-wrap","algorithmFamily":"AES"}}},
+        {"properties":[], "cryptoProperties":{"protocolProperties":{"type":"tls","cipherSuites":[{"name":"suite"},{"tlsGroups":["X25519"]}]}}}
+    ]});
+    cyclonedx::to_1_6(&mut bill);
+    let assets = &bill["components"];
+    assert_eq!(
+        assets[0]["cryptoProperties"]["algorithmProperties"]["primitive"],
+        "other"
+    );
+    for (i, field, expected) in [
+        (0, "algorithmFamily", json!("AES")),
+        (0, "primitive", json!("key-wrap")),
+        (1, "tlsGroups", json!(["X25519"])),
+    ] {
+        let expected = expected.to_string();
+        let key = format!("oyzu-cbom:cdx-1.7:{field}");
+        assert!(assets[i]["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == key && p["value"] == expected));
+    }
+    assert_eq!(
+        assets[1]["cryptoProperties"]["protocolProperties"]["cipherSuites"],
+        json!([{"name":"suite"}])
+    );
+}

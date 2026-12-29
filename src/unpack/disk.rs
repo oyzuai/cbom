@@ -134,6 +134,17 @@ pub fn has(disk: &dyn Disk, at: u64, mark: &[u8]) -> bool {
     disk.read_at(at, &mut bytes).is_ok() && bytes == mark
 }
 
+/// Running CRC-32C. The disk format determines the seed and final complement.
+pub(super) fn crc32c(mut sum: u32, bytes: &[u8]) -> u32 {
+    for byte in bytes {
+        sum ^= u32::from(*byte);
+        for _ in 0..8 {
+            sum = (sum >> 1) ^ if sum & 1 == 1 { 0x82f6_3b78 } else { 0 };
+        }
+    }
+    sum
+}
+
 pub fn u16_at(bytes: &[u8], at: usize) -> u16 {
     bytes
         .get(at..at + 2)

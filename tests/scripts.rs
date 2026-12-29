@@ -304,7 +304,8 @@ fn a_phar_is_opened_whatever_it_is_called() {
 /// The whole program reads this in little time and memory, and has an answer.
 #[cfg(unix)]
 fn is_cheap(name: &str, bytes: &[u8]) {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scripts");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("scripts-{}-{name}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let (path, out) = (folder.join(name), folder.join(format!("{name}.json")));
     fs::write(&path, bytes).unwrap();
@@ -328,8 +329,7 @@ fn is_cheap(name: &str, bytes: &[u8]) {
     assert!(took < limit::seconds(30), "{name}: {took:?}");
     let size = fs::metadata(&out).unwrap().len();
     assert!(size < 4 << 20, "{name}: an answer of {size} bytes");
-    fs::remove_file(path).unwrap();
-    fs::remove_file(out).unwrap();
+    fs::remove_dir_all(folder).unwrap();
 }
 
 /// Each of these took very long or gigabytes once, or could.

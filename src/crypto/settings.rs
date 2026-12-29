@@ -33,6 +33,7 @@ mod tomcat;
 mod toml;
 mod tree;
 mod web;
+mod wifi;
 mod wildfly;
 pub(super) mod xml;
 mod yaml;
@@ -55,6 +56,8 @@ pub(super) enum Format {
     Nginx,
     Apache,
     Haproxy,
+    Wifi,
+    Wlan,
     Stunnel,
     Postfix,
     Caddy,
@@ -178,6 +181,16 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
+    }
+    if matches!(name, "wpa_supplicant.conf" | "hostapd.conf")
+        || name.ends_with(".nmconnection")
+        || name.ends_with(".psk")
+        || name.ends_with(".8021x")
+    {
+        return Some(Format::Wifi);
+    }
+    if name.ends_with(".xml") && wifi::profile(bytes) {
+        return Some(Format::Wlan);
     }
     if name.starts_with("stunnel") && name.ends_with(".conf") {
         return Some(Format::Stunnel);
@@ -340,7 +353,9 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
             Format::Batch | Format::Powershell | Format::Registry
         )
     };
-    is_marked && format(path, b"").is_some_and(is_known)
+    is_marked
+        && (format(path, b"").is_some_and(is_known)
+            || path.to_ascii_lowercase().ends_with(".xml") && wifi::profile(bytes))
 }
 
 /// A file in a language that is known.
@@ -557,6 +572,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
+        Format::Wifi => wifi::read(reader, &text),
+        Format::Wlan => wifi::windows(reader, &text),
         Format::Stunnel => lines::stunnel(reader, &text),
         Format::Postfix => lines::postfix(reader, &text),
         Format::Caddy => caddy::read(reader, &text),

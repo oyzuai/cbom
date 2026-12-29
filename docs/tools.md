@@ -20,8 +20,9 @@ steps:
 ```
 
 It needs nothing else: it fetches the one program for the system it runs on and compares
-it with the digest in `action/release.txt`, which is a part of the action itself. A job
-that names the action by its commit gets the very same program each time. With `program` it
+it with the digest in `action/release.txt`, which is a part of the action itself. If GitHub
+returns 404 before publication, the action logs both versions and tries the release
+pinned in `action/previous.txt` once. Either download must match its own digest. With `program` it
 takes one that is already there. `action/test.sh PROGRAM` runs its script the way GitHub
 does.
 

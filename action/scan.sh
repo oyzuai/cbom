@@ -9,6 +9,7 @@ fail() { echo "::error::$1"; exit 1; }
 # first line, and then the digests that `release/build.sh` wrote.
 released() {
   local list=$HERE/action/release.txt system chip end name url file
+  local version current= code status
   [ -f "$list" ] || fail "oyzu-cbom has no release yet. Give the input program one that you built."
   case ${RUNNER_OS:?} in
     Linux) system=linux end=tar.gz ;;
@@ -21,11 +22,26 @@ released() {
     ARM64) chip=aarch64 ;;
     *) fail "There is no oyzu-cbom for $RUNNER_ARCH." ;;
   esac
-  name=oyzu-cbom-$(head -n 1 "$list")-$chip-$system
-  url=${RELEASES:-https://github.com/oyzuai/cbom/releases/download}/v$(head -n 1 "$list")/$name.$end
-  file=$work/$name.$end
-  curl --fail --silent --show-error --location --retry 3 --output "$file" "$url" ||
-    fail "$url can't be fetched."
+  for list in "$HERE/action/release.txt" "$HERE/action/previous.txt"; do
+    version=$(head -n 1 "$list")
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Invalid release version in $list."
+    if [ -n "$current" ]; then
+      echo "::warning::v$current was not found. Trying v$version instead."
+    fi
+    name=oyzu-cbom-$version-$chip-$system
+    url=${RELEASES:-https://github.com/oyzuai/cbom/releases/download}/v$version/$name.$end
+    file=$work/$name.$end
+    if code=$(curl --fail --silent --show-error --location --retry 3 --output "$file" --write-out '%{http_code}' "$url"); then
+      break
+    else
+      status=$?
+    fi
+    # Between the review of the digests and publication, GitHub returns 404.
+    # Try only the one older list checked in beside this one.
+    [ "$status" = 22 ] && [ "$code" = 404 ] && [ -z "$current" ] &&
+      [ -f "$HERE/action/previous.txt" ] || fail "$url can't be fetched."
+    current=$version
+  done
   # The one line for this file, and it must be there.
   (cd "$work" && grep -E "^[0-9a-f]{64} [ *]$name\.$end\$" "$list" | digest) ||
     fail "$name.$end isn't the file that was released."
