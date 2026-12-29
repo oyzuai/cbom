@@ -846,6 +846,12 @@ impl Value {
     }
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum BindingCheck {
+    Complete,
+    Limited,
+}
+
 struct Follower<'a> {
     files: &'a [&'a Source],
     words: &'a Words,
@@ -863,12 +869,12 @@ struct Follower<'a> {
     /// The names of types that take others, as they are declared.
     generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
     constants: RefCell<HashMap<At, Value>>,
-    invariant_constants: RefCell<HashMap<At, bool>>,
-    inherited_constants: RefCell<HashMap<(Node, At), bool>>,
+    invariant_constants: RefCell<HashMap<At, Option<BindingCheck>>>,
+    inherited_constants: RefCell<HashMap<(Node, At), Option<BindingCheck>>>,
     constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
     imports: SourceImports<'a>,
     platform: &'a PlatformNames,
-    conditional_reads: RefCell<BTreeMap<usize, u32>>,
+    conditional_reads: RefCell<BTreeMap<(usize, bool), u32>>,
     depth: Cell<usize>,
     is_deep: Cell<bool>,
     /// Methods that make one kind of cipher and give it back.
@@ -1197,11 +1203,13 @@ fn follow_sources(
             }
         }
     }
-    for (&file, &line) in follower.conditional_reads.get_mut().iter() {
-        into.missed(
-            &sources[file].path,
-            format!("conditional value not resolved at line {line}"),
-        );
+    for (&(file, limited), &line) in follower.conditional_reads.get_mut().iter() {
+        let reason = if limited {
+            "conditional lookup exceeded its variant limit"
+        } else {
+            "conditional value not resolved"
+        };
+        into.missed(&sources[file].path, format!("{reason} at line {line}"));
     }
     follower.connections(into);
     follower.budget
@@ -1842,32 +1850,29 @@ impl<'a> Follower<'a> {
         value
     }
 
-    fn constant_stays(&self, field: At) -> bool {
+    fn constant_stays(&self, field: At) -> Option<BindingCheck> {
         if let Some(&stays) = self.invariant_constants.borrow().get(&field) {
             return stays;
         }
-        let stays = self.invariant_constant(field, 0).is_some();
+        let stays = self.invariant_constant(field, 0);
         if !self.budget.is_spent() {
             self.invariant_constants.borrow_mut().insert(field, stays);
         }
         stays
     }
 
-    fn inherited_constant_stays(&self, node: Node, name: Word, field: At) -> bool {
+    fn inherited_constant_stays(&self, node: Node, name: Word, field: At) -> Option<BindingCheck> {
         if let Some(&stays) = self.inherited_constants.borrow().get(&(node, field)) {
             return stays;
         }
-        let stays = self.constant_stays(field)
-            && self.places[node as usize]
-                .kinds
-                .first()
-                .is_some_and(|&(file, kind)| {
-                    let path = &self.unit(file).kinds[kind].path;
-                    self.same_binding_in_variants(field, |variant| {
-                        variant.field(variant.path_after(ROOT, path, |_| 0)?, name)
-                    })
-                    .is_some()
-                });
+        let stays = self.constant_stays(field).and_then(|value| {
+            let &(file, kind) = self.places[node as usize].kinds.first()?;
+            let path = &self.unit(file).kinds[kind].path;
+            let binding = self.same_binding_in_variants(field, |variant| {
+                variant.field(variant.path_after(ROOT, path, |_| 0)?, name)
+            })?;
+            Some(value.max(binding))
+        });
         if !self.budget.is_spent() {
             self.inherited_constants
                 .borrow_mut()
@@ -1876,7 +1881,7 @@ impl<'a> Follower<'a> {
         stays
     }
 
-    fn invariant_constant(&self, (file, member): At, depth: usize) -> Option<()> {
+    fn invariant_constant(&self, (file, member): At, depth: usize) -> Option<BindingCheck> {
         if depth >= MAX_CONSTANTS {
             return None;
         }
@@ -1917,6 +1922,7 @@ impl<'a> Follower<'a> {
                 return None;
             }
         }
+        let mut check = BindingCheck::Complete;
         let mut tokens = (span.0..span.1).zip(tokens()).peekable();
         while let Some((at, token)) = tokens.next() {
             match token {
@@ -1945,20 +1951,22 @@ impl<'a> Follower<'a> {
                     if matches!(tokens.peek(), Some((_, What::Sign(b'(')))) {
                         return None;
                     }
-                    let dependency =
+                    let (dependency, binding) =
                         self.constant_dependency((file, member), (at - span.0, last + 1 - span.0))?;
-                    self.invariant_constant(dependency, depth + 1)?;
+                    check = check
+                        .max(binding)
+                        .max(self.invariant_constant(dependency, depth + 1)?);
                 }
                 _ => return None,
             }
         }
-        Some(())
+        Some(check)
     }
 
-    fn constant_dependency(&self, initializer: At, reference: Span) -> Option<At> {
+    fn constant_dependency(&self, initializer: At, reference: Span) -> Option<(At, BindingCheck)> {
         let (path, field_name) = self.field_name(initializer);
         let field = self.reference_field(initializer, reference)?;
-        self.same_binding_in_variants(field, |variant| {
+        let check = self.same_binding_in_variants(field, |variant| {
             let scope = variant.path_after(ROOT, path, |_| 0)?;
             let origin = *variant.fields.get(&(scope, field_name))?;
             if origin.0 != initializer.0 {
@@ -1966,7 +1974,7 @@ impl<'a> Follower<'a> {
             }
             variant.reference_field(origin, reference)
         })?;
-        Some(field)
+        Some((field, check))
     }
 
     fn reference_field(&self, (file, member): At, reference: Span) -> Option<At> {
@@ -1994,7 +2002,7 @@ impl<'a> Follower<'a> {
         &self,
         field: At,
         lookup: impl Fn(&Follower<'_>) -> Option<At>,
-    ) -> Option<()> {
+    ) -> Option<BindingCheck> {
         let mut variations = Vec::new();
         let mut count: usize = 1;
         for (file, alternatives) in self.imports.basic_variants {
@@ -2021,50 +2029,59 @@ impl<'a> Follower<'a> {
                 }
             }
             if choices.len() > 1 {
-                count = count
-                    .checked_mul(choices.len())
-                    .filter(|&count| count <= MAX_LOOKUP_VARIANTS)?;
+                if choices.len() > MAX_LOOKUP_VARIANTS / count {
+                    let sources: Vec<_> = self.imports.primary_sources.iter().collect();
+                    self.same_binding(&sources, field, &lookup)?;
+                    return Some(BindingCheck::Limited);
+                }
+                count *= choices.len();
                 variations.push((*file, choices));
             }
         }
         if count == 1 {
-            return Some(());
+            return Some(BindingCheck::Complete);
         }
 
-        let expected = self.field_name(field);
         let mut sources = self.files.to_vec();
         // Replay declaration lookup in the other distinct source configurations.
         for mut version in 1..count {
-            self.budget
-                .spend(sources.len() + self.platform.places.len())?;
             for (file, choices) in &variations {
                 sources[*file] = choices[version % choices.len()];
                 version /= choices.len();
             }
-            let allowance = self.budget.of_file();
-            let mut alternate = Follower::new(
-                &sources,
-                self.words,
-                self.imports,
-                self.platform,
-                Budget::of(allowance),
-                None,
-            );
-            let same = if alternate.declare() && !alternate.budget.is_spent() {
-                alternate.budget.begin(0);
-                lookup(&alternate).is_some_and(|found| {
-                    found.0 == field.0 && alternate.field_name(found) == expected
-                })
-            } else {
-                false
-            };
-            self.budget
-                .spend(allowance - alternate.budget.left() as usize)?;
-            if !same || alternate.budget.is_spent() {
-                return None;
-            }
+            self.same_binding(&sources, field, &lookup)?;
         }
-        Some(())
+        Some(BindingCheck::Complete)
+    }
+
+    fn same_binding(
+        &self,
+        sources: &[&Source],
+        field: At,
+        lookup: impl Fn(&Follower<'_>) -> Option<At>,
+    ) -> Option<()> {
+        self.budget
+            .spend(sources.len() + self.platform.places.len())?;
+        let allowance = self.budget.of_file();
+        let mut alternate = Follower::new(
+            sources,
+            self.words,
+            self.imports,
+            self.platform,
+            Budget::of(allowance),
+            None,
+        );
+        let same = if alternate.declare() && !alternate.budget.is_spent() {
+            alternate.budget.begin(0);
+            lookup(&alternate).is_some_and(|found| {
+                found.0 == field.0 && alternate.field_name(found) == self.field_name(field)
+            })
+        } else {
+            false
+        };
+        self.budget
+            .spend(allowance - alternate.budget.left() as usize)?;
+        (same && !alternate.budget.is_spent()).then_some(())
     }
 
     /// Which methods make one kind of cipher and give it back.
@@ -4363,10 +4380,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn unresolved_binding(&self, line: u32) {
+        self.note_binding(line, false);
+    }
+
+    fn note_binding(&self, line: u32, limited: bool) {
         self.all
             .conditional_reads
             .borrow_mut()
-            .entry(self.file)
+            .entry((self.file, limited))
             .or_insert(line);
     }
 
@@ -4398,8 +4419,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             readers.extend(kinds.iter().map(|&(file, _)| file));
         }
         let agrees = readers.iter().all(|&file| self.configuration_agrees(file));
-        if found && !agrees && self.all.inherited_constant_stays(node, name, field) {
-            return true;
+        if found && !agrees {
+            if let Some(check) = self.all.inherited_constant_stays(node, name, field) {
+                if check == BindingCheck::Limited {
+                    self.note_binding(line, true);
+                }
+                return true;
+            }
         }
         for file in readers {
             self.reads_value(file, line);
@@ -4428,10 +4454,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             return Value::unknown();
         }
         let agrees = self.configuration_agrees(field.0);
-        if !agrees && !self.all.constant_stays(field) {
-            self.unresolved_binding(line);
-            self.reads_value(field.0, line);
-            return Value::unknown();
+        if !agrees {
+            match self.all.constant_stays(field) {
+                Some(BindingCheck::Complete) => {}
+                Some(BindingCheck::Limited) => self.note_binding(line, true),
+                None => {
+                    self.unresolved_binding(line);
+                    self.reads_value(field.0, line);
+                    return Value::unknown();
+                }
+            }
         }
         if let Some(constant) = about.constant {
             if agrees {
