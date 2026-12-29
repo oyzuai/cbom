@@ -521,6 +521,8 @@ pub(super) struct Unit {
     pub named: HashMap<Id, Name>,
     /// Bare names with a receiver in scope.
     pub receivers: HashMap<Id, Ids>,
+    /// The declared type of an array creation expression.
+    pub arrays: HashMap<Id, Type>,
     /// Algorithms by the numbers that they need, and the class and line they are in.
     pub marks: Vec<(&'static str, u32, u32)>,
     /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
@@ -2285,21 +2287,17 @@ impl<'a> Parser<'a, '_> {
         if is_primitive {
             return Ok(Some(value));
         }
-        Ok(Some(self.typed_value(kind, Some(value))))
-    }
-
-    fn typed_value(&mut self, kind: Type, value: Option<Id>) -> Id {
         // As if it was put into a variable of that type.
         let class = self.class.unwrap_or_default();
         self.unit.variables.push(Variable {
             name: kind.name,
             class,
             kind,
-            values: value.into_iter().collect(),
+            values: vec![value],
             parameter: None,
         });
         let number = self.unit.variables.len() as u32 - 1;
-        self.node(Node::Local(number))
+        Ok(Some(self.node(Node::Local(number))))
     }
 
     fn primary(&mut self) -> Result<Id> {
@@ -2447,11 +2445,12 @@ impl<'a> Parser<'a, '_> {
                 self.wants(b']')?;
             }
             let value = if self.is(b'{') {
-                Some(self.value()?)
+                self.value()?
             } else {
-                None
+                self.node(Node::Nothing)
             };
-            return Ok(self.typed_value(kind, value));
+            self.unit.arrays.insert(value, kind);
+            return Ok(value);
         }
         let arguments = self.arguments()?;
         let made = self.call(None, Some(kind), "<init>", arguments, line);

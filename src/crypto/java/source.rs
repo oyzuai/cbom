@@ -1647,6 +1647,9 @@ impl<'a> Follower<'a> {
         node: Node,
     ) -> (Kind, Option<At>) {
         let unit = self.unit(at.0);
+        if let Some(&kind) = unit.arrays.get(&id) {
+            return (self.kind(program, at, kind), None);
+        }
         let of_field = |program: &mut Program, field: At| {
             let kind = self.kind_of_field(program, field, MAX_CONSTANTS);
             (kind, Some(field))
