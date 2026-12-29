@@ -26,7 +26,7 @@ fn network_path(tokens: TokenStream, mut importing: bool) -> Option<String> {
                 let mut after = tokens.iter().skip(at + 1);
                 let qualified =
                     after.next().is_some_and(is_colon) && after.next().is_some_and(is_colon);
-                let member = qualified.then(|| after.next()).flatten();
+                let member = if qualified { after.next() } else { None };
                 if name == "net" && (importing || qualified) && !member.is_some_and(address_types) {
                     return Some(id);
                 }
@@ -74,10 +74,13 @@ fn network_path(tokens: TokenStream, mut importing: bool) -> Option<String> {
 
 fn address_types(token: &TokenTree) -> bool {
     match token {
-        TokenTree::Ident(id) => matches!(id.to_string().as_str(), "IpAddr" | "Ipv4Addr" | "Ipv6Addr"),
-        TokenTree::Group(group) => group.stream().into_iter().all(|token| {
-            matches!(token, TokenTree::Punct(mark) if mark.as_char() == ',')
-                || matches!(token, TokenTree::Ident(id) if matches!(id.to_string().as_str(), "IpAddr" | "Ipv4Addr" | "Ipv6Addr"))
+        TokenTree::Ident(id) => {
+            matches!(id.to_string().as_str(), "IpAddr" | "Ipv4Addr" | "Ipv6Addr")
+        }
+        TokenTree::Group(group) => group.stream().into_iter().all(|token| match token {
+            TokenTree::Punct(mark) => mark.as_char() == ',',
+            TokenTree::Ident(_) => address_types(&token),
+            _ => false,
         }),
         _ => false,
     }

@@ -107,6 +107,9 @@ impl Report {
                                 cert.fingerprint,
                                 cert.algorithms.join(", "),
                             );
+                            if let Some(gap) = cert.gap {
+                                let _ = writeln!(out, "      {gap}");
+                            }
                         }
                     }
                     if let Some(gap) = reply.gap.filter(|_| reply.selected.is_some()) {
@@ -235,6 +238,9 @@ impl Report {
                     }));
                     evidence(asset, &observation);
                     properties.push(property(&format!("offer-{id}-certificate"), &cert_ref));
+                    if let Some(gap) = certificate.gap {
+                        properties.push(property(&format!("offer-{id}-certificate-gap"), gap));
+                    }
                     observed.insert(cert_ref);
                 }
             }

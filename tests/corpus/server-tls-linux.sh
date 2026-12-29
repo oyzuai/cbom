@@ -62,19 +62,19 @@ stop_peer() {
 }
 
 compare() {
-    local fixture=$1 endpoint=$2 version=$3 minimum_offer=$4
+    local fixture=$1 endpoint=$2 version=$3 offer=$4
     shift 4
     wait_for_peer "${endpoint##*:}"
     timeout 25s "$binary" server --allow-private --format cyclonedx "$endpoint" > bill.json
     timeout 8s openssl s_client -connect "$endpoint" -noservername -brief "$@" \
         < /dev/null > client.log 2>&1
-    python3 - "$fixture" "$version" "$minimum_offer" "$fingerprint" <<'PY'
+    python3 - "$fixture" "$version" "$offer" "$fingerprint" <<'PY'
 import json
 import pathlib
 import re
 import sys
 
-fixture, version, minimum_offer, fingerprint = sys.argv[1:]
+fixture, version, offer, fingerprint = sys.argv[1:]
 client_version = {"TLS 1.0": "TLSv1", "TLS 1.1": "TLSv1.1",
                   "TLS 1.2": "TLSv1.2", "TLS 1.3": "TLSv1.3"}[version]
 log = pathlib.Path("client.log").read_text()
@@ -90,7 +90,7 @@ observations = [json.loads(item["value"])
                 for asset in bill["components"] if asset["name"] == "TLS"
                 for item in asset["properties"] if item["name"] == "oyzu-cbom:server-observation"]
 assert any(observed["version"] == version and observed["suite"] == suite
-           and observed["offer"] >= int(minimum_offer) for observed in observations), observations
+           and observed["offer"] == int(offer) for observed in observations), observations
 certs = [asset for asset in bill["components"]
          if asset["cryptoProperties"]["assetType"] == "certificate"]
 if version == "TLS 1.3":
@@ -104,19 +104,19 @@ PY
 }
 
 openssl_peer() {
-    local fixture=$1 version=$2 minimum_offer=$3 protocol=$4 cipher=$5
+    local fixture=$1 version=$2 offer=$3 protocol=$4 cipher=$5
     local listen
     listen=$(port)
     openssl s_server -accept "127.0.0.1:$listen" -cert cert.pem -key key.pem -www \
         "$protocol" -cipher "$cipher" > server.log 2>&1 &
     child=$!
-    compare "$fixture" "127.0.0.1:$listen" "$version" "$minimum_offer" "$protocol" \
+    compare "$fixture" "127.0.0.1:$listen" "$version" "$offer" "$protocol" \
         -cipher "$cipher"
     stop_peer
 }
 
-openssl_peer 'OpenSSL TLS 1.0' 'TLS 1.0' 5 -tls1 'AES128-SHA:@SECLEVEL=0'
-openssl_peer 'OpenSSL TLS 1.1' 'TLS 1.1' 5 -tls1_1 'AES128-SHA:@SECLEVEL=0'
+openssl_peer 'OpenSSL TLS 1.0' 'TLS 1.0' 7 -tls1 'AES128-SHA:@SECLEVEL=0'
+openssl_peer 'OpenSSL TLS 1.1' 'TLS 1.1' 6 -tls1_1 'AES128-SHA:@SECLEVEL=0'
 openssl_peer 'OpenSSL TLS 1.2 CBC' 'TLS 1.2' 5 -tls1_2 'ECDHE-RSA-AES128-SHA:@SECLEVEL=0'
 openssl_peer 'OpenSSL TLS 1.2 GCM' 'TLS 1.2' 1 -tls1_2 'ECDHE-RSA-AES128-GCM-SHA256'
 

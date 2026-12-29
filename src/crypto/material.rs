@@ -58,7 +58,7 @@ pub(crate) struct ServerCertificate {
     pub(crate) fingerprint: String,
     pub(crate) public_fingerprint: Option<String>,
     pub(crate) algorithms: Vec<String>,
-    pub(crate) unread: bool,
+    pub(crate) gap: Option<&'static str>,
 }
 
 /// Keep only cryptographic evidence from a certificate presented by a peer.
@@ -82,6 +82,16 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
     );
     algorithms.sort_unstable();
     algorithms.dedup();
+    let gap = if certificate.key.unknown_curve() {
+        Some("certificate has an elliptic curve that is not known")
+    } else if certificate.signature.is_err()
+        || certificate.key.algorithm.is_err()
+        || certificate.key.unread
+    {
+        Some("some certificate algorithms or keys could not be read")
+    } else {
+        None
+    };
     Some(ServerCertificate {
         fingerprint: crate::contents::sha256(der),
         public_fingerprint: certificate
@@ -89,9 +99,7 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
             .fingerprint
             .map(|key| key.as_str().to_owned()),
         algorithms,
-        unread: certificate.signature.is_err()
-            || certificate.key.algorithm.is_err()
-            || certificate.key.unread,
+        gap,
     })
 }
 
@@ -335,6 +343,14 @@ struct KeyInfo {
     algorithm: Result<Algorithm, String>,
     fingerprint: Option<Fingerprint>,
     unread: bool,
+}
+
+impl KeyInfo {
+    fn unknown_curve(&self) -> bool {
+        self.algorithm
+            .as_ref()
+            .is_ok_and(|algorithm| algorithm.name == "EC" && algorithm.parameter.is_none())
+    }
 }
 
 /// SubjectPublicKeyInfo.
@@ -1024,7 +1040,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
                     None,
                 );
             }
-            if algorithm.name == "EC" && algorithm.parameter.is_none() {
+            if certificate.key.unknown_curve() {
                 into.missed(
                     file.path,
                     "has a certificate with an elliptic curve that is not known",

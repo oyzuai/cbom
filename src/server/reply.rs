@@ -80,14 +80,7 @@ pub(super) fn read(input: impl Source, offer: Offer, certificates: bool) -> Repl
     };
     let mut reply = Reply::default();
     match flight(&mut reader, offer, certificates, &mut reply) {
-        Ok(()) => {
-            reply.close_alerts = true;
-            if reply.chain.iter().any(|certificate| certificate.unread) {
-                reply.gap = Some(Failure::Bad(
-                    "some certificate algorithms or keys could not be read",
-                ));
-            }
-        }
+        Ok(()) => reply.close_alerts = true,
         Err(failure) => {
             reply.refused = reply.selected.is_none() && matches!(failure, Failure::Alert(2, 70));
             reply.gap = Some(failure);
