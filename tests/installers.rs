@@ -350,7 +350,12 @@ fn msi(texts: &[&[u8]], tables: &[Table]) -> Vec<u8> {
         let name = number(table);
         let mut content = Vec::new();
         for (index, (column, kind, value)) in cells.iter().enumerate() {
-            let row = [name, index as u16 | 0x8000, number(column), kind | 0x8000];
+            let row = [
+                name,
+                (index as u16 + 1) | 0x8000,
+                number(column),
+                kind | 0x8000,
+            ];
             for (to, value) in columns.iter_mut().zip(row) {
                 to.extend(value.to_le_bytes());
             }
@@ -379,6 +384,28 @@ fn msi(texts: &[&[u8]], tables: &[Table]) -> Vec<u8> {
 
 const TEXT: u16 = 0xd00;
 const NUMBER: u16 = 0x502;
+
+#[test]
+fn installer_tables_show_unexpected_numbers() {
+    let table = |value| msi(&[], &[("Media", 8, &[("DiskId", NUMBER, value)])]);
+    let normal = scan("a.msi", &table(0x8001));
+    assert!(!unread(&normal).contains("(tables)/"), "{normal}");
+    // Disk numbers start at one. This value represents minus one.
+    is_reported("a.msi", &table(0x7fff), "(tables)/Media");
+    let installer = scan("a.msi", &built("planted.msi"));
+    assert!(!unread(&installer).contains("(tables)/"), "{installer}");
+
+    // An unused table can still have a row in _Columns. Its column number
+    // must be between 1 and 32 even if the table has no data stream.
+    let definitions = [1_u16, 0x8021, 2, 0x8502].map(u16::to_le_bytes);
+    let pool = [0_u8, 0, 0, 0, 5, 0, 1, 0, 6, 0, 1, 0];
+    let bad = ole(&[
+        ("\u{4840}_Columns", definitions.as_flattened()),
+        ("\u{4840}_StringPool", &pool),
+        ("\u{4840}_StringData", b"MediaDiskId"),
+    ]);
+    is_reported("a.msi", &bad, "(tables)/_Columns");
+}
 
 #[test]
 fn small_tables_cannot_ask_for_much() {

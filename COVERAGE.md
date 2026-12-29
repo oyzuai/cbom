@@ -555,8 +555,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   function come from another file or a macro (#83).
 - Bytes behind the end of a program for Windows that has no code of its own aren't
   told (#95). For other programs the answer always says that they were read in part.
-- The tables of numbers in an msi can hold something (#80). So can the times,
-  numbers and marks that a file system keeps of each file (#115).
+- The times, numbers and marks that a file system keeps of each file can hold
+  something (#115).
 - The sums that packages keep of their files aren't told (#32).
 - On Windows, a file that someone else changes while it is read, and then gives its
   old time, can have the digest of other contents than those that were read (#67).
@@ -647,9 +647,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   looked at. Nor is what APFS keeps of older states of the disk, and of which
   blocks are free. What stands behind the end of a file in its last block is
   looked at in the file systems of macOS only.
-- What stands between the files that .NET, Bun, Deno or Node pack into a program,
-  the names that an old Windows program keeps for debugging, and the numbers in
-  the tables of an msi are not files, and nothing says that they weren't read.
+- What stands between the files that .NET, Bun, Deno or Node pack into a program
+  and the names that an old Windows program keeps for debugging are not files,
+  and nothing says that they were not read.
 - Of the signature of a Windows program or an msi only the certificates are listed,
   not the sums that it is made of. Whether it is right is not looked at (#82),
   so what has the size of a key, a signature or a sum in the place of one is taken

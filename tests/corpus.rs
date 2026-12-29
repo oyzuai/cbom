@@ -2141,8 +2141,8 @@ the lists under the table say what is known to go wrong.
          \x20 function come from another file or a macro (#83).\n\
          - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
          \x20 told (#95). For other programs the answer always says that they were read in part.\n\
-         - The tables of numbers in an msi can hold something (#80). So can the times,\n\
-         \x20 numbers and marks that a file system keeps of each file (#115).\n\
+         - The times, numbers and marks that a file system keeps of each file can hold\n\
+         \x20 something (#115).\n\
          - The sums that packages keep of their files aren't told (#32).\n\
          - On Windows, a file that someone else changes while it is read, and then gives its\n\
          \x20 old time, can have the digest of other contents than those that were read (#67).\n\
@@ -2232,9 +2232,9 @@ the lists under the table say what is known to go wrong.
          \x20 looked at. Nor is what APFS keeps of older states of the disk, and of which\n\
          \x20 blocks are free. What stands behind the end of a file in its last block is\n\
          \x20 looked at in the file systems of macOS only.\n\
-         - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
-         \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
-         \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
+         - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
+         \x20 and the names that an old Windows program keeps for debugging are not files,\n\
+         \x20 and nothing says that they were not read.\n\
          - Of the signature of a Windows program or an msi only the certificates are listed,\n\
          \x20 not the sums that it is made of. Whether it is right is not looked at (#82),\n\
          \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\

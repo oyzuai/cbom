@@ -54,6 +54,9 @@ with an archive behind its end or among its resources, so a program is shown as 
 file, and what is attached to it is opened. Texts and scripts from the tables of an
 installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
 long text many times, so each use of it is paid for and counted as memory.
+The reader checks string references, column definitions and the ranges of
+known integer fields. A table with unfamiliar numbers or inconsistent fields
+is also read as a file under `(tables)/`.
 
 Disk images for a Mac are told by their last bytes, so one that is inside another
 archive is only opened once all of it is there. It holds pieces that are compressed
