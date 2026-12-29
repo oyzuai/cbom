@@ -179,6 +179,12 @@ impl Left {
         self.0.add(at, bytes)
     }
 
+    fn free(&mut self, node: &Node, number: u64) -> io::Result<()> {
+        let place = node.free();
+        let at = number * node.bytes.len() as u64 + place.start as u64;
+        self.0.free(at, node.bytes.get(place).unwrap_or_default())
+    }
+
     fn add_head(&mut self, node: &[u8], number: u64, is_known: bool) -> io::Result<()> {
         match is_known {
             true => Ok(()),
@@ -330,7 +336,7 @@ impl<'a> Volume<'a> {
                 let known = each(entry, out)?;
                 rest.add_behind(&leaf.bytes, next.into(), at..at + entry.len(), known)?;
             }
-            rest.add(&leaf.bytes, next.into(), leaf.free())?;
+            rest.free(&leaf, next.into())?;
             rest.add_head(&leaf.bytes, next.into(), leaf.is_head(before, 1))?;
             entries += leaf.places.len() as u32 - 1;
             (before, next) = (next, leaf.next());
@@ -361,7 +367,7 @@ impl<'a> Volume<'a> {
                 rest.add_behind(&above.bytes, number.into(), at..at + entry.len(), known)?;
                 waiting.push_back((below as u32, level.saturating_sub(1)));
             }
-            rest.add(&above.bytes, number.into(), above.free())?;
+            rest.free(&above, number.into())?;
             let (before, height, next) = above_it;
             let before = if height == level { before } else { 0 };
             // The one before it names this one as the next, and the last of a level none.
@@ -390,7 +396,7 @@ impl<'a> Volume<'a> {
                 rest.add(&about.bytes, 0, ABOUT.end - 64..ABOUT.end)?;
                 rest.add(&about.bytes, 0, NOTES)?;
             }
-            rest.add(&about.bytes, next.into(), about.free())?;
+            rest.free(&about, next.into())?;
             rest.add_head(&about.bytes, next.into(), about.is_head(last, 0))?;
             (last, next) = (next, about.next());
             if u64::from(next) >= all {

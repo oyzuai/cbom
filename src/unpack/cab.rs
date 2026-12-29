@@ -116,7 +116,7 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
     for (index, (folder, files)) in all.into_iter().enumerate() {
         content(disk, (index + 1, &folder), files, kept_block, out)?;
         let (mut at, mut start) = (folder.start, folder.start);
-        for _ in 0..folder.blocks {
+        for block in 1..=folder.blocks {
             meter.pay(16)?;
             let head: [u8; 8] = array(disk, at)?;
             let content = at + 8 + kept_block;
@@ -125,11 +125,35 @@ pub fn read(disk: &dyn Disk, names: &mut Names, out: &mut dyn Out) -> io::Result
                 used.push((start, at + 8));
                 start = content;
             }
-            at = content + u64::from(u16_at(&head, 4));
+            let size = u64::from(u16_at(&head, 4));
+            let expected = u32_at(&head, 0);
+            if expected != 0 {
+                let data = bytes(disk, at + 8, kept_block + size, &meter)?;
+                // CFDATA starts a fresh word for the packed bytes even when
+                // the reserved part of the header ends mid-word.
+                let (reserved, packed) = data.split_at(kept_block as usize);
+                if u32_at(&head, 4) ^ checksum(reserved) ^ checksum(packed) != expected {
+                    let name = format!("(folder {}, block {block})", index + 1);
+                    out.missed(&name, "has a wrong checksum");
+                }
+            }
+            at = content + size;
         }
         used.push((start, at));
     }
     outside(disk, used, "unused", out)
+}
+
+/// XOR little-endian words as in Microsoft's cabinet format (CSUMCompute).
+/// The final one to three bytes form a word in the opposite order.
+fn checksum(data: &[u8]) -> u32 {
+    let (words, rest) = data.as_chunks::<4>();
+    let tail = rest
+        .iter()
+        .fold(0_u32, |sum, &byte| sum << 8 | u32::from(byte));
+    words
+        .iter()
+        .fold(tail, |sum, &word| sum ^ u32::from_le_bytes(word))
 }
 
 fn text(disk: &dyn Disk, at: u64, meter: &Meter) -> io::Result<Vec<u8>> {

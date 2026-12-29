@@ -15,12 +15,30 @@ fn every_reader_is_in_a_target() {
         .collect();
 
     // What only writes, puts the others together or starts them.
-    const NO_READER: &[&str] = &["lib", "main", "crypto", "cyclonedx", "sarif"];
+    const NO_READER: &[&str] = &[
+        "lib",
+        "main",
+        "crypto",
+        "cyclonedx",
+        "sarif",
+        "html",
+        "table",
+        "server/address",
+        "server/hello",
+        "server/hello_tests",
+        "server/limits",
+        "server/mod",
+        "server/names",
+        "server/reply_tests",
+        "server/report",
+        "server/run",
+    ];
     let mut there = BTreeSet::new();
     for (folder, start) in [
         ("src", ""),
         ("src/unpack", "unpack/"),
         ("src/crypto", "crypto/"),
+        ("src/server", "server/"),
     ] {
         for entry in fs::read_dir(root.join(folder)).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();

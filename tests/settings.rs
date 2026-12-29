@@ -1394,7 +1394,8 @@ fn settings_that_are_not_there_are_said() {
         if other.is_empty() {
             continue;
         }
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("includes{index}"));
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("includes{index}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         for (path, text) in [(name, &*text), (other, "# nothing\n")] {
             let path = folder.join(path);
@@ -1403,6 +1404,7 @@ fn settings_that_are_not_there_are_said() {
         }
         let mut detector = Cryptography::new([]);
         let both = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(folder).unwrap();
         assert!(!unread(&both).contains(GONE), "{text}: {}", unread(&both));
     }
     let said = unread(&scan("nginx.conf", &nginx("mime.types")));
@@ -2226,12 +2228,41 @@ fn what_puppet_and_chef_have_is_read() {
 }
 
 #[test]
+fn vpn_and_kerberos_choices() {
+    for (file, text, expected) in [
+        ("wg0.conf", "[Interface]\nPrivateKey=PRIVATE_MARKER\n[Peer]\nPresharedKey=PRIVATE_MARKER\n", &[("X25519", 3), ("ChaCha20-Poly1305", 3), ("BLAKE2s", 3)][..]),
+        ("tunnel.wg", "[Interface]\n[Peer]\n", &[("X25519", 2)]),
+        ("client.ovpn", "client\ncipher BF-CBC\ndata-ciphers AES-256-GCM:CHACHA20-POLY1305\ndata-ciphers-fallback AES-128-CBC\nauth SHA1\ntls-version-min 1.2\ntls-cipher ECDHE-RSA-AES128-GCM-SHA256\ntls-ciphersuites TLS_AES_256_GCM_SHA384\ndh params.pem\necdh-curve prime256v1\n<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\nPRIVATE_MARKER\ncipher AES-192-CBC\n-----END OpenVPN Static key V1-----\n</tls-auth>\n", &[("Blowfish-CBC", 2), ("AES-GCM-256", 3), ("ChaCha20-Poly1305", 3), ("AES-CBC-128", 4), ("HMAC-SHA-1", 5), ("TLS", 6), ("RSA", 7), ("SHA-384", 8), ("DH", 9), ("EC-P-256", 10)]),
+        ("server.conf", "port 1194\nncp-ciphers AES-128-GCM:AES-256-GCM\nsecret PRIVATE_MARKER\n", &[("AES-GCM-128",2), ("AES-GCM-256",2)]),
+        ("krb5.conf", "[libdefaults]\npermitted_enctypes = rc4-hmac aes256-cts-hmac-sha384-192\ndefault_tgs_enctypes = aes128-cts\nallow_weak_crypto = false\n", &[("RC4", 2), ("HMAC-MD5", 2), ("AES-256", 2), ("HMAC-SHA-384", 2), ("AES-128", 3), ("HMAC-SHA-1", 3)]),
+        ("kdc.conf", "[realms]\n EXAMPLE = {\n supported_enctypes = arcfour-hmac:normal aes256-cts:normal\n }", &[("RC4", 3), ("AES-256", 3)]),
+    ] {
+        let answer = scan(file, text);
+        for &(name, line) in expected {
+            assert!(places(&answer, name).iter().any(|(_, at)| *at == line), "{file} {name}: {answer}");
+        }
+        if file == "client.ovpn" {
+            assert!(places(&answer, "AES-GCM-256").contains(&("data-ciphers[1]".to_string(),3)));
+            assert!(places(&answer, "ChaCha20-Poly1305").contains(&("data-ciphers[2]".to_string(),3)));
+        }
+        assert!(!names(&answer).contains(&"AES-CBC-192"));
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+    for (file, text) in [
+        ("wg0.conf", "[Interface]\nPrivateKey=PRIVATE_MARKER"),
+        ("a.ovpn", "data-ciphers PRIVATE_MARKER"),
+        ("krb5.conf", "[libdefaults]\nallow_weak_crypto = true"),
+    ] {
+        let answer = scan(file, text);
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+        assert!(names(&answer).is_empty());
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+}
+
+#[test]
 fn settings_without_a_reader_are_said() {
     for (name, text) in [
-        (
-            "wg0.conf",
-            "[Interface]\nPrivateKey = a\n[Peer]\nAllowedIPs = 10.0.0.0/8\n",
-        ),
         ("slapd.ldif", "dn: cn=config\nolcTLSProtocolMin: 3.3\n"),
         (
             "jaas.conf",
@@ -2528,4 +2559,66 @@ fn what_iis_has_of_its_own_is_read() {
         assert!(said.contains(reason), "{text}: {said}");
         assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
     }
+}
+
+#[test]
+fn wifi_settings_report_only_explicit_algorithms() {
+    for (file, text, expected) in [
+        ("wpa_supplicant.conf", "network={\n proto=RSN\n pairwise=CCMP TKIP\n group=GCMP-256\n key_mgmt=SAE\n psk=\"PRIVATE_MARKER\"\n}\n", &[("AES-CCM-128", 3), ("RC4", 3), ("AES-GCM-256", 4), ("SAE", 5)][..]),
+        ("hostapd.conf", "wpa=2\nwpa_pairwise=TKIP\nrsn_pairwise=CCMP\nwpa_key_mgmt=OWE\nieee80211w=2\nwpa_passphrase=PRIVATE_MARKER\n", &[("RC4", 2), ("AES-CCM-128", 3), ("OWE", 4)]),
+        ("work.nmconnection", "[wifi-security]\nkey-mgmt=wpa-eap\npairwise=ccmp;\ngroup=tkip;\n[802-1x]\npassword=PRIVATE_MARKER\n", &[("TLS", 2), ("AES-CCM-128", 3), ("RC4", 4)]),
+        ("work.8021x", "[Security]\nEAP-Method=PEAP\nEAP-Password=PRIVATE_MARKER\n", &[("TLS", 2)]),
+        ("profile.xml", "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n<MSM><security><authEncryption>\n<authentication>WPA3SAE</authentication>\n<encryption>AES</encryption>\n</authEncryption><sharedKey><keyMaterial>PRIVATE_MARKER</keyMaterial></sharedKey></security></MSM></WLANProfile>", &[("SAE", 3), ("AES-CCM-128", 4)]),
+        ("hostapd.conf", "wep_key0=PRIVATE_MARKER\n", &[("RC4", 1)]),
+    ] {
+        let answer = scan(file, text);
+        for &(name, line) in expected {
+            assert!(places(&answer, name).iter().any(|(_, at)| *at == line), "{file} {name}: {answer}");
+        }
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+    for (file, text) in [
+        ("home.psk", "[Security]\nPassphrase=PRIVATE_MARKER\n"),
+        ("hostapd.conf", "wpa=0\nieee80211w=0\n"),
+        ("wpa_supplicant.conf", "network={\nkey_mgmt=NONE\n}\n"),
+        ("open.nmconnection", "[wifi-security]\nkey-mgmt=none\n"),
+        ("open.xml", "<WLANProfile><MSM><security><authEncryption><authentication>open</authentication><encryption>none</encryption></authEncryption></security></MSM></WLANProfile>"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{file}: {answer}");
+        assert!(unread(&answer) == "null" || unread(&answer) == "[]", "{file}: {answer}");
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+    let bad = "pairwise=CCMP PRIVATE_MARKER\npassword=PRIVATE_MARKER";
+    let answer = scan("wpa_supplicant.conf", bad);
+    assert!(unread(&answer).contains("pairwise"), "{answer}");
+    assert!(!written("wpa_supplicant.conf", bad).contains("PRIVATE_MARKER"));
+}
+
+#[test]
+fn wifi_windows_profile_uses_the_explicit_encryption() {
+    let profile = |cipher: &str| {
+        format!(
+            "<?xml version=\"1.0\"?>\r\n<WLANProfile><MSM><security><authEncryption>\r\n\
+         <authentication>WPA2PSK</authentication>\r\n<encryption>{cipher}</encryption>\r\n\
+         <useOneX>false</useOneX></authEncryption></security></MSM></WLANProfile>"
+        )
+    };
+    let text = profile("AES");
+    let bytes: Vec<_> = std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let answer = walk::bytes(
+        &bytes,
+        "net.xml",
+        &mut [&mut Cryptography::new([])],
+        Limits::default(),
+    );
+    assert_eq!(names(&answer), ["AES-CCM-128"], "{answer}");
+    assert_eq!(places(&answer, "AES-CCM-128"), [("encryption".into(), 4)]);
+    let bad = profile("PRIVATE_MARKER");
+    let answer = scan("net.xml", &bad);
+    assert!(unread(&answer).contains("encryption"), "{answer}");
+    assert!(!written("net.xml", &bad).contains("PRIVATE_MARKER"));
 }

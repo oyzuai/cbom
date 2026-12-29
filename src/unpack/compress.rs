@@ -4,13 +4,18 @@
 use super::{damaged, Meter};
 use bzip2::bufread::BzDecoder;
 use ruzstd::decoding::FrameDecoder;
-use std::io::{self, BufRead, Read};
+use std::{
+    hash::Hasher,
+    io::{self, BufRead, Read},
+};
+use twox_hash::XxHash32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Gzip,
     Zstandard,
     Xz,
+    Lzip,
     Lzma,
     Bzip2,
     Lz4,
@@ -29,6 +34,7 @@ const PART: usize = 64;
 pub fn kind(head: &[u8]) -> Option<Kind> {
     Some(match head {
         [0x1f, 0x8b, ..] => Kind::Gzip,
+        [b'L', b'Z', b'I', b'P', ..] => Kind::Lzip,
         [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Kind::Xz,
         // The size of a block, and the mark of the first one or of the end.
         [b'B', b'Z', b'h', b'1'..=b'9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, ..]
@@ -79,6 +85,12 @@ pub fn needs(kind: Kind, head: &[u8]) -> u64 {
             Kind::Pbzx => 2 * MAX_CHUNK + CHUNK_DICTIONARY,
             Kind::Lzma => head.get(1..5).map_or(u64::MAX >> 1, |size| {
                 u32::from_le_bytes([size[0], size[1], size[2], size[3]]).into()
+            }),
+            // The low five bits give a power of two. The high three say how
+            // many sixteenths of it to leave out. The decoder checks the range.
+            Kind::Lzip => head.get(5).map_or(0, |size| {
+                let base = 1_u64 << (size & 31);
+                base - (base >> 4) * u64::from(size >> 5)
             }),
             Kind::Xz => xz_dictionary(head).unwrap_or(64 << 20),
         }
@@ -138,6 +150,7 @@ pub fn open<'a, R: Read + 'a>(
         now: None,
         next: Some(Input::new(input)),
         has_failed: false,
+        first_gzip: None,
         aside: None,
         given: 0,
         given_before: 0,
@@ -245,6 +258,11 @@ impl<R: Read> BufRead for Input<R> {
 
 /// A decoder that ends where its stream does, and has the rest of the input.
 pub trait Stream<R>: Read {
+    /// Only asked when the whole frame has been read.
+    fn wrong_checksum(&self) -> bool {
+        false
+    }
+
     fn rest(self: Box<Self>) -> Input<R>;
 }
 
@@ -255,6 +273,12 @@ impl<R: Read> Stream<R> for flate2::bufread::GzDecoder<Input<R>> {
 }
 
 impl<R: Read> Stream<R> for ruzstd::decoding::StreamingDecoder<Input<R>, FrameDecoder> {
+    fn wrong_checksum(&self) -> bool {
+        self.decoder
+            .get_checksum_from_data()
+            .is_some_and(|sum| self.decoder.get_calculated_checksum() != Some(sum))
+    }
+
     fn rest(self: Box<Self>) -> Input<R> {
         self.into_inner()
     }
@@ -274,6 +298,42 @@ impl<R: Read> Stream<R> for lzma_rust2::LzmaReader<Input<R>> {
     }
 }
 
+/// One member at a time, so the next dictionary is checked before it is allocated.
+struct Lzip<R> {
+    input: Input<R>,
+    decoder: lzma_rust2::LzipStream,
+}
+
+impl<R: Read> Read for Lzip<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        use lzma_rust2::Action;
+        while !self.decoder.is_finished() && !into.is_empty() {
+            let bytes = self.input.fill_buf()?;
+            let action = if bytes.is_empty() {
+                Action::Finish
+            } else {
+                Action::Run
+            };
+            let part = self.decoder.process(bytes, into, action)?;
+            self.input.consume(part.bytes_consumed);
+            if part.bytes_produced > 0 {
+                return Ok(part.bytes_produced);
+            }
+            if part.bytes_consumed == 0 && !self.decoder.is_finished() {
+                return Err(damaged());
+            }
+        }
+        Ok(0)
+    }
+}
+
+impl<R: Read> Stream<R> for Lzip<R> {
+    fn rest(mut self: Box<Self>) -> Input<R> {
+        self.input.give_back(self.decoder.unused_input().to_vec());
+        self.input
+    }
+}
+
 impl<R: Read> Stream<R> for BzDecoder<Input<R>> {
     fn rest(self: Box<Self>) -> Input<R> {
         self.into_inner()
@@ -287,6 +347,10 @@ impl<R: Read> Stream<R> for Pbzx<R> {
 }
 
 impl<R: Read> Stream<R> for Lz4<R> {
+    fn wrong_checksum(&self) -> bool {
+        self.wrong_checksum
+    }
+
     fn rest(self: Box<Self>) -> Input<R> {
         self.input
     }
@@ -305,6 +369,8 @@ pub struct Streams<'a, R> {
     next: Option<Input<R>>,
     /// Some decoders never answer when they are asked again after that.
     has_failed: bool,
+    /// The time, compression flags and system of the first gzip member.
+    first_gzip: Option<[u8; 6]>,
     /// `None` if nobody is going to look at it.
     aside: Option<Aside>,
     /// How much came out of all of them, and of those before the last one.
@@ -329,6 +395,8 @@ pub struct Streams<'a, R> {
 /// gzip, and the frames that LZ4 and Zstandard have for anything.
 #[derive(Default)]
 pub struct Aside {
+    pub wrong_checksum: bool,
+    pub unusual_gzip: bool,
     pub parts: Vec<Vec<u8>>,
     pub names: Vec<Vec<u8>>,
     kept: usize,
@@ -463,6 +531,22 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
             self.aside.as_mut().ok_or_else(damaged)?.add(part);
         }
         Ok(())
+    }
+
+    /// A gzip time is any unsigned count of seconds since 1970, or zero.
+    /// A series of different times or settings deserves a look as a whole.
+    fn gzip_fields(&mut self, fields: [u8; 6]) -> io::Result<()> {
+        let first = *self.first_gzip.get_or_insert(fields);
+        let usual = matches!(fields[4], 0 | 2 | 4) && matches!(fields[5], 0..=13 | 255);
+        let already = self.aside.as_ref().is_some_and(|aside| aside.unusual_gzip);
+        if usual && first == fields && !already {
+            return Ok(());
+        }
+        self.aside.as_mut().ok_or_else(damaged)?.unusual_gzip = true;
+        if first != fields && !already {
+            self.note(&first)?;
+        }
+        self.note(&fields)
     }
 
     /// `start` is where the header does, and `before` where the one before it did.
@@ -625,11 +709,12 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 None => matches!(kind, Kind::Lz4 | Kind::Zstandard),
                 Some(known) => known == kind,
             };
-            if !is_same || needs(kind, head) > self.needs {
+            let required = needs(kind, head);
+            if !is_same || required > self.needs {
                 return self.end();
             }
             self.kind = Some(kind);
-            self.meter.pay(kind.tables())?;
+            self.meter.pay(kind.tables(required))?;
             break;
         }
         let (Some(kind), Some(input)) = (self.kind, self.next.take()) else {
@@ -643,6 +728,9 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
         let kib = u32::try_from(self.needs.div_ceil(1 << 10)).unwrap_or(u32::MAX - 1);
         self.now = Some(match kind {
             Kind::Gzip => {
+                let mut input = input;
+                let header = input.peek(10)?.first_chunk::<10>().ok_or_else(damaged)?;
+                self.gzip_fields(header[4..].try_into().map_err(|_| damaged())?)?;
                 let decoder = flate2::bufread::GzDecoder::new(input);
                 if let Some(header) = decoder.header() {
                     self.note_header(header, start, before)?;
@@ -653,6 +741,10 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 let decoder = ruzstd::decoding::StreamingDecoder::new(input);
                 Box::new(decoder.map_err(|_| damaged())?)
             }
+            Kind::Lzip => Box::new(Lzip {
+                input,
+                decoder: lzma_rust2::LzipStream::new_mem_limit(false, kib),
+            }),
             Kind::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, false, kib)),
             Kind::Lzma => {
                 let reader = lzma_rust2::LzmaReader::new_mem_limit(input, kib, None);
@@ -688,6 +780,9 @@ impl<'a, R: Read + 'a> Read for Streams<'a, R> {
                 }
             }
             if let Some(stream) = self.now.take() {
+                if stream.wrong_checksum() {
+                    self.aside.as_mut().ok_or_else(damaged)?.wrong_checksum = true;
+                }
                 let rest = stream.rest();
                 self.note_size(rest.taken)?;
                 self.next = Some(rest);
@@ -701,9 +796,11 @@ impl<'a, R: Read + 'a> Read for Streams<'a, R> {
 
 impl Kind {
     /// What it costs to begin a stream, whatever its size.
-    fn tables(self) -> usize {
+    fn tables(self, required: u64) -> usize {
         match self {
             Self::Bzip2 => 256 << 10,
+            // Even an empty lzip member starts with a fresh dictionary.
+            Self::Lzip => required as usize,
             _ => 32 << 10,
         }
     }
@@ -788,8 +885,10 @@ impl<R: Read> Read for Pbzx<R> {
 }
 
 /// A frame of LZ4, in today's form or in the first one, which Linux still uses for
-/// itself. The sums in it are not checked.
+/// itself. The first form has no checksums.
 struct Lz4<R> {
+    wrong_checksum: bool,
+    checksum: XxHash32,
     input: Input<R>,
     frame: Option<Frame>,
     /// What came out last, behind as much of what came before as may be asked for.
@@ -820,6 +919,8 @@ impl<R: Read> Lz4<R> {
         Self {
             input,
             frame: None,
+            wrong_checksum: false,
+            checksum: XxHash32::with_seed(0),
             out: Vec::new(),
             given: 0,
             room: Vec::new(),
@@ -855,6 +956,10 @@ impl<R: Read> Lz4<R> {
         let mut rest = [0; 9];
         let more = if flags & 8 != 0 { 9 } else { 1 };
         self.input.read_exact(&mut rest[..more])?;
+        let mut header = XxHash32::with_seed(0);
+        header.write(&about);
+        header.write(&rest[..more - 1]);
+        self.wrong_checksum |= (header.finish_32() >> 8) as u8 != rest[more - 1];
         Ok(Frame {
             block: match size >> 4 & 7 {
                 size @ 4..=7 => 1 << (8 + 2 * size),
@@ -878,7 +983,8 @@ impl<R: Read> Lz4<R> {
         }
         let packed = super::exactly(&mut self.input, size as u64)?;
         if frame.block_sums {
-            self.input.read_exact(&mut [0; 4])?;
+            let sum = self.number()?;
+            self.wrong_checksum |= XxHash32::oneshot(0, &packed) != sum;
         }
         // What nobody can ask for any more is dropped, though not every time.
         if self.out.len() > 4 * WINDOW {
@@ -934,11 +1040,18 @@ impl<R: Read> Lz4<R> {
         match self.number()? {
             0 => {
                 if frame.sum {
-                    self.input.read_exact(&mut [0; 4])?;
+                    let sum = self.number()?;
+                    self.wrong_checksum |= self.checksum.finish_32() != sum;
                 }
                 Ok(false)
             }
-            size => self.block(frame, size).map(|()| true),
+            size => {
+                self.block(frame, size)?;
+                if frame.sum {
+                    self.checksum.write(&self.out[self.given..]);
+                }
+                Ok(true)
+            }
         }
     }
 }

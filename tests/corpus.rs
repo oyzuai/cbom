@@ -479,7 +479,8 @@ fn source_says_what_ships() {
 
 #[test]
 fn reports_paths_with_slashes() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reported-paths");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("reported-paths-{}", std::process::id()));
     let source = Path::new("source folder");
     let nested = source.join("nested");
     fs::create_dir_all(folder.join(&nested)).unwrap();
@@ -515,6 +516,7 @@ fn reports_paths_with_slashes() {
     assert!(!missing.status.success());
     let error = String::from_utf8(missing.stderr).unwrap();
     assert!(error.contains("source folder/nested/missing.c:"), "{error}");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[cfg(unix)]
@@ -522,7 +524,8 @@ fn reports_paths_with_slashes() {
 fn sarif_keeps_the_parent_of_a_non_unicode_path() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("non-unicode-paths");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("non-unicode-paths-{}", std::process::id()));
     let source = Path::new("outer").join(OsStr::from_bytes(b"odd\xff\\name.c"));
     fs::create_dir_all(folder.join("outer")).unwrap();
     fs::write(
@@ -531,7 +534,7 @@ fn sarif_keeps_the_parent_of_a_non_unicode_path() {
     )
     .unwrap();
     let report = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
-        .current_dir(folder)
+        .current_dir(&folder)
         .args(["scan", "--format", "sarif", "--source"])
         .arg(source)
         .output()
@@ -539,6 +542,7 @@ fn sarif_keeps_the_parent_of_a_non_unicode_path() {
     assert!(report.status.success());
     let report = String::from_utf8(report.stdout).unwrap();
     assert!(report.contains("outer/odd%EF%BF%BD%5Cname.c"), "{report}");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -1869,6 +1873,25 @@ fn both_formats_follow_their_official_schemas() {
         registry = registry.add(address, schema(name)).unwrap();
     }
     let registry = registry.prepare().unwrap();
+    let old = jsonschema::options()
+        .with_registry(&registry)
+        .build(&schema("bom-1.6"))
+        .unwrap();
+    let check_16 = |bill: &Value, name: &str| {
+        let mut older = bill.clone();
+        cyclonedx::to_1_6(&mut older);
+        assert_eq!(invalid(&old, &older), [""; 0], "{name}");
+        assert_eq!(bill["dependencies"], older["dependencies"]);
+        for (a, b) in bill["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(older["components"].as_array().unwrap())
+        {
+            assert_eq!(a["bom-ref"], b["bom-ref"]);
+            assert_eq!(a["evidence"], b["evidence"]);
+        }
+    };
     let cyclonedx = jsonschema::options()
         .with_registry(&registry)
         .build(&schema("bom-1.7"))
@@ -1889,6 +1912,7 @@ fn both_formats_follow_their_official_schemas() {
     let alone = artifacts.chunks(1);
     for of in alone.chain([&artifacts[..]]) {
         let bill = cyclonedx::bill(of);
+        check_16(&bill, of[0].name);
         assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", of[0].name);
         assert_eq!(invalid(&sarif, &sarif::log(of)), [""; 0], "{}", of[0].name);
         let components = bill["components"].as_array().unwrap().iter();
@@ -1918,6 +1942,7 @@ fn both_formats_follow_their_official_schemas() {
             answer,
         });
         let bill = cyclonedx::bill(&artifacts);
+        check_16(&bill, &joined.stack);
         assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", joined.stack);
         assert_eq!(invalid(&sarif, &sarif::log(&artifacts)), [""; 0]);
         // What doesn't ship is marked in CycloneDX's own words too.
@@ -2119,10 +2144,12 @@ the lists under the table say what is known to go wrong.
          so a file is said to be read completely and has cryptography that isn't listed.\n\
          Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).\n\
          \n\
-         - C and C++ source that connects with a library that brings TLS itself is only listed\n\
-         \x20 as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for\n\
+         - C and C++ source covers direct libcurl, cpr, Qt, cpp-httplib, POCO,\n\
+         \x20 Boost SSL, cpprestsdk, libwebsockets, Mongoose and gRPC calls and explicit\n\
+         \x20 TLS settings in libpq, MySQL and hiredis. Indirect includes, wrappers and\n\
+         \x20 settings passed across files can still be missed (#40). Rust clients include\n\
          \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS\n\
-         \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).\n\
+         \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.\n\
          - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,\n\
          \x20 mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written\n\
          \x20 (#46). A client with OpenSSL that never asks for the check has none either, and that\n\
@@ -2133,22 +2160,26 @@ the lists under the table say what is known to go wrong.
          - nginx and Apache don't check the certificate of a server behind them unless they are\n\
          \x20 told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with\n\
          \x20 `none` or `optional_no_ca`, is written (#46).\n\
-         - In C and C++ source, a call can be taken for a declaration if the braces of its\n\
-         \x20 function come from another file or a macro (#83).\n\
-         - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
-         \x20 told (#95). For other programs the answer always says that they were read in part.\n\
-         - Times and sums that nothing checks, in gzip, Zstandard, LZ4 and vhdx files, cabinets\n\
-         \x20 and the tables of numbers in an msi, can be made to hold something (#48, #80, #81,\n\
-         \x20 #114). So can the times, numbers and marks that a file system keeps of each file\n\
-         \x20 (#115).\n\
-         - Extended attributes that a tar has of its files aren't told (#49), nor the sums that\n\
-         \x20 packages keep of their files (#32).\n\
-         - On Windows, a file that someone else changes while it is read, and then gives its\n\
-         \x20 old time, can have the digest of other contents than those that were read (#67).\n\
+         - In C and C++ source, a call can still look like a declaration when a macro\n\
+         \x20 supplies the braces and there is no visible return statement.\n\
          \n\
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
+         \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
+         \x20 in properties. See [the output formats](docs/output.md).\n\
+         - Wi-Fi inventory covers explicit ciphers and authentication in\n\
+         \x20 `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,\n\
+         \x20 iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,\n\
+         \x20 management frame protection and a passphrase alone do not select a cipher.\n\
+         \x20 802.1X is recorded as TLS without identifying the negotiated EAP method.\n\
+         \x20 Defaults, negotiated suites and credentials are outside this inventory.\n\
+         - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,\n\
+         \x20\x20Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven\n\
+         \x20\x20dependencies identify known cryptography libraries. Go sums must match go.mod.\n\
+         \x20\x20A lock record alone names a library without proving a call. Aliases, calculated\n\
+         \x20\x20versions and alternate layouts may be missed.\n\
          - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
          \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
          - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\
@@ -2157,6 +2188,22 @@ the lists under the table say what is known to go wrong.
          - Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and\n\
          \x20 `clojure.java.shell/sh`, are not read as address or command uses yet. Known\n\
          \x20 cryptographic names in Scala structural method lookups are reported as open.\n\
+         - WireGuard configuration with both `[Interface]` and `[Peer]` identifies\n\
+         \x20 the fixed X25519, ChaCha20-Poly1305 and BLAKE2s suite\n\
+         \x20 ([WireGuard protocol](https://www.wireguard.com/protocol/)).\n\
+         - [OpenVPN 2.6](https://openvpn.net/community-docs/community-articles/openvpn-2-6-manual.html)\n\
+         \x20 profiles (`.ovpn`, OpenVPN `.conf` and distinctive options in plain\n\
+         \x20 `.conf`) report cipher, data-ciphers, data-ciphers-fallback, auth,\n\
+         \x20 tls-version-min, tls-cipher, tls-ciphersuites, dh and ecdh-curve.\n\
+         \x20 List positions start at 1, including the 2.4 name `ncp-ciphers`.\n\
+         \x20 Optional entries are candidates. No negotiation or defaults are inferred.\n\
+         \x20 Embedded certificates and keys use the existing material reader.\n\
+         - [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)\n\
+         \x20 settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and\n\
+         \x20 triple-DES encryption types in default ticket, permitted and supported\n\
+         \x20 lists. Salt types and MAC truncation are outside this inventory.\n\
+         \x20 Enabling `allow_weak_crypto` permits choices without selecting any,\n\
+         \x20 so the report explains this limit. Includes are not followed.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
@@ -2170,6 +2217,10 @@ the lists under the table say what is known to go wrong.
          - Connections go by lists of libraries and programs. One that isn't in them is\n\
          \x20 only reported if it is given an address with `https:` in a usual way. What\n\
          \x20 package managers and other programs connect to by themselves is not told.\n\
+         - Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors\n\
+         \x20 and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration\n\
+         \x20 at each call, including a known `**` dictionary. Variables used as flags,\n\
+         \x20 ambiguous dictionaries and runtime choices give no declaration.\n\
          - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,\n\
          \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
          \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\
@@ -2211,6 +2262,10 @@ the lists under the table say what is known to go wrong.
          - Java that opens an address is known by a list of what does that in Java\n\
          \x20 itself and in well known libraries. A library that isn't in it can connect\n\
          \x20 with TLS without being listed.\n\
+         - Python follows digest choices across calls, including text values of Enum and\n\
+         \x20 StrEnum members and plain data classes with up to 64 required fields annotated\n\
+         \x20 str, bytes, bool or int. Generated constructors with defaults or inheritance,\n\
+         \x20 argument unpacking and dynamically selected members can leave the choice open.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - The source of C is read as C99 or later, where `//` starts a comment.\n\
@@ -2223,47 +2278,35 @@ the lists under the table say what is known to go wrong.
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 and Zstandard files, dmg images, packages, cabinets and vhdx\n\
-         \x20 disks are not checked, so a change there isn't noticed. What is in them is read\n\
-         \x20 as it is.\n\
+         - The sums in dmg images and packages are not checked, so a change there\n\
+         \x20 is not noticed. What is in them is read as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\
          - What was deleted from a file system, such as in blocks that no file has, is not\n\
          \x20 looked at. Nor is what APFS keeps of older states of the disk, and of which\n\
          \x20 blocks are free. What stands behind the end of a file in its last block is\n\
          \x20 looked at in the file systems of macOS only.\n\
-         - The extended attributes that a tar has of its files are not looked at.\n\
-         - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
-         \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
-         \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\
-         - Of the signature of a Windows program or an msi only the certificates are listed,\n\
-         \x20 not the sums that it is made of. Whether it is right is not looked at (#82),\n\
+         - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
+         \x20 and the names that an old Windows program keeps for debugging are not files,\n\
+         \x20 and nothing says that they were not read.\n\
+         - For a Windows program or an msi, the certificates and algorithms of a signature\n\
+         \x20 are listed. Whether the signature is right is not looked at,\n\
          \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\
          \x20 for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and\n\
          \x20 a small private key fits in once it is packed. Nor is anything found that was\n\
          \x20 cut into pieces of up to 21 bytes, or written as a text of its own kind.\n\
-         - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
-         \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
-         \x20 are the sums of files that Linux keeps in their attributes.\n\
+         - Package checksum inventory covers Debian md5sums, RPM header, payload and file\n\
+         \x20 digests, Arch .MTREE and Alpine PAX checksums, plus Linux IMA and EVM attributes.\n\
+         \x20 The reader records the algorithm without verifying the checksum or establishing trust.\n\
          - Times, sums, numbers and names that a file system, an image or a compressed file\n\
          \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
          \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
-         \x20 them, though, which is more together (#115).\n\
-         - A name of a function, or a path that wasn't read, can have letters in the CycloneDX\n\
-         \x20 document that nobody sees or that turn the direction of a text (#59, #112). On the\n\
-         \x20 terminal and in SARIF they are written as numbers.\n\
-         - A project's own Rust crate with the name of a well-known one, such as `digest`, is\n\
-         \x20 taken for that one, so its calls are said to be a library's (#23).\n\
-         - A program with very many long names takes 32 bytes of memory for each byte of its\n\
-         \x20 own (#60).\n\
-         - Archives are opened down to 8 levels, and a program with an archive behind it counts\n\
-         \x20 as two of them (#79). What is further down is named as not read.\n\
-         - Not opened, and named as not read: files packed with lzip (#33), a large 7z inside\n\
-         \x20 of another archive, as in Chrome's installer for Windows (#103), and what comes\n\
-         \x20 behind a damaged folder of a 7z (#90).\n\
-         - Dart programs for macOS that an older Dart made are read without the library behind\n\
-         \x20 them (#94).\n\
-         - An extended attribute of ext4 that Linux would refuse is read all the same (#68).\n",
+         \x20 them, though. See the disk metadata rule in `docs/design.md`.\n\
+         - A Rust crate with a familiar name can be mistaken for a dependency when neither\n\
+         \x20 a workspace path nor a package list identifies it.\n\
+         - Archives are opened down to 8 levels. What is further down is named as not read.\n\
+         - A 7z too large to hold in memory can be read in up to three passes when it\n\
+         \x20 occupies a 7z folder by itself. Other large nested archives may be skipped.\n",
     );
     out
 }

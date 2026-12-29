@@ -235,6 +235,9 @@ pub(super) fn password(name: &str) -> Meaning {
 /// The kind of a key: `RSA`, `ED25519`.
 pub(super) fn key(name: &str) -> Meaning {
     let upper = last(name).to_ascii_uppercase();
+    if upper.starts_with("SLH-DSA-") {
+        return Some(vec![crate::crypto::algorithms::newer_name(&upper)?]);
+    }
     let known = match &*upper {
         "RSA" => "RSA",
         "RSA-PSS" | "RSASSA-PSS" => "RSASSA-PSS",

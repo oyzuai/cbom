@@ -1,18 +1,20 @@
 # Ask a server what cryptography it offers
 
 A file scan can tell you what cryptography a program contains. If you run a
-server, you also need to know what answers at its address. This proposal adds a
+server, you also need to know what answers at its address. The tool has a
 separate command that asks the server and shows which settings its replies reveal,
 including older settings you may want to turn off.
 
-The proposed `oyzu-cbom server example.com:443` writes a text report and a
+The `oyzu-cbom server NAME[:PORT]` command writes a text report or a
 CycloneDX bill of cryptography (CBOM). A TLS reply can show a version, cipher
 suite, key exchange group such as `X25519MLKEM768`, or a certificate sent in the
 clear. An SSH reply can list algorithms advertised before login. Only ask servers
 that you own or have permission to test.
 
-The first implementation covers TLS. The second adds SSH. `scan` reads files
-offline. An address found in a scan never starts a server check.
+The first implementation covers TLS. The SSH wire format below is for a later
+version. The current command refuses `--protocol ssh` and `ssh://` targets
+before lookup. `scan` and `diff` read files offline. An address found in a scan
+never starts a server check.
 
 ![The server command checks its arguments, looks up names, and connects only to checked addresses within fixed limits. A failed lookup leaves a gap in the report. The scan command reads files offline.](servers.svg)
 
@@ -32,8 +34,8 @@ checked-out repository must never choose where the runner connects.
 
 Each target has one DNS name or IP address and can include a decimal port.
 Put brackets around an IPv6 literal when you give a port. TLS is the default
-protocol. Use `--protocol ssh` for SSH. The table below lists the port defaults
-and input limits.
+protocol. The table below lists the port defaults and input limits. The SSH
+default applies when SSH checking is added.
 
 DNS names use ASCII letters, digits, and interior hyphens. Write international
 names in their `xn--` form. Lowercase the name and remove one final dot for
@@ -48,7 +50,10 @@ each distinct DNS name once. Pass the port separately as a numeric service.
 Preserve the machine's hosts file and configured name-service order.
 DNS must query only the given name, with no search suffixes. The configured
 resolver can follow aliases for that name and use private DNS on a VPN.
-If the system lookup cannot guarantee both, report the name as `not reached`.
+The TLS command supports `hosts: files` and `hosts: files dns` on Linux with
+glibc. It checks the hosts file first and uses absolute names for DNS.
+Other name-service configurations report names as `not reached`. IP
+literals remain available on all supported platforms.
 The command uses direct sockets and ignores proxy settings.
 
 Give each lookup its own worker and one-shot channel for the result. Wait for one
@@ -77,18 +82,20 @@ Reject other IPv6 literals with a dotted tail. Apply the range checks to the
 address bytes.
 
 - **Always refused.** IPv4 `0.0.0.0/8`, `169.254.0.0/16`, `224.0.0.0/4`,
-  and `240.0.0.0/4` (including `255.255.255.255`). IPv6 `::`, `fe80::/10`,
-  `ff00::/8`, and the old IPv4-compatible range `::/96` except `::1`.
-  Refuse the translation and tunnel ranges `64:ff9b::/96`, `64:ff9b:1::/48`,
-  `2002::/16`, and `2001::/32`. Refuse directed broadcasts identified by a
-  local interface or route. The command uses ordinary TCP sockets with no
-  broadcast option. It cannot infer a remote subnet or a router's own
-  translation rules from the address alone. [RFC 4291, §2.5.5][ipv6],
+  and `240.0.0.0/4` (including `255.255.255.255`). Eligible IPv6 addresses
+  must be in `2000::/3` (excluding `2002::/16` and `2001::/32`), or in
+  one of the private IPv6 ranges listed below. Everything else is refused.
+  This blocks the known translation ranges `64:ff9b::/96` and
+  `64:ff9b:1::/48`. On Linux the address check refuses broadcast addresses
+  marked by the local routing table. The command uses ordinary TCP sockets
+  with no broadcast option on every platform. It cannot infer a remote
+  subnet from an address alone. [RFC 4291, §2.5.5][ipv6],
   [RFC 6052][translation], [IANA IPv4][iana4], [IANA IPv6][iana6].
 - **Always refused cloud addresses.** Alibaba Cloud metadata `100.100.100.200`
-  and the Azure platform address `168.63.129.16` stay blocked. So do the IPv6
-  addresses for AWS metadata (`fd00:ec2::254`), DNS (`fd00:ec2::253`), and time
-  (`fd00:ec2::123`), Google Cloud metadata (`fd20:ce::254`), and Oracle Cloud
+  and the Azure platform address `168.63.129.16` stay blocked. So does all of
+  `fd00:ec2::/48`, including AWS metadata (`fd00:ec2::254`), DNS
+  (`fd00:ec2::253`), and time (`fd00:ec2::123`). Google Cloud metadata
+  (`fd20:ce::254`) and Oracle Cloud
   metadata (`fd00:c1::a9fe:a9fe`). The IPv4 link-local block
   `169.254.0.0/16` already covers the shared metadata address
   `169.254.169.254` and the AWS time address `169.254.169.123`.
@@ -108,8 +115,10 @@ address bytes.
 
 The example ranges `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, and
 `2001:db8::/32` are allowed for documentation. On a DNS64/NAT64-only
-network, the resolver gives IPv4-only names translated IPv6 addresses that
-this policy refuses. Use a native IPv6 target, by name or literal.
+network, a name that resolves through one of the refused translation prefixes
+will be rejected. A network can use a translation prefix of its own. The
+command cannot recognize that a name leads to an IPv4 address through that
+prefix. Use a native IPv6 target, by name or literal.
 
 Finish the address checks before opening a target connection. A forbidden
 literal rejects the run. For a timely lookup result, read up to the address limit
@@ -118,7 +127,8 @@ within that bound, including the extra address, before deduplicating. A forbidde
 address in that set rejects the run even if the result overflowed. Report overflow
 as `not reached` when every checked address passed.
 Sort by family, IPv4 first, then by address bytes. Pin the first address and
-the port. The dialer accepts only that checked numeric socket address. It
+the port. The dialer accepts only a value made by the address check, with the
+numeric socket address and the decision that let it pass. It
 never looks up the name again, tries a second address, or follows a reply to
 another destination. Check an identical target once. Different names or ports
 that pin to the same IP share that IP's limits.
@@ -151,7 +161,8 @@ of TCP payload bytes read and written, including framing, alerts, and invalid
 bytes. The OS may receive more than the command reads. Close the socket when a
 limit stops the exchange. An exhausted limit prevents new work in its scope. Mark skipped
 offers as `couldn't tell (limit reached)` and targets with no TCP connection
-as `not reached` with their reason.
+as `not reached` with their reason. A target skipped because the whole run
+exhausted its time or byte budget names that limit in its reason.
 
 The planned times assume minimum spacing, include a lookup per name, and count
 the 19 pauses between targets in a full run. Scheduling can take longer. Shared
@@ -167,7 +178,8 @@ no user name, machine name, environment value, or telemetry.
 
 ## How it asks
 
-The first version uses direct TLS and SSH over TCP. STARTTLS for mail, databases,
+The first version uses direct TLS over TCP. The SSH design below also uses
+direct TCP. STARTTLS for mail, databases,
 and LDAP, QUIC, IPsec, and importing testssl.sh or nmap results are outside this
 proposal.
 
@@ -302,7 +314,9 @@ Stop at the first record that requires decryption. [RFC 9846, §§4.2.3–4.2.4,
   2-byte-length signature. Check the group and signature scheme against the offer. Require a
   32-byte X25519 point, or a byte `04` followed by 64 or 96 bytes for P-256 or
   P-384. Check signature framing without verifying the signature. Record the
-  group and signature scheme as observed values.
+  group and signature as observed values. In TLS 1.2 the ECDSA signature field
+  names the signature algorithm and hash. The certificate can identify the
+  signing curve separately.
   Keep the selected version and suite if a later message fails. End after the
   server's empty ServerHelloDone (`0e 00 00 00`), or sooner on failure or a limit.
   Send no ClientKeyExchange, Finished, or answer to CertificateRequest.
@@ -328,7 +342,7 @@ Close without waiting for a reply. If the peer has already closed, framing is
 unsafe, or a limit has expired, close the TCP socket at once.
 [RFC 9846, §6.1][tls13], [RFC 5246, §7.2][tls12].
 
-### SSH identification and algorithm lists
+### SSH identification and algorithm lists (planned)
 
 After connecting, send the ASCII line `SSH-2.0-oyzu_cbom_<version> oyzu-cbom`
 followed by `0d 0a`. Use the build's package version with any hyphens replaced
@@ -426,6 +440,13 @@ identifiers as `scan`. It sets `oyzu-cbom:mode=server` in the document metadata.
 The metadata also records whether you used `--allow-private`. The first version
 has no way to merge this bill into a scan and writes no SARIF.
 
+With no format or output file specified, a terminal gets text and redirected
+output gets CycloneDX. Select either with `--format text` or
+`--format cyclonedx` and use `--output FILE` to write a file.
+The address checks and authentication rules apply to the TLS probes. Output
+paths use the operating system's file access, including network access and
+authentication when writing to remote storage.
+
 Use one entry in CycloneDX `services` per target. Its `endpoints` list identifies
 the target by protocol, name or literal, and port, for example
 `tls://example.com:443`. Use service properties for the pinned address, the
@@ -448,7 +469,8 @@ endpoint. Keep reasons for refused, unknown, and skipped checks in both outputs.
 Keep a `not reached` entry for every target without a completed TCP connection.
 For a failed lookup, keep the target name, port, and protocol with coverage
 `unknown`, the reason, no address, and an empty list of offers sent. Count these
-targets in the summary.
+targets in the summary. Count targets that stopped at a limit too, for example
+`1 of 3 targets stopped at a limit`.
 
 The report includes the targets you supplied and the IP pinned for each target.
 It can describe your internal network. Handle it like other internal documents.
@@ -467,7 +489,8 @@ changing the clock changes only the timestamp shown in both formats.
 
 ### Apply rules to a saved server bill (planned)
 
-Save the server's CycloneDX report, then run the opt-in [rules check](rules.md).
+The current [rules check](rules.md) evaluates file-scan evidence. In the planned
+workflow, save the server's CycloneDX report and check it offline.
 
 ```sh
 oyzu-cbom check server.cdx.json --rules broken-today
@@ -495,7 +518,7 @@ existing behavior.
 
 ### Example and exit codes
 
-This is an excerpt of the proposed text for
+This is an excerpt of the text for
 `oyzu-cbom server --no-legacy example.com alpha.example beta.example`.
 The command reaches two targets. The third lookup times out. The names and IPs
 are examples.
@@ -510,6 +533,7 @@ alpha.example:443 — Asked 192.0.2.11:443
 beta.example:443 — not reached (lookup timed out)
 TLS 1.0, 1.1 and older TLS 1.2 suites not tested (--no-legacy)
 1 of 3 targets not reached
+1 of 3 targets stopped at a limit
 ```
 
 The example returns exit 5 and keeps all three entries in the CBOM.
@@ -524,16 +548,24 @@ The example returns exit 5 and keeps all three entries in the CBOM.
 
 ## What could go wrong
 
-The implementation tests use peers that the test starts on `127.0.0.1` with
-`--allow-private`. Use an injected resolver and dialer to test address decisions
-without live DNS or external connections. Compare the results from local
-containers for OpenSSL, nginx, Go, and OpenSSH with local `openssl s_client`
-or `ssh -vv` only when the reference client can send a matching offer.
-Compare what the initial replies show. Disable external network access in the
-containers. Try a server limited to TLS 1.0 and one limited to TLS 1.1 with
-`-cipher 'ALL:@SECLEVEL=0'` and a separate TLS 1.2 server limited to CBC with
-`-cipher 'ECDHE-RSA-AES128-SHA:@SECLEVEL=0'`. A test of each limit must fail if
-the implementation removes it. [OpenSSL server options][opensslserver].
+The tests start their own peers on `127.0.0.1` with `--allow-private`.
+An injected resolver exercises DNS answers without sending DNS queries.
+The [Linux comparison](../tests/corpus/server-tls-linux.sh) starts OpenSSL,
+nginx, and Go with access to loopback only. It checks selected versions and
+suites against local `openssl s_client` results for TLS 1.0 and 1.1 and
+TLS 1.2 with CBC and GCM. For TLS 1.3, `s_client` checks the fixture's
+configuration with a full handshake. The probe sends an empty key-share list,
+and the script requires the version, suite, and group in the same retry for
+offer 2. Compare initial replies as evidence for the same offer only when the
+reference client can send a matching offer.
+OpenSSH comparison belongs with the SSH implementation.
+[OpenSSL server options][opensslserver].
+
+The [Linux offline check](../tests/server-offline.sh) traces the commands
+and compares file-scan output with the output from a network namespace.
+It tests its detectors with a loopback dial and a lookup stopped before the
+resolver can send anything. Windows and macOS run the source and dependency
+checks.
 
 For TLS 1.3 offers 2–4, use a loopback wire fixture. Capture a HelloRetryRequest
 from a real local TLS server for each offer. Verify the ClientHello bytes,
@@ -545,7 +577,7 @@ reported version, suite, and group. Check that no second ClientHello is sent.
 | A scan connects or a dependency connects for it | Only `src/server/` can resolve names or open sockets. `scan` has no path into that module. `server` never starts another program. | On every platform, check outside `src/server/` for APIs that resolve names or open sockets and for calls that launch network tools. Allow offline IP address parsing. Compare the resolved crate list to one a maintainer approved. Check that the gate accepts A and AAAA parsing and catches a forbidden network call and an extra crate. |
 | A network call escapes the source check | Trace network calls and system lookups separately on the standard Linux runner. A lookup can use a hosts file without a network call. | Trace the full `scan` process tree with `strace -f -e trace=network` over the corpus and all supported options and argument forms. Fail on any network syscall. The trace must catch `server` dialing loopback. The lookup check must catch a lookup answered by a hosts file. Compare scan output byte for byte in a namespace without a network. On macOS and Windows, document that only the source and dependency checks apply. |
 | An argument or a lookup changes where the command connects | Check every address from each usable result and dial only the pinned IP and port. Refuse the run before the first connection if any checked address is forbidden. | Check 20 and 21 targets, name and port bounds, numeric aliases, argument-only input, mapped addresses in both forms, locally directed broadcasts, and a mixed allowed and forbidden answer. Use a resolver whose answer changes if called again. Assert one lookup per distinct name and no second address, stale address, or target dial after preflight rejection. |
-| A name points into the local network or to a cloud service | Private ranges require `--allow-private`. Always-refused addresses stay blocked with that flag. | Resolve a name to `127.0.0.1` and require the flag for it to pass. Test every refused range, the individual cloud addresses including `168.63.129.16` and the blocked IPv6 metadata addresses, and DNS64 answers. Test literals and DNS answers. Assert zero dials for a rejected run and check the private flag in report metadata. |
+| A name points into the local network or to a cloud service | Private ranges require `--allow-private`. Always-refused addresses stay blocked with that flag. | Resolve a name to `127.0.0.1` and require the flag for it to pass. Try every always-refused range and named address, including `100.100.100.200` and `168.63.129.16`, with and without the flag. Test literals, DNS64 answers, and DNS results. Assert zero dials for a rejected run and check the private flag in report metadata. |
 | A lookup stalls or fails | Give each lookup its own deadline and discard answers that arrive late. Keep failed lookups visible while other targets continue. | Test results with 32 and 33 addresses, no answers, and resolver errors. Simulate a lookup that never returns and one that returns after 5 seconds. Probing ends on time. The command skips the late answer and reports the target as `not reached` with exit 5. Supply five names whose lookups would hang. The fifth lookup never starts. Check the reason in text and the CBOM, and confirm that a reachable target keeps its results. |
 | Proxies, credentials, or follow-on protocols leak data | Each connection uses a direct socket and a fixed offer. | Set proxy, TLS key-log, and credential environment traps. Record the outgoing bytes at a loopback peer. Check the exact initial messages and allowed shutdown. Assert zero requests for authentication, application data, redirects, or certificate URLs. |
 | A connection stalls, drips bytes, floods, or hangs up | Check absolute deadlines and both directions of the byte limits. Keep partial evidence. | With a controlled clock and loopback peers, check the 5-second attempt and 45-second IP deadlines, one active socket, and the 250 ms pause. Test byte caps for both protocols and cleanup at the deadline. Use stalling, flooding, slow bytes, and mid-record close. |

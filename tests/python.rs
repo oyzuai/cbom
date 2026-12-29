@@ -25,6 +25,48 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap()
 }
 
+#[test]
+fn only_explicit_false_marks_a_hash_as_declared_non_security() {
+    let answer = scan(
+        "a.py",
+        b"import hashlib
+flag = False
+hashlib.md5(b'', usedforsecurity=False)
+hashlib.md5(b'', usedforsecurity=True)
+hashlib.md5(b'', usedforsecurity=flag)
+hashlib.md5()
+hashlib.new('md5', **{'usedforsecurity': False})
+hashlib.md5(usedforsecurity=False); hashlib.md5()
+opts = {'name': 'md5', 'usedforsecurity': False}
+hashlib.new(**opts)
+hashlib.md5(**{'usedforsecurity': flag})
+hashlib.md5(*{'usedforsecurity': False})
+hashlib.md5(**{'usedforsecurity': False, 'usedforsecurity': True})
+hashlib.md5(usedforsecurity=False).digest()
+",
+    );
+    let md5 = findings(&answer)
+        .iter()
+        .find(|f| f["name"] == "MD5")
+        .unwrap();
+    let calls: Vec<_> = md5["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["evidence"] == "own-call")
+        .collect();
+    assert_eq!(calls.len(), 12, "{answer}");
+    let mut marked = Vec::new();
+    for place in calls {
+        if let Some(flag) = place.get("usedforsecurity") {
+            assert_eq!(flag, false);
+            marked.push(place["line"].as_u64().unwrap());
+        }
+    }
+    marked.sort_unstable();
+    assert_eq!(marked, [3, 7, 8, 10, 14], "{answer}");
+}
+
 /// Everything that is said to be used.
 fn used(answer: &Value) -> BTreeSet<&str> {
     let all = findings(answer).iter().filter(|finding| {
@@ -352,10 +394,11 @@ fn what_cannot_be_told_is_said() {
     );
     is_open("import hashlib\nhashlib.new('sha9')", "not known: sha9");
     is_open("import hashlib\nhashlib.sha9()", "not known yet: sha9");
-    is_open(
+    is(
         "import oqs\noqs.KeyEncapsulation('ML-KEM-768')",
-        "asks oqs for things",
+        &["ML-KEM-768"],
     );
+    is_open("import oqs\noqs.KeyEncapsulation('ML-KEM-999')", chosen);
     is_open(
         "from mycompany_crypto import seal",
         "about cryptography by its name",
@@ -1210,4 +1253,54 @@ fn a_module_of_the_package_itself_is_its_own() {
             );
         }
     }
+}
+
+#[test]
+fn python_wrapper_arguments_follow_callers() {
+    for depth in [1, 2, 4, 8] {
+        for (setup, select, first, second) in [
+            ("", "hashlib.new(x)", "'sha1'", "'sha256'"),
+            ("A = 'sha1'\nB = 'sha256'", "hashlib.new(x)", "A", "B"),
+            ("from enum import Enum as Base\nclass Kind(Base):\n A = 'sha1'\n B = 'sha256'", "hashlib.new(x.value)", "Kind.A", "Kind.B"),
+            ("import enum\nclass Kind(enum.StrEnum):\n A = 'sha1'\n B = 'sha256'", "hashlib.new(x)", "Kind.A", "Kind.B"),
+            ("class Box:\n def __init__(self, n): self.kind = n", "hashlib.new(x.kind)", "Box('sha1')", "Box('sha256')"),
+            ("from dataclasses import dataclass\n@dataclass\nclass Box:\n label: str\n kind: str", "hashlib.new(x.kind)", "Box('md5', 'sha1')", "Box(kind='sha256', label='md5')"),
+            ("", "x()", "hashlib.sha1", "hashlib.sha256"),
+        ] {
+            let mut source = format!("import hashlib\n{setup}\ndef wrap0(x): return {select}\n");
+            for n in 1..depth {
+                source += &format!("def wrap{n}(x): return wrap{}(x)\n", n-1);
+            }
+            let n = depth-1;
+            source += &format!("wrap{n}({first})\nwrap{n}({second})\n");
+            is(&source, &["SHA-1", "SHA-256"]);
+        }
+    }
+}
+
+#[test]
+fn python_wrapper_arguments_need_known_values() {
+    for source in [
+        "from enum import Enum\nclass Kind(Enum):\n A = 'sha1'\ndigest(Kind.A)",
+        "from dataclasses import dataclass\n@dataclass\nclass Box:\n kind: str\n label: str\ndigest(Box('sha1', wrong='x').kind)",
+        "class Kind:\n A = 'sha1'\ndigest(Kind.A.value)",
+        "from enum import Enum\nclass Kind(Enum):\n A = setting()\ndigest(Kind.A.value)",
+        "def dataclass(x): return x\n@dataclass\nclass Box:\n kind: str\ndigest(Box('sha1').kind)",
+        "from dataclasses import dataclass\n@dataclass\nclass Box:\n kind: str\ndigest(Box(*args).kind)",
+        "def relay(*args): return hashlib.new(*args)\nrelay('sha1')",
+    ] {
+        let source = format!("import hashlib\ndef digest(n): return hashlib.new(n)\n{source}");
+        is_open(&source, "an algorithm is chosen when it runs");
+        assert!(used(&scan("a.py", source.as_bytes())).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn python_wrapper_arguments_cross_modules() {
+    let answer = packed("project.zip", &[
+        ("types_here.py", "from enum import Enum\nfrom dataclasses import dataclass\nclass Kind(Enum):\n A = 'sha256'\n@dataclass\nclass Box:\n kind: str\n"),
+        ("helper.py", "import hashlib\ndef digest(box): return hashlib.new(box.kind)\n"),
+        ("main.py", "from types_here import Box, Kind\nfrom helper import digest as choose\nchoose(Box(kind=Kind.A.value))\n"),
+    ]);
+    assert_eq!(used(&answer), BTreeSet::from(["SHA-256"]), "{answer}");
 }

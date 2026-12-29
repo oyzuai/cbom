@@ -207,6 +207,14 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – | – |
 | C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – | – |
+| Newer algorithms in Python | oqs, pqcrypto and cryptography | Yes | – | – | 2 of 2 | 2 of 2 | – | – | – | – | – |
+| Newer algorithms in JavaScript | liboqs-node and WebCrypto | Yes | – | – | 2 of 2 | 1 of 1 | – | – | – | – | – |
+| Newer algorithms in TypeScript | Noble hybrid and SLH-DSA, jose | Yes | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
+| Newer algorithms in Ruby | OpenSSL key names | Yes | – | – | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| Newer algorithms in PHP | OpenSSL via direct FFI calls | In part, and it says so | – | – | 1 of 1 | – | – | – | – | – | – |
+| Newer algorithms in Rust | RustCrypto, pqcrypto and oqs paths | Yes | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
+| Newer algorithms in C and C++ | Linux imports of liboqs, wolfSSL and OpenSSL | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
+| Newer algorithms in C and C++ | Direct calls with library headers | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | System cryptography libraries | Library for Linux with LibTomCrypt | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | System cryptography libraries | Program for Linux with LibTomCrypt, whose descriptor is copied into it | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | System cryptography libraries | Library for Linux with Crypto++ | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
@@ -489,8 +497,16 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
+| C and C++ explicit parameters and hybrid groups | Imports and direct calls, no runtime choices | **Started** | **Started** |
 | Post-quantum and stateful algorithms in Java and Kotlin | Classes and jars | Not yet | **Started** |
-| Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | See Languages | Not yet | Not yet |
+| Newer algorithms in Python | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in JavaScript | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in TypeScript | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in Ruby | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in PHP | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in Rust | Source paths | Not yet | **Started** |
+| Post-quantum, stateful and hybrid calls in Go | See Languages | Not yet | Not yet |
+| Post-quantum, stateful and hybrid calls in C# | See Languages | Not yet | Not yet |
 
 ### Packages and apps
 
@@ -549,10 +565,12 @@ An answer says what wasn't read. These are the places that are known where it do
 so a file is said to be read completely and has cryptography that isn't listed.
 Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
-- C and C++ source that connects with a library that brings TLS itself is only listed
-  as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
+- C and C++ source covers direct libcurl, cpr, Qt, cpp-httplib, POCO,
+  Boost SSL, cpprestsdk, libwebsockets, Mongoose and gRPC calls and explicit
+  TLS settings in libpq, MySQL and hiredis. Indirect includes, wrappers and
+  settings passed across files can still be missed (#40). Rust clients include
   `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
-  connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).
+  connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.
 - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
   mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
   (#46). A client with OpenSSL that never asks for the check has none either, and that
@@ -563,23 +581,27 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 - nginx and Apache don't check the certificate of a server behind them unless they are
   told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with
   `none` or `optional_no_ca`, is written (#46).
-- In C and C++ source, a call can be taken for a declaration if the braces of its
-  function come from another file or a macro (#83).
-- Bytes behind the end of a program for Windows that has no code of its own aren't
-  told (#95). For other programs the answer always says that they were read in part.
-- Times and sums that nothing checks, in gzip, Zstandard, LZ4 and vhdx files, cabinets
-  and the tables of numbers in an msi, can be made to hold something (#48, #80, #81,
-  #114). So can the times, numbers and marks that a file system keeps of each file
-  (#115).
-- Extended attributes that a tar has of its files aren't told (#49), nor the sums that
-  packages keep of their files (#32).
-- On Windows, a file that someone else changes while it is read, and then gives its
-  old time, can have the digest of other contents than those that were read (#67).
+- In C and C++ source, a call can still look like a declaration when a macro
+  supplies the braces and there is no visible return statement.
 
 ## Known limits
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- CSV lists recorded places and unread parts up to 64 MiB. Markdown counts
+  rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields
+  in properties. See [the output formats](docs/output.md).
+- Wi-Fi inventory covers explicit ciphers and authentication in
+  `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,
+  iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,
+  management frame protection and a passphrase alone do not select a cipher.
+  802.1X is recorded as TLS without identifying the negotiated EAP method.
+  Defaults, negotiated suites and credentials are outside this inventory.
+- In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,
+  Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven
+  dependencies identify known cryptography libraries. Go sums must match go.mod.
+  A lock record alone names a library without proving a call. Aliases, calculated
+  versions and alternate layouts may be missed.
 - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
   arrays. An unknown receiver or an argument chosen at run time can leave the call open.
 - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
@@ -588,6 +610,22 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and
   `clojure.java.shell/sh`, are not read as address or command uses yet. Known
   cryptographic names in Scala structural method lookups are reported as open.
+- WireGuard configuration with both `[Interface]` and `[Peer]` identifies
+  the fixed X25519, ChaCha20-Poly1305 and BLAKE2s suite
+  ([WireGuard protocol](https://www.wireguard.com/protocol/)).
+- [OpenVPN 2.6](https://openvpn.net/community-docs/community-articles/openvpn-2-6-manual.html)
+  profiles (`.ovpn`, OpenVPN `.conf` and distinctive options in plain
+  `.conf`) report cipher, data-ciphers, data-ciphers-fallback, auth,
+  tls-version-min, tls-cipher, tls-ciphersuites, dh and ecdh-curve.
+  List positions start at 1, including the 2.4 name `ncp-ciphers`.
+  Optional entries are candidates. No negotiation or defaults are inferred.
+  Embedded certificates and keys use the existing material reader.
+- [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)
+  settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and
+  triple-DES encryption types in default ticket, permitted and supported
+  lists. Salt types and MAC truncation are outside this inventory.
+  Enabling `allow_weak_crypto` permits choices without selecting any,
+  so the report explains this limit. Includes are not followed.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - A tar that ends exactly between two of its files looks like a whole one,
@@ -601,6 +639,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
+- Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors
+  and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration
+  at each call, including a known `**` dictionary. Variables used as flags,
+  ambiguous dictionaries and runtime choices give no declaration.
 - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
@@ -642,6 +684,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Java that opens an address is known by a list of what does that in Java
   itself and in well known libraries. A library that isn't in it can connect
   with TLS without being listed.
+- Python follows digest choices across calls, including text values of Enum and
+  StrEnum members and plain data classes with up to 64 required fields annotated
+  str, bytes, bool or int. Generated constructors with defaults or inheritance,
+  argument unpacking and dynamically selected members can leave the choice open.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - The source of C is read as C99 or later, where `//` starts a comment.
@@ -654,44 +700,32 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A program put behind the end of a picture is taken for a part of the picture.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
-- The sums in LZ4 and Zstandard files, dmg images, packages, cabinets and vhdx
-  disks are not checked, so a change there isn't noticed. What is in them is read
-  as it is.
+- The sums in dmg images and packages are not checked, so a change there
+  is not noticed. What is in them is read as it is.
 - A disk image that changes while it is read is told by its size and its times. On
   a file system that only keeps whole seconds, two changes in one second are one.
 - What was deleted from a file system, such as in blocks that no file has, is not
   looked at. Nor is what APFS keeps of older states of the disk, and of which
   blocks are free. What stands behind the end of a file in its last block is
   looked at in the file systems of macOS only.
-- The extended attributes that a tar has of its files are not looked at.
-- What stands between the files that .NET, Bun, Deno or Node pack into a program,
-  the names that an old Windows program keeps for debugging, and the numbers in
-  the tables of an msi are not files, and nothing says that they weren't read.
-- Of the signature of a Windows program or an msi only the certificates are listed,
-  not the sums that it is made of. Whether it is right is not looked at (#82),
+- What stands between the files that .NET, Bun, Deno or Node pack into a program
+  and the names that an old Windows program keeps for debugging are not files,
+  and nothing says that they were not read.
+- For a Windows program or an msi, the certificates and algorithms of a signature
+  are listed. Whether the signature is right is not looked at,
   so what has the size of a key, a signature or a sum in the place of one is taken
   for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and
   a small private key fits in once it is packed. Nor is anything found that was
   cut into pieces of up to 21 bytes, or written as a text of its own kind.
-- The sums that packages keep of their files, such as `md5sums` in a deb and the
-  digests in the headers of an rpm, are cryptography in use that isn't listed. So
-  are the sums of files that Linux keeps in their attributes.
+- Package checksum inventory covers Debian md5sums, RPM header, payload and file
+  digests, Arch .MTREE and Alpine PAX checksums, plus Linux IMA and EVM attributes.
+  The reader records the algorithm without verifying the checksum or establishing trust.
 - Times, sums, numbers and names that a file system, an image or a compressed file
   has of its parts are not files, and nothing says that they weren't read. None
   is longer than 32 bytes but for the names. A disk with many files has many of
-  them, though, which is more together (#115).
-- A name of a function, or a path that wasn't read, can have letters in the CycloneDX
-  document that nobody sees or that turn the direction of a text (#59, #112). On the
-  terminal and in SARIF they are written as numbers.
-- A project's own Rust crate with the name of a well-known one, such as `digest`, is
-  taken for that one, so its calls are said to be a library's (#23).
-- A program with very many long names takes 32 bytes of memory for each byte of its
-  own (#60).
-- Archives are opened down to 8 levels, and a program with an archive behind it counts
-  as two of them (#79). What is further down is named as not read.
-- Not opened, and named as not read: files packed with lzip (#33), a large 7z inside
-  of another archive, as in Chrome's installer for Windows (#103), and what comes
-  behind a damaged folder of a 7z (#90).
-- Dart programs for macOS that an older Dart made are read without the library behind
-  them (#94).
-- An extended attribute of ext4 that Linux would refuse is read all the same (#68).
+  them, though. See the disk metadata rule in `docs/design.md`.
+- A Rust crate with a familiar name can be mistaken for a dependency when neither
+  a workspace path nor a package list identifies it.
+- Archives are opened down to 8 levels. What is further down is named as not read.
+- A 7z too large to hold in memory can be read in up to three passes when it
+  occupies a 7z folder by itself. Other large nested archives may be skipped.
