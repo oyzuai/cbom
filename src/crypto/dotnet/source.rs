@@ -713,6 +713,7 @@ struct Follower<'a> {
     reached: RefCell<HashSet<At>>,
     /// Whether a call of BCrypt.Net was seen in the file that is read.
     has_bcrypt: Cell<bool>,
+    open_bcrypt: Cell<bool>,
     basic_unbound: Cell<bool>,
 }
 
@@ -799,6 +800,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         inner: RefCell::default(),
         reached: RefCell::default(),
         has_bcrypt: Cell::new(false),
+        open_bcrypt: Cell::new(false),
         basic_unbound: Cell::new(false),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
@@ -903,10 +905,9 @@ impl<'a> Follower<'a> {
         name.split('.').map(|part| self.words.find(part)).collect()
     }
 
-    /// Say that a file names BCrypt.Net, when no call of it was seen there: it can be
-    /// called by its name in a text, or through what isn't told.
+    /// Say that a file names BCrypt.Net when its uses cannot all be resolved.
     fn bcrypt(&self, into: &mut Cryptography, file: usize) {
-        if self.has_bcrypt.get() {
+        if self.has_bcrypt.get() && !self.open_bcrypt.get() {
             return;
         }
         for library in BCRYPT {
@@ -1672,6 +1673,7 @@ impl<'a> Follower<'a> {
     /// What the methods of a file use.
     fn uses(&mut self, into: &mut Cryptography, file: usize) {
         self.has_bcrypt.set(false);
+        self.open_bcrypt.set(false);
         self.finds(into, file);
         self.bcrypt(into, file);
     }
@@ -3002,7 +3004,27 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 let line = self.all.line(self.node);
                 Value::of(line.first().cloned().unwrap_or_else(Type::unknown))
             }
-            What::Name(TYPEOF | SIZEOF | NAMEOF) if self.ahead(1) == What::Sign(b'(') => {
+            What::Name(TYPEOF) if self.ahead(1) == What::Sign(b'(') => {
+                self.at += 1;
+                let close = self.close();
+                self.at += 1;
+                let is_bcrypt = self.written(false).is_some_and(|(written, end)| {
+                    end == close
+                        && self
+                            .all
+                            .known(&self.resolve(&written))
+                            .is_some_and(|known| {
+                                let ty = &API.types[known];
+                                super::bcrypt_type(ty.space, ty.name)
+                            })
+                });
+                if is_bcrypt {
+                    self.bcrypt_reference();
+                }
+                self.at = close + 1;
+                Value::unknown()
+            }
+            What::Name(SIZEOF | NAMEOF) if self.ahead(1) == What::Sign(b'(') => {
                 self.at += 1;
                 self.at = self.close() + 1;
                 Value::unknown()
@@ -3722,6 +3744,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         is_end.then(|| (types.collect(), end))
     }
 
+    fn bcrypt_reference(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            self.all.open_bcrypt.set(true);
+            reader.into.missed(
+                &reader.place.location,
+                ".NET has a BCrypt reference whose use is not known",
+            );
+        }
+    }
+
     /// A method that is called without saying whose it is.
     fn called(&mut self, name: Word, types: &[Type], line: u32) -> Value {
         if let Some(of) = self.inner.get(&name).cloned() {
@@ -3972,12 +4004,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         };
         let ty = &API.types[known];
         if super::bcrypt_type(ty.space, ty.name) {
-            if let Some(reader) = &mut self.reader {
-                reader.into.missed(
-                    &reader.place.location,
-                    ".NET has a BCrypt member reference whose use is not known",
-                );
-            }
+            self.bcrypt_reference();
             return Value::unknown();
         }
         let line_of = || API.line(known).map(|at| &API.types[at]);
@@ -4060,6 +4087,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 });
                 let has_import = is_identity
                     && is_service_collection
+                    && all.budget.spend(all.usings[self.file].len()).is_some()
                     && all
                         .path(settings::DEPENDENCY_INJECTION)
                         .is_some_and(|path| {
@@ -4507,6 +4535,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let ty = &API.types[of];
             if super::bcrypt_type(ty.space, ty.name) {
                 if let Some(reader) = &mut self.reader {
+                    self.all.open_bcrypt.set(true);
                     let name = short(name);
                     reader.into.missed(
                         &reader.place.location,

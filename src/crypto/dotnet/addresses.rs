@@ -1166,15 +1166,27 @@ impl Run<'_, '_> {
                     }
                 } else if super::is_password_call(member) {
                     let index = if super::bcrypt_password(member) {
-                        1
+                        if is_new || shape.has_object || shape.returns_first != TEXT {
+                            None
+                        } else {
+                            match (member.name.as_str(), shape.arguments.as_slice()) {
+                                ("EnhancedHashPassword", [TEXT, 0x11, 0x08]) => Some(2),
+                                ("EnhancedHashPassword", [TEXT, 0x08] | [TEXT, 0x08, 0x11])
+                                | ("HashPassword", [TEXT, 0x08] | [TEXT, 0x08, 0x02])
+                                | ("HashString", [TEXT, 0x08]) => Some(1),
+                                _ => None,
+                            }
+                        }
                     } else if member.name == "set_IterationCount" {
-                        0
+                        Some(0)
                     } else if member.name == ".ctor" || shape.arguments.get(2) == Some(&0x08) {
-                        2
+                        Some(2)
                     } else {
-                        3
+                        Some(3)
                     };
-                    if shape.arguments.get(index) == Some(&0x08) {
+                    if let Some(index) =
+                        index.filter(|&index| shape.arguments.get(index) == Some(&0x08))
+                    {
                         let own = given.len() - shape.arguments.len();
                         if let Some(number) = given.get(own + index).and_then(|value| value.number)
                         {

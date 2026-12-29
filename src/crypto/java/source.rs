@@ -193,7 +193,13 @@ struct Follower<'a> {
     /// they have. It is made when it is first needed.
     changed: Option<HashSet<At>>,
     password_fields: Option<BTreeMap<At, Option<(usize, Id)>>>,
-    password_setters: BTreeMap<usize, Option<BTreeSet<u32>>>,
+    password_setters: BTreeMap<usize, Option<PasswordSetters>>,
+}
+
+#[derive(Default)]
+struct PasswordSetters {
+    calls: BTreeSet<u32>,
+    instances: BTreeSet<Name>,
 }
 
 struct Signature {
@@ -1962,6 +1968,21 @@ impl<'a> Follower<'a> {
             })
             .collect();
         if fits.is_empty() {
+            if arguments.len() == 1 && program.name(about.name) == "setAlgorithm" {
+                let receiver = if owner == nowhere && about.on.is_none() && about.receiver.is_none()
+                {
+                    unit.classes[class as usize].path
+                } else {
+                    owner
+                };
+                if let Some(parent) = self.line(receiver).iter().skip(1).find(|&&parent| {
+                    !self.all.classes.contains_key(&parent)
+                        && password::encoder(program.name(parent))
+                            == Some(password::Encoder::Pbkdf2)
+                }) {
+                    return Target::Outside(*parent);
+                }
+            }
             return Target::Outside(owner);
         }
         // `make(String)` and not `make(int)`, where the argument tells.
@@ -4643,7 +4664,7 @@ impl<'a> Follower<'a> {
         if !self.password_setters.contains_key(&file) {
             let setters = (|| {
                 let unit = self.unit(file);
-                let mut receivers = BTreeSet::new();
+                let mut setters = PasswordSetters::default();
                 for (number, setter) in (0..).zip(&unit.calls) {
                     self.budget.spend(1)?;
                     if program.name(setter.name) != "setAlgorithm"
@@ -4653,20 +4674,36 @@ impl<'a> Follower<'a> {
                     {
                         continue;
                     }
-                    let receiver = self.password_value(file, setter.on?)?;
-                    let Node::Call(made) = unit.node(receiver) else {
-                        return None;
+                    let receiver = match setter.on.or(setter.receiver) {
+                        Some(receiver) => unit.node(self.password_value(file, receiver)?),
+                        None => Node::This,
                     };
-                    unit.calls[made as usize].made?;
-                    receivers.insert(made);
+                    match receiver {
+                        Node::Call(made) => {
+                            unit.calls[made as usize].made?;
+                            setters.calls.insert(made);
+                        }
+                        Node::This => {
+                            let class = unit.methods[setter.method as usize].class;
+                            setters.instances.insert(unit.classes[class as usize].path);
+                        }
+                        _ => return None,
+                    }
                 }
-                Some(receivers)
+                Some(setters)
             })();
             self.password_setters.insert(file, setters);
         }
-        self.password_setters[&file]
-            .as_ref()
-            .is_none_or(|receivers| receivers.contains(&call))
+        self.password_setters[&file].as_ref().is_none_or(|setters| {
+            let unit = self.unit(file);
+            let about = &unit.calls[call as usize];
+            let class = unit.methods[about.method as usize].class;
+            setters.calls.contains(&call)
+                || matches!(program.name(about.name), "<super>" | "<this>")
+                    && setters
+                        .instances
+                        .contains(&unit.classes[class as usize].path)
+        })
     }
 
     fn password_argument(&self, program: &mut Program, file: usize, id: Id) -> password::Argument {

@@ -968,17 +968,26 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 match assembly.members.get(&token) {
                     Some(member) if key_derivation(member) => {
                         if method.code[offset] == 0x28 {
-                            let mut place = reader.place.clone();
-                            place.symbol = "KeyDerivation.Pbkdf2".to_owned();
-                            key_derivations.push(((index, offset), place));
+                            let at = (index, offset);
+                            file.budget.spend(std::mem::size_of_val(&at)).ok_or(SPENT)?;
+                            key_derivations.push(at);
                         } else {
                             reader.unsure(member, "is not followed as a direct call");
                         }
                     }
                     Some(member) => {
                         reader.member(member, number, bits, text.as_deref(), None);
-                        if let Some(found) = reader.derived.take() {
-                            derived.push(((index, offset), member, found));
+                        let found = reader.derived.take();
+                        if bcrypt_type(&member.namespace, &member.kind)
+                            && method.code[offset] != 0x28
+                        {
+                            reader.unsure(member, "is not followed as a direct call");
+                        } else if let Some(algorithm) = found {
+                            let work = ((index, offset), token, algorithm);
+                            file.budget
+                                .spend(std::mem::size_of_val(&work))
+                                .ok_or(SPENT)?;
+                            derived.push(work);
                         }
                     }
                     None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
@@ -1032,8 +1041,22 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     }
     // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
-    for (at, place) in key_derivations {
-        let work = openings.password.get(&at);
+    let mut caller = (usize::MAX, String::new());
+    let mut place = |index: usize, symbol: String| {
+        if index != caller.0 {
+            caller = (index, assembly.methods[index].caller());
+        }
+        Occurrence {
+            evidence,
+            location: file.path.to_owned(),
+            line: None,
+            symbol,
+            caller: Some(caller.1.clone()),
+            source: None,
+        }
+    };
+    for (method, offset) in key_derivations {
+        let work = openings.password.get(&(method, offset));
         let digest = match work.and_then(|work| work.prf) {
             Some(0) => Some("SHA-1"),
             Some(1) => Some("SHA-256"),
@@ -1049,18 +1072,28 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 .expect("known password derivation")
                 .with(digest),
             None,
-            place,
+            place(method, "KeyDerivation.Pbkdf2".to_owned()),
             Box::new([("iterations", WorkValue::number(iterations))]),
         );
     }
-    for (at, member, (algorithm, place)) in derived {
+    for (at, token, algorithm) in derived {
+        let member = &assembly.members[&token];
         let iterations = openings
             .password
             .get(&at)
             .and_then(|work| work.iterations)
             .map(i64::from);
-        if let Some(work) = password_work(member, iterations, assembly.made_for) {
-            into.give_work(algorithm, place, Box::new([work]));
+        if let Some((key, mut work)) = password_work(member, iterations, assembly.made_for) {
+            if bcrypt_password(member)
+                && matches!(work, WorkValue::Default)
+                && !assembly.shapes.get(&token).is_some_and(|shape| {
+                    !shape.has_object && shape.arguments == [0x0e] && shape.returns_first == 0x0e
+                })
+            {
+                work = WorkValue::AtRuntime;
+            }
+            let symbol = format!("{}.{}", member.kind, member.name);
+            into.give_work(algorithm, place(at.0, symbol), Box::new([(key, work)]));
         }
     }
     if openings.is_handed {
@@ -1319,7 +1352,7 @@ struct Reader<'a> {
     /// The mode is set on a cipher that was made before.
     cipher: Option<Algorithm>,
     /// What the last call was told as, if it stretches a password.
-    derived: Option<(Algorithm, Occurrence)>,
+    derived: Option<Algorithm>,
 }
 
 impl Reader<'_> {
@@ -1510,7 +1543,7 @@ impl Reader<'_> {
         });
         let algorithm = algorithm.with(parameter);
         if is_password_call(member) {
-            self.derived = Some((algorithm, place.clone()));
+            self.derived = Some(algorithm);
         }
         let finding = self
             .into
