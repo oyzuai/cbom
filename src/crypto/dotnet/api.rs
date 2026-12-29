@@ -2,6 +2,7 @@
 //! members, and what these take and give back. An assembly says all of that at
 //! each call. In source only the compiler knows.
 
+use super::libraries;
 use std::{
     collections::{HashMap, HashSet},
     sync::LazyLock,
@@ -19,6 +20,7 @@ pub(super) struct Type {
     pub base: Option<usize>,
     pub members: HashMap<&'static str, Vec<Overload>>,
     pub constants: HashMap<&'static str, Constant>,
+    pub library: bool,
 }
 
 pub(super) struct Overload {
@@ -100,6 +102,7 @@ pub(super) static API: LazyLock<Api> = LazyLock::new(|| {
                 base: None,
                 members: HashMap::new(),
                 constants: HashMap::new(),
+                library: false,
             });
             continue;
         };
@@ -134,6 +137,49 @@ pub(super) static API: LazyLock<Api> = LazyLock::new(|| {
     for (at, base) in bases.into_iter().enumerate() {
         api.types[at].base = api.by_path.get(&whole(base)).copied();
     }
+    for owner in libraries::owners() {
+        api.telling.insert(owner.name);
+        let at = if let Some(&at) = api.by_path.get(owner.path) {
+            at
+        } else {
+            let at = api.types.len();
+            api.by_path.insert(owner.path.into(), at);
+            api.types.push(Type {
+                path: owner.path.into(),
+                space: owner.space,
+                name: owner.name,
+                base: None,
+                members: HashMap::new(),
+                constants: HashMap::new(),
+                library: true,
+            });
+            at
+        };
+        let of = &mut api.types[at];
+        for (rules, getter) in [(owner.class.methods, false), (owner.class.constants, true)] {
+            for rule in rules {
+                let gives = rule.returns.map_or("", libraries::text);
+                for symbol in rule.symbols {
+                    let name = libraries::text(symbol);
+                    let name = if getter {
+                        Box::leak(format!("get_{name}").into_boxed_str())
+                    } else {
+                        name
+                    };
+                    of.members.entry(name).or_insert_with(|| {
+                        vec![Overload {
+                            takes: Vec::new(),
+                            gives,
+                            extends: false,
+                            has_value: false,
+                        }]
+                    });
+                }
+            }
+        }
+    }
+    // The receiver can be named by a global alias in another file.
+    api.telling.extend(libraries::call_names());
     api
 });
 
@@ -157,6 +203,7 @@ fn space(path: &'static str, before: &HashMap<Box<str>, usize>) -> &'static str 
 /// Whether .NET has something for cryptography by this name.
 pub(super) fn is_telling(name: &str) -> bool {
     API.telling.contains(name)
+        || libraries::is_telling(name)
         || super::checks::is_telling(name)
         || super::addresses::is_telling(name)
         // They start programs, such as `openssl`.

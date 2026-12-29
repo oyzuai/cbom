@@ -190,7 +190,7 @@
   {
     "name": "dotnet",
     "runs": 5000,
-    "reads": ["crypto/dotnet"],
+    "reads": ["crypto/dotnet", "crypto/library_meanings"],
     "names": ["A.dll", "a.exe", "app.config", "A.deps.json", "A.runtimeconfig.json"],
     "source": ["A.cs", "A.csproj", "A.vb"],
     "seeds": ["tests/corpus/built/*.dll", "tests/corpus/built/*.exe",
@@ -261,6 +261,19 @@
       "_ZN4core", "_RNvC", "library/core/src/", "use sha2::{Digest, Sha256};", "fn main() {",
       "r#\"", "'a", "macro_rules! ", "#[cfg(test)]", "[dependencies]\n", "Sha1::new()", "impl ",
       "::<", "rediss://", "ssl-mode", "Transport::tls_with_config"]
+  },
+  {
+    "name": "dns",
+    "runs": 10000,
+    "reads": ["crypto/dns"],
+    "names": ["db.example.org", "example.zone", "named.root.key", "named.conf", "Kexample.+008+00000.private", "anything"],
+    "seeds": ["tests/corpus/built/db.dnssec-example", "tests/corpus/built/clean-dns.zone",
+      "tests/corpus/built/planted-dnssec.conf", "tests/corpus/built/clean-dnssec.conf"],
+    "words": ["$ORIGIN example.\n", "$TTL 1h\n", "$INCLUDE ", "$GENERATE ", " IN DNSKEY ",
+      " CDNSKEY ", " IN DS ", " CDS ", " RRSIG ", " NSEC3 ", " NSEC3PARAM ", " TLSA ",
+      " SSHFP ", " TYPE48 \\# ", "(\n", ") ;", "key \"example\" {", "algorithm hmac-md5;",
+      "secret \"", "};", "view \"external\" {", "/*", "*/", " KEYDATA ", " IN TXT ",
+      "v=DKIM1; k=ed25519; p=", "Private-key-format: v1.3\nAlgorithm: ", "Modulus: "]
   },
   {
     "name": "settings",

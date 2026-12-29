@@ -6,6 +6,7 @@
 //! program was built with stays in it with its names, until it is stripped of
 //! them, and then only that it is there can be told.
 
+mod aot;
 mod apple;
 mod calls;
 mod lines;
@@ -132,7 +133,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
-    match Names::read(&object, file) {
+    let names = match Names::read(&object, file) {
         Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
             super::libraries::native_links(
@@ -141,12 +142,16 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
                 names.needs.iter().take(MAX_NEEDS).map(String::as_str),
             );
             into.needs_libraries(&object, file, &names);
-            found(into, file, &object, &names, rust.as_ref());
+            found(into, file, &object, &names, rust.as_ref(), code);
+            Some(names)
         }
         // What is Rust was read.
-        Err(why) if rust.is_some() => into.missed(file.path, why),
+        Err(why) if rust.is_some() => {
+            into.missed(file.path, why);
+            None
+        }
         Err(why) => return Err(why),
-    }
+    };
     apple::signed(into, file);
     if is_dart {
         // Texts behind the program are none of its own.
@@ -162,6 +167,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Contents::Missing => into.missed(file.path, EMPTY),
         Contents::There => into.missed(file.path, OWN_CODE),
         Contents::None => {}
+    }
+    if let Some(names) = names {
+        if let Err(why) = aot::read(into, file, &object, &names) {
+            into.missed(file.path, why);
+        }
     }
     Ok(())
 }
@@ -278,6 +288,9 @@ struct Names {
     has: BTreeMap<String, u64>,
     /// Libraries with cryptography, of which it calls functions by number.
     by_number: BTreeSet<String>,
+    /// A real import of the entry point that takes a CNG algorithm identifier.
+    bcrypt_open: bool,
+    sbom: aot::Sbom,
     loaders: BTreeSet<&'static str>,
     /// Whether some that it calls could not be read.
     is_unclear: bool,
@@ -297,6 +310,8 @@ impl Names {
             offers: BTreeSet::new(),
             has: BTreeMap::new(),
             by_number: BTreeSet::new(),
+            bcrypt_open: false,
+            sbom: aot::Sbom::default(),
             loaders: BTreeSet::new(),
             is_unclear: false,
             needs: Vec::new(),
@@ -329,6 +344,7 @@ impl Names {
             if symbol.is_undefined() {
                 names.calls.insert(plain(name));
             } else if symbol.is_definition() {
+                names.sbom.symbol(name, symbol.address());
                 let is_code = symbol.kind() == SymbolKind::Text;
                 // Those it offers stay when the others are taken out. A program
                 // for macOS has both in one list.
@@ -351,6 +367,9 @@ impl Names {
             let name = symbol.name();
             let name = String::from_utf8_lossy(name.name().unwrap_or_default());
             file.budget.spend(name.len() + 32).ok_or(WORK)?;
+            if let object::ExportTarget::Address { address } = symbol.target() {
+                names.sbom.symbol(&name, address);
+            }
             names.offers.insert(plain(&name));
         }
         if object.format() == object::BinaryFormat::Pe {
@@ -477,6 +496,10 @@ impl Names {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
+            self.bcrypt_open |=
+                name == aot::CNG_OPEN.as_bytes() && library.eq_ignore_ascii_case("bcrypt.dll");
+            self.calls
+                .insert(String::from_utf8_lossy(name).into_owned());
             let name = String::from_utf8_lossy(name).into_owned();
             if calls::windows_loader_library(library.as_bytes()) {
                 self.loaders.extend(
@@ -541,6 +564,7 @@ fn found(
     object: &object::File,
     names: &Names,
     rust: Option<&rust::Callers>,
+    contents: Contents,
 ) {
     let code = Code::read(object, file.bytes.len(), file.budget);
     let used = match is_dependency(file.path, is_library(object, file)) {
@@ -732,6 +756,7 @@ fn found(
         .flat_map(|(_, calls)| calls.iter().map(|call| call.at))
         .collect();
     let lines = lines::of(object, &at, file.budget);
+    let include_wide = contents != Contents::None;
     let mut chooses = false;
     let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
@@ -829,7 +854,7 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && (*by != By::WideName || include_wide);
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
                     let told = match by {
@@ -888,7 +913,7 @@ fn found(
                 any = true;
             }
             Some(Meaning::Chooses(_, by)) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && (by != By::WideName || include_wide);
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
@@ -940,7 +965,7 @@ fn found(
 
     // Where a name decides, those in the file are what it can be.
     if chooses {
-        for (text, all) in candidates(object, file) {
+        for (text, all) in candidates(object, file, include_wide) {
             for (algorithm, _) in all {
                 into.found(
                     algorithm,
@@ -1341,11 +1366,15 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 }
 
 /// Texts of the file that are the name of an algorithm and nothing else.
-fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
+fn candidates(
+    object: &object::File,
+    file: &File,
+    include_wide: bool,
+) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text, _| {
-        if text.len() > 48 || found.contains_key(text) {
+    texts(object, file, |text, address| {
+        if (!include_wide && address.is_none()) || text.len() > 48 || found.contains_key(text) {
             return;
         }
         let mut all = spelled(text);
