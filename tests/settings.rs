@@ -2759,11 +2759,17 @@ fn wifi_windows_profile_uses_the_explicit_encryption() {
         places(&multiline, "AES-CCM-128"),
         [("encryption".into(), 5)]
     );
-    let split = profile("AES<!-- -->PRIVATE_MARKER");
-    let answer = scan("net.xml", &split);
-    assert!(names(&answer).is_empty(), "{answer}");
-    assert!(unread(&answer).contains("encryption"), "{answer}");
-    assert!(!written("net.xml", &split).contains("PRIVATE_MARKER"));
+    for field in [
+        "AES<!-- -->PRIVATE_MARKER",
+        "AES<part>PRIVATE_MARKER</part>",
+        "",
+    ] {
+        let split = profile(field);
+        let answer = scan("net.xml", &split);
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(unread(&answer).contains("encryption"), "{answer}");
+        assert!(!written("net.xml", &split).contains("PRIVATE_MARKER"));
+    }
     let bad = profile("PRIVATE_MARKER");
     let answer = scan("net.xml", &bad);
     assert!(unread(&answer).contains("encryption"), "{answer}");
