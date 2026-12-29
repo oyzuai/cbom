@@ -5631,8 +5631,7 @@
         "node",
         "node-library"
       ],
-      "coverage": "partial",
-      "unread": ["uses TLS options that could not be read"],
+      "coverage": "covered",
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       },
