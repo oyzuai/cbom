@@ -482,3 +482,31 @@ fn a_text_report_keeps_runtime_notes_separate() {
     assert!(output.matches("  Note: ").count() >= 15);
     assert!(output.lines().all(|line| line.len() <= 80));
 }
+
+#[test]
+fn html_has_places_levels_and_digests_without_running_a_script() {
+    let demo = Demo::new("html");
+    let html = stdout(
+        demo.scan(&["--format", "html", "demo.sh"])
+            .output()
+            .unwrap(),
+    );
+    let digest: String = Sha256::digest(DEMO)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    for expected in [
+        "SHA-256",
+        "128 bits",
+        "used by its own code",
+        "demo.sh:2",
+        &digest,
+        "Content-Security-Policy",
+        "script-src 'sha256-",
+        "default-src 'none'",
+    ] {
+        assert!(html.contains(expected), "{expected}");
+    }
+    assert!(html.find("Coverage").unwrap() < html.find("Findings").unwrap());
+    assert!(!html.contains("script src="));
+}

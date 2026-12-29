@@ -5,6 +5,25 @@ Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a f
 or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
 `--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
 
+## Sharing a report offline
+
+```sh
+oyzu-cbom scan --format html --output inventory.html tests/corpus/built/planted.iso
+```
+
+Open the file in a browser. It contains the styles, logo and filters. It makes
+no network requests. Coverage comes first, including what the scanner could
+not read and why. A file digest appears only when the scanner can report it.
+Folders have no digest and one that could identify a private key is withheld.
+
+Findings list the recorded locations for each artifact. Filter by name, whose
+code uses it or how it was identified, and security level. The levels are the
+same classical strengths in bits and NIST post-quantum categories as in the
+CycloneDX document. Unspecified means the scanner has no level for that entry.
+Without JavaScript, or on paper, the report shows every recorded row.
+Check the paths and names before sharing them. For reports larger than 64 MiB,
+scan the artifacts separately or use CycloneDX.
+
 ## Reading the text report
 
 For each artifact, the first line says how much was read. Each reason that kept

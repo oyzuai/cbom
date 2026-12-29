@@ -2,7 +2,7 @@ use oyzu_cbom::{
     compare,
     crypto::Cryptography,
     cyclonedx::{self, encode as json_bytes, Artifact},
-    join, path_text, printable,
+    html, join, path_text, printable,
     rules::Rules,
     sarif, terminal_name, text,
     walk::{self, Limits},
@@ -33,6 +33,7 @@ struct Options {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     CycloneDx,
+    Html,
     Sarif,
     Reports,
     Text,
@@ -50,7 +51,7 @@ Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format 
        {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
        {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
 
-Scan writes cyclonedx, sarif or text. With --baseline it can also write json or
+Scan writes cyclonedx, html, sarif or text. With --baseline it can also write json or
 markdown, and those and text then say what changed since OLD. Diff compares two
 CycloneDX files and writes text if no format is given.
 The reports format writes cbom.cdx.json and cbom.sarif in a new output folder.
@@ -111,6 +112,7 @@ fn options() -> Result<Option<Options>, String> {
                 let format = arguments.next();
                 options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
                     Some("cyclonedx") if !diff => Format::CycloneDx,
+                    Some("html") if !diff && !check => Format::Html,
                     Some("sarif") => Format::Sarif,
                     Some("reports") if !diff && !check => Format::Reports,
                     Some("text") => Format::Text,
@@ -121,7 +123,7 @@ fn options() -> Result<Option<Options>, String> {
                     }
                     _ => {
                         return Err(
-                            "--format takes cyclonedx, sarif, or text, and json or markdown with --baseline"
+                            "--format takes cyclonedx, html, sarif, or text, and json or markdown with --baseline"
                                 .to_owned(),
                         )
                     }
@@ -241,6 +243,7 @@ fn run(options: &Options) -> Result<u8, String> {
         let report = compare::compare(&old, &new)?;
         let bytes = match options.format.unwrap_or(Format::Text) {
             Format::Sarif => json_bytes(&sarif::diff(&report))?,
+            Format::Html => unreachable!("html is only available for scan"),
             Format::CycloneDx | Format::Json | Format::Reports => json_bytes(&report.json())?,
             Format::Text => report.text(false).into_bytes(),
             Format::Markdown => report.text(true).into_bytes(),
@@ -397,6 +400,7 @@ fn run(options: &Options) -> Result<u8, String> {
             }
             bytes
         }
+        (Format::Html, _) => html::report(&artifacts)?.into_bytes(),
         (Format::CycloneDx, _) => json_bytes(&bill)?,
     };
     write(options, &bytes)?;
@@ -457,7 +461,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         };
         let track = options.baseline.is_some()
             || options.rules.is_some()
-            || matches!(format, Format::CycloneDx | Format::Reports);
+            || matches!(format, Format::CycloneDx | Format::Reports | Format::Html);
         if track {
             detector = detector.tracking_paths();
         }
@@ -504,9 +508,10 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path_text(&path)));
         }
-        if is_text {
+        if is_text || format == Format::Html {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
-        } else if options.baseline.is_none() {
+        }
+        if !is_text && options.baseline.is_none() {
             summary(&name, &answer);
         }
         scanned.push(Scanned {

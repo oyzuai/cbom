@@ -529,6 +529,7 @@ name = "oyzu-cbom"
 version = "0.2.0"
 dependencies = [
  "aho-corasick",
+ "base64ct",
  "bzip2",
  "eccoxide",
  "flate2",

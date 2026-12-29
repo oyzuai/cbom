@@ -14994,3 +14994,31 @@ fn package_checksum_entries_have_a_limit() {
         "{answer}"
     );
 }
+
+#[test]
+fn html_keeps_markup_in_archive_names_as_text() {
+    let folder = folder("html-names");
+    let file = folder.join("report.zip");
+    let name = "a&'\"><script>alert(1)</script>.sh";
+    fs::write(
+        &file,
+        zip(&[(name, b"#!/bin/sh\nsha256sum test\n"), ("<img>.pyx", b"x")]),
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "html"])
+        .arg(file)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(result.status.success());
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(!report.contains("<script>alert"));
+    assert!(report.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(report.contains("&amp;&#39;&quot;&gt;"));
+    assert!(report.contains("&lt;img&gt;.pyx"));
+    let (_, data) = report.split_once("type=\"application/json\">").unwrap();
+    let data = data.split_once("</script>").unwrap().0;
+    assert!(!data.contains('<'));
+    serde_json::from_str::<Value>(data).unwrap();
+}

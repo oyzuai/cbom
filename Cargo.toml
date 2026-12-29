@@ -22,6 +22,7 @@ unsafe_code = "forbid"
 
 [dependencies]
 aho-corasick = "1.1.5"
+base64ct = { version = "1.8.3", default-features = false }
 bzip2 = "0.6.1"
 eccoxide = { version = "0.4.0", default-features = false, features = ["p224r1", "p256r1", "p384r1", "p521r1"] }
 flate2 = "1.1.11"

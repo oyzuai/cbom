@@ -19,6 +19,7 @@ pub mod compare;
 mod contents;
 pub mod crypto;
 pub mod cyclonedx;
+pub mod html;
 mod image;
 pub mod join;
 mod links;
