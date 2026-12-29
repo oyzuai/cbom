@@ -356,6 +356,39 @@ mod tests {
     }
 
     #[test]
+    fn an_offer_that_does_not_fit_is_skipped_before_the_pause() {
+        use std::{io::Write, net::TcpListener};
+
+        let peer = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = peer.local_addr().unwrap();
+        let hello_size = Offer::new(1).hello(None, [0; 32]).len();
+        let limits = Limits {
+            offers: 1,
+            run_bytes: hello_size * 2,
+            ip_time: PAUSE - Duration::from_millis(25),
+            ..Limits::default()
+        };
+        let end = Instant::now() + Duration::from_secs(5);
+        let prepared = preflight(
+            names(&[
+                &socket.to_string(),
+                &format!("loopback.test:{}", socket.port()),
+            ]),
+            &AddressPolicy::new(true),
+            limits,
+            end,
+            Arc::new(move |_, _| Ok(vec![socket])),
+        )
+        .unwrap();
+        let results = execute(prepared, limits, end, true, |_, _, hello, stream| {
+            stream.write_all(hello).unwrap();
+            Probe::<()>::default()
+        });
+        assert!(results[0].not_reached.is_none());
+        assert_eq!(results[1].not_reached, Some(Stop::RunBytes));
+    }
+
+    #[test]
     fn one_lookup_for_multiple_ports_and_no_lookup_before_literal_validation() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
