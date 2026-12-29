@@ -21,9 +21,19 @@ pub(super) fn is_haproxy(text: &str) -> bool {
         let mut words = line.split_ascii_whitespace();
         let (first, second) = (words.next().unwrap_or_default(), words.next());
         let is_alone = second.is_none_or(|word| word.starts_with('#'));
+        let named = second.is_some_and(|word| !word.starts_with(['#', '=', ':']));
+        let listen = first != "listen"
+            || match words.next() {
+                None | Some("from") => true,
+                Some(word) => {
+                    word.starts_with('#')
+                        || word.contains(':')
+                            && words.next().is_none_or(|word| word.starts_with('#'))
+                }
+            };
         !line.starts_with([' ', '\t'])
             && (is_alone && matches!(first, "crt-store" | "global" | "defaults")
-                || !is_alone && SECTIONS.contains(&first))
+                || named && listen && SECTIONS.contains(&first))
     })
 }
 
@@ -304,7 +314,12 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
             }
             "ssl-min-ver" | "ssl-max-ver" => {
                 let value = words.next().unwrap_or_default();
-                setting(reader, "MinProtocol", word, value, line);
+                let bound = if word == "ssl-min-ver" {
+                    "MinProtocol"
+                } else {
+                    "MaxProtocol"
+                };
+                setting(reader, bound, word, value, line);
             }
             _ if WITH_VALUE.contains(&word) => {
                 words.next();

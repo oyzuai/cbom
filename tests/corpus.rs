@@ -6,6 +6,9 @@
 //!
 //! `UPDATE_COVERAGE=1 cargo test --test corpus` writes the file anew.
 
+#[path = "corpus/dotnet_pages.rs"]
+mod dotnet_pages;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -1421,7 +1424,7 @@ fn csharp_code_of_an_algorithm_is_known_by_its_numbers() {
         ("ulong[] a = { 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 16840607885511220156 };", "SHA-512"),
         ("int[] a = { unchecked((int)0xd76aa478), -389564586, 606105819, -1044525330 };", "MD5"),
         ("int[] a = { 1 - 680876936, 1 - 389564586, 606105819, 1 - 1044525330 };", "MD5"),
-        ("string a = $\"expand 32-byte k{b}\";", "ChaCha"),
+        ("string a = $\"expand 32-byte k{b}\";", "ChaCha20 or Salsa20"),
         ("int[] a = { 680876936, 389564586, 606105819, 1044525330 };", ""),
     ] {
         let found = found_by_line(&read(&format!("class A {{ {text} }}")));
@@ -2192,9 +2195,10 @@ the lists under the table say what is known to go wrong.
          \x20 unlisted libraries they look for whole words such as `crypto` or `jwt`\n\
          \x20 in imports and resolved type names. Unlisted names without a word on\n\
          \x20 that list can go unreported.\n\
-         - C# source that uses a library for cryptography, such as `BCrypt.Net`, is\n\
-         \x20 reported as not read, by a list of libraries. One that isn't in it is not\n\
-         \x20 looked for yet, and nothing is said.\n\
+         - Source and assemblies share a table of third-party .NET APIs. Calls of a\n\
+         \x20 known library whose cryptography isn't known are reported. C# also reports\n\
+         \x20 unresolved external names with a word such as `Crypto` or `Jwt`. A name\n\
+         \x20 without a word on that list can go unreported.\n\
          - C# source is read as a current .NET builds it, with every other choice of an\n\
          \x20 `#if` that is whole by itself. A choice that isn't is reported.\n\
          - A list of shortened names is believed if it has the number that the Android app\n\

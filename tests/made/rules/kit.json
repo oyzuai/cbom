@@ -1,0 +1,10 @@
+{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"compositions":[{"aggregate":"complete"}],"components":[
+{"type":"cryptographic-asset","bom-ref":"1","name":"SHA1withRSA","evidence":{"occurrences":[{"location":"A.java","line":3,"additionalContext":"java.security.Signature#getInstance"}]},"cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"signature","cryptoFunctions":["sign"]}}},
+{"type":"cryptographic-asset","bom-ref":"2","name":"SHA1","evidence":{"occurrences":[{"location":"A.java","line":4}]},"cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"hash","cryptoFunctions":["digest"]}}},
+{"type":"cryptographic-asset","bom-ref":"3","name":"DESede","evidence":{"occurrences":[{"location":"A.java","line":5}]},"cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"block-cipher","parameterSetIdentifier":"168"}}},
+{"type":"cryptographic-asset","bom-ref":"4","name":"RC4-128","evidence":{"occurrences":[{"location":"A.java","line":6}]},"cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"stream-cipher"}}},
+{"type":"cryptographic-asset","bom-ref":"5","name":"ARCFOUR","evidence":{"occurrences":[{"location":"A.java","line":6}]},"cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"stream-cipher"}}},
+{"type":"cryptographic-asset","bom-ref":"6","name":"RSA1024","evidence":{"occurrences":[{"location":"A.java","line":7}]},"cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"pke","parameterSetIdentifier":"1024"}}},
+{"type":"cryptographic-asset","bom-ref":"7","name":"TLSv1.0","evidence":{"occurrences":[{"location":"A.java","line":8}]},"cryptoProperties":{"assetType":"protocol","protocolProperties":{"type":"tls","version":"1.0"}}},
+{"type":"cryptographic-asset","bom-ref":"8","name":"DES56","evidence":{"occurrences":[{"location":"A.java","line":9}]},"cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"block-cipher","parameterSetIdentifier":"56"}}}
+]}

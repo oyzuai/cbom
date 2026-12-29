@@ -16,10 +16,11 @@ use super::{
     address::{Address, ADDRESS, HANDED},
     algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm, MATH_RANDOM},
     checks::{Checks, MAYBE},
+    marks::{Rotations, ScriptMarks, STREAM},
     material::{self, Marks as Marked},
     native::wasm,
-    settings, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, LIBRARY,
-    MORE_PLACES,
+    settings, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters, WorkValue,
+    LIBRARY, MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
@@ -216,6 +217,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         evidence,
         line: 1,
         nested: 0,
+        start: 0,
     };
     code(into, file, file.bytes, dialect, from)
 }
@@ -365,6 +367,7 @@ struct From {
     /// The line of the file that it begins in.
     line: usize,
     nested: usize,
+    start: usize,
 }
 
 const UNREAD: &str = "has a script in it that could not be read";
@@ -541,6 +544,7 @@ impl Page<'_, '_> {
             evidence: Evidence::OwnCall,
             line: self.counted.1,
             nested: 0,
+            start,
         };
         self.file.budget.spend(bytes.len()).ok_or(SPENT)?;
         if code(self.into, self.file, bytes, dialect, from).is_err() {
@@ -817,17 +821,31 @@ fn code(
         let index = starts.binary_search(&program.start(token)).ok();
         index.and_then(|index| columns.get(index).copied())
     };
+    let mut tls_positions = HashMap::new();
     for (mut found, callers) in found.into_iter().zip(callers) {
         let mut place = place(found.token, std::mem::take(&mut found.symbol));
-        if found.is_present {
-            place.evidence = Evidence::LibraryName;
+        if found.algorithm.name == "TLS" {
+            let at = program.start(found.token);
+            let first = tls_positions
+                .entry((place.line, place.symbol.clone()))
+                .or_insert(at);
+            if !is_whole && found.versions != TlsVersions::Unseen {
+                place
+                    .symbol
+                    .push_str(&format!(" (byte {}+{at})", from.start));
+            } else if *first != at {
+                place.symbol.push_str(&format!(" (byte {at})"));
+            }
+        }
+        if let Some(evidence) = found.present {
+            place.evidence = evidence;
         }
         let one = size_of::<Waiting>()
             + place.location.len()
             + place.symbol.len()
             + size_of_val(&*found.work)
             + callers.len() * size_of::<(Arc<str>, map::Place)>();
-        let start = at(found.token).filter(|_| into.has_room(size + one));
+        let start = at(found.token).filter(|_| into.make_room(size + one));
         let Some(start) = start else {
             place.caller = named_well(callers.into_iter().map(&name));
             found.report(into, place);
@@ -894,6 +912,7 @@ fn code(
             evidence: evidence(token),
             line: line(token).map_or(1, |line| line as usize),
             nested: from.nested + 1,
+            start: from.start + program.start(token),
         };
         let is_read =
             from.nested <= MAX_NESTED && code(into, file, &text, Dialect::Script, from).is_ok();
@@ -954,6 +973,10 @@ impl Found {
             into.found_checked(self.checks, place);
             return;
         }
+        if self.versions != TlsVersions::Unseen {
+            into.found_versions(place, self.versions);
+            return;
+        }
         let finding = into.found_with_work(self.algorithm, self.function, place, self.work);
         finding.paddings.extend(self.padding);
         finding.versions.extend(self.version);
@@ -966,10 +989,11 @@ struct Found {
     function: Option<&'static str>,
     padding: Option<&'static str>,
     version: Option<&'static str>,
+    versions: TlsVersions,
     symbol: String,
     token: u32,
     /// Nothing shows that it is used.
-    is_present: bool,
+    present: Option<Evidence>,
     checks: Checks,
     work: WorkParameters,
 }
@@ -983,9 +1007,11 @@ impl<'de> serde::Deserialize<'de> for Found {
             function: Option<Label>,
             padding: Option<Label>,
             version: Option<Label>,
+            #[serde(default)]
+            versions: TlsVersions,
             symbol: String,
             token: u32,
-            is_present: bool,
+            present: Option<Evidence>,
             checks: Checks,
             work: crate::crypto::SavedWork,
         }
@@ -994,9 +1020,10 @@ impl<'de> serde::Deserialize<'de> for Found {
             function,
             padding,
             version,
+            versions,
             symbol,
             token,
-            is_present,
+            present,
             checks,
             work,
         } = serde::Deserialize::deserialize(deserializer)?;
@@ -1005,9 +1032,10 @@ impl<'de> serde::Deserialize<'de> for Found {
             function: function.map(|one| one.0),
             padding: padding.map(|one| one.0),
             version: version.map(|one| one.0),
+            versions,
             symbol,
             token,
-            is_present,
+            present,
             checks,
             work: work.0,
         })
@@ -1056,6 +1084,17 @@ impl Asked<'_> {
 impl Reader<'_> {
     fn all(&mut self) {
         let mut numbers: HashMap<u32, (u32, u32)> = HashMap::new();
+        let mut marks = ScriptMarks::default();
+        let mut rotations = Rotations::default();
+        let mut helpers = BTreeSet::new();
+        for index in 0..self.program.count() {
+            if self.budget.spend(1).is_none() {
+                return;
+            }
+            if self.program.text(index) == b"function" {
+                helpers.extend(self.rotate_helper(index));
+            }
+        }
         let has_generator = self.program.has_random_source();
         for index in 0..self.program.count() {
             if self.budget.spend(1).is_none() {
@@ -1063,6 +1102,9 @@ impl Reader<'_> {
             }
             match self.program.kind(index) {
                 Some(Kind::Name) => {
+                    if self.program.text(index) == b"function" {
+                        rotations.boundary();
+                    }
                     let mut uses = Vec::new();
                     self.program.visit(index, &mut |found| uses.push(found));
                     for found in &uses {
@@ -1079,16 +1121,29 @@ impl Reader<'_> {
                     self.checks(index);
                 }
                 Some(Kind::Text) => {
+                    let text = self.program.quoted(index);
+                    if text.len() <= 300 {
+                        if self.budget.spend(1 + text.len() / 8).is_none() {
+                            return;
+                        }
+                        marks.literal(text, index);
+                    }
                     self.text(index, &mut numbers);
                     self.key(index);
                     self.checks(index);
                 }
-                Some(Kind::Number) => self.number(index, &mut numbers),
+                Some(Kind::Number) => {
+                    self.number(index, &mut numbers, &mut marks);
+                    if let Some(rotation) = self.rotation(index, &helpers) {
+                        rotations.push(rotation, index);
+                    }
+                }
                 _ => {}
             }
         }
         self.origins.sort_unstable();
         self.constants(&numbers);
+        self.cipher_marks(marks, rotations);
         for (module, token) in std::mem::take(&mut self.asked) {
             if self.used.contains(&module) {
                 continue;
@@ -1096,7 +1151,7 @@ impl Reader<'_> {
             if TLS.iter().any(|(tls, _)| *tls == module) {
                 self.add(tls(), None, format!("\"{module}\""), token);
                 if let Some(found) = self.found.last_mut() {
-                    found.is_present = true;
+                    found.present = Some(Evidence::LibraryName);
                 }
             } else {
                 let module = shortened(&module, 200);
@@ -1123,9 +1178,10 @@ impl Reader<'_> {
                 function,
                 padding: None,
                 version: None,
+                versions: TlsVersions::Unseen,
                 symbol,
                 token,
-                is_present: false,
+                present: None,
                 checks: Checks::Unseen,
                 work: Box::default(),
             });
@@ -1229,23 +1285,39 @@ impl Reader<'_> {
         for (name, end) in CURVES {
             if digits.trim_end_matches('n').ends_with(end) {
                 if let Some(curve) = named("EC").map(|curve| curve.with(self::curve(name))) {
-                    self.present(curve, index);
+                    self.present(curve, index, Evidence::LibraryName);
                 }
             }
         }
     }
 
-    fn present(&mut self, algorithm: Algorithm, token: u32) {
-        self.add(algorithm, None, "(its constants)".to_owned(), token);
-        if let Some(found) = self.found.last_mut() {
-            found.is_present = true;
+    fn present(&mut self, algorithm: Algorithm, token: u32, evidence: Evidence) {
+        if self.found.len() < MAX_FOUND {
+            self.add(algorithm, None, "(its constants)".to_owned(), token);
+            if let Some(found) = self.found.last_mut() {
+                found.present = Some(evidence);
+            }
         }
     }
 
-    fn number(&mut self, index: u32, numbers: &mut HashMap<u32, (u32, u32)>) {
+    fn number(
+        &mut self,
+        index: u32,
+        numbers: &mut HashMap<u32, (u32, u32)>,
+        marks: &mut ScriptMarks,
+    ) {
         let text = self.program.text(index);
         if let Some(number) = self.program.number(index) {
             count(numbers, number as u64, index);
+            if self.program.before(index) == b"-" {
+                marks.word(number.wrapping_neg(), index);
+                marks.word(i64::from((number as u32).wrapping_neg()), index);
+            } else {
+                marks.word(number, index);
+            }
+            if matches!(number, 101 | 14) {
+                self.mark_list(index, marks);
+            }
             if number == 0 && self.program.number(index + 2) == Some(97) {
                 self.listed(index);
             }
@@ -1256,11 +1328,168 @@ impl Reader<'_> {
                     .zip(rest)
                     .all(|(at, wanted)| self.program.number(index + at * 2) == Some(wanted));
                 if let Some(aes) = named("AES").filter(|_| is_table) {
-                    self.present(aes, index);
+                    self.present(aes, index, Evidence::LibraryName);
                 }
             }
         } else if let Ok(text) = std::str::from_utf8(text) {
             self.order(text, index);
+        }
+    }
+
+    fn mark_list(&self, index: u32, marks: &mut ScriptMarks) {
+        if !matches!(self.program.before(index), b"[" | b",") || self.budget.spend(16).is_none() {
+            return;
+        }
+        let mut bytes = [0; 16];
+        for (offset, byte) in bytes.iter_mut().enumerate() {
+            let at = index + offset as u32 * 2;
+            let Some(value) = self
+                .program
+                .number(at)
+                .and_then(|value| u8::try_from(value).ok())
+            else {
+                return;
+            };
+            if !(offset == 15 && self.program.text(at + 1) == b"]")
+                && self.program.text(at + 1) != b","
+            {
+                return;
+            }
+            *byte = value;
+        }
+        marks.literal(&bytes, index);
+    }
+
+    /// A short helper whose return computes a rotate, including the masked
+    /// form emitted by asm.js. The spelling of its parameters is immaterial.
+    fn rotate_helper(&self, index: u32) -> Option<u32> {
+        let p = &self.program;
+        if p.text(index + 2) != b"("
+            || p.text(index + 4) != b","
+            || p.text(index + 6) != b")"
+            || p.text(index + 7) != b"{"
+            || p.kind(index + 3) != Some(Kind::Name)
+            || p.kind(index + 5) != Some(Kind::Name)
+        {
+            return None;
+        }
+        let (x, n) = (p.text(index + 3), p.text(index + 5));
+        if x == n || self.budget.spend(64 + x.len() + n.len()).is_none() {
+            return None;
+        }
+        let t = p.text(index + 9);
+        let stop = p.pair(index + 7);
+        let bare = "return x << n | x >>> 32 - n";
+        let grouped = "return x << n | x >>> ( 32 - n )";
+        let masked = "var t = 0 ; return ( - 1 >>> ( t = 31 & n ) & x ) << t | ( ( t = x ) & - 1 << ( x = 0 - n & 31 ) ) >>> x";
+        let end = stop - u32::from(p.before(stop) == b";");
+        let matches = |shape: &str| {
+            let words = shape.split_ascii_whitespace();
+            end == index + 8 + words.clone().count() as u32
+                && words.enumerate().all(|(offset, word)| {
+                    let expected = match word {
+                        "x" => x,
+                        "n" => n,
+                        "t" => t,
+                        _ => word.as_bytes(),
+                    };
+                    p.text(index + 8 + offset as u32) == expected
+                })
+        };
+        (matches(bare)
+            || matches(grouped)
+            || (p.kind(index + 9) == Some(Kind::Name) && t != x && t != n && matches(masked)))
+        .then(|| p.function_binding(index + 1))
+        .flatten()
+    }
+
+    /// The shifts of a minified rotate, or the constant argument to a helper
+    /// whose definition computes one.
+    fn rotation(&self, index: u32, helpers: &BTreeSet<u32>) -> Option<u8> {
+        let program = &self.program;
+        let before = program.before(index);
+        if before != b"<<" && (helpers.is_empty() || before != b",") {
+            return None;
+        }
+        let n = program.number(index).and_then(|n| u8::try_from(n).ok())?;
+        if !matches!(n, 7 | 8 | 9 | 12 | 13 | 16 | 18) {
+            return None;
+        }
+        if before == b"," {
+            let close = index + 1;
+            if program.text(close) != b")" {
+                return None;
+            }
+            let open = program.pair(close);
+            let callee = open.checked_sub(1)?;
+            if program.text(open) != b"(" || open + 1 >= index - 1 {
+                return None;
+            }
+            if !program
+                .function_binding(callee)
+                .is_some_and(|id| helpers.contains(&id))
+            {
+                return None;
+            }
+            return match program.parts(open + 1, close).as_slice() {
+                [_, (start, end)] if *start == index && *end == close => Some(n),
+                _ => None,
+            };
+        }
+        if program.text(index + 1) != b"|"
+            || program.kind(index + 2) != Some(Kind::Name)
+            || program.text(index + 3) != b">>>"
+        {
+            return None;
+        }
+        let right = index + 4;
+        let distance = if program.text(right) == b"("
+            && program.pair(right) == right + 4
+            && program.text(right + 2) == b"-"
+        {
+            program
+                .number(right + 1)?
+                .checked_sub(program.number(right + 3)?)
+        } else {
+            program.number(right)
+        };
+        if distance != Some(i64::from(32 - n)) {
+            return None;
+        }
+        let left = index.checked_sub(2)?;
+        let variable = if program.text(left) == b")" {
+            let open = program.pair(left);
+            if program.text(open + 2) == b"=" || open + 2 == left {
+                open + 1
+            } else {
+                return None;
+            }
+        } else {
+            left
+        };
+        (program.kind(variable) == Some(Kind::Name)
+            && program.text(variable) == program.text(index + 2))
+        .then_some(n)
+    }
+
+    fn cipher_marks(&mut self, marks: ScriptMarks, rotations: Rotations) {
+        if self.budget.spend(self.found.len()).is_none() {
+            return;
+        }
+        let known = self.found.iter().map(|found| found.algorithm.name);
+        let mut shown = BTreeSet::new();
+        for mark in marks.marks(rotations, known) {
+            if !shown.insert(mark.name) {
+                continue;
+            }
+            if mark.name == STREAM {
+                self.missed.insert(format!(
+                    "has code of its own for {STREAM}, and which is not told"
+                ));
+            }
+            if let Some(algorithm) = named(mark.name) {
+                self.present(algorithm, mark.at as u32, Evidence::Linked);
+            }
         }
     }
 
@@ -1328,7 +1557,7 @@ impl Reader<'_> {
                 && numbers.contains_key(&0xd728_ae22)
                 && numbers[&wanted[0]].0 < 2;
             if let Some(algorithm) = named(name).filter(|_| !is_half) {
-                self.present(algorithm, token);
+                self.present(algorithm, token, Evidence::LibraryName);
             }
         }
         for (names, wanted) in FAMILIES {
@@ -1660,7 +1889,11 @@ impl Reader<'_> {
             let Some(name) = path.first() else { return };
             if members.contains(name) {
                 self.used.insert(module);
+                let before = self.found.len();
                 self.ask(Ask::Tls, asked);
+                if !asked.is_open && self.found.len() > before {
+                    self.found[before].versions = self.tls_bounds(asked);
+                }
             } else if !asked.is_open {
                 self.used.insert(module);
             }
@@ -1813,6 +2046,126 @@ impl Reader<'_> {
         {
             let work = self.work(asked);
             self.found[before].work = work;
+        }
+    }
+
+    fn tls_bounds(&mut self, asked: &Asked) -> TlsVersions {
+        let arguments = asked.arguments.unwrap_or_default();
+        let symbol = asked.symbol.as_str();
+        let is_request = matches!(symbol, "https.request" | "https.get");
+        let options = match symbol {
+            "tls.connect" => &arguments[..arguments.len().min(3)],
+            "https.get" | "https.request" => &arguments[..arguments.len().min(2)],
+            "tls.TLSSocket" => arguments.get(1..2).unwrap_or_default(),
+            _ => arguments.get(..1).unwrap_or_default(),
+        };
+        let Some((slot, &(open, _))) = options.iter().enumerate().find(|&(_, &(start, end))| {
+            self.program.text(start) == b"{" && self.program.pair(start) + 1 == end
+        }) else {
+            return TlsVersions::Unseen;
+        };
+        let uncertain = |(start, end), known: fn(&Value) -> bool| {
+            let values = self.program.value_of(start, end);
+            values.open || values.known.is_empty() || !values.known.iter().all(known)
+        };
+        let unresolved_options = match symbol {
+            "tls.connect" => options.iter().enumerate().any(|(index, &part)| {
+                index != slot
+                    && (slot != 1 || index != 2)
+                    && uncertain(part, |value| {
+                        matches!(
+                            value,
+                            Value::Text(_) | Value::Number(_) | Value::Null | Value::Function(_)
+                        )
+                    })
+            }),
+            "https.get" | "https.request" if slot == 1 => {
+                uncertain(options[0], |value| matches!(value, Value::Text(_)))
+            }
+            "tls.TLSSocket" => self.program.text(arguments[0].0) == b"...",
+            _ => false,
+        };
+        if unresolved_options {
+            self.missed
+                .insert("uses TLS options that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        if is_request
+            && [b"agent".as_slice(), b"createConnection"]
+                .into_iter()
+                .any(|key| {
+                    let (value, overwritten) = self.program.tls_property(open, key);
+                    overwritten
+                        || value.is_some_and(|(start, end)| {
+                            if key == b"agent"
+                                && end == start + 1
+                                && self.program.text(start) == b"false"
+                            {
+                                return false;
+                            }
+                            uncertain((start, end), |value| matches!(value, Value::Null))
+                        })
+                })
+        {
+            self.missed
+                .insert("uses an HTTPS connection provider that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        let (context, open_context) = self.program.tls_property(open, b"secureContext");
+        if matches!(
+            symbol,
+            "tls.connect" | "tls.TLSSocket" | "https.request" | "https.get" | "https.Agent"
+        ) && (context.is_some() || open_context)
+        {
+            self.missed
+                .insert("uses TLS options from a context that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        let (protocol, open_protocol) = self.program.tls_property(open, b"secureProtocol");
+        let (flags, open_flags) = self.program.tls_property(open, b"secureOptions");
+        if protocol.is_some()
+            || open_protocol
+            || open_flags
+            || flags.is_some_and(|part| uncertain(part, |value| matches!(value, Value::Number(0))))
+        {
+            self.missed
+                .insert("uses TLS protocol options that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        let mut bound = |key: &[u8]| -> Result<Option<u8>, ()> {
+            let (value, overwritten) = self.program.tls_property(open, key);
+            if value.is_none() && !overwritten {
+                return Ok(None);
+            }
+            if let Some((start, end)) = value.filter(|_| !overwritten) {
+                let values = self.program.value_of(start, end);
+                if !values.open && values.known.len() == 1 {
+                    if let Some(Value::Text(text)) = values.known.first() {
+                        let version = match &**text {
+                            "TLSv1" => Some(2),
+                            "TLSv1.1" => Some(3),
+                            "TLSv1.2" => Some(4),
+                            "TLSv1.3" => Some(5),
+                            _ => None,
+                        };
+                        if version.is_some() {
+                            return Ok(version);
+                        }
+                    }
+                }
+            }
+            self.missed
+                .insert("sets a TLS version that could not be read".to_owned());
+            Err(())
+        };
+        match (bound(b"minVersion"), bound(b"maxVersion")) {
+            (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Conflict,
+            _ if is_request => {
+                self.missed
+                    .insert("uses TLS options that could not be read".to_owned());
+                TlsVersions::Conflict
+            }
+            (Ok(min), Ok(max)) => TlsVersions::Bounds { min, max },
         }
     }
 
@@ -2053,14 +2406,14 @@ impl Reader<'_> {
         let mut is_told = false;
         if values.known.len() > usize::from(is_left) || !is_left {
             for algorithm in self.names(asked, index, digest) {
-                self.hit(algorithm, asked);
+                self.hit(algorithm.for_signature(), asked);
             }
         }
         for text in texts(&values) {
             if text.to_ascii_uppercase().starts_with("RSA-") {
                 is_told = true;
                 if let Some(algorithm) = named("RSASSA-PKCS1") {
-                    self.hit(algorithm, asked);
+                    self.hit(algorithm.for_signature(), asked);
                 }
             }
         }
@@ -2563,7 +2916,13 @@ fn web(
         _ if upper.starts_with("ML-") => one(&upper, None),
         _ => hash(name),
     };
-    // The digest of a key for signatures.
+    if known.is_some_and(|algorithm| algorithm.primitive == Some("signature")) {
+        return known
+            .into_iter()
+            .chain(hashes())
+            .map(Algorithm::for_signature)
+            .collect();
+    }
     known.into_iter().chain(hashes()).collect()
 }
 

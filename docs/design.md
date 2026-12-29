@@ -8,7 +8,9 @@ hands each file once to every *detector*, with its bytes and its path from the
 artifact's name on (`app.war!/WEB-INF/lib/a.jar!/a/B.class`). It is the only part
 that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
-Reaching one is reported as something that wasn't read.
+Reaching one is reported as something that wasn't read. The walk visits folders
+from a list of paths still to visit. It reads eight archive levels by default,
+with a maximum of sixteen when a caller supplies a different limit.
 
 **What packages are made of** (`src/unpack.rs` and the files in `src/unpack/`) has a
 reader for each format. It gives the files in a package back to the walk, so every
@@ -132,6 +134,14 @@ it is, and has a reader for each:
   (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put
   together where all addresses are known (`crypto/dotnet/commands.rs`), and goes to the
   reader for shell scripts.
+  C#, Visual Basic and ASP.NET page code use the same member reader through
+  [the .NET source resolver](source.md#how-visual-basic-and-aspnet-pages-are-read).
+  [Third-party .NET library calls](dotnet-libraries.svg) share one member table with
+  the [C# source reader](source.md#how-c-source-is-read). The assembly reader takes the
+  owner from metadata. Source follows the names and types in the checkout before
+  asking the table. Selected APIs also take a literal algorithm name from the call.
+  Both readers record one reason per library per file for unresolved uses, including
+  an unused known library import in source.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
   In C source that includes OpenSSL's EVP header, the reader takes PBKDF2
@@ -191,6 +201,13 @@ it is, and has a reader for each:
   This compares the certificate fields without verifying a signature or building
   a trust chain. CycloneDX keeps each certificate, and SARIF counts CA keys once
   per file. [Certificate flow](chrome-p256.svg).
+- *DNS records and BIND keys* (`crypto/dns.rs`): DNS master files are identified
+  by their records, including inherited owners, optional class and TTL, comments
+  and parentheses around continued data. Master file names can contain escaped
+  characters, slashes, and non-ASCII labels. BIND `key` blocks at the top level
+  and within a `view` report the configured TSIG algorithm. BIND DNSSEC and
+  TSIG key files report the algorithm and the presence of the key, with an RSA size
+  when the modulus can be read. Key and secret values stay out of the report.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
   Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
@@ -201,6 +218,36 @@ it is, and has a reader for each:
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.
 - *Any other text* that names cryptography is reported as not read.
+
+![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
+
+DNSKEY, CDNSKEY, KEY and BIND KEYDATA name the key algorithm, including the
+modulus bit length of RSA public keys. DS and CDS name the key algorithm and
+digest. RRSIG and SIG name the signature algorithm. DNS key, signer and
+delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
+NSEC3PARAM name the hash. TLSA names TLS and the matching hash, when present.
+SSHFP names the public key algorithm and fingerprint hash. BIND `trust-anchors`,
+`managed-keys` and `trusted-keys` name the algorithms in their key and digest
+entries. The CDS and CDNSKEY deletion signals carry no algorithm. These are inventory
+findings. They do not verify signatures or resolve delegations.
+
+TXT records can declare a DKIM public key across several character strings. The
+reader recognizes RSA and Ed25519 and any declared SHA-1 or SHA-256 hash. RSA
+defaults when the key type is omitted, and a withdrawn key carries no algorithm.
+The reader also recognizes legacy record types such as GPOS, PX and NXT and
+locator records such as NID, L32 and L64.
+
+The reader reports unknown numbers, malformed recognized records, unread RSA key
+sizes, and TLSA associations that contain a full certificate or key. It names
+`$INCLUDE` and `$GENERATE` without opening other files or expanding ranges.
+RFC 3597 generic record data and other cryptographic record types, such as
+CERT, DLV, TA, IPSECKEY, OPENPGPKEY, HIP, SMIMEA, TKEY, TSIG, ZONEMD and
+RKEY, are reported as unread. A zone's unread records are listed by line. It
+reads text master files and reports other BIND
+statements, including includes and DNSSEC policy blocks, as unread.
+The reader reports when it reaches the record or work limits. A file with a line
+that is not a record is read for other settings too. Without an SOA record or
+`$ORIGIN`, such a file is reported as unread, because notes can show a record.
 
 ![Source readers and ELF evidence lead to the same Linux Crypto API name parser](linux-kernel.svg)
 
@@ -412,6 +459,16 @@ Android has is read too:
 - An app has the libraries it uses among its own classes, with nothing that says
   which these are. Well-known ones are told by their names, and others are taken for
   the app's own.
+- Direct static, virtual, interface and special calls, including the Android
+  range forms, go through the bytecode reader with their owner and descriptor.
+  The lightweight Bouncy Castle scrypt and Salsa core calls require both.
+  An unresolved lightweight method reference, including one in an Android
+  method-handle table, is linked and leaves the scan partial. Virtual stream
+  operations whose implementation is unresolved are reported as unread.
+  A full Salsa round schedule made with typed `Integer.rotateLeft` calls is
+  linked evidence even when the shrinker has inlined the core. A key derivation
+  descriptor that still names scrypt parameters is linked evidence for scrypt.
+
 - An app can say how its connections are secured (`network-security-config`). That
   isn't understood yet, and is reported as not read.
 
@@ -429,6 +486,12 @@ properties in known option objects. Unresolved options stay open at the call.
 A library bundled into an app loses its name
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
+
+[Cipher and hash marks](#cipher-and-hash-marks) also recognize common inline
+integer rotations and direct calls to short, locally defined helpers. JavaScript
+can write the complementary distance as a literal or as a subtraction in
+parentheses. A computed call or an unresolved helper can leave the shared cipher
+mark open. The reader reports partial coverage in that case.
 
 A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find to
 the file, line and function it was written in, and tells the program's own calls from
@@ -509,6 +572,9 @@ another, so a helper in another file that is given the algorithm is reported as 
 that chooses it when it runs. A library that isn't in the table is only seen when its
 own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
 packed with bzip2 are reported as not read.
+
+The Perl and Ruby readers read queued here-documents in order. An interpolated
+document goes back through the ordinary expression reader.
 
 ### Generators used for secrets
 
@@ -605,6 +671,10 @@ the program's data are listed as only being there. Cryptography that a program b
 itself is known by the names of its functions, or by the numbers and tables that an
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
+Native programs use the same [cipher and hash marks](#cipher-and-hash-marks)
+as JavaScript. Repeated scalar 32-bit rotations in ARM64 can give the quarter
+round. Other instruction forms, including vector rounds, can leave it open.
+
 Libraries that a program needs and that aren't in the artifact are named, and so are
 those that it can load while it runs (`dlopen`, `LoadLibrary`). For a
 program for Windows, the reader follows the names that its code hands to `LoadLibrary`
@@ -644,7 +714,14 @@ reader does not check which of those files names the wrapper.
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
 each side starts with the braces that were open before it. Functions are named as in
-the program, `app::Auth::login`, so that the two can be matched.
+the program, `app::Auth::login`, so that the two can be matched. The source reader
+keeps up to 10,000 open brace scopes and reports when it reaches that limit.
+
+For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
+`_ex` forms, a resolved digest is attributed to a signature only when the key
+argument directly constructs an RSA or EC key through a recognized OpenSSL
+factory. Keys passed through variables, opaque calls and other expressions leave
+the operation unresolved. This covers the HMAC form of DigestSign as well.
 
 `native/system.rs` adds tables for the following system libraries:
 
@@ -727,6 +804,38 @@ Many packages for JavaScript have the module inside a script: in base64, hex, a 
 of numbers, compressed, or as the bytes themselves. `crypto/node.rs` unpacks those, and
 a find names the script and its line. A script that runs a module and says nothing of
 where it comes from is reported.
+
+### Cipher and hash marks
+
+Programs and JavaScript use the same rules in `crypto/marks.rs`. A resolved call
+or an implementation name can identify an algorithm. Numbers and tables show
+what is linked, with the following order of evidence.
+
+1. SHA-2 rounds identify the SHA-2 family. Its initial words distinguish the
+   digest widths. SHA-512 rounds and SHA-512 initial words together identify
+   SHA-512 even when the same words also support BLAKE2b. The shorter SHA-2
+   digests have their own initial words.
+2. A BLAKE2 message permutation can identify BLAKE2 with a nearby initial
+   state. The word width gives BLAKE2b or BLAKE2s. In JavaScript, upper words
+   with the corresponding lower words count as a 64-bit initial state.
+   BLAKE2b can also be identified by its name and initial words. A full
+   integer initial state can name BLAKE2b as a fallback when SHA-512 rounds
+   are absent. Words assembled from ARM64 instruction pieces and words in
+   binary128 significands need the permutation or the name as well. For
+   those words the name can be in any letter case and part of a longer name.
+3. A quarter-round rotation schedule can identify ChaCha20 or Salsa20.
+   The 16- and 32-byte-key constants are shared and can be text, byte arrays
+   or four words in either byte order. A Salsa schedule alone resolves that
+   mark only when there is no ChaCha20 or scrypt evidence. Separate
+   implementations can have both complete schedules. The shared constant
+   and Poly1305's numbers name ChaCha20-Poly1305 when a ChaCha20 name,
+   an identified ChaCha finding or a ChaCha quarter-round schedule supplies
+   independent evidence, and no separate Salsa evidence is present. Without
+   that evidence, the unresolved constant gives `ChaCha20 or Salsa20` and
+   Poly1305's numbers give `Poly1305`. Known exports and formats such as `$7$` and
+   `$scrypt$` can identify scrypt. Its inner Salsa rotations alone do not.
+
+Marks in C and C++ source carry `source` evidence at the line of the constants.
 
 **Container images** (`src/image.rs`) are archives of layers, which lie on each other
 in the order that a document in the image gives. The walk remembers the paths in each
@@ -1048,6 +1157,63 @@ in an image.
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
 
+An explicit `--rules` argument sends the scan's CycloneDX view to the build gate.
+`check` reads the same view from a saved CycloneDX JSON CBOM. Uses and TLS
+version statements travel with their occurrences through image layer absorption
+and kept layers. Older kept records can lack these facts. The gate reports answers
+alongside unread parts and can set the exit code or raise a SARIF finding to `error`.
+[Rules and data flow](rules.md)
+
+| Source of TLS versions | Facts used by the gate | Where support stays open |
+| --- | --- | --- |
+| nginx | Explicit versions in protocol lists and OpenSSL protocol bounds. | Unread list members and settings supplied by a template or include. |
+| Node | Bounds from literal options in known argument positions when the connection settings can be resolved. | Calls whose connection settings, callee or runtime defaults could not be resolved. |
+| Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
+| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. OpenSSL configuration uses its protocol literals. | Runtime values and version summaries whose role is unresolved. |
+
+Signature digests are recorded where the reader has both the operation and its
+digest. These are the forms the readers can follow:
+
+| Reader | Evidence of a signature digest | Where the use stays open |
+| --- | --- | --- |
+| Certificates and signing metadata | A certificate's signature identifier or the digest in a recognized CMS, COSE or CRX signature. | An unrecognized identifier or unread signature. |
+| Java, Kotlin and Scala | A resolved signature factory with a known name that gives both the signature scheme and digest. | A factory or algorithm argument the JVM reader could not resolve. |
+| .NET | A resolved RSA, DSA or ECDSA signing or verification call supplies a known `HashAlgorithmName` or a legacy RSA overload's hash name. | A parameter passed through an untraced helper or a call that takes already-hashed bytes without naming the digest. |
+| Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
+| Go source | A direct RSA sign or verify call through a resolved import with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. The source reader checks local bindings before attributing a call to an import. | An indirect call, an unresolved package binding, a digest chosen elsewhere, or a choice outside the compiled Go call. |
+| Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
+| OpenSSL and settings | A known digest in an EVP initialization with a directly constructed asymmetric key, or a recognized command or setting that names the signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
+
+## Comparing scans
+
+![Two bills are compared by call identity and by what each scan could read](compare.svg)
+
+`src/compare.rs` reads bounded CycloneDX JSON. Both `diff` and `scan --baseline`
+use the same comparison. Each CLI scan records a bounded list of unread files and
+directories as `oyzu-cbom:unread-path` properties on the artifact. The
+`oyzu-cbom:unread-paths` property says whether the list is complete. The scanner
+merges the paths from parallel image layers and preserves them in `--kept`.
+The scan records the reader version and puts the
+artifact and caller into each occurrence reference, leaving the human description
+in `additionalContext`.
+
+The comparison first groups occurrences by asset name and type, artifact and
+archive ancestry, caller and symbol. Single roots of the same kind pair across
+renames. The comparison removes package versions and image layer digests from
+paths. It pairs occurrences within a group by normalized path and counts repeated
+occurrences. Ambiguous paths shared by layers cannot prove a change. Lines and
+artifact digests are display data. A complete gap list can prove absence when
+neither the file nor a parent is listed. For older oyzu-cbom bills it uses the
+available coverage and caller text. For other tools it reads nested cryptographic assets
+by name and reports the limits of that comparison. See [Reading the output](output.md#comparing-scans)
+for the result states.
+
+Two things can still look gone when they were not read. A place can have a name from
+another file, such as the source name of a class from its outer class. If that file is
+unread, the place goes by another name. A disk with several APFS volumes names each
+volume in its paths and a disk with one does not, so the paths of the two differ. For
+the first, the warnings name the unread file.
+
 ## Choices
 
 - Built files are read instead of source code, because they are what runs: they
@@ -1060,6 +1226,9 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
+- Scope and expression limits also apply to syntax that adds no settings-tree
+  level. Terraform follows up to 128 nested delimiters. C# follows up to 32 levels
+  of generic arguments, whether written in a type or inferred from values.
 - The parsers for class files, Android's files, .NET metadata, DER, Go tables,
   packages, disks and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring

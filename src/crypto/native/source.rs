@@ -11,9 +11,10 @@ pub(super) use headers::{finish, Later};
 use super::{
     super::{
         address::{self, ADDRESS},
-        algorithms::{curve, named, size, tls},
+        algorithms::{curve, hash, named, size, tls},
         checks::{Checks, MAYBE},
-        ended, marks, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue,
+        ended, marks, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters,
+        WorkValue,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
@@ -46,6 +47,7 @@ const RAW_BREAKS: &str = "has a raw text with a backslash at the end of a line";
 const QUOTES: &str = "has quotes that not every version of C and C++ reads the same way";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
 const BRACES: &str = "has braces that don't match, so not every call is clear";
+const NESTING: &str = "has braces nested deeper than is followed";
 /// How the names of cryptographic functions start, for those that are only
 /// complete once a macro was used.
 const PASTES: &[&str] = &[
@@ -461,6 +463,15 @@ struct Inside {
 }
 type Around = Option<Rc<Inside>>;
 
+impl Drop for Inside {
+    fn drop(&mut self) {
+        let mut outer = self.outer.take();
+        while let Some(mut inside) = outer.and_then(Rc::into_inner) {
+            outer = inside.outer.take();
+        }
+    }
+}
+
 fn braces(around: &Around) -> usize {
     around.as_ref().map_or(0, |inside| inside.braces)
 }
@@ -555,15 +566,18 @@ fn read_as(
     let mut reader = Reader {
         into,
         file,
+        source,
         values,
         all: &all,
-        nettle: source.contains("<nettle/"),
+        // The second is a header of Nettle's own, for those who name its folder elsewhere.
+        nettle: source.contains("<nettle/") || source.contains("\"dsa-compat.h\""),
         headers,
         local,
         changed,
         cpp_depth: 0,
         cpp_imports: Vec::new(),
         openssl: false,
+        version_line: None,
         reasons,
         ends: None,
         comparisons: None,
@@ -594,22 +608,23 @@ fn read_as(
     Some((reasons, whole))
 }
 
-fn evp_header(tokens: &[Token]) -> bool {
-    if matches!(tokens.first().map(|token| &token.kind), Some(Text(path)) if path == "openssl/evp.h")
+fn openssl_header(tokens: &[Token]) -> bool {
+    if matches!(tokens.first().map(|token| &token.kind), Some(Text(path)) if matches!(path.as_str(), "openssl/evp.h" | "openssl/ssl.h"))
     {
         return true;
     }
-    let kinds = tokens.iter().take(8).map(|token| &token.kind);
-    kinds.eq([
-        &Sign(b'<'),
-        &Word("openssl"),
-        &Sign(b'/'),
-        &Word("evp"),
-        &Sign(b'.'),
-        &Word("h"),
-        &Sign(b'>'),
-        &End,
-    ])
+    ["evp", "ssl"].into_iter().any(|header| {
+        tokens.iter().take(8).map(|token| &token.kind).eq([
+            &Sign(b'<'),
+            &Word("openssl"),
+            &Sign(b'/'),
+            &Word(header),
+            &Sign(b'.'),
+            &Word("h"),
+            &Sign(b'>'),
+            &End,
+        ])
+    })
 }
 
 fn place(
@@ -774,6 +789,7 @@ fn system_bindings<'a>(
 struct Reader<'a, 'b> {
     into: &'b mut Cryptography,
     file: &'b File<'b>,
+    source: &'a str,
     all: &'a [Token<'a>],
     values: Values<'a>,
     /// Its headers give short names to its functions.
@@ -784,6 +800,7 @@ struct Reader<'a, 'b> {
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
+    version_line: Option<u32>,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
@@ -814,7 +831,7 @@ impl<'a> Reader<'a, '_> {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
                     match *word {
-                        "include" => self.openssl |= evp_header(&self.all[at + 1..]),
+                        "include" => self.openssl |= openssl_header(&self.all[at + 1..]),
                         "if" | "ifdef" | "ifndef" => {
                             let is_never = self.is_never(at);
                             sides.push(Sides {
@@ -879,6 +896,7 @@ impl<'a> Reader<'a, '_> {
                 Sign(b'{') => {
                     let depth = around.as_ref().map_or(0, |inside| inside.depth);
                     if depth >= MAX_SCOPES {
+                        self.reasons.insert(NESTING);
                         return None;
                     }
                     let function = around.as_ref().and_then(|inside| inside.function.clone());
@@ -1541,20 +1559,125 @@ impl<'a> Reader<'a, '_> {
             return self.curl(at, caller);
         }
         if sets_version(word) {
-            for value in self.argument(at + 1, 1)? {
+            let values = self.argument(at + 1, 1)?;
+            let bound = match word {
+                "SSL_set_min_proto_version" | "SSL_CTX_set_min_proto_version" => Some(true),
+                "SSL_set_max_proto_version" | "SSL_CTX_set_max_proto_version" => Some(false),
+                _ => None,
+            }
+            .filter(|_| is_call && self.openssl && plain && !self.local.contains(word));
+            let mut occurrence = place(word);
+            if bound.is_some() && self.version_line.replace(line) == Some(line) {
+                let offset = word.as_ptr().addr() - self.source.as_ptr().addr();
+                occurrence.symbol.push_str(&format!(" (byte {offset})"));
+            }
+            let single = values.len() == 1 && self.is_one(at + 1, 1)?;
+            let mut known = false;
+            for value in values {
                 let version = match value {
                     Value::Name(name) => version(name),
                     Value::Number(number) => super::names::version(number),
                     Value::Text(_) | Value::Or => None,
                 };
                 if let Some(version) = version {
-                    let finding = self.into.found(tls(), None, place(word));
+                    let facts = bound
+                        .filter(|_| single)
+                        .map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
+                    known |= facts != TlsVersions::Unseen;
+                    let finding = self.into.found_versions(occurrence.clone(), facts);
                     finding.versions.insert(version);
                 }
+            }
+            if bound.is_some() && !known {
+                self.into.found(tls(), None, occurrence);
+                self.reasons
+                    .insert("sets a TLS version that could not be read");
             }
             return Some(());
         }
         let known = function(word);
+        if is_call
+            && self.openssl
+            && plain
+            && !self.local.contains(word)
+            && matches!(
+                word,
+                "EVP_DigestSignInit"
+                    | "EVP_DigestSignInit_ex"
+                    | "EVP_DigestVerifyInit"
+                    | "EVP_DigestVerifyInit_ex"
+            )
+        {
+            let written = self.written(at + 1, 2)?;
+            let digest = match written {
+                [Token {
+                    kind: Text(name), ..
+                }]
+                | [Token {
+                    kind: Word("EVP_get_digestbyname"),
+                    ..
+                }, Token {
+                    kind: Sign(b'('), ..
+                }, Token {
+                    kind: Text(name), ..
+                }, Token {
+                    kind: Sign(b')'), ..
+                }] => {
+                    let name = name.to_ascii_uppercase();
+                    hash(name.strip_prefix("RSA-").unwrap_or(&name))
+                }
+                [Token {
+                    kind: Word(name), ..
+                }, Token {
+                    kind: Sign(b'('), ..
+                }, Token {
+                    kind: Sign(b')'), ..
+                }] if !self.local.contains(name) => match function(name) {
+                    Some(Meaning::Uses(algorithms)) => algorithms
+                        .into_iter()
+                        .map(|(algorithm, _)| algorithm)
+                        .find(|algorithm| algorithm.primitive == Some("hash")),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(digest) = digest {
+                let key_index = if word.ends_with("_ex") { 5 } else { 4 };
+                let key = self.written(at + 1, key_index)?;
+                self.file.budget.spend(key.len())?;
+                let asymmetric = match key {
+                    [Token {
+                        kind: Word(make), ..
+                    }, Token {
+                        kind: Sign(b'('), ..
+                    }, ..]
+                        if !self.local.contains(make)
+                            && behind(key, 1) == key.len()
+                            && key.last().is_some_and(|token| token.kind == Sign(b')')) =>
+                    {
+                        match *make {
+                            "EVP_RSA_gen" | "EVP_EC_gen" => true,
+                            "EVP_PKEY_Q_keygen" => matches!(
+                                self.written_in(key, 1, 2)?,
+                                [Token {
+                                    kind: Text(name),
+                                    ..
+                                }] if matches!(name.as_str(), "RSA" | "EC")
+                            ),
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                let digest = if asymmetric {
+                    digest.for_signature()
+                } else {
+                    digest
+                };
+                self.into.found(digest, None, place(word));
+            }
+            // The key and the signature scheme can still be elsewhere.
+        }
         if is_call && matches!(known, Some(Meaning::Unread(why)) if why == Nss.unread()) {
             return self.with_header(at, open, caller, Meaning::Unread(Nss.unread()), Nss, true);
         }
@@ -2120,9 +2243,18 @@ impl<'a> Reader<'a, '_> {
 
     /// An argument as it is written, or nothing if a statement ends in it.
     fn written(&self, open: usize, wanted: usize) -> Option<&'a [Token<'a>]> {
+        self.written_in(self.all, open, wanted)
+    }
+
+    fn written_in(
+        &self,
+        all: &'a [Token<'a>],
+        open: usize,
+        wanted: usize,
+    ) -> Option<&'a [Token<'a>]> {
         let (mut depth, mut index, mut start) = (0_usize, 0, open + 1);
-        let mut end = self.all.len();
-        for (at, token) in self.all.iter().enumerate().skip(open) {
+        let mut end = all.len();
+        for (at, token) in all.iter().enumerate().skip(open) {
             self.file.budget.spend(8)?;
             match token.kind {
                 Sign(b'(' | b'[' | b'{') => depth += 1,
@@ -2142,7 +2274,7 @@ impl<'a> Reader<'a, '_> {
                 _ => {}
             }
         }
-        Some(self.all.get(start..end).unwrap_or_default())
+        Some(all.get(start..end).unwrap_or_default())
     }
 
     fn is_single(&self, mut tokens: &[Token], depth: usize) -> Option<bool> {

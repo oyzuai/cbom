@@ -147,10 +147,32 @@ fn oid(content: &[u8]) -> Option<String> {
 }
 
 fn bits(number: &[u8]) -> Option<&'static str> {
+    size(bit_length(number)?)
+}
+
+pub(super) fn bit_length(number: &[u8]) -> Option<i32> {
     let zeros = number.iter().take_while(|byte| **byte == 0).count();
     let number = &number[zeros..];
     let first = number.first()?;
-    size(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+    Some(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+}
+
+/// An RSA public key in PKCS #1 or SubjectPublicKeyInfo form.
+pub(super) fn rsa_public_bits(bytes: &[u8]) -> Option<i32> {
+    let mut fields = Der(Der(bytes).only(SEQUENCE)?);
+    if let Some(header) = fields.optional(SEQUENCE) {
+        let mut header = Der(header);
+        if oid(header.of(OID)?)?.as_str() != "1.2.840.113549.1.1.1"
+            || !(header.0.is_empty() || header.0 == [5, 0])
+        {
+            return None;
+        }
+        let public = fields.only(BITS)?.strip_prefix(&[0])?;
+        fields = Der(Der(public).only(SEQUENCE)?);
+    }
+    let modulus = fields.of(INTEGER)?;
+    bit_length(fields.only(INTEGER)?)?;
+    bit_length(modulus)
 }
 
 /// A curve by its number.
@@ -627,20 +649,42 @@ fn sec1_key(key: &mut Der, parameters: &[u8]) -> Option<Fingerprint> {
 }
 
 /// A private key behind a password.
-fn encrypted_key(der: &[u8]) -> Option<Algorithm> {
+fn encrypted_key(der: &[u8]) -> Option<[Option<Algorithm>; 3]> {
     let mut key = Der(der).sequence()?;
     let id = key.sequence()?.of(OID).and_then(oid)?;
     key.of(OCTETS)?;
     scheme(&id)
 }
 
-fn scheme(id: &str) -> Option<Algorithm> {
-    match id {
-        "1.2.840.113549.1.5.13" => named("PBES2"),
-        _ if id.starts_with("1.2.840.113549.1.5.") => named("PBES1"),
-        _ if id.starts_with("1.2.840.113549.1.12.1.") => named("PBES1"),
-        _ => None,
-    }
+fn scheme(id: &str) -> Option<[Option<Algorithm>; 3]> {
+    let (hash, cipher, bits) = match id {
+        "1.2.840.113549.1.5.13" => return Some([named("PBES2"), None, None]),
+        // PKCS #5 (RFC 8018, A.3) and PKCS #12 (RFC 7292, C).
+        "1.2.840.113549.1.5.1" => ("MD2", "DES-CBC", None),
+        "1.2.840.113549.1.5.3" => ("MD5", "DES-CBC", None),
+        "1.2.840.113549.1.5.4" => ("MD2", "RC2-CBC", None),
+        "1.2.840.113549.1.5.6" => ("MD5", "RC2-CBC", None),
+        "1.2.840.113549.1.5.10" => ("SHA-1", "DES-CBC", None),
+        "1.2.840.113549.1.5.11" => ("SHA-1", "RC2-CBC", None),
+        "1.2.840.113549.1.12.1.1" => ("SHA-1", "RC4", Some("128")),
+        "1.2.840.113549.1.12.1.2" => ("SHA-1", "RC4", Some("40")),
+        "1.2.840.113549.1.12.1.3" => ("SHA-1", "3DES-CBC", None),
+        "1.2.840.113549.1.12.1.4" => ("SHA-1", "3DES-CBC", None),
+        "1.2.840.113549.1.12.1.5" => ("SHA-1", "RC2-CBC", Some("128")),
+        "1.2.840.113549.1.12.1.6" => ("SHA-1", "RC2-CBC", Some("40")),
+        _ if id.starts_with("1.2.840.113549.1.5.") || id.starts_with("1.2.840.113549.1.12.1.") => {
+            return Some([None; 3]);
+        }
+        _ => return None,
+    };
+    let (base, mode) = cipher
+        .strip_suffix("-CBC")
+        .map_or((cipher, ""), |base| (base, "cbc"));
+    Some([
+        named("PBES1"),
+        named(hash),
+        named(base).map(|algorithm| algorithm.in_mode(mode).with(bits)),
+    ])
 }
 
 fn place(file: &File, symbol: &str) -> Occurrence {
@@ -753,7 +797,10 @@ fn save_key(
         }
         key.encrypted |= encrypted;
         key.clear |= !encrypted;
-        if !key.places.add(at, Checks::Unseen, &mut into.kept) {
+        if !key
+            .places
+            .add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet)
+        {
             into.missed(path, MORE_PLACES);
         }
     }
@@ -866,8 +913,19 @@ fn known_key(
     }
 }
 
-fn locked_key(into: &mut Cryptography, file: &File, scheme: Algorithm, position: Position) {
-    into.found(scheme, None, place(file, "private-key"));
+fn locked_key(
+    into: &mut Cryptography,
+    file: &File,
+    scheme: [Option<Algorithm>; 3],
+    position: Position,
+) {
+    let [scheme, hash, cipher] = scheme;
+    if let Some(algorithm) = scheme {
+        into.found_password_scheme(algorithm, place(file, "private-key"));
+    }
+    for algorithm in [hash, cipher].into_iter().flatten() {
+        into.found(algorithm, None, place(file, "private-key"));
+    }
     key(into, file, "Encrypted", "private-key", true, None, position);
     into.missed(file.path, "has a private key behind a password");
 }
@@ -928,7 +986,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
     match &certificate.signature {
         Ok(algorithms) => {
             for algorithm in algorithms {
-                into.found(*algorithm, None, at.clone());
+                into.found(algorithm.for_signature(), None, at.clone());
             }
         }
         Err(id) => unknown(into, file, id),
@@ -937,7 +995,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
         .certificates
         .entry(fingerprint)
         .or_insert_with(|| (certificate, Places::default()));
-    if !places.add(at, Checks::Unseen, &mut into.kept) {
+    if !places.add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet) {
         into.missed(file.path, MORE_PLACES);
     }
     true
@@ -1641,47 +1699,70 @@ fn line_count(text: &[u8]) -> Option<usize> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-/// A line of authorized_keys or a .pub file.
+/// Whether each line of a file is a public key, with a comment behind it. In any
+/// other file what follows a key can be anything, also a password.
+fn has_ssh_keys(name: &str) -> bool {
+    name.starts_with("authorized_keys") || name == "known_hosts" || name.ends_with(".pub")
+}
+
+/// A line of `authorized_keys`, a `.pub` file or a setting.
 pub(super) fn ssh_key(into: &mut Cryptography, file: &File, line: &[u8]) -> bool {
+    // No key is as short as most lines.
     if line.len() < 40 || line.trim_ascii_start().starts_with(b"#") {
         return false;
     }
     let Ok(line) = std::str::from_utf8(line) else {
         return false;
     };
-    let mut words = line.split_ascii_whitespace();
-    let Some(kind) = words.find(|word| {
-        ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
+    let is_end = |c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'');
+    let mut words = line.split(is_end).filter(|word| !word.is_empty());
+    let has_keys = file.name() == "authorized_keys" || file.name().ends_with(".pub");
+    let (mut is_broken, mut is_damaged) = (false, false);
+    while let Some(word) = words.next() {
+        // `key=ssh-ed25519 AAAA...`
+        let kind = word.rsplit('=').next().unwrap_or(word);
+        let is_kind = ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-"]
             .iter()
-            .any(|start| word.starts_with(start))
-    }) else {
-        return false;
-    };
-    let Some(blob) = words.next() else {
-        return false;
-    };
-    if blob.len() > MAX_BLOCK || file.budget.spend(blob.len()).is_none() {
-        into.missed(file.path, crate::SPENT);
-        return true;
-    }
-    let Some((algorithm, fingerprint)) =
-        base64(blob.as_bytes()).and_then(|public| ssh_public(&public, Some(kind.as_bytes())))
-    else {
-        if file.name() == "authorized_keys" || file.name().ends_with(".pub") {
+            .any(|start| kind.starts_with(start));
+        if !is_kind {
+            continue;
+        }
+        // Options before a key can begin with the same letters.
+        let mut next = words.clone();
+        let Some(blob) = next.next() else { break };
+        if blob.len() > MAX_BLOCK || file.budget.spend(blob.len()).is_none() {
+            into.missed(file.path, crate::SPENT);
+            return true;
+        }
+        let Some((algorithm, fingerprint)) =
+            base64(blob.as_bytes()).and_then(|public| ssh_public(&public, Some(kind.as_bytes())))
+        else {
+            is_broken = true;
+            // Every key begins like this, and nothing in an option does.
+            is_damaged |= blob.starts_with("AAAA");
+            continue;
+        };
+        if is_damaged && has_keys {
             into.missed(file.path, "has an SSH public key that could not be read");
         }
-        return false;
-    };
-    let comment = words.next().unwrap_or("public-key");
-    into.found(algorithm, None, place(file, &name(comment)));
-    key(
-        into,
-        file,
-        &algorithm.full_name(),
-        "public-key",
-        false,
-        Some(fingerprint),
-        Position::default(),
-    );
-    true
+        let behind = blob.as_ptr() as usize + blob.len() - line.as_ptr() as usize;
+        let is_comment =
+            has_ssh_keys(file.name()) && kind == word && !line[behind..].contains(['"', '\'']);
+        let comment = next.next().filter(|_| is_comment).unwrap_or("public-key");
+        into.found(algorithm, None, place(file, &name(comment)));
+        key(
+            into,
+            file,
+            &algorithm.full_name(),
+            "public-key",
+            false,
+            Some(fingerprint),
+            Position::default(),
+        );
+        return true;
+    }
+    if is_broken && has_keys {
+        into.missed(file.path, "has an SSH public key that could not be read");
+    }
+    false
 }

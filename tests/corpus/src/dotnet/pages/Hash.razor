@@ -1,0 +1,8 @@
+@using System.Security.Cryptography
+<button @onclick="Click">Hash</button>
+<button @onclick="() => SHA384.Create()">Other hash</button>
+@code {
+    private void Click() {
+        using var hash = SHA256.Create();
+    }
+}
