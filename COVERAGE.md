@@ -11,6 +11,8 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Zig | Source with standard library aliases | Yes | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – |
+| Zig | Zig 0.17.1 Linux executable with function names | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – |
 | DNSSEC | Zone | Yes | – | 4 of 4 | 4 of 4 | – | – | 1 of 1 | – | – | – |
 | DNSSEC | Unsigned zone | Yes | – | – | – | – | – | – | – | – | – |
 | DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | 1 of 1 | – |
@@ -480,7 +482,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Linux kernel cryptography | ELF programs | Not yet | **Started** |
 | Swift | Programs, libraries, frameworks | **Started** | **Started** |
 | Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
-| Zig | Programs, libraries | Not yet | Not yet |
+| Zig | Source and Linux ELF with Zig function names | **Started** | **Started** |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | **Started** | **Started** |
@@ -605,6 +607,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   dependencies identify known cryptography libraries. Go sums must match go.mod.
   A lock record alone names a library without proving a call. Aliases, calculated
   versions and alternate layouts may be missed.
+- Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and
+  literal addresses of std.http.Client are read. Computed selectors and calls through
+  wrappers may be missed. Optimized builds can lose their function names.
 - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
   arrays. An unknown receiver or an argument chosen at run time can leave the call open.
 - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
@@ -631,6 +636,13 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   so the report explains this limit. Includes are not followed.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
+- [Cloud TLS policy tables](knowledge/cloud-tls.txt) list provider capabilities
+  on the date shown with each policy. AWS Application Load Balancer lists groups per policy.
+  CloudFront lists groups for the service only. API Gateway's endpoint-dependent TLS_1_0 and
+  TLS_1_2 remain unresolved. API Gateway and Azure Application Gateway and
+  Front Door policies lack group lists. Google Cloud profiles are recognized
+  on Terraform SSL policies. Minimum versions and optional key exchanges
+  can further restrict what a profile offers. No negotiated suite is inferred.
 - A tar that ends exactly between two of its files looks like a whole one,
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the
@@ -642,6 +654,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
+- Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors
+  and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration
+  at each call, including a known `**` dictionary. Variables used as flags,
+  ambiguous dictionaries and runtime choices give no declaration.
 - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a

@@ -1022,7 +1022,10 @@ fn found(
         }
     }
     for name in names.offers.iter().chain(names.has.keys()) {
-        if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
+        if let Some((algorithm, symbol)) = super::zig::linked(name) {
+            own.push(algorithm);
+            into.found(algorithm, None, place(Evidence::Linked, symbol, &nobody));
+        } else if let Some(algorithm) = implementation(name).filter(|_| function(name).is_none()) {
             own.push(algorithm);
             into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
         }

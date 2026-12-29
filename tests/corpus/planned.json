@@ -21,7 +21,7 @@
     {"name": "Linux kernel cryptography", "forms": "ELF programs", "artifact": null, "source": "Linux kernel cryptography"},
     {"name": "Swift", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": "Swift"},
     {"name": "Objective-C", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": true},
-    {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
+    {"name": "Zig", "forms": "Source and Linux ELF with Zig function names", "artifact": "Zig", "source": "Zig"},
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},
     {"name": "Ruby", "forms": "Gems, apps", "artifact": "Ruby", "source": true},
     {"name": "Dart, Flutter", "forms": "Compiled apps, snapshots", "artifact": "Flutter", "source": "Dart"},

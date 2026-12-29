@@ -538,7 +538,7 @@ impl<'p> Program<'p> {
                         let has = |(one, take): &(Sym, Take)| one == name && *take != Take::Rest;
                         params.iter().any(has).then_some(*name)
                     }
-                    Pass::Spread => {
+                    Pass::Spread | Pass::Keywords => {
                         self.loose.insert(here.name);
                         break;
                     }

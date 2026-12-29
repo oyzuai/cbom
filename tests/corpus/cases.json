@@ -1,5 +1,12 @@
 {
   "planted": {
+    "zig": [
+      {"name": "AES-GCM-256", "kind": "cipher", "evidence": "linked"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
+      {"name": "Ed25519", "kind": "signature", "evidence": "linked"},
+      {"name": "ML-KEM-768", "kind": "key exchange", "evidence": "linked"},
+      {"name": "Argon2", "kind": "password", "evidence": "linked"}
+    ],
     "aot-dotnet-linux": [
       {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
       {"name": "SHA3-256", "kind": "digest", "evidence": "linked"},
@@ -3927,6 +3934,22 @@
   },
   "cases": [
     {
+      "artifact": "choices.zig",
+      "stack": "Zig",
+      "shape": "Source with standard library aliases",
+      "planted": ["zig"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "zig-choices.zst",
+      "stack": "Zig",
+      "shape": "Zig 0.17.1 Linux executable with function names",
+      "planted": ["zig"],
+      "coverage": "partial",
+      "unread": ["has code of its own"]
+    },
+    {
       "artifact": "db.dnssec-example",
       "stack": "DNSSEC",
       "shape": "Zone",
@@ -6541,7 +6564,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "a policy of a cloud"
+        "CloudFront lists groups for the service only"
       ]
     },
     {
@@ -6554,7 +6577,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "a policy of a cloud",
+        "CloudFront lists groups for the service only",
         "a variable or template chooses which"
       ]
     },
