@@ -72,14 +72,13 @@ the setting before the library, runtime policy, and listener selection determine
 what a server can negotiate. Each version at that setting has one of three answers.
 
 - **Allowed** when the setting names it in a list, forces it, or includes it
-  in a range. A readable minimum allows versions from that version upward
-  through a readable maximum if one is set. A maximum alone allows its named
-  version. Both `MinProtocol = TLSv1` and `MaxProtocol = TLSv1` break a rule
+  in a range. A readable minimum and maximum allow every version between them.
+  A single bound allows its endpoint. Both `MinProtocol = TLSv1` and `MaxProtocol = TLSv1` break a rule
   against TLS 1.0.
 - **Excluded** when it is outside a complete list, removed from a list, below
   a minimum, or above a maximum. Only an exclusion gives a kept result.
-- **Open** when the setting establishes neither answer. A maximum alone leaves
-  lower versions open. Unreadable or contradictory bounds leave versions open
+- **Open** when the setting establishes neither answer. A single bound leaves
+  its unbounded side open. Unreadable or contradictory bounds leave versions open
   except where the setting explicitly allows them.
 
 Bounds can be paired when the reader can establish that they belong to the
@@ -165,5 +164,6 @@ oyzu-cbom check cbom.cdx.json --rules "$RUNNER_TEMP/cbom-rules.jsonl"
 ```
 
 The GitHub action takes the same path as its `rules` input. It publishes the two
-reports before returning the gate's exit code. The CLI takes rules only from an
-explicit `--rules` argument.
+reports before returning the gate's exit code. If evaluation fails, SARIF keeps
+the scan findings and records a failed invocation. The CLI takes rules only from
+an explicit `--rules` argument.

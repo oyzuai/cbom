@@ -1438,7 +1438,7 @@ fn takes_signature_hash(member: &Member) -> bool {
 }
 
 fn legacy_signature_index(member: &Member) -> Option<usize> {
-    if member.kind != "RSACryptoServiceProvider" || member.takes_value_type {
+    if member.kind != "RSACryptoServiceProvider" {
         return None;
     }
     Some(match (member.name.as_str(), member.arguments?) {

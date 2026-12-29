@@ -566,15 +566,18 @@ fn read_as(
     let mut reader = Reader {
         into,
         file,
+        source,
         values,
         all: &all,
-        nettle: source.contains("<nettle/"),
+        // The second is a header of Nettle's own, for those who name its folder elsewhere.
+        nettle: source.contains("<nettle/") || source.contains("\"dsa-compat.h\""),
         headers,
         local,
         changed,
         cpp_depth: 0,
         cpp_imports: Vec::new(),
         openssl: false,
+        version_line: None,
         reasons,
         ends: None,
         comparisons: None,
@@ -786,6 +789,7 @@ fn system_bindings<'a>(
 struct Reader<'a, 'b> {
     into: &'b mut Cryptography,
     file: &'b File<'b>,
+    source: &'a str,
     all: &'a [Token<'a>],
     values: Values<'a>,
     /// Its headers give short names to its functions.
@@ -796,6 +800,7 @@ struct Reader<'a, 'b> {
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
+    version_line: Option<u32>,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
@@ -1559,7 +1564,12 @@ impl<'a> Reader<'a, '_> {
                 "SSL_set_max_proto_version" | "SSL_CTX_set_max_proto_version" => Some(false),
                 _ => None,
             }
-            .filter(|_| self.openssl && plain && !self.local.contains(word));
+            .filter(|_| is_call && self.openssl && plain && !self.local.contains(word));
+            let mut occurrence = place(word);
+            if bound.is_some() && self.version_line.replace(line) == Some(line) {
+                let offset = word.as_ptr().addr() - self.source.as_ptr().addr();
+                occurrence.symbol.push_str(&format!(" (byte {offset})"));
+            }
             let values = self.argument(at + 1, 1).unwrap_or_default();
             let single = values.len() == 1 && self.is_one(at + 1, 1) == Some(true);
             let versions = values.into_iter().filter_map(|value| match value {
@@ -1572,7 +1582,7 @@ impl<'a> Reader<'a, '_> {
                 let version = if single { versions.next() } else { None };
                 let fact = version.map_or(TlsVersions::Open(0), |v| TlsVersions::bound(v, minimum));
                 self.into
-                    .found_versions(place(word), fact)
+                    .found_versions(occurrence, fact)
                     .versions
                     .extend(version);
                 if version.is_none() {
@@ -1582,7 +1592,7 @@ impl<'a> Reader<'a, '_> {
             } else {
                 for version in versions {
                     self.into
-                        .found_versions(place(word), TlsVersions::Unseen)
+                        .found_versions(occurrence.clone(), TlsVersions::Unseen)
                         .versions
                         .insert(version);
                 }

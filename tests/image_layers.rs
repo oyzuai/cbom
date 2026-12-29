@@ -65,6 +65,72 @@ fn unread_paths_survive_parallel_and_kept_layers() {
     let warm = scan(&path, Some(&folder));
     assert!(String::from_utf8_lossy(&warm.stderr).contains("layers from --kept"));
     assert_eq!(without_reuse(&cold.stdout), without_reuse(&warm.stdout));
+
+    let bill: serde_json::Value = serde_json::from_slice(&warm.stdout).unwrap();
+    let artifact = &bill["components"][0];
+    assert!(artifact["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|prop| {
+            prop["name"] == "oyzu-cbom:unread-path"
+                && prop["value"].as_str().unwrap().ends_with("/partial.sh")
+        }));
+    assert!(bill["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|prop| { prop["name"] == "oyzu-cbom:kept-layers" && prop["value"] != "0" }));
+    let saved = scratch.0.join("saved.cdx.json");
+    fs::write(&saved, &warm.stdout).unwrap();
+    let program = env!("CARGO_BIN_EXE_oyzu-cbom");
+    let check = |format| {
+        Command::new(program)
+            .arg("check")
+            .arg(&saved)
+            .args(["--rules", "broken-today", "--strict", "--format", format])
+            .output()
+            .unwrap()
+    };
+    let verdict = check("json");
+    assert!(matches!(verdict.status.code(), Some(3 | 4)), "{verdict:?}");
+    let report: serde_json::Value = serde_json::from_slice(&verdict.stdout).unwrap();
+    assert!(report["unread"].as_u64().unwrap() > 0, "{report}");
+    let text = String::from_utf8(check("text").stdout).unwrap();
+    let reports = scratch.0.join("reports");
+    let mut sarif = Vec::new();
+    for format in ["json", "text", "cyclonedx", "sarif", "reports"] {
+        let mut command = Command::new(program);
+        command
+            .arg("scan")
+            .arg(&path)
+            .arg("--kept")
+            .arg(&folder)
+            .args(["--rules", "broken-today", "--strict", "--format", format]);
+        if format == "reports" {
+            command.arg("--output").arg(&reports);
+        }
+        let live = command.output().unwrap();
+        assert_eq!(live.status, verdict.status, "{format}: {live:?}");
+        let stderr = String::from_utf8(live.stderr).unwrap();
+        assert!(stderr.contains("layers from --kept"), "{stderr}");
+        if format != "json" {
+            assert!(stderr.contains(&text), "{format}: {stderr}");
+        }
+        match format {
+            "json" => assert_eq!(live.stdout, verdict.stdout),
+            "cyclonedx" => assert_eq!(live.stdout, warm.stdout),
+            "sarif" => sarif = live.stdout,
+            "reports" => {
+                assert_eq!(
+                    fs::read(reports.join("cbom.cdx.json")).unwrap(),
+                    warm.stdout
+                );
+                assert_eq!(fs::read(reports.join("cbom.sarif")).unwrap(), sarif);
+            }
+            _ => {}
+        }
+    }
 }
 
 struct Scratch(PathBuf);

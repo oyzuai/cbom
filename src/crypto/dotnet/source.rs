@@ -1749,7 +1749,7 @@ struct Given {
     /// Those that are lists, of which all is given: `[..words]`.
     spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
-    is_named: bool,
+    named: Vec<(usize, Word)>,
     iterations: Option<usize>,
     named: Vec<(usize, Word)>,
 }
@@ -3448,20 +3448,19 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         while self.at < close {
             let before = self.at;
             // `size: 2048`
-            if let Some(name) = self
+            if let Some(word) = self
                 .code
                 .name(self.at)
                 .filter(|_| self.ahead(1) == What::Sign(b':'))
             {
                 // Visual Basic takes it in any spelling.
-                if self.all.words.text(name).eq_ignore_ascii_case("iterations") {
+                if self.all.words.text(word).eq_ignore_ascii_case("iterations") {
                     given.iterations = Some(given.values.len());
                 }
                 if given.values.len() < 256 {
-                    given.named.push((given.values.len(), name));
+                    given.named.push((given.values.len(), word));
                 }
                 self.at += 2;
-                given.is_named = true;
             }
             let of = wanted(given.values.len());
             if self.is(RANGE) {
@@ -4206,7 +4205,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let open = From::open();
         for index in 0..takes.len() {
             let place = Taker::Taken(at, index);
-            if given.is_named {
+            if !given.named.is_empty() {
                 self.all.budget.spend(all.len())?;
                 all.iter().for_each(|value| self.puts(place, &value.from));
             } else {
@@ -4454,7 +4453,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let text = text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
             let iterations = given.iterations.or_else(|| {
-                (!given.is_named).then_some(
+                given.named.is_empty().then_some(
                     if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
                         2
                     } else {
@@ -4484,7 +4483,26 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             reader.member(&member, number, bits, text.as_deref(), work);
             if super::takes_signature_hash(&member) {
                 let argument = if let Some(index) = super::legacy_signature_index(&member) {
-                    (!given.is_named).then(|| given.values.get(index)).flatten()
+                    let parameter = if name.ends_with("Hash") {
+                        "str"
+                    } else {
+                        "halg"
+                    };
+                    let basic = self.all.files[self.file].basic;
+                    let named = given.named.iter().find_map(|&(at, word)| {
+                        let actual = self.all.words.text(word);
+                        (actual == parameter || basic && actual.eq_ignore_ascii_case(parameter))
+                            .then_some(at)
+                    });
+                    named
+                        .or_else(|| {
+                            given
+                                .named
+                                .iter()
+                                .all(|&(at, _)| at != index)
+                                .then_some(index)
+                        })
+                        .and_then(|at| given.values.get(at))
                 } else {
                     given.values.iter().find(|value| {
                         self.all
