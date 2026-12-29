@@ -1,5 +1,21 @@
 use std::process::{Command, Output};
 
+#[test]
+fn server_help_scopes_the_probe_deadline() {
+    let output = server(&["--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    let limit = help
+        .lines()
+        .find(|line| line.starts_with("--run-ms"))
+        .unwrap();
+    assert!(limit.contains("preflight and TLS probes"), "{limit}");
+    assert!(
+        help.contains("The deadline ends before report output."),
+        "{help}"
+    );
+}
+
 fn server(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
         .arg("server")
