@@ -619,6 +619,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,
   Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven
   dependencies identify known cryptography libraries. Go sums must match go.mod.
+  Direct lock file inputs and pip pins with hash options retain line numbers.
   A lock record alone names a library without proving a call. Aliases, calculated
   versions and alternate layouts may be missed.
 - Elixir and Erlang source uses the BEAM call tables for literal calls and TLS
