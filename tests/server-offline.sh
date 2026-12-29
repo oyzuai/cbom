@@ -66,8 +66,9 @@ offline 0 diff "$scratch/baseline.json" "$scratch/new.json" --output "$scratch/d
 offline 0 scan --help
 offline 0 diff --help
 offline 0 --version
-# This revision has no check subcommand. Its dispatch must stay offline too.
-offline 2 check "$scratch/new.json"
+printf '%s\n' '{"id":"offline-md5","because":"Fixture rule","algorithm":"MD5","path":"other.jar"}' > "$scratch/rules.jsonl"
+offline 0 check "$scratch/new.json" --rules "$scratch/rules.jsonl" --format json
+grep -Fq '"offline-md5"' "$scratch/out"
 
 # Prove that the lookup detector catches a libc lookup, even in isolation.
 status=0

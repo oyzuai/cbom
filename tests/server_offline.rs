@@ -5,21 +5,38 @@ use std::{collections::BTreeSet, fs, path::Path, process::Command};
 const APPROVED: &str = include_str!("server_crates.txt");
 
 fn network_token(tokens: TokenStream) -> Option<String> {
+    network_path(tokens, false)
+}
+
+fn network_path(tokens: TokenStream, mut importing: bool) -> Option<String> {
     let tokens: Vec<_> = tokens.into_iter().collect();
     for (at, token) in tokens.iter().enumerate() {
         match token {
             TokenTree::Group(group) => {
-                if let Some(name) = network_token(group.stream()) {
+                if let Some(name) = network_path(group.stream(), importing) {
                     return Some(name);
                 }
             }
             TokenTree::Ident(id) => {
                 let id = id.to_string();
                 let name = id.strip_prefix("r#").unwrap_or(&id);
+                if matches!(name, "use" | "extern") {
+                    importing = true;
+                }
+                let mut after = tokens.iter().skip(at + 1);
+                let qualified =
+                    after.next().is_some_and(is_colon) && after.next().is_some_and(is_colon);
+                if (importing || qualified)
+                    && matches!(
+                        name,
+                        "net" | "socket2" | "reqwest" | "ureq" | "curl" | "hyper" | "WinSock"
+                    )
+                {
+                    return Some(id);
+                }
                 if matches!(
                     name,
-                    "net"
-                        | "TcpStream"
+                    "TcpStream"
                         | "TcpListener"
                         | "UdpSocket"
                         | "ToSocketAddrs"
@@ -27,39 +44,33 @@ fn network_token(tokens: TokenStream) -> Option<String> {
                         | "getaddrinfo"
                         | "getnameinfo"
                         | "gethostbyname"
-                        | "socket2"
                         | "UnixStream"
                         | "UnixListener"
-                        | "reqwest"
-                        | "ureq"
-                        | "curl"
-                        | "hyper"
-                        | "WinSock"
                 ) {
                     return Some(id);
                 }
-                if name == "process" {
-                    let mut after = tokens.iter().skip(at + 1);
-                    let next = after.next().map(ToString::to_string);
-                    let namespace = next.as_deref() == Some(":")
-                        && after.next().is_some_and(|token| token.to_string() == ":");
-                    if namespace
-                        && !after.next().is_some_and(|token| {
+                if name == "process"
+                    && (importing || qualified)
+                    && !(qualified
+                        && after.next().is_some_and(|token| {
                             matches!(
                                 token.to_string().as_str(),
                                 "ExitCode" | "id" | "exit" | "geteuid"
                             )
-                        })
-                        || next.as_deref() == Some("as")
-                    {
-                        return Some(id);
-                    }
+                        }))
+                {
+                    return Some(id);
                 }
             }
+            TokenTree::Punct(mark) if mark.as_char() == ';' => importing = false,
             TokenTree::Literal(_) | TokenTree::Punct(_) => {}
         }
     }
     None
+}
+
+fn is_colon(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Punct(mark) if mark.as_char() == ':')
 }
 
 fn package_names(lock: &str) -> BTreeSet<&str> {
