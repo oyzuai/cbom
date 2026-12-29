@@ -917,6 +917,20 @@ impl Inventory {
             inferred,
         } = matches;
         unused.retain(|claim| used.get(claim).is_some_and(BTreeSet::is_empty));
+        // A reviewed native version can identify the library without a call.
+        // Keep the actual provided algorithms, if any, independent of that fact.
+        for claim in self.by_scope.values().flatten() {
+            if work.spend(32).is_none() {
+                unread.get_or_insert_with(|| claim.path.clone());
+                break;
+            }
+            if claim.kind == Kind::Native
+                && claim.origin == Origin::Banner
+                && pq::reviewed(&claim.package, &claim.version).is_some()
+            {
+                used.entry(claim).or_default();
+            }
+        }
         let report = used
             .iter()
             .map(|(claim, assets)| (*claim, assets))

@@ -13,6 +13,13 @@ static RELEASES: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_slice(&crate::mark(&TABLE)).expect("checked upstream release table")
 });
 
+pub(super) fn reviewed(project: &str, version: &str) -> Option<(&'static Value, &'static [Value])> {
+    let row = RELEASES.get(project)?;
+    let checked = row["checked"].as_array()?;
+    let index = checked.iter().position(|entry| entry == version)?;
+    Some((row, &checked[..=index]))
+}
+
 pub(super) fn annotate(claim: &Claim, component: &mut Value) {
     let Some(version) = component["version"].as_str() else {
         return;
@@ -27,13 +34,7 @@ pub(super) fn annotate(claim: &Claim, component: &mut Value) {
         (Kind::Native, name) => name,
         _ => return,
     };
-    let Some(row) = RELEASES.get(project) else {
-        return;
-    };
-    let Some(checked) = row["checked"].as_array() else {
-        return;
-    };
-    let Some(index) = checked.iter().position(|entry| entry == version) else {
+    let Some((row, checked)) = reviewed(project, version) else {
         return;
     };
     let mut detail = json!({"project":project,"scope":row["scope"],"sources":row["sources"]});
@@ -42,7 +43,7 @@ pub(super) fn annotate(claim: &Claim, component: &mut Value) {
             return;
         };
         let mut visible = facts.clone();
-        visible.retain(|_, since| checked[..=index].contains(since));
+        visible.retain(|_, since| checked.contains(since));
         detail[key] = Value::Object(visible);
     }
     if let Some(properties) = component["properties"].as_array_mut() {
