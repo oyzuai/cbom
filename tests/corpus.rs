@@ -2352,6 +2352,13 @@ the lists under the table say what is known to go wrong.
          \x20 looked at. Nor is what APFS keeps of older states of the disk, and of which\n\
          \x20 blocks are free. What stands behind the end of a file in its last block is\n\
          \x20 looked at in the file systems of macOS only.\n\
+         - Release signing metadata covers Sigstore bundles, cosign signatures and\n\
+         \x20 OCI descriptors, including explicit digest names, certificates and log\n\
+         \x20 entries. A detached base64 signature alone identifies no algorithm.\n\
+         \x20 Shell and CI steps include cosign, GPG, SignTool, codesign, jarsigner,\n\
+         \x20 minisign, OpenSSL dgst and GitHub attestation actions. GitLab script\n\
+         \x20 commands are read independently of Sigstore identity tokens.\n\
+         \x20 These findings do not verify a signature, certificate or log inclusion.\n\
          - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
          \x20 and the names that an old Windows program keeps for debugging are not files,\n\
          \x20 and nothing says that they were not read.\n\

@@ -2645,6 +2645,50 @@ fn crx3(header: &[u8], files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
+fn release_signing_metadata_is_bounded_and_does_not_claim_trust() {
+    let unrelated = scan("theme.bundle", br#"{"theme":"light"}"#, Limits::default());
+    assert!(!unrelated.to_string().contains("release signing metadata"));
+    let digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let mut bundle = json!({
+        "mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json",
+        "messageSignature":{"messageDigest":{"algorithm":"SHA2_256","digest":digest},"signature":"U0VDUkVU"},
+        "verificationMaterial":{"tlogEntries":[{"logId":{"keyId":digest}}]}
+    });
+    let answer = scan(
+        "app.sigstore.json",
+        bundle.to_string().as_bytes(),
+        Limits::default(),
+    );
+    assert!(
+        finds(&answer, "SHA-256") && answer.to_string().contains("transparency log"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("U0VDUkVU"));
+    assert!(unread(&answer).contains("signature algorithm"), "{answer}");
+    bundle["verificationMaterial"]["tlogEntries"] = json!(vec![json!({}); 1024]);
+    let answer = scan("a.bundle", bundle.to_string().as_bytes(), Limits::default());
+    assert!(unread(&answer).contains("too many"), "{answer}");
+    let answer = scan("a.sig", b"U0VDUkVU", Limits::default());
+    assert!(unread(&answer).contains("signature algorithm"), "{answer}");
+    let manifest = json!({"layers":[{"mediaType":"application/vnd.dev.cosign.simplesigning.v1+json","digest":format!("sha256:{}","0".repeat(64)),"annotations":{"dev.cosignproject.cosign/signature":"U0VDUkVU"}}]});
+    let answer = scan(
+        &format!("blobs/sha256/{}", "a".repeat(64)),
+        manifest.to_string().as_bytes(),
+        Limits::default(),
+    );
+    assert!(
+        finds(&answer, "SHA-256") && answer.to_string().contains("cosign"),
+        "{answer}"
+    );
+    let broken =
+        br#"{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","mediaType":"secret"}"#;
+    assert_ne!(
+        state(&scan("a.sigstore.json", broken, Limits::default())),
+        "covered"
+    );
+}
+
+#[test]
 fn extension_payload_is_read_after_a_damaged_signature_header() {
     let script = br#"const c=globalThis.crypto.subtle;c["digest"]("SHA-256",new Uint8Array(1));"#;
     let bytes = crx3(&[0x12, 0x04, 0x0a], &[("background.min.js", script)]);

@@ -230,6 +230,8 @@ the lists under the table say what is known to go wrong.
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
 | Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – | – |
+| Build and CI files | Sigstore message digest | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Build and CI files | Workflow with a minisign command | Yes | – | – | 1 of 1 | – | – | – | – | – | – |
 | Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Plain settings | Assignments without cryptography | Yes | – | – | – | – | – | – | – | – | – |
@@ -547,7 +549,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Ansible | Playbooks, roles, vaults | **Started** | **Started** |
 | Chef, Puppet | Manifests, recipes, attributes, templates | **Started** | **Started** |
 | Dockerfiles | – | – | **Started** |
-| Build and CI files | – | – | Not yet |
+| Build and CI files | Sigstore bundles, signing commands | **Started** | **Started** |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | stunnel settings | Files | **Started** | **Started** |
 | Plain settings of other programs | Assignments and sections | **Started** | **Started** |
@@ -779,6 +781,13 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   looked at. Nor is what APFS keeps of older states of the disk, and of which
   blocks are free. What stands behind the end of a file in its last block is
   looked at in the file systems of macOS only.
+- Release signing metadata covers Sigstore bundles, cosign signatures and
+  OCI descriptors, including explicit digest names, certificates and log
+  entries. A detached base64 signature alone identifies no algorithm.
+  Shell and CI steps include cosign, GPG, SignTool, codesign, jarsigner,
+  minisign, OpenSSL dgst and GitHub attestation actions. GitLab script
+  commands are read independently of Sigstore identity tokens.
+  These findings do not verify a signature, certificate or log inclusion.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program
   and the names that an old Windows program keeps for debugging are not files,
   and nothing says that they were not read.
