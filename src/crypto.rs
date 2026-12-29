@@ -408,7 +408,13 @@ struct Places {
 
 impl Places {
     /// `kept` counts what all places take. `false` if this one is too much.
-    fn add(&mut self, place: Occurrence, checks: Checks, kept: &mut usize) -> bool {
+    fn add(
+        &mut self,
+        place: Occurrence,
+        checks: Checks,
+        kept: &mut usize,
+        dotnet: &mut dotnet::Files,
+    ) -> bool {
         self.add_with_work(
             place,
             Box::default(),
@@ -417,6 +423,7 @@ impl Places {
                 ..PlaceFacts::default()
             },
             kept,
+            dotnet,
         )
     }
 
@@ -430,6 +437,7 @@ impl Places {
         work: WorkParameters,
         facts: PlaceFacts,
         kept: &mut usize,
+        dotnet: &mut dotnet::Files,
     ) -> bool {
         self.checks = self.checks.max(facts.checks);
         place.symbol = shown(&place.symbol);
@@ -438,12 +446,15 @@ impl Places {
         let size = Self::size(&place, &work);
         let key = (place, work);
         // The first few are what a reader needs most.
-        let fits = self.all.len() < MAX_SEEN && *kept + size <= MAX_KEPT;
         if let Some(known) = self.all.get_mut(&key) {
             known.merge(facts);
             return true;
         }
-        let fits = fits || self.all.len() < 2;
+        let can_add = self.all.len() < MAX_SEEN;
+        if can_add {
+            dotnet.make_room(kept, size);
+        }
+        let fits = can_add && *kept + size <= MAX_KEPT || self.all.len() < 2;
         if fits {
             self.all.insert(key, facts);
             *kept += size;
@@ -1132,7 +1143,7 @@ impl Cryptography {
         let path = place.location.clone();
         if !finding
             .places
-            .add_with_work(place, work, facts, &mut self.kept)
+            .add_with_work(place, work, facts, &mut self.kept, &mut self.dotnet)
         {
             self.missed(&path, MORE_PLACES);
         }
@@ -1141,10 +1152,16 @@ impl Cryptography {
 
     /// Whether there is still room for a text this long.
     fn keep(&mut self, size: usize) -> bool {
-        self.kept += size + size_of::<String>();
-        let fits = self.kept <= MAX_KEPT;
+        let size = size + size_of::<String>();
+        let fits = self.make_room(size);
+        self.kept += size;
         self.is_full |= !fits;
         fits
+    }
+
+    fn make_room(&mut self, size: usize) -> bool {
+        self.dotnet.make_room(&mut self.kept, size);
+        self.has_room(size)
     }
 
     /// The same without taking it.
