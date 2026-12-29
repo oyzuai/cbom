@@ -2385,7 +2385,8 @@ impl Evaluation<'_> {
                 return Ok(());
             }
             let asset = Asset::saved(component);
-            let defaults = Place::for_asset(component, &asset);
+            let check = only(properties(component, "oyzu-cbom:certificate-check"));
+            let defaults = Place::for_asset(component, &asset, check);
             let occurrences = list(&component["evidence"], "occurrences")?;
             let (facts, _) = self.place_facts(component, occurrences.len())?;
             for (index, occurrence) in occurrences.iter().enumerate() {
