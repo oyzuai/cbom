@@ -3739,6 +3739,45 @@
         "kind": "digest"
       }
     ],
+    "newer-py": [
+      {"name": "Dilithium2", "kind": "signature"},
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "Kyber768", "kind": "key exchange"},
+      {"name": "ML-KEM-512", "kind": "key exchange"}
+    ],
+    "newer-js": [
+      {"name": "SPHINCS+-SHA2-128s-simple", "kind": "signature"},
+      {"name": "ML-DSA-44", "kind": "signature"},
+      {"name": "Kyber512", "kind": "key exchange"}
+    ],
+    "newer-ts": [
+      {"name": "SLH-DSA-SHAKE-128f", "kind": "signature"},
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "X25519", "kind": "key exchange"},
+      {"name": "ML-KEM-768", "kind": "key exchange"},
+      {"name": "X25519 + ML-KEM-768", "kind": "key exchange"}
+    ],
+    "newer-rb": [
+      {"name": "SLH-DSA-SHA2-128s", "kind": "signature"},
+      {"name": "ML-KEM-1024", "kind": "key exchange"}
+    ],
+    "newer-php": [
+      {"name": "ML-DSA-87", "kind": "signature"}
+    ],
+    "newer-rs": [
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "SLH-DSA-SHAKE-128f", "kind": "signature"},
+      {"name": "ML-KEM-768", "kind": "key exchange"},
+      {"name": "Kyber512", "kind": "key exchange"},
+      {"name": "ML-KEM-1024", "kind": "key exchange"}
+    ],
+    "native-parameters": [
+      {"name": "ML-KEM-768", "kind": "key exchange"},
+      {"name": "ML-KEM-512", "kind": "key exchange"},
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "SLH-DSA-SHA2-128s", "kind": "signature"},
+      {"name": "X25519 + ML-KEM-768", "kind": "key exchange"}
+    ],
     "system-tomcrypt": [{"name": "SHA-256", "kind": "digest"}],
     "system-cryptopp": [{"name": "SHA-512", "kind": "digest"}],
     "system-botan": [{"name": "SHA-384", "kind": "digest"}],
@@ -6272,6 +6311,81 @@
         "c-source"
       ],
       "coverage": "covered"
+    },
+    {
+      "artifact": "newer.py",
+      "stack": "Newer algorithms in Python",
+      "shape": "oqs, pqcrypto and cryptography",
+      "planted": [
+        "newer-py"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "newer.js",
+      "stack": "Newer algorithms in JavaScript",
+      "shape": "liboqs-node and WebCrypto",
+      "planted": [
+        "newer-js"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "newer.ts",
+      "stack": "Newer algorithms in TypeScript",
+      "shape": "Noble hybrid and SLH-DSA, jose",
+      "planted": [
+        "newer-ts"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "newer.rb",
+      "stack": "Newer algorithms in Ruby",
+      "shape": "OpenSSL key names",
+      "planted": [
+        "newer-rb"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "newer.php",
+      "stack": "Newer algorithms in PHP",
+      "shape": "OpenSSL via direct FFI calls",
+      "planted": [
+        "newer-php"
+      ],
+      "coverage": "partial",
+      "unread": [
+        "calls compiled code of another language"
+      ]
+    },
+    {
+      "artifact": "newer.rs",
+      "stack": "Newer algorithms in Rust",
+      "shape": "RustCrypto, pqcrypto and oqs paths",
+      "planted": [
+        "newer-rs"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "native-parameters.so.zst",
+      "stack": "Newer algorithms in C and C++",
+      "shape": "Linux imports of liboqs, wolfSSL and OpenSSL",
+      "planted": ["native-parameters"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "only some explicit TLS group names"]
+    },
+    {
+      "artifact": "native-parameters.cpp",
+      "stack": "Newer algorithms in C and C++",
+      "shape": "Direct calls with library headers",
+      "planted": ["native-parameters"],
+      "coverage": "partial",
+      "source": true,
+      "unread": ["only some explicit TLS group names"]
     },
     {
       "artifact": "system-tomcrypt.so.zst",

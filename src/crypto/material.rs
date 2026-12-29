@@ -7,7 +7,7 @@ use super::{
     name, settings, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES, MAX_NAME,
     MORE_PLACES,
 };
-use crate::{finder, Budget};
+use crate::{finder, Budget, UNKNOWN};
 use aho_corasick::AhoCorasick;
 use eccoxide::curve::sec2::{p224r1, p256r1, p384r1, p521r1};
 use num_bigint::BigUint;
@@ -24,7 +24,6 @@ pub(super) mod extension;
 mod identity;
 use identity::{Fingerprint, DSA, EC, ED25519, RSA};
 
-const UNKNOWN: &str = "its format is not known";
 /// Structures in structures. Real ones stay under ten.
 const MAX_DEPTH: usize = 24;
 /// The largest certificate or key anyone makes is far smaller.

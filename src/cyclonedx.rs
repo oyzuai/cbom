@@ -80,20 +80,54 @@ impl<W: Write> Write for DocumentWriter<W> {
     }
 }
 
-fn write_document(document: &Value, output: impl Write) -> Result<(), String> {
-    let mut writer = DocumentWriter(output, DocumentLimit::default());
-    serde_json::to_writer_pretty(&mut writer, document).map_err(|error| error.to_string())?;
-    writer.write_all(b"\n").map_err(|error| error.to_string())
+/// Keep names that identify files or occurrences exact for comparisons. JSON
+/// escapes show their invisible letters without changing what a reader decodes.
+/// serde_json writes string fragments at UTF-8 character boundaries.
+struct Visible<W>(W);
+
+impl<W: Write> Write for Visible<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.iter().all(|&byte| byte < 0x7f) {
+            self.0.write_all(bytes)?;
+            return Ok(bytes.len());
+        }
+        let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+        let mut start = 0;
+        for (at, letter) in text.char_indices() {
+            if crate::is_unseen(letter) || matches!(letter, '\u{7f}'..='\u{9f}') {
+                self.0.write_all(&bytes[start..at])?;
+                for unit in letter.encode_utf16(&mut [0; 2]) {
+                    write!(self.0, "\\u{unit:04x}")?;
+                }
+                start = at + letter.len_utf8();
+            }
+        }
+        self.0.write_all(&bytes[start..])?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
-pub fn encode(document: &Value) -> Result<Vec<u8>, String> {
-    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
-    bytes.push(b'\n');
+fn write_document(document: &impl serde::Serialize, mut output: impl Write) -> Result<(), String> {
+    serde_json::to_writer_pretty(Visible(&mut output), document)
+        .map_err(|error| error.to_string())?;
+    output.write_all(b"\n").map_err(|error| error.to_string())
+}
+
+pub fn encode(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    write_document(document, &mut bytes)?;
     Ok(bytes)
 }
 
 pub(crate) fn validate_export(document: &Value) -> Result<(), String> {
-    write_document(document, io::sink())
+    write_document(
+        document,
+        DocumentWriter(io::sink(), DocumentLimit::default()),
+    )
 }
 
 /// One artifact with the answer of [`crate::walk::artifact`] for it.
@@ -223,6 +257,82 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
     }
     bill["serialNumber"] = json!(serial(&bill));
     bill
+}
+
+/// Convert our 1.7 inventory for readers of the official CycloneDX 1.6 schema.
+/// Keep fields with no 1.6 equivalent as JSON values on the same component.
+/// Only top-level cryptographic assets carry these fields. Nested files do not.
+pub fn to_1_6(bill: &mut Value) {
+    bill["$schema"] = json!("http://cyclonedx.org/schema/bom-1.6.schema.json");
+    bill["specVersion"] = json!("1.6");
+    for asset in bill["components"].as_array_mut().into_iter().flatten() {
+        let Some(crypto) = asset.get_mut("cryptoProperties") else {
+            continue;
+        };
+        let mut extra = Vec::new();
+        let mut save = |field: &str, value: Value| {
+            extra.push(property(&format!("cdx-1.7:{field}"), &value.to_string()));
+        };
+        if let Some(algorithm) = crypto
+            .get_mut("algorithmProperties")
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(family) = algorithm.remove("algorithmFamily") {
+                save("algorithmFamily", family);
+            }
+            if let Some(curve) = algorithm.remove("ellipticCurve") {
+                algorithm.insert("curve".to_owned(), curve);
+            }
+            if algorithm.get("primitive").is_some_and(|p| p == "key-wrap") {
+                save("primitive", json!("key-wrap"));
+                algorithm.insert("primitive".to_owned(), json!("other"));
+            }
+        }
+        for field in ["certificateProperties", "relatedCryptoMaterialProperties"] {
+            let Some(detail) = crypto.get_mut(field).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for key in ["serialNumber", "fingerprint", "relatedCryptographicAssets"] {
+                if let Some(value) = detail.remove(key) {
+                    save(key, value);
+                }
+            }
+        }
+        if let Some(protocol) = crypto.get_mut("protocolProperties") {
+            if !matches!(
+                protocol["type"].as_str(),
+                Some("tls" | "ssh" | "ipsec" | "ike" | "sstp" | "wpa" | "other" | "unknown")
+            ) {
+                save("type", protocol["type"].take());
+                protocol["type"] = json!("other");
+            }
+            if let Some(suites) = protocol
+                .get_mut("cipherSuites")
+                .and_then(Value::as_array_mut)
+            {
+                // 1.7 groups have their own entry alongside the named suites.
+                suites.retain(|entry| {
+                    if let Some(groups) = entry.get("tlsGroups") {
+                        save("tlsGroups", groups.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if suites.is_empty() {
+                    protocol.as_object_mut().unwrap().remove("cipherSuites");
+                }
+            }
+        }
+        if !extra.is_empty() {
+            asset["properties"]
+                .as_array_mut()
+                .expect("assets have properties")
+                .extend(extra);
+        }
+    }
+    bill.as_object_mut().unwrap().remove("serialNumber");
+    bill["serialNumber"] = json!(serial(bill));
 }
 
 /// Other bills refer to this one by its number, so the same bill has the same.
@@ -370,13 +480,13 @@ pub fn coverage(record: &Value) -> Vec<Value> {
     out.extend(
         record["reason"]
             .as_str()
-            .map(|why| property("coverage-reason", why)),
+            .map(|why| property("coverage-reason", &crate::terminal_name(why))),
     );
     let parts = record["parts"].as_array().into_iter().flatten();
     out.extend(
         parts
             .filter_map(Value::as_str)
-            .map(|part| property("not-read", part)),
+            .map(|part| property("not-read", &crate::terminal_name(part))),
     );
     let covers = record["covers"].as_array().into_iter().flatten();
     out.extend(
@@ -664,8 +774,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(answer) = shipping(place) {
                 context = format!("{context}; {answer}");
             }
+            // The symbol is part of the comparison key, like the location.
             let mut occurrence = json!({"location": place["location"],
-                "symbol": place["symbol"], "additionalContext": context});
+                "symbol": place["symbol"], "additionalContext": crate::printable(&context)});
             if artifact.answer.get("unread_paths").is_some() {
                 occurrence["bom-ref"] = json!(occurrence_ref(*root, index, id, place));
             }

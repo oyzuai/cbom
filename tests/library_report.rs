@@ -434,3 +434,78 @@ fn a_manifest_outside_the_project_keeps_its_uses_from_the_projects_version() {
         "{output}"
     );
 }
+
+#[test]
+fn locked_library_locations_are_evidence_without_algorithm_use() {
+    for (file, text, expected, line) in [
+        ("package-lock.json", "{\"packages\":{\n\"node_modules/crypto-js\":{\"version\":\"4.2.0\"},\"node_modules/react\":{\"version\":\"1.0.0\"}}}", "npm/crypto-js@4.2.0",2),
+        ("yarn.lock", "left-pad@1:\n  version \"1.1.1\"\ncrypto-js@^4:\n  version \"4.2.0\"\n", "npm/crypto-js@4.2.0",3),
+        ("pnpm-lock.yaml", "packages:\n  crypto-js@4.2.0:\n    resolution: {}\n  react@19.2.0: {}", "npm/crypto-js@4.2.0",2),
+        ("Cargo.lock", "version = 4\n[[package]]\nname = \"aes\"\nversion = \"0.8.4\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"", "cargo/aes@0.8.4",3),
+        ("poetry.lock", "[[package]]\nname = \"cryptography\"\nversion = \"44.0.0\"\n[[package]]\nname = \"requests\"\nversion = \"2.0\"", "pypi/cryptography@44.0.0",2),
+        ("uv.lock", "[[package]]\nname = \"cryptography\"\nversion = \"44.0.0\"\n[[package]]\nname = \"requests\"\nversion = \"2.0\"", "pypi/cryptography@44.0.0",2),
+        ("Pipfile.lock", "{\"default\":{\"cryptography\":{\"version\":\"==44.0.0\"},\"requests\":{\"version\":\"==2.0\"}}}", "pypi/cryptography@44.0.0",1),
+        ("requirements.txt", "requests==2.0\ncryptography==44.0.0\n","pypi/cryptography@44.0.0",2),
+        ("Gemfile.lock", "GEM\n  specs:\n    rake (2.0)\n    rbnacl (7.1.1)\n","gem/rbnacl@7.1.1",4),
+        ("composer.lock", "{\"packages\":[{\"name\":\"phpseclib/phpseclib\",\"version\":\"3.0.1\"},{\"name\":\"vendor/pkg\",\"version\":\"1.0\"}]}","composer/phpseclib/phpseclib@3.0.1",1),
+        ("packages.lock.json", "{\"dependencies\":{\"net8.0\":{\"BouncyCastle.Cryptography\":{\"resolved\":\"2.5.1\"},\"Other\":{\"resolved\":\"1.0\"}}}}","nuget/BouncyCastle.Cryptography@2.5.1",1),
+        ("gradle.lockfile", "example:tool:1.0=compileClasspath\norg.bouncycastle:bcprov-jdk18on:1.78=runtimeClasspath\n","maven/org.bouncycastle/bcprov-jdk18on@1.78",2),
+        ("pom.xml", "<project><dependencies><dependency><groupId>org.other</groupId><artifactId>other</artifactId><version>2</version></dependency>\n<dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78</version></dependency></dependencies></project>", "maven/org.bouncycastle/bcprov-jdk18on@1.78",2),
+        ("mix.lock", "%{\n  \"jose\": {:hex, :jose, \"1.11.10\", \"abcd\", [:mix], [], \"hexpm\", \"xyz\"},\n  \"plug\": {:hex, :plug, \"1.1.1\", \"abc\"}\n}", "hex/jose@1.11.10",2),
+    ] {
+        let answer=report(&[(file,text.as_bytes())],true);
+        let libs:Vec<_>=libraries(&answer).collect();
+        assert_eq!(libs.len(),1,"{file} {answer}");
+        let library=libs[0];
+        assert_eq!(library["purl"],format!("pkg:{expected}"),"{file} {answer}");
+        assert_eq!(library["evidence"]["occurrences"][0]["line"],line,"{answer}");
+        assert!(library.to_string().contains("named-only"),"{answer}");
+        assert!(!answer["components"].as_array().unwrap().iter().any(|c|c["type"]=="cryptographic-asset"),"{file} {answer}");
+    }
+    let go=report(&[("go.mod",b"module example.com/app\nrequire golang.org/x/crypto v0.31.0\n"),("go.sum",b"other v1.2.3 h1:a\ngolang.org/x/crypto v0.31.0 h1:b\ngolang.org/x/crypto v0.1.0 h1:c\n")],true);
+    let libs: Vec<_> = libraries(&go).collect();
+    assert_eq!(libs.len(), 1, "{go}");
+    assert_eq!(libs[0]["purl"], "pkg:golang/golang.org/x/crypto@v0.31.0");
+    assert_eq!(libs[0]["evidence"]["occurrences"][0]["line"], 2);
+}
+
+#[test]
+fn a_locked_version_changes_without_an_algorithm_and_a_call_has_both_locations() {
+    let snapshot = |version: &str| {
+        report(
+            &[(
+                "yarn.lock",
+                format!("crypto-js@^4:\n  version \"{version}\"\n").as_bytes(),
+            )],
+            true,
+        )
+    };
+    let changes = oyzu_cbom::compare::compare(&snapshot("4.1.1"), &snapshot("4.2.0"))
+        .unwrap()
+        .json();
+    assert!(
+        changes["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "library" && c["before"] == "4.1.1" && c["after"] == "4.2.0"),
+        "{changes}"
+    );
+    let bill = report(
+        &[
+            ("yarn.lock", b"crypto-js@^4:\n  version \"4.2.0\"\n"),
+            (
+                "index.js",
+                br#"const crypto = require('crypto-js'); crypto.SHA256("a");"#,
+            ),
+        ],
+        true,
+    );
+    let libs: Vec<_> = libraries(&bill).collect();
+    assert_eq!(libs.len(), 1, "{bill}");
+    let evidence = libs[0]["evidence"].to_string();
+    assert!(
+        evidence.contains("yarn.lock") && evidence.contains("index.js"),
+        "{bill}"
+    );
+}

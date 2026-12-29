@@ -432,7 +432,7 @@ impl Asker<'_, '_> {
         let modules = self.program.modules;
         for (number, module) in modules.iter().enumerate() {
             for (scope, one) in module.scopes.iter().enumerate() {
-                let ScopeKind::Class { bases } = &one.kind else {
+                let ScopeKind::Class { bases, .. } = &one.kind else {
                     continue;
                 };
                 let class = (number as u32, scope as u32);
@@ -886,7 +886,9 @@ impl Asker<'_, '_> {
                 if matches!(self.program.names.text(*name), "stdin" | "input"))
         });
         let commands = self.program.commands((self.module, number), takes);
-        let settings = self.program.environment((self.module, number), takes);
+        let settings =
+            self.program
+                .environment((self.module, number), takes, self.budget.is_spent());
         self.set(&settings);
         for command in commands {
             match command {
@@ -1323,6 +1325,28 @@ impl Asker<'_, '_> {
                     self.missed(CHOSEN);
                 }
             }
+            Means::Oqs(family) => {
+                let Some(terms) = self.arg(call, Arg(0, "alg_name")) else {
+                    self.missed(CHOSEN);
+                    return;
+                };
+                if terms.is_empty() {
+                    self.missed(CHOSEN);
+                }
+                for &term in terms.iter() {
+                    let known = match term {
+                        Term::Text(text) => crate::crypto::native::oqs_parameter(
+                            family,
+                            self.program.names.text(text),
+                        ),
+                        _ => None,
+                    };
+                    match known {
+                        Some(algorithm) => self.found(algorithm, None, path, own),
+                        None => self.missed(CHOSEN),
+                    }
+                }
+            }
             Means::Jose(arg, default) => self.jose(path, call, arg, default),
             Means::Header => self.header(path, call),
             Means::Schemes(arg) => self.schemes(path, call, arg),
@@ -1442,7 +1466,7 @@ impl Asker<'_, '_> {
         let mut out = Vec::new();
         for term in terms.iter() {
             let known = match term {
-                Term::Text(text) => {
+                Term::Text(text) | Term::EnumText(text, true) => {
                     let text = self.program.names.text(*text).to_owned();
                     // Stands for none in Python's own, which then refuses it.
                     if text.is_empty() {
