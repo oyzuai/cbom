@@ -146,15 +146,18 @@
   },
   "wolfSSL": {
     "checked": [
+      "5.7.4",
       "5.7.6"
     ],
     "first": {
-      "ML-KEM": "5.7.6"
+      "ML-KEM": "5.7.4",
+      "ML-DSA": "5.7.4"
     },
     "defaults": {},
-    "scope": "Separate ML-KEM configuration alongside Kyber.",
+    "scope": "Final FIPS 203 and 204 implementations. Separate Kyber and ML-KEM configuration came in 5.7.6.",
     "sources": [
-      "https://raw.githubusercontent.com/wolfSSL/wolfssl/master/ChangeLog.md"
+      "https://raw.githubusercontent.com/wolfSSL/wolfssl/master/ChangeLog.md",
+      "https://github.com/wolfSSL/wolfssl/pull/7877"
     ]
   },
   "OpenSSH": {
