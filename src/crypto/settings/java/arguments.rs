@@ -4,7 +4,6 @@ use super::{
     super::meaning::{is_open, low, names_any, Reader, LEFT, TOO_MUCH, UNKNOWN},
     option, property,
 };
-use crate::crypto::JAVA_ARGUMENTS_PREFIX;
 use std::collections::BTreeMap;
 
 const MAX_WORD: usize = 1 << 16;
@@ -51,14 +50,19 @@ impl Words<'_> {
     fn bump(&mut self) -> Option<char> {
         let ch = self.rest.chars().next()?;
         self.rest = &self.rest[ch.len_utf8()..];
-        self.line += u32::from(ch == '\n');
+        self.line += u32::from(ch == '\n' || ch == '\r' && !self.rest.starts_with('\n'));
         Some(ch)
     }
 
     fn next(&mut self) -> Result<Option<(u32, String)>, u32> {
         loop {
             match self.rest.chars().next() {
-                Some('#') => self.rest = self.rest.find('\n').map_or("", |at| &self.rest[at..]),
+                Some('#') => {
+                    self.rest = self
+                        .rest
+                        .find(['\r', '\n'])
+                        .map_or("", |at| &self.rest[at..])
+                }
                 Some(ch) if ch.is_ascii_whitespace() => {
                     self.bump();
                 }
@@ -70,7 +74,9 @@ impl Words<'_> {
         let mut word = String::new();
         let mut quote = None;
         while let Some(ch) = self.rest.chars().next() {
-            if ch == '\n' || quote.is_none() && (ch == '#' || ch.is_ascii_whitespace()) {
+            if matches!(ch, '\r' | '\n')
+                || quote.is_none() && (ch == '#' || ch.is_ascii_whitespace())
+            {
                 break;
             }
             self.bump();
@@ -78,8 +84,10 @@ impl Words<'_> {
                 '"' | '\'' if quote == Some(ch) => quote = None,
                 '"' | '\'' if quote.is_none() => quote = Some(ch),
                 '\\' if quote.is_some() => match self.bump() {
-                    Some('\n') => {
-                        self.rest = self.rest.trim_start_matches([' ', '\t', '\x0c']);
+                    Some('\r' | '\n') => {
+                        while self.rest.starts_with([' ', '\t', '\x0c', '\r', '\n']) {
+                            self.bump();
+                        }
                     }
                     Some('n') => word.push('\n'),
                     Some('r') => word.push('\r'),
@@ -107,6 +115,7 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
         line: 1,
     };
     let mut operand = false;
+    let mut application = false;
     let mut properties = BTreeMap::new();
     let mut unqualified = BTreeMap::new();
     let mut order = 0;
@@ -118,6 +127,12 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
         };
         if operand {
             operand = false;
+            continue;
+        }
+        if application {
+            if names_any(&word) {
+                reader.missed_at("Java application argument", line, UNKNOWN);
+            }
             continue;
         }
         let (range, argument) = version_prefix(&word);
@@ -142,7 +157,8 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
                 (value.to_owned(), line, order),
             );
         } else if main_argument(argument) {
-            break;
+            application = true;
+            operand = matches!(argument, "-jar" | "-m" | "--module");
         } else if takes_word(argument) {
             operand = true;
         } else if names_any(argument) {
@@ -168,12 +184,6 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
             }
         }
         property(reader, &name, &value, line);
-    }
-    if reader.depth == 0 && reader.source.is_none() {
-        let path = format!("{JAVA_ARGUMENTS_PREFIX}{}", reader.file.path);
-        if !reader.into.texts.contains(&path) && reader.into.keep(path.len()) {
-            reader.into.texts.insert(path);
-        }
     }
 }
 
@@ -235,18 +245,7 @@ pub(in crate::crypto::settings) fn references(reader: &mut Reader, words: &[Stri
                     "uses a Java argument file whose name is not known",
                 );
             } else {
-                let at = format!("{}:{}", reader.file.path, reader.at(line));
-                let folder = reader
-                    .file
-                    .path
-                    .rsplit_once('/')
-                    .map_or("", |(folder, _)| folder);
-                let path = if folder.is_empty() {
-                    format!("{JAVA_ARGUMENTS_PREFIX}{path}")
-                } else {
-                    format!("{JAVA_ARGUMENTS_PREFIX}{folder}/{path}")
-                };
-                reader.into.remember_need(path, ARGUMENT_FILE, at);
+                reader.missed_at("Java launcher", line, ARGUMENT_FILE);
             }
             continue;
         }

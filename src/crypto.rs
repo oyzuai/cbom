@@ -1243,10 +1243,6 @@ impl Cryptography {
             let folder = path.rsplit_once('/').map(|(folders, _)| folders);
             name = format!("{}/{name}", script_name(folder.unwrap_or_default()));
         }
-        self.remember_need(name, reason, place);
-    }
-
-    fn remember_need(&mut self, name: String, reason: &'static str, place: String) {
         let key = (name, reason);
         if self.needed.contains_key(&key) {
             return;
@@ -1270,19 +1266,15 @@ impl Cryptography {
                     .range(start.clone()..)
                     .take_while(move |text| text.starts_with(&start))
             };
-            let is_there = if name.starts_with(JAVA_ARGUMENTS_PREFIX) {
-                texts.contains(&name)
-            } else {
-                match name.split_once('*') {
-                    Some((start, end)) if !end.contains(['*', '?', '[']) => {
-                        patterns += 1;
-                        let long = start.len() + end.len();
-                        patterns <= MAX_PATTERNS
-                            && begins(start).any(|text| text.len() >= long && text.ends_with(end))
-                    }
-                    // The name of a folder means all that is in it.
-                    _ => texts.contains(&name) || begins(&format!("{name}/")).next().is_some(),
+            let is_there = match name.split_once('*') {
+                Some((start, end)) if !end.contains(['*', '?', '[']) => {
+                    patterns += 1;
+                    let long = start.len() + end.len();
+                    patterns <= MAX_PATTERNS
+                        && begins(start).any(|text| text.len() >= long && text.ends_with(end))
                 }
+                // The name of a folder means all that is in it.
+                _ => texts.contains(&name) || begins(&format!("{name}/")).next().is_some(),
             };
             if !is_there {
                 self.missed(&place, reason);
@@ -1828,7 +1820,6 @@ impl Detector for Cryptography {
 }
 
 const NO_SCRIPT: &str = "runs a script that is not there";
-const JAVA_ARGUMENTS_PREFIX: &str = "\0java arguments/";
 const NO_SETTINGS: &str = "includes settings that are not there";
 /// How many patterns such as `conf.d/*.conf` are looked for.
 const MAX_PATTERNS: usize = 100;

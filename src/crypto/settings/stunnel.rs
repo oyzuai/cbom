@@ -311,8 +311,14 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     reader.missed(name, line, UNKNOWN);
                 }
             }
+            "pskidentity" => reader.missed_at("PSKidentity", line, UNKNOWN),
+            "crlfile" => reader.missed_at("CRLfile", line, UNKNOWN),
+            "crlpath" => reader.missed_at("CRLpath", line, UNKNOWN),
+            "checkhost" => reader.missed_at("checkHost", line, UNKNOWN),
+            "checkip" => reader.missed_at("checkIP", line, UNKNOWN),
+            "checkemail" => reader.missed_at("checkEmail", line, UNKNOWN),
             "include" => {
-                reader.missed(
+                reader.missed_at(
                     "include",
                     line,
                     "takes stunnel service settings from an include that is not followed",

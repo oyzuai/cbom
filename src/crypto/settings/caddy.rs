@@ -400,8 +400,11 @@ impl Https {
                     .unwrap_or(host)
                     .chars()
                     .all(|ch| ch.is_alphanumeric() || ".-_".contains(ch)));
-        Ok(scheme == "https" && (qualifies || port.is_some())
-            || self.known && qualifies && self.http_port.is_some() && port != self.http_port)
+        Ok(
+            scheme == "https" && (qualifies || host.is_empty() || port.is_some())
+                || host.is_empty() && port.is_some() && port == self.https_port
+                || self.known && qualifies && self.http_port.is_some() && port != self.http_port,
+        )
     }
 
     fn finish_site(&mut self, reader: &mut Reader) {

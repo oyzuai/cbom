@@ -1123,9 +1123,8 @@ property takes precedence. The reader also recognizes that property in
 `jvm.options`, `*.vmoptions`, and Java launcher argument files. The reader
 accepts Java version prefixes in VM options and quoted or continued arguments
 in launcher files
-up to the class, JAR or module entry point. A static `java @file` reference
-requires that exact path to have been read as Java arguments. Unresolved
-and dynamic references leave a coverage reason. The launcher does not
+up to the class, JAR or module entry point. Java launch settings include coverage reasons for arguments whose meaning
+is unresolved. The launcher does not
 recursively expand argument files.
 
 For rustls, a crate path in the program gives the crate version, and linked
