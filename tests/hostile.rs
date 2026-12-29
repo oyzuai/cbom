@@ -2945,17 +2945,12 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
     ];
-    // Each needs most of a second or two, so they share the processors.
-    std::thread::scope(|scope| {
-        for some in programs.chunks(5) {
-            scope.spawn(move || {
-                for (what, program) in some {
-                    let said = is_cheap("a.py", program.as_bytes());
-                    assert!(said.contains("a.py"), "{what}: {said}");
-                }
-            });
-        }
-    });
+    // The test runner already shares the processors among tests. Spawning
+    // more workers here charges their waiting time to each scan's limit.
+    for (what, program) in programs {
+        let said = is_cheap("a.py", program.as_bytes());
+        assert!(said.contains("a.py"), "{what}: {said}");
+    }
 }
 
 #[test]
