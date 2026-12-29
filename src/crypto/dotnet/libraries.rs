@@ -1,6 +1,6 @@
 //! Versioned third-party .NET APIs shared by the source and assembly readers.
 use super::super::{
-    algorithms::{hash, token, Algorithm},
+    algorithms::{hash, named, token, Algorithm},
     java::names,
     library_meanings::{matches, reveal, Class, Meaning, Rule},
     Cryptography,
@@ -728,6 +728,12 @@ pub(super) fn meaning(class: &Class, name: &str) -> Option<Meaning> {
         .map(|rule| rule.uses)
 }
 
+pub(super) fn has_pre_hash(space: &str, kind: &str, name: &str) -> bool {
+    matches(names![b"BCrypt.Net"], space)
+        && matches(names![b"BCrypt"], kind)
+        && matches(names![b"EnhancedHashPassword", b"EnhancedVerify"], name)
+}
+
 fn signing_id(id: &str) -> bool {
     matches!(
         id,
@@ -807,7 +813,11 @@ pub(super) fn by_text(
                 _ => None,
             }
         }
-        // Bouncy Castle takes the same names in Java and here.
+        kind if matches(names![b"CipherUtilities"], kind)
+            && matches(names![b"GetCipher"], member) =>
+        {
+            bouncy_cipher(text)
+        }
         kind => {
             let on = ASKED
                 .iter()
@@ -825,6 +835,62 @@ pub(super) fn by_text(
     }
 }
 
+fn bouncy_cipher(text: &str) -> Option<Vec<Algorithm>> {
+    let name = text.to_ascii_uppercase();
+    let mut parts = name.split('/');
+    let algorithm = parts.next()?;
+    let mode = parts.next().unwrap_or_default();
+    let padding = parts.next().unwrap_or_default();
+    if parts.next().is_some() {
+        return None;
+    }
+    if algorithm == "RSA" {
+        if !matches!(mode, "" | "NONE" | "ECB") {
+            return None;
+        }
+        let digest = match padding {
+            "" | "RAW" | "NOPADDING" => return Some(vec![named("RSA")?]),
+            "PKCS1" | "PKCS1PADDING" => return Some(vec![named("RSAES-PKCS1")?]),
+            "OAEP" | "OAEPPADDING" => "SHA-1",
+            "OAEPWITHMD5ANDMGF1PADDING" => "MD5",
+            "OAEPWITHSHA1ANDMGF1PADDING" | "OAEPWITHSHA_1ANDMGF1PADDING" => "SHA-1",
+            "OAEPWITHSHA224ANDMGF1PADDING" | "OAEPWITHSHA_224ANDMGF1PADDING" => "SHA-224",
+            "OAEPWITHSHA256ANDMGF1PADDING" | "OAEPWITHSHA_256ANDMGF1PADDING" => "SHA-256",
+            "OAEPWITHSHA384ANDMGF1PADDING" | "OAEPWITHSHA_384ANDMGF1PADDING" => "SHA-384",
+            "OAEPWITHSHA512ANDMGF1PADDING" | "OAEPWITHSHA_512ANDMGF1PADDING" => "SHA-512",
+            _ => return None,
+        };
+        return Some(vec![named("RSAES-OAEP")?, hash(digest)?]);
+    }
+    let algorithm = match algorithm {
+        "AES" => "AES",
+        "DES" => "DES",
+        "DESEDE" => "3DES",
+        "CAMELLIA" => "Camellia",
+        "BLOWFISH" => "Blowfish",
+        "CHACHA20-POLY1305" if mode.is_empty() && padding.is_empty() => {
+            return Some(vec![named("ChaCha20-Poly1305")?]);
+        }
+        _ => return None,
+    };
+    let mode = match mode {
+        "GCM" | "CCM" if algorithm == "AES" && matches!(padding, "" | "NOPADDING") => {
+            return Some(vec![named(algorithm)?.in_mode(&mode.to_ascii_lowercase())]);
+        }
+        "" | "NONE" | "ECB" => "ecb",
+        "CBC" => "cbc",
+        "CFB" => "cfb",
+        "OFB" => "ofb",
+        "CTR" => "ctr",
+        _ => return None,
+    };
+    matches!(
+        padding,
+        "" | "RAW" | "NOPADDING" | "PKCS5" | "PKCS5PADDING" | "PKCS7" | "PKCS7PADDING"
+    )
+    .then(|| named(algorithm).map(|algorithm| vec![algorithm.in_mode(mode)]))?
+}
+
 /// What is asked for by its name, and what the same is called in Java.
 type Asked = (
     &'static [&'static [u8]],
@@ -832,7 +898,6 @@ type Asked = (
     &'static str,
 );
 const ASKED: &[Asked] = &[
-    (names![b"CipherUtilities"], names![b"GetCipher"], "Cipher"),
     (names![b"MacUtilities"], names![b"GetMac"], "Mac"),
     (
         names![b"SignerUtilities"],

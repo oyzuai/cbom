@@ -1270,16 +1270,20 @@ impl Reader<'_> {
             let algorithms = meaning.algorithms().or_else(|| {
                 libraries::by_text(namespace, kind, name, member.arguments, argument_text?)
             });
+            let unresolved = algorithms.is_none() || libraries::has_pre_hash(namespace, kind, name);
             if let Some(algorithms) = algorithms {
                 for algorithm in algorithms {
                     let mut place = self.place.clone();
                     place.symbol = format!("{kind}.{name}");
                     self.into.found(algorithm, function(name), place);
                 }
-            } else if let Some(library) = library() {
-                self.library_gaps.add(library, || {
-                    format!("uses {namespace}.{kind}.{name}, whose algorithm depends on its arguments or settings")
-                });
+            }
+            if unresolved {
+                if let Some(library) = library() {
+                    self.library_gaps.add(library, || {
+                        format!("uses {namespace}.{kind}.{name}, whose algorithm depends on its arguments or settings")
+                    });
+                }
             }
             return;
         }
