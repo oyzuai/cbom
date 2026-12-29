@@ -6471,10 +6471,7 @@
       "planted": [
         "terraform"
       ],
-      "coverage": "partial",
-      "unread": [
-        "a policy of a cloud"
-      ]
+      "coverage": "covered"
     },
     {
       "artifact": "terraform.tar.gz",
@@ -6486,7 +6483,6 @@
       ],
       "coverage": "partial",
       "unread": [
-        "a policy of a cloud",
         "a variable or template chooses which"
       ]
     },

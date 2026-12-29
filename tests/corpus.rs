@@ -2190,6 +2190,13 @@ the lists under the table say what is known to go wrong.
          \x20 cryptographic names in Scala structural method lookups are reported as open.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
+         - [Cloud TLS policy tables](knowledge/cloud-tls.txt) list provider capabilities\n\
+         \x20 on the date shown with each policy. AWS Application Load Balancer and\n\
+         \x20 CloudFront include groups. API Gateway's endpoint-dependent TLS_1_0 and\n\
+         \x20 TLS_1_2 remain unresolved. API Gateway and Azure Application Gateway and\n\
+         \x20 Front Door policies lack group lists. Google Cloud profiles are recognized\n\
+         \x20 on Terraform SSL policies. Minimum versions and optional key exchanges\n\
+         \x20 can further restrict what a profile offers. No negotiated suite is inferred.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\

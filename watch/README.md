@@ -106,3 +106,11 @@ after 60 days in which nothing happens in the repository, and says so on that pa
 [`checks.yml`](../.github/workflows/checks.yml) runs the tests for every pull request. GitHub doesn't
 start those by itself for a pull request that a workflow opened, so the watch starts them.
 For such a pull request GitHub also shows a second run that waits for approval. It would only do the same again.
+
+The scheduled look also runs `python3 watch/cloud_tls.py`. It compares normalized
+table text and cell boundaries on each provider page with the dated fingerprints
+in `knowledge/cloud-tls.txt`. A change or a failed fetch emits a warning. Review
+the provider tables before replacing a fingerprint or changing the inventory.
+Rows below each source contain the exact name, protocol versions, IANA suites,
+and advertised groups separated by pipes. A dash means the provider table does
+not specify groups per policy. No network access is used during a scan.

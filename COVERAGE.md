@@ -225,7 +225,7 @@ the lists under the table say what is known to go wrong.
 | System cryptography libraries | C source with a project-local find_hash | Yes | – | – | – | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | 1 of 1 | – | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 | – |
-| Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
+| Terraform | Plan as JSON | Yes | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
 | Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – | – |
 | Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
@@ -612,6 +612,13 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   cryptographic names in Scala structural method lookups are reported as open.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
+- [Cloud TLS policy tables](knowledge/cloud-tls.txt) list provider capabilities
+  on the date shown with each policy. AWS Application Load Balancer and
+  CloudFront include groups. API Gateway's endpoint-dependent TLS_1_0 and
+  TLS_1_2 remain unresolved. API Gateway and Azure Application Gateway and
+  Front Door policies lack group lists. Google Cloud profiles are recognized
+  on Terraform SSL policies. Minimum versions and optional key exchanges
+  can further restrict what a profile offers. No negotiated suite is inferred.
 - A tar that ends exactly between two of its files looks like a whole one,
   since some programs write them without an end.
 - Libraries that a program loads when it runs, and that are not in the

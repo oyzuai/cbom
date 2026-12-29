@@ -1651,6 +1651,28 @@ fn what_apache_and_haproxy_have_of_their_own() {
     }
 }
 
+#[test]
+fn cloud_tls_policy_names() {
+    for (file,text,name,suite) in [
+        ("a.tf", "resource \"aws_lb_listener\" \"a\" {\n ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}", "ELBSecurityPolicy-2016-08","TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),
+        ("a.yaml","Resources:\n  A:\n    Type: AWS::CloudFront::Distribution\n    Properties:\n      ViewerCertificate:\n        MinimumProtocolVersion: TLSv1.2_2021\n","TLSv1.2_2021","TLS_AES_128_GCM_SHA256"),
+        ("a.bicep","resource a 'Microsoft.Network/applicationGateways@2023-02-01' = {\n properties: {\n sslPolicy: {\n policyType: 'Predefined'\n policyName: 'AppGwSslPolicy20220101S'\n }\n }\n}", "AppGwSslPolicy20220101S","TLS_AES_128_GCM_SHA256"),
+        ("a.tf","resource \"google_compute_ssl_policy\" \"a\" {\n profile = \"MODERN\"\n}", "MODERN","TLS_AES_128_GCM_SHA256"),
+        ("a.yaml","SecurityPolicy: SecurityPolicy_TLS13_1_2_2021_06\n", "SecurityPolicy_TLS13_1_2_2021_06","TLS_AES_128_GCM_SHA256"),
+        ("a.yaml","tlsPolicy: TLSv1.2_2023\n","TLSv1.2_2023","TLS_AES_128_GCM_SHA256"),
+    ]{
+        let answer=scan(file,text);
+        let tls=&answer["findings"]["cryptography"][0];
+        assert!(tls["versions"].to_string().contains("1.2"),"{name}: {answer}");
+        assert!(tls["suites"].to_string().contains(suite),"{name}: {answer}");
+        assert!(places(&answer,"TLS").iter().any(|(symbol,_)|symbol.contains(name)),"{name}: {answer}");
+    }
+    let bad = scan("a.yaml", "SslPolicy: ELBSecurityPolicy-TLS13-1-2-2099-99\n");
+    assert!(unread(&bad).contains("not known"), "{bad}");
+    assert!(!bad["findings"].to_string().contains("1.3"));
+    assert!(names(&scan("a.yaml", "profile: MODERN")).is_empty());
+}
+
 /// A version that is taken away again is off, and the order counts.
 #[test]
 fn versions_that_apache_takes_away_are_off() {
