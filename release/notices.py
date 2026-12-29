@@ -19,10 +19,23 @@ from pathlib import Path
 # Each of them allows any use as long as its text goes with the program.
 # The exception of LLVM takes away some of what Apache-2.0 asks for, and adds nothing.
 KNOWN = {
-    "0BSD", "Apache-2.0", "bzip2-1.0.6", "CC0-1.0", "LLVM-exception", "MIT", "MIT-0", "Unicode-3.0", "Unlicense",
+    "0BSD", "Apache-2.0", "BSD-2-Clause", "bzip2-1.0.6", "CC0-1.0", "LLVM-exception", "MIT", "MIT-0", "Unicode-3.0", "Unlicense",
     "Zlib",
 }  # fmt: skip
 TEXTS = ("LICEN", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
+
+
+# These archives omit their workspace MIT text. Ship the exact files from
+# their published .cargo_vcs_info.json revisions. Review again on updates.
+WORKSPACE_TEXT = {
+    # https://github.com/Stranger6667/jsonschema/blob/fbaca1d845dd9a5e74c61c6c87546c6fbe01bc0b/LICENSE
+    ("jsonschema-graph", "0.67.0"): "jsonschema-0.67.0.LICENSE",
+    ("jsonschema-regex", "0.67.0"): "jsonschema-0.67.0.LICENSE",
+    ("jsonschema-value", "0.67.0"): "jsonschema-0.67.0.LICENSE",
+    # https://github.com/Nugine/simd/blob/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE
+    ("uuid-simd", "0.8.0"): "simd-0.8.0.LICENSE",
+    ("vsimd", "0.8.0"): "simd-0.8.0.LICENSE",
+}
 
 
 def output(*command):
@@ -47,6 +60,8 @@ def crates(target):
         if unknown:
             sys.exit(f"{name} {version} is under {licence}, which nobody has looked at")
         files = [file for file in sorted(folder.iterdir()) if file.name.upper().startswith(TEXTS) and file.is_file()]
+        if not files and licence == "MIT" and (name, version) in WORKSPACE_TEXT:
+            files = [Path(__file__).with_name(WORKSPACE_TEXT[name, version])]
         if not files:
             sys.exit(f"{name} {version} has no text of its licence")
         lines.append(f"{name} {version}: {licence}")

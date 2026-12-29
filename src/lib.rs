@@ -31,6 +31,7 @@ pub mod sarif;
 pub mod table;
 pub mod text;
 mod unpack;
+pub mod validate;
 pub mod walk;
 mod wire;
 

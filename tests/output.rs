@@ -59,6 +59,54 @@ fn stdout(output: Output) -> String {
 }
 
 #[test]
+fn validate_cyclonedx_offline() {
+    let demo = Demo::new("validate");
+    let run = |text: &str, json: bool| {
+        fs::write(demo.0.join("input.json"), text).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        cmd.current_dir(&demo.0).args(["validate", "input.json"]);
+        if json {
+            cmd.args(["--format", "json"]);
+        }
+        cmd.output().unwrap()
+    };
+    for version in ["1.6", "1.7"] {
+        let bill = json!({"bomFormat":"CycloneDX","specVersion":version,"$schema":"https://invalid.invalid/never-loaded","version":1});
+        let valid = stdout(run(&bill.to_string(), true));
+        assert_eq!(
+            serde_json::from_str::<Value>(&valid).unwrap()["valid"],
+            true
+        );
+        let broken = json!({"bomFormat":"CycloneDX","specVersion":version,"version":0,"components":[{"type":"PRIVATE_MARKER"},{"type":47,"name":"x"}]});
+        for json in [true, false] {
+            let out = run(&broken.to_string(), json);
+            assert_eq!(out.status.code(), Some(1));
+            let answer = String::from_utf8(out.stdout).unwrap();
+            for field in ["/version", "/components/0", "/components/1/type"] {
+                assert!(answer.contains(field), "{answer}");
+            }
+            assert!(!answer.contains("PRIVATE_MARKER"));
+            if json {
+                assert_eq!(
+                    serde_json::from_str::<Value>(&answer).unwrap()["valid"],
+                    false
+                );
+            }
+        }
+    }
+    for text in [
+        "{",
+        r#"{"specVersion":"9.0"}"#,
+        r#"{"bomFormat":"CycloneDX","specVersion":"1.6","specVersion":"1.7"}"#,
+    ] {
+        let out = run(text, true);
+        assert_eq!(out.status.code(), Some(1));
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!result["errors"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn explicit_text_matches_the_documented_example() {
     let demo = Demo::new("text");
     let run = || {

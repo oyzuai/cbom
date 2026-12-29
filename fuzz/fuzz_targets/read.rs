@@ -167,6 +167,7 @@ fn answer(data: &[u8]) -> Option<[String; 3]> {
         return Some([parsed, checked, String::new()]);
     }
     if TARGET.comparison {
+        let _ = oyzu_cbom::validate::parse(rest);
         let result = compare::parse(rest).and_then(|bill| {
             let empty = serde_json::json!({"bomFormat":"CycloneDX", "specVersion":"1.7"});
             let _ = oyzu_cbom::merge::pair(rest, empty.to_string().as_bytes());

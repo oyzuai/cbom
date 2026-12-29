@@ -5,6 +5,23 @@ Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a f
 or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
 `--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
 
+## Validate a CycloneDX file offline
+
+```sh
+oyzu-cbom validate report.cdx.json
+oyzu-cbom validate report.cdx.json --format json
+```
+
+The command selects the bundled 1.6 or 1.7 JSON schema by `specVersion`.
+It never follows a URL supplied by the document. Exit 0 means the file passed.
+Exit 1 means invalid input or a limit prevented validation. Exit 2 means
+incorrect command options. JSON output has a `valid` boolean and an `errors`
+array. Each error includes a JSON Pointer in `path` (a single slash for the
+document itself) and a `message`. Diagnostics omit the offending value.
+
+Schema validation checks document structure. It cannot confirm that the
+reported cryptography is present in software or that signatures are authentic.
+
 ## Spreadsheets and Markdown
 
 ```sh

@@ -2166,6 +2166,10 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - `validate` checks regular CycloneDX 1.6 and 1.7 JSON files offline. The\n\
+         \x20 reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of\n\
+         \x20 nesting or 128 bytes per field name. Depth-weighted work is bounded and\n\
+         \x20 at most 100 errors and a truncation notice are printed. See [validation](docs/output.md).\n\
          - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
          \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
          \x20 in properties. See [the output formats](docs/output.md).\n\
@@ -2183,6 +2187,9 @@ the lists under the table say what is known to go wrong.
          \x20\x20dependencies identify known cryptography libraries. Go sums must match go.mod.\n\
          \x20\x20A lock record alone names a library without proving a call. Aliases, calculated\n\
          \x20\x20versions and alternate layouts may be missed.\n\
+         - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and\n\
+         \x20 literal addresses of std.http.Client are read. Computed selectors and calls through\n\
+         \x20 wrappers may be missed. Optimized builds can lose their function names.\n\
          - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
          \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
          - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\
@@ -2209,6 +2216,13 @@ the lists under the table say what is known to go wrong.
          \x20 so the report explains this limit. Includes are not followed.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
+         - [Cloud TLS policy tables](knowledge/cloud-tls.txt) list provider capabilities\n\
+         \x20 on the date shown with each policy. AWS Application Load Balancer lists groups per policy.\n\
+         \x20 CloudFront lists groups for the service only. API Gateway's endpoint-dependent TLS_1_0 and\n\
+         \x20 TLS_1_2 remain unresolved. API Gateway and Azure Application Gateway and\n\
+         \x20 Front Door policies lack group lists. Google Cloud profiles are recognized\n\
+         \x20 on Terraform SSL policies. Minimum versions and optional key exchanges\n\
+         \x20 can further restrict what a profile offers. No negotiated suite is inferred.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
          \x20 since some programs write them without an end.\n\
          - Libraries that a program loads when it runs, and that are not in the\n\
