@@ -679,7 +679,7 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
             let location = place.location.clone();
             if !finding
                 .places
-                .add_with_work(place, work, checks, &mut into.kept)
+                .add_with_work(place, work, checks, &mut into.kept, &mut into.dotnet)
             {
                 lost.insert(location);
             }

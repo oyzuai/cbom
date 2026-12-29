@@ -21,7 +21,7 @@ use crate::{
         address::{Address, ADDRESS, HANDED},
         algorithms::{tls, Algorithm},
         derivations, name as short, rust, settings, Cryptography, Evidence, File, Occurrence,
-        LIBRARY, MORE_PLACES,
+        LIBRARY, MAX_KEPT, MORE_PLACES,
     },
     join::within,
     Budget, SPENT,
@@ -95,6 +95,19 @@ impl Files {
         self.projects.extend(projects);
         Some(())
     }
+
+    pub(in crate::crypto) fn make_room(&mut self, kept: &mut usize, size: usize) {
+        if self.deferred_bytes != 0 && kept.saturating_add(size) > MAX_KEPT {
+            for body in self
+                .sources
+                .iter_mut()
+                .filter_map(|source| source.deferred.as_mut())
+            {
+                *kept -= body.discard();
+            }
+            self.deferred_bytes = 0;
+        }
+    }
 }
 
 struct Source {
@@ -110,6 +123,41 @@ struct Deferred {
     text: Option<Box<[u8]>>,
     length: usize,
     expanded_size: usize,
+}
+
+impl Deferred {
+    fn discard(&mut self) -> usize {
+        self.text
+            .take()
+            .map_or(0, |packed| packed.len() + size_of::<String>())
+    }
+
+    fn unpack(
+        &self,
+        into: &Cryptography,
+        compact_size: usize,
+        budget: &Budget,
+    ) -> Result<String, &'static str> {
+        let expanded = self.expanded_size.saturating_sub(compact_size);
+        let packed = self
+            .text
+            .as_deref()
+            .filter(|_| into.has_room(expanded + self.length + size_of::<String>()))
+            .ok_or(MORE_PLACES)?;
+        budget.begin(self.length);
+        budget.spend(self.length).ok_or(SPENT)?;
+        let decoder = flate2::read::DeflateDecoder::new(packed);
+        let mut text = String::with_capacity(self.length);
+        if decoder
+            .take(self.length as u64 + 1)
+            .read_to_string(&mut text)
+            .ok()
+            != Some(self.length)
+        {
+            return Err(NOT_WHOLE);
+        }
+        Ok(text)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -161,7 +209,7 @@ pub(in crate::crypto) fn read(
     source: DotnetSource,
 ) -> Result<(), &'static str> {
     let is_new = !matches!(source, DotnetSource::Csharp);
-    if is_new && (file.bytes.len() > 4 << 20 || !into.has_room(0)) {
+    if is_new && (file.bytes.len() > 4 << 20 || !into.make_room(0)) {
         return Err("has more .NET source than is read");
     }
     let text = lines(decoded(file.bytes).ok_or("is not text that can be read")?);
@@ -331,7 +379,7 @@ pub(in crate::crypto) fn basic_project(
     into: &mut Cryptography,
     file: &File,
 ) -> Result<(), &'static str> {
-    if file.bytes.len() > 256 << 10 || !into.has_room(0) {
+    if file.bytes.len() > 256 << 10 || !into.make_room(0) {
         return Err(MORE_PLACES);
     }
     let text = decoded(file.bytes).ok_or(basic::PROJECT)?;
@@ -894,11 +942,11 @@ impl Files {
                 declared.insert(project_folder(&self.projects, &source.path).to_owned());
             }
         }
-        let budget = Budget::new(WORK + MAX_DEFERRED as u64 * WORK_PER_BYTE);
-        for source in &mut self.sources {
-            let Some(body) = source.deferred.take() else {
-                continue;
-            };
+        for source in self
+            .sources
+            .iter_mut()
+            .filter(|source| source.deferred.is_some())
+        {
             let mut at = folder(&source.path);
             while !at.is_empty() && !folders.contains(at) {
                 at = folder(at);
@@ -906,32 +954,25 @@ impl Files {
             if !folders.contains(at)
                 && !declared.contains(project_folder(&self.projects, &source.path))
             {
-                continue;
+                if let Some(mut body) = source.deferred.take() {
+                    into.kept -= body.discard();
+                }
             }
-            let expanded = body.expanded_size.saturating_sub(source.unit.size());
-            let Some(packed) = body
-                .text
-                .filter(|_| into.has_room(expanded + body.length + size_of::<String>()))
-            else {
-                into.missed(&source.path, MORE_PLACES);
+        }
+        let budget = Budget::new(WORK + MAX_DEFERRED as u64 * WORK_PER_BYTE);
+        for source in &mut self.sources {
+            let Some(mut body) = source.deferred.take() else {
                 continue;
             };
-            budget.begin(body.length);
-            if budget.spend(body.length).is_none() {
-                into.missed(&source.path, SPENT);
-                continue;
-            }
-            let decoder = flate2::read::DeflateDecoder::new(packed.as_ref());
-            let mut text = String::with_capacity(body.length);
-            if decoder
-                .take(body.length as u64 + 1)
-                .read_to_string(&mut text)
-                .ok()
-                != Some(body.length)
-            {
-                into.missed(&source.path, NOT_WHOLE);
-                continue;
-            }
+            let text = body.unpack(into, source.unit.size(), &budget);
+            into.kept -= body.discard();
+            let text = match text {
+                Ok(text) => text,
+                Err(reason) => {
+                    into.missed(&source.path, reason);
+                    continue;
+                }
+            };
             let before = self.words.kept;
             match declared(&text, &mut self.words, &budget) {
                 Ok(mut unit) => {
@@ -947,6 +988,7 @@ impl Files {
                 Err(reason) => into.missed(&source.path, reason),
             }
         }
+        self.deferred_bytes = 0;
     }
 }
 
