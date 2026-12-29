@@ -16,6 +16,8 @@ pub(super) mod names;
 mod numbers;
 mod parse;
 mod program;
+#[cfg(test)]
+mod reachability_trial;
 pub(super) mod runtime;
 mod source;
 

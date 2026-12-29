@@ -1277,6 +1277,28 @@ fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
 }
 
 #[test]
+fn reachability_trial_never_hides_a_call() {
+    let bytes = include_bytes!("made/jvm/reachability.class");
+    let answer = scan("Trial.class", bytes, Limits::default());
+    let sites = answer["findings"]["cryptography"][0]["occurrences"].to_string();
+    assert!(
+        sites.contains("Trial.used") && sites.contains("Trial.spare"),
+        "{answer}"
+    );
+    let calls = vec![("Trial.class", bytes.as_slice())];
+    let answer = scan(
+        "Trial.jar",
+        &zip(&calls),
+        Limits {
+            work: 1,
+            ..Limits::default()
+        },
+    );
+    assert_ne!(state(&answer), "covered");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
+}
+
+#[test]
 fn repeated_jvm_dispatch_respects_the_scan_budget() {
     let bytes = built("groovy40-digest.jar");
     let names: Vec<_> = (0..128).map(|index| format!("{index}.jar")).collect();
