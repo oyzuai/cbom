@@ -630,6 +630,9 @@ fn runtime_exports_name_the_algorithms_they_provide() {
         ("EvpSha3_384", "SHA3-384"),
         ("EvpSha3_512", "SHA3-512"),
         ("GetX509Thumbprint", "SHA-1"),
+        ("X509BuildOcspRequest", "SHA-1"),
+        ("X509ChainBuildOcspRequest", "SHA-1"),
+        ("X509IssuerNameHash", "SHA-1"),
     ] {
         assert_eq!(
             shim(export).map(|found| found.name),
