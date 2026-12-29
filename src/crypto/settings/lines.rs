@@ -469,11 +469,16 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         });
     }
     for pair in bounds.into_values() {
-        if let Some(line) = pair.group {
-            let versions = pair.versions(&pair.ranges[0], u16::MAX, limit.is_some());
-            if (1..6).any(|version| versions.answer(version).is_none()) {
-                reader.missed("Protocol", line, LEFT);
-            }
+        if let Some(line) = pair.group.filter(|_| {
+            pair.ranges
+                .iter()
+                .zip([1..6, 6..8])
+                .any(|(range, mut supported)| {
+                    let versions = pair.versions(range, u16::MAX, limit.is_some());
+                    supported.any(|version| versions.answer(version).is_none())
+                })
+        }) {
+            reader.missed("Protocol", line, LEFT);
         }
         pair.tell(reader.into, limit.is_some());
     }

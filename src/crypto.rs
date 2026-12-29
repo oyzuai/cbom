@@ -472,7 +472,9 @@ impl TlsRange {
             (Some(TlsVersions::Bounds { min, .. }), Some(TlsVersions::Bounds { max, .. })) => {
                 TlsVersions::bounds(min, max)
             }
-            (Some(min), Some(max)) => min.merge(max),
+            (Some(min), Some(max)) => {
+                TlsVersions::Open(0).with_exclusions(min.exclusions() | max.exclusions())
+            }
             (Some(one), None) | (None, Some(one)) => one,
             (None, None) => TlsVersions::Open(0),
         }
@@ -504,8 +506,7 @@ impl TlsBounds {
             if family.is_some() {
                 range.place.get_or_insert_with(|| place.clone());
             }
-            let slot = range.bound(minimum);
-            *slot = Some(slot.map_or(fact, |earlier| earlier.merge(fact)));
+            *range.bound(minimum) = Some(fact);
         }
         self.place.get_or_insert(place);
         self.names.extend(version);

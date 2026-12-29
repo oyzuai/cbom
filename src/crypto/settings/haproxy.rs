@@ -412,9 +412,9 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
                 };
                 versions.extend(version);
                 if word == "ssl-min-ver" {
-                    (min, min_open) = (version.or(min), version.is_none());
+                    (min, min_open) = (version, version.is_none());
                 } else {
-                    (max, max_open) = (version.or(max), version.is_none());
+                    (max, max_open) = (version, version.is_none());
                 }
                 forced = None;
                 symbol.get_or_insert(word);
@@ -443,7 +443,12 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
     let Some(symbol) = symbol.or(tls) else { return };
     let facts = if min_open || max_open || open {
         reader.missed(symbol, line, CHOSEN);
-        TlsVersions::Open(0)
+        if open {
+            TlsVersions::Open(0)
+        } else {
+            let limits = TlsVersions::bounds(min.and_then(tls_version), max.and_then(tls_version));
+            TlsVersions::Open(0).with_exclusions(limits.exclusions() | excluded)
+        }
     } else if min.is_some() || max.is_some() || excluded != 0 {
         let limits = if let Some(version) = forced {
             TlsVersions::list([version])
