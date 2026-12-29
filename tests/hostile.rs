@@ -12610,7 +12610,9 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
 fn a_go_list_used_at_many_places_leaves_room_for_the_rest() {
     let mut source =
         String::from("package p\nimport (\"crypto/md5\"; \"crypto/tls\")\nvar s = []uint16{");
-    source += &"tls.TLS_AES_128_GCM_SHA256, tls.TLS_AES_256_GCM_SHA384, ".repeat(1_000);
+    source +=
+        &"tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, "
+            .repeat(1_000);
     source += "}\nfunc f(c *tls.Config) { md5.New(); ";
     source += &"c.CipherSuites = s; ".repeat(10_000);
     source += "}\n";

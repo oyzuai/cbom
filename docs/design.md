@@ -671,9 +671,10 @@ Go source reads certificate-check flags, cipher suites and signature algorithms 
 TLS, uTLS and X.509 types. For an unresolved certificate-check receiver, a direct assignment
 of true is recognized from a TLS or uTLS import or a TLS configuration field selector when
 there is no custom check. The reader follows known constants, slice literals and built-in
-append calls, and names suites read from package lists alongside a coverage note when other
-files may affect the choice. Other unresolved settings stay open, with a source line where
-the reader can locate the setting.
+append calls. It names the suites selected by the configuration field and reads settings in
+composite literals, including values sent on channels. It follows local references and reports
+unresolved writes. Suites read from package lists can appear alongside a coverage note when
+other files may affect the choice. Open settings include a source line when available.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have

@@ -267,6 +267,7 @@ fn walk(
                     let value = (plain && values.len() == targets.len()).then(|| values[index]);
                     let mut site = Site {
                         at: target.at,
+                        receiver: reader.storage(target.receiver, 0)?.map(|(at, _)| at),
                         caller: &caller,
                         room,
                         report,
@@ -334,6 +335,7 @@ fn walk(
                 }
                 let mut site = Site {
                     at,
+                    receiver: Some(open),
                     caller: &caller,
                     room,
                     report,
@@ -361,6 +363,7 @@ enum Selection {
 
 struct Target {
     at: usize,
+    receiver: Span,
     field: Field,
     indexed: bool,
     owner: Option<Kind>,
@@ -368,6 +371,7 @@ struct Target {
 
 struct Site<'a, 'f> {
     at: usize,
+    receiver: Option<usize>,
     caller: &'a Option<Rc<str>>,
     room: &'a mut dyn FnMut(&Found) -> bool,
     report: &'a mut Settings,
@@ -381,7 +385,7 @@ struct Reader<'s, 'a> {
     work: Work<'s>,
     results: HashMap<&'a str, Span>,
     changed: HashSet<Span>,
-    indirect: HashSet<(Field, Option<Kind>)>,
+    indirect: HashSet<(Field, usize)>,
     imports: u8,
     dots: u8,
     /// A list named at many places counts at each. This keeps the sum in
@@ -709,7 +713,8 @@ impl<'a> Reader<'_, 'a> {
         let Some(field) = self.syntax.name(at).and_then(Field::named) else {
             return Some(None);
         };
-        let kind = self.receiver((from, to - 2), 0)?;
+        let receiver = (from, to - 2);
+        let kind = self.receiver(receiver, 0)?;
         let owner = match self.selected(kind, field, 0)? {
             Some((Selection::Known(owner), _)) => Some(owner),
             Some((Selection::Open, _)) => None,
@@ -717,6 +722,7 @@ impl<'a> Reader<'_, 'a> {
         };
         Some(Some(Target {
             at,
+            receiver,
             field,
             indexed,
             owner,
@@ -725,6 +731,63 @@ impl<'a> Reader<'_, 'a> {
 
     fn unresolved(&self, report: &mut Settings, field: Field, at: usize) {
         report.mark(field.unread(), self.source().tokens[at].line);
+    }
+
+    /// Identifies a receiver by its declaration or literal and tracks direct pointer aliases.
+    fn storage(&self, span: Span, steps: usize) -> Option<Option<(usize, bool)>> {
+        self.work.spend(1)?;
+        let (from, to) = self.syntax.bare(span, &self.work)?;
+        if steps == STEPS || from >= to {
+            return Some(None);
+        }
+        let source = self.source();
+        if let Some(What::Sign(sign @ (b'&' | b'*'))) = source.what(from) {
+            return Some(
+                self.storage((from + 1, to), steps + 1)?
+                    .map(|(at, _)| (at, sign == b'&')),
+            );
+        }
+        if to == from + 1 {
+            let Some(local) = self.local(from)? else {
+                return Some(None);
+            };
+            if let Some(initial) = local.initial {
+                let initial = self.syntax.bare(initial, &self.work)?;
+                if initial.0 < initial.1 {
+                    if let Some((at, pointer)) = self.storage(initial, steps + 1)? {
+                        if pointer
+                            || (source.is(initial.1 - 1, b'}') && !source.is(initial.0, b'*'))
+                        {
+                            return Some(Some((at, pointer)));
+                        }
+                    }
+                }
+            }
+            let pointer = local.ty.is_some_and(|(at, _)| source.is(at, b'*'));
+            return Some(Some((local.declaration, pointer)));
+        }
+        Some(
+            source
+                .is(to - 1, b'}')
+                .then(|| self.syntax.mate(to - 1))
+                .flatten()
+                .filter(|&open| open > from && open < to - 1)
+                .map(|open| (open, false)),
+        )
+    }
+
+    fn indirect_write(
+        &mut self,
+        report: &mut Settings,
+        field: Field,
+        receiver: Span,
+        at: usize,
+    ) -> Option<()> {
+        if let Some((receiver, _)) = self.storage(receiver, 0)? {
+            self.indirect.insert((field, receiver));
+        }
+        self.unresolved(report, field, at);
+        Some(())
     }
 
     fn check_assignment(&self, value: Option<Span>, site: &mut Site<'_, '_>) -> Option<()> {
@@ -789,14 +852,17 @@ impl<'a> Reader<'_, 'a> {
                                     && self.local(target.0)?.is_some()
                                     && !self.scopes.declares(target.0)
                                 {
-                                    self.record_mutation(value, 0)?;
+                                    self.record_mutation(value, at, 0, report)?;
                                 }
                             }
                         }
                         for target in targets {
                             let target = self.syntax.bare(target, &self.work)?;
-                            if target.0 < target.1 && source.is(target.1 - 1, b']') {
-                                self.record_mutation(target, 0)?;
+                            if target.0 < target.1
+                                && source.is(target.1 - 1, b']')
+                                && self.target(target)?.is_none()
+                            {
+                                self.record_mutation(target, at, 0, report)?;
                             }
                         }
                     }
@@ -805,7 +871,9 @@ impl<'a> Reader<'_, 'a> {
                     if at > 0 && source.is(at - 1, b']') && source.is(at + 1, sign) =>
                 {
                     let left = self.syntax.left(at, &self.work)?;
-                    self.record_mutation((left, at), 0)?;
+                    if self.target((left, at))?.is_none() {
+                        self.record_mutation((left, at), at, 0, report)?;
+                    }
                 }
                 What::Name("FieldByName")
                     if self.imports & 4 != 0
@@ -830,11 +898,14 @@ impl<'a> Reader<'_, 'a> {
                 {
                     if let Some(What::Text(name)) = source.what(at + 2) {
                         if let Some(field) = Field::named(name) {
-                            let shape = self.reflect_value(at - 1)?;
+                            let receiver = self.reflect_value(at - 1)?;
+                            let shape = match receiver {
+                                Some(span) => self.receiver(span, 0)?,
+                                None => None,
+                            };
                             match self.selected(shape, field, 0)? {
-                                Some((Selection::Known(kind), _)) => {
-                                    self.indirect.insert((field, Some(kind)));
-                                    self.unresolved(report, field, at);
+                                Some((Selection::Known(_), _)) => {
+                                    self.indirect_write(report, field, receiver?, at)?
                                 }
                                 Some((Selection::Open, _)) => self.unresolved(report, field, at),
                                 _ => {}
@@ -843,12 +914,12 @@ impl<'a> Reader<'_, 'a> {
                     }
                 }
                 What::Sign(b'&') if self.unary_address(at) => {
-                    let target = self.address_operand(at)?;
-                    if let Some(target) = self.target(target)? {
-                        self.indirect.insert((target.field, target.owner));
-                        self.unresolved(report, target.field, target.at);
+                    let operand = self.address_operand(at)?;
+                    if let Some(target) = self.target(operand)? {
+                        self.indirect_write(report, target.field, target.receiver, target.at)?;
+                    } else {
+                        self.record_mutation(operand, at, 0, report)?;
                     }
-                    self.record_mutation(target, 0)?;
                 }
                 What::Sign(b'(') if at > 0 && source.is_call(at) => {
                     let Some(end) = self.syntax.mate(at) else {
@@ -859,7 +930,7 @@ impl<'a> Reader<'_, 'a> {
                         let args = self.syntax.split((at + 1, end), &self.work)?;
                         if let Some(&dest) = args.first() {
                             if self.is_slice_expression(dest, 0)? {
-                                self.record_mutation(dest, 0)?;
+                                self.record_mutation(dest, at, 0, report)?;
                             }
                         }
                         continue;
@@ -870,26 +941,18 @@ impl<'a> Reader<'_, 'a> {
                     let args = self.syntax.split((at + 1, end), &self.work)?;
                     if self.builtin(callee, "copy")? {
                         if let Some(&dest) = args.first() {
-                            if let Some(target) = self.target(dest)? {
-                                if matches!(target.field, Field::Suites) {
-                                    self.indirect.insert((target.field, target.owner));
-                                    self.unresolved(report, target.field, target.at);
-                                }
-                            }
-                            self.record_mutation(dest, 0)?;
+                            self.record_mutation(dest, at, 0, report)?;
                         }
                     } else {
                         for (from, to) in args {
                             let spread =
                                 to >= from + 3 && (to - 3..to).all(|one| source.is(one, b'.'));
-                            let arg = (from, to - 3 * usize::from(spread));
-                            if let Some(target) = self.target(arg)? {
-                                if matches!(target.field, Field::Suites) {
-                                    self.indirect.insert((target.field, target.owner));
-                                    self.unresolved(report, target.field, target.at);
-                                }
-                            }
-                            self.record_mutation(arg, 0)?;
+                            self.record_mutation(
+                                (from, to - 3 * usize::from(spread)),
+                                at,
+                                0,
+                                report,
+                            )?;
                         }
                     }
                 }
@@ -899,7 +962,7 @@ impl<'a> Reader<'_, 'a> {
         Some(())
     }
 
-    fn reflect_value(&self, mut end: usize) -> Option<Option<(Kind, usize)>> {
+    fn reflect_value(&self, mut end: usize) -> Option<Option<Span>> {
         let source = self.source();
         while end >= 4 && source.is(end - 1, b')') {
             self.work.spend(1)?;
@@ -919,7 +982,7 @@ impl<'a> Reader<'_, 'a> {
                         .is_some_and(|import| import.path == "reflect")
                         && self.local(open - 3)?.is_none() =>
                 {
-                    return self.receiver((open + 1, end - 1), 0);
+                    return Some(Some((open + 1, end - 1)));
                 }
                 _ => break,
             }
@@ -941,25 +1004,35 @@ impl<'a> Reader<'_, 'a> {
         Some(self.source().is(to - 1, b']'))
     }
 
-    fn record_mutation(&mut self, span: Span, steps: usize) -> Option<()> {
+    fn record_mutation(
+        &mut self,
+        span: Span,
+        at: usize,
+        steps: usize,
+        report: &mut Settings,
+    ) -> Option<()> {
         self.work.spend(1)?;
         let (from, mut to) = self.syntax.bare(span, &self.work)?;
         if steps == STEPS || from >= to {
             return Some(());
         }
         if matches!(self.source().what(from), Some(What::Sign(b'&' | b'*'))) {
-            return self.record_mutation((from + 1, to), steps + 1);
+            return self.record_mutation((from + 1, to), at, steps + 1, report);
         }
         if self.source().is(to - 1, b']') {
             if let Some(bracket) = self.syntax.mate(to - 1) {
                 to = bracket;
             }
         }
-        if to == from + 1 && !self.scopes.declares(from) {
+        if let Some(target) = self.target((from, to))? {
+            if matches!(target.field, Field::Suites) {
+                self.indirect_write(report, target.field, target.receiver, at)?;
+            }
+        } else if to == from + 1 && !self.scopes.declares(from) {
             if let Some(local) = self.local(from)? {
                 if let Some(initial) = local.initial {
                     if self.changed.insert(initial) {
-                        self.record_mutation(initial, steps + 1)?;
+                        self.record_mutation(initial, at, steps + 1, report)?;
                     }
                 }
             }
@@ -1020,13 +1093,15 @@ impl<'a> Reader<'_, 'a> {
     }
 
     fn literal_context(&self, from: usize) -> bool {
-        matches!(
-            from.checked_sub(1).and_then(|at| self.source().what(at)),
-            Some(
-                What::Sign(b'=' | b'(' | b',' | b'&' | b'*' | b']' | b':' | b'{')
-                    | What::Name("return")
+        let source = self.source();
+        from >= 2 && source.is(from - 2, b'<') && source.is(from - 1, b'-')
+            || matches!(
+                from.checked_sub(1).and_then(|at| source.what(at)),
+                Some(
+                    What::Sign(b'=' | b'(' | b',' | b'&' | b'*' | b']' | b':' | b'{')
+                        | What::Name("return")
+                )
             )
-        )
     }
 
     /// The type of the literal that begins here, and how many lists it is in.
@@ -1049,7 +1124,10 @@ impl<'a> Reader<'_, 'a> {
         indexed: bool,
         site: &mut Site<'_, '_>,
     ) -> Option<()> {
-        if self.indirect.contains(&(field, None)) || self.indirect.contains(&(field, Some(owner))) {
+        if site
+            .receiver
+            .is_some_and(|receiver| self.indirect.contains(&(field, receiver)))
+        {
             self.unresolved(site.report, field, site.at);
             return Some(());
         }
@@ -1057,6 +1135,7 @@ impl<'a> Reader<'_, 'a> {
         let complete = match value {
             Some(span) => self.value(
                 field,
+                owner,
                 span,
                 matches!(field, Field::Suites) && !indexed,
                 0,
@@ -1075,6 +1154,7 @@ impl<'a> Reader<'_, 'a> {
     fn value(
         &self,
         field: Field,
+        owner: Kind,
         span: Span,
         list: bool,
         steps: usize,
@@ -1102,7 +1182,7 @@ impl<'a> Reader<'_, 'a> {
                     if list && self.changed.contains(&value) {
                         return Some(false);
                     }
-                    return self.value(field, value, list, steps + 1, site);
+                    return self.value(field, owner, value, list, steps + 1, site);
                 }
                 return Some(false);
             }
@@ -1133,7 +1213,7 @@ impl<'a> Reader<'_, 'a> {
                     && self.syntax.mate(from + 3) == Some(to - 1)
                 {
                     for item in self.syntax.split((from + 4, to - 1), &self.work)? {
-                        complete &= self.value(field, item, false, steps + 1, site)?;
+                        complete &= self.value(field, owner, item, false, steps + 1, site)?;
                     }
                     return Some(complete);
                 }
@@ -1153,6 +1233,7 @@ impl<'a> Reader<'_, 'a> {
                             last >= first + 3 && (last - 3..last).all(|at| source.is(at, b'.'));
                         complete &= self.value(
                             field,
+                            owner,
                             (first, last - 3 * usize::from(spread)),
                             index == 0 || spread,
                             steps + 1,
@@ -1163,11 +1244,17 @@ impl<'a> Reader<'_, 'a> {
                 }
                 Some(false)
             }
-            _ => self.constant(field, (from, to), site),
+            _ => self.constant(field, owner, (from, to), site),
         }
     }
 
-    fn constant(&self, field: Field, (from, to): Span, site: &mut Site<'_, '_>) -> Option<bool> {
+    fn constant(
+        &self,
+        field: Field,
+        owner: Kind,
+        (from, to): Span,
+        site: &mut Site<'_, '_>,
+    ) -> Option<bool> {
         match field {
             Field::Checks => Some(false),
             Field::Suites => {
@@ -1183,6 +1270,9 @@ impl<'a> Reader<'_, 'a> {
                 let Some((name, algorithms)) = suite(name) else {
                     return Some(false);
                 };
+                if owner == Kind::Tls && !name.contains("_WITH_") {
+                    return Some(true);
+                }
                 let symbol = format!("crypto/tls.{name}");
                 for algorithm in algorithms {
                     self.emit(algorithm, Cow::from(symbol.clone()), Checks::Unseen, site)?;

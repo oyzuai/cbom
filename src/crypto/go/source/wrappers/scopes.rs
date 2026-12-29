@@ -446,6 +446,7 @@ pub(super) enum Value {
 
 #[derive(Clone, Copy)]
 pub(super) struct Local {
+    pub declaration: usize,
     start: usize,
     pub value: Value,
     pub hash: bool,
@@ -784,6 +785,7 @@ impl<'a> Scopes<'a> {
             _ => None,
         };
         self.locals.push(Local {
+            declaration: at,
             start,
             value,
             hash: !matches!(value, Value::Type | Value::NamedType)
