@@ -20,6 +20,6 @@ estimate what fraction of actual uses the scanner will recognize.
 | node-24 | Node.js | 24.24.0 | 90 | 11 | 31 | 48 | 18.64% |
 | node-25 | Node.js | 25.9.0 | 86 | 11 | 30 | 45 | 19.64% |
 | node-26 | Node.js | 26.15.1 | 90 | 11 | 31 | 48 | 18.64% |
-| openssl | OpenSSL | 3.5.7 | 6463 | 250 | 0 | 6213 | 3.87% |
+| openssl | OpenSSL | 3.5.7 | 6463 | 246 | 0 | 6217 | 3.81% |
 | python | Python cryptography | 45.0.7 | 716 | 42 | 15 | 659 | 5.99% |
 | sodium | libsodium | 1.0.18 | 607 | 328 | 189 | 90 | 78.47% |

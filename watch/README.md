@@ -1,5 +1,8 @@
 # The watch
 
+The [public interface table](INTERFACES.md) and [unknown names](interfaces/unknown.txt)
+use local release facts. See [scope and regeneration](interfaces/README.md).
+
 Finds new releases of Go, Java, .NET, Node.js and OpenSSL, measures what each one does,
 and holds that against what `oyzu-cbom` says. It uses no AI and never changes the
 program. [docs/staying-current.md](../docs/staying-current.md) says what it is a part of.

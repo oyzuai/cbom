@@ -18,7 +18,9 @@ on a reader list does not establish correct behavior for every use. A zero under
 - OpenSSL 3.5.7 and libsodium 1.0.18 count exported text and weak functions
   from Debian amd64 libssl3t64 3.5.7-1~deb13u3 and libsodium23 1.0.18-1+deb13u1.
   Public ABI names can include helpers. The check counts explicit native name
-  cases and longest nonempty prefixes. Size and primitive queries excluded by
+  cases and the longest matching prefix if it names an algorithm. Explicit
+  unread cases stay unknown. A deferred argument lookup counts only as a reader
+  list entry, with no claim about actual resolution. Size and primitive queries excluded by
   the native reader count as choosing nothing. Generic spelling rules are omitted.
 - [Oracle JDK 21](https://docs.oracle.com/en/java/javase/21/docs/api/type-search-index.js)
   includes types under java.security, javax.crypto and javax.net.ssl. The check

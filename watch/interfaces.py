@@ -37,6 +37,9 @@ def facts(text, expected):
 def measured(answers, nothing):
     groups = {}
     for name, answer in answers.items():
+        if (not name or not name.isprintable() or len(name) > 1024
+                or not isinstance(answer, str) or (answer and not answer.strip())):
+            raise ValueError("invalid watch measurement")
         if answer == "silent" and any(fnmatchcase(name, pattern) for pattern in nothing):
             groups[name] = "nothing"
         elif answer in ("said", "silent", "untried", "") or "Unknown" in answer:
@@ -48,6 +51,8 @@ def measured(answers, nothing):
 
 def source(path, start, end):
     text = read(ROOT / "src/crypto" / path).split(start, 1)[1]
+    if end not in text:
+        raise ValueError(f"unterminated reader table in {path}")
     return text.split(end, 1)[0]
 
 
@@ -58,7 +63,14 @@ def native(names):
     exact = source("native/names.rs", "Some(match name {", "\n    })")
     direct = set(re.findall(r'"(\w+)"\s*(?=\||=>)', exact))
 
+    # A match arm can explicitly report unread instead of naming a choice.
+    unread = set()
+    for arm in re.finditer(r'((?:"\w+"\s*\|\s*)*"\w+")\s*=>\s*(?:\{\s*)?Unread\(', exact):
+        unread.update(re.findall(r'"(\w+)"', arm[1]))
+
     def classify(name):
+        if name in unread:
+            return "unknown"
         if name.startswith("crypto_") and name.endswith(("bytes", "_primitive")):
             return "nothing"
         if name in direct:
@@ -178,7 +190,7 @@ if __name__ == "__main__":
         guard(counts(read(args.base)), counts(rendered))
     for path, data in ((PAGE, rendered), (GAPS, gaps(rows))):
         if args.check:
-            if read(path) != data:
+            if path.stat().st_size > 8 << 20 or path.read_bytes() != data.encode():
                 raise SystemExit(f"out of date: {path.name}")
         else:
             path.write_bytes(data.encode())
