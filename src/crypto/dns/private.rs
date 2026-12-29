@@ -48,6 +48,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     let mut private_bytes = None;
     let mut rsa_fields = 0;
     let mut secret = false;
+    let mut bits = None;
     let mut legacy_private = false;
     let mut gost = None;
     for (index, row) in (2..).zip(rows) {
@@ -98,6 +99,9 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 private_bytes = private_bytes.or(length);
             } else if word!(tag, b"Key") {
                 secret |= length.is_some();
+            } else if word!(tag, b"Bits") {
+                repeated |= bits.is_some();
+                bits.get_or_insert(length == Some(2));
             } else if word!(tag, b"Private_value(x)") {
                 legacy_private |= length.is_some();
             } else if word!(tag, b"GostAsn1", b"Gost12Asn1") && length.is_some() {
@@ -164,7 +168,9 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 Some(13 | 15 | 17..=19) => private_bytes == Some(32),
                 Some(14) => private_bytes == Some(48),
                 Some(16) => private_bytes == Some(57),
-                _ => tsig && secret,
+                Some(157) => secret && bits.unwrap_or(true),
+                Some(161..=165) => secret && bits == Some(true),
+                _ => false,
             };
         if !local && !reference && code.is_some() {
             missed(into, file, line, "has BIND key material that is not read");
