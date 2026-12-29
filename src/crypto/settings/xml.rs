@@ -26,6 +26,7 @@ pub(in crate::crypto) fn web_implicit_usings(
     let mut depth = 0;
     let mut web = false;
     let mut group = false;
+    let mut in_target = false;
     let mut property = false;
     let mut enabled = !project;
     for event in Xml::new(text) {
@@ -46,6 +47,7 @@ pub(in crate::crypto) fn web_implicit_usings(
                     }
                     (1, _) => return None,
                     (2, "PropertyGroup") => group = attributes.is_empty(),
+                    (2, "Target") => in_target = true,
                     (_, name)
                         if name.eq_ignore_ascii_case("DirectoryBuildTargetsPath")
                             || name.eq_ignore_ascii_case("DirectoryBuildPropsPath") =>
@@ -63,7 +65,8 @@ pub(in crate::crypto) fn web_implicit_usings(
                         enabled = false;
                     }
                     (_, name)
-                        if kind != WebImportFile::Props && name.eq_ignore_ascii_case("Using") =>
+                        if (kind != WebImportFile::Props || in_target)
+                            && name.eq_ignore_ascii_case("Using") =>
                     {
                         for removal in attributes
                             .iter()
@@ -94,6 +97,7 @@ pub(in crate::crypto) fn web_implicit_usings(
             Event::Close => {
                 property &= depth != 3;
                 group &= depth != 2;
+                in_target &= depth != 2;
                 depth -= 1;
             }
         }

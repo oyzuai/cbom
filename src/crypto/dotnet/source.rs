@@ -4137,9 +4137,29 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                             })
                         });
                 if has_import {
+                    let mut argument = self.at + 1;
+                    if self.code.name(argument).is_some() && self.code.is(argument + 1, b':') {
+                        argument += 2;
+                    }
+                    let inline = match self.code.what(argument) {
+                        What::Name(DELEGATE) => true,
+                        What::Name(_) => self.code.is(argument + 1, ARROW),
+                        What::Sign(b'(') => self.code.is(self.code.close(argument) + 1, ARROW),
+                        _ => false,
+                    };
                     let mut callback = Type::of(Is::Outside(DELEGATE));
                     callback.arguments = Rc::new([options.clone()]);
-                    self.arguments_for(|_| Some(callback.clone()));
+                    let given = self
+                        .arguments_for(|index| (inline && index == 0).then(|| callback.clone()));
+                    if !matches!(given.values.as_slice(), [value] if value.of.is == Is::Outside(DELEGATE))
+                    {
+                        if let Some(reader) = &mut self.reader {
+                            reader.into.missed(
+                                &reader.place.location,
+                                "calls Configure<PasswordHasherOptions> with configuration the reader cannot follow",
+                            );
+                        }
+                    }
                     return Value::of(of.clone());
                 }
                 if is_identity

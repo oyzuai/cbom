@@ -51,6 +51,7 @@ System.Type
  GetType(string,?,?,bool,bool)System.Type
  get_Assembly()System.Reflection.Assembly
 System.Reflection.Assembly
+ GetAssembly(System.Type)System.Reflection.Assembly
  GetType()System.Type
  GetType(string)System.Type
  GetType(string,bool)System.Type
