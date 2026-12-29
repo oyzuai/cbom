@@ -240,10 +240,10 @@ fn local_broadcasts() -> Option<BTreeSet<Ipv4Addr>> {
     Some(BTreeSet::new())
 }
 
-pub(super) fn resolve(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+pub(super) fn resolve(name: &str, port: u16, read_limit: usize) -> io::Result<Vec<SocketAddr>> {
     (format!("{name}."), port)
         .to_socket_addrs()
-        .map(|answers| answers.take(MAX_ANSWERS + 1).collect())
+        .map(|answers| answers.take(read_limit).collect())
 }
 
 #[cfg(test)]

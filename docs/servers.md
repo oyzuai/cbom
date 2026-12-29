@@ -45,11 +45,14 @@ For anything parsed as a DNS name, reject a last label that is all digits or
 starts with `0x` or `0X`. This rules out alternate numeric address spellings.
 Reject IPv6 zones, URLs, paths, CIDR ranges, wildcards, and list syntax.
 
-Check all arguments before any lookup. Look up each distinct DNS name once as
-an absolute name. Pass the port separately as a numeric service. Use the system
-resolver on every platform so the lookup follows the machine's hosts file and
-configured name service, including private DNS on a VPN. The name service may
-send DNS traffic. A DNS alias can lead to addresses for that name only.
+Check all arguments before any lookup. Use the system name service and look up
+each distinct DNS name once. Pass the port separately as a numeric service.
+Preserve the machine's hosts file and configured name-service order.
+DNS must query only the given name, with no search suffixes. The configured
+resolver can follow aliases for that name and use private DNS on a VPN.
+The TLS command passes an absolute name to the system resolver. The planned
+resolver policy will report `not reached` where it cannot guarantee both
+name-service order and exact-name DNS.
 The command uses direct sockets and ignores proxy settings.
 
 Give each lookup its own worker and one-shot channel for the result. Wait for one
@@ -64,10 +67,10 @@ queries to the configured resolver until the system's own timeout or process
 exit. It never connects to a target. Native cancellation on Windows and macOS
 can come later.
 
-An empty, failed, timed-out, or oversized lookup marks each target that uses
-that name as `not reached` with its reason. Other targets continue through the
-address checks. The address check could not see a timed-out name's answers.
-That name is never dialed.
+An empty, failed, or timed-out lookup marks each target that uses that name as
+`not reached` with its reason. Other targets continue through the address checks.
+The address check could not see a timed-out name's answers. That name is never
+dialed. Lookup time counts against the per-name and whole-run deadlines.
 
 ### Which addresses pass
 
@@ -114,9 +117,12 @@ will be rejected. A network can use a translation prefix of its own. The
 command cannot recognize that a name leads to an IPv4 address through that
 prefix. Use a native IPv6 target, by name or literal.
 
-Finish checking all available answers before opening a target connection.
-A forbidden address in a literal or a lookup result rejects the whole run.
-For each name with a usable result, check every address before deduplicating.
+Finish the address checks before opening a target connection. A forbidden
+literal rejects the run. For a timely lookup result, read up to the address limit
+and one extra address only to detect overflow. Check all addresses obtained
+within that bound, including the extra address, before deduplicating. A forbidden
+address in that set rejects the run even if the result overflowed. Report overflow
+as `not reached` when every checked address passed.
 Sort by family, IPv4 first, then by address bytes. Pin the first address and
 the port. The dialer accepts only a value made by the address check, with the
 numeric socket address and the decision that let it pass. It
@@ -132,13 +138,13 @@ or a value above the fixed ceiling before any lookup. The minimum pause is fixed
 | Limit | Rule |
 | --- | --- |
 | Target arguments | 1 to 20. DNS labels are 1 to 63 bytes and the whole name is at most 253 bytes without the final dot. Ports are 1 to 65535. The defaults are 443 for TLS and 22 for SSH. |
-| Per DNS name | 1 lookup, up to 5 seconds and 32 returned addresses before deduplication. Pin 1 checked address. |
+| Per DNS name | 1 lookup, up to 5 seconds and 32 addresses before deduplication, with one extra read to detect overflow. Pin 1 checked address from a usable result. |
 | Lookup workers | Wait for 1 lookup at a time. Stop starting lookups when 4 timed-out workers are still running. |
 | Across connections | 1 target socket at a time. Wait at least 250 ms from the end of one attempt to the start of the next, including after a failed dial or when changing addresses. |
 | Per connection attempt | Up to 5 seconds from before the dial through the last parse or close. TLS offers 1–4 each get 250,000 bytes. Offers 5–7 each get 16,384 bytes, except offer 5 gets 250,000 bytes if it may read a certificate. An SSH attempt gets 65,536 bytes. |
 | Per target | Up to 7 TLS attempts, or 4 with `--no-legacy`. SSH makes 1 attempt. Dial each scheduled offer at most once. Stop checking that target after a TCP refusal. |
-| Per pinned IP | Up to 12 TCP attempts, including failed dials, and 1,300,000 payload bytes. Dial, write, read, parse, and pauses draw from a 45-second allowance, reduced once per distinct name by its successful lookup time. DNS itself follows the lookup and run deadlines. Exclude time spent on other IPs. A timeout allows the next distinct offer if time remains. Stop work for that IP after 2 consecutive timeouts. Any other result breaks the streak. |
-| Preflight and TLS probes | Up to 900 seconds from the start through the last probe, including preflight and all pauses, and 26,000,000 target TCP payload bytes. The deadline ends before report output. Resolver traffic does not count as target TCP payload. |
+| Per pinned IP | Up to 12 TCP attempts, including failed dials, 45 seconds of work, and 1,300,000 payload bytes. After pinning, count dial, write, read, parse, and pauses before attempts for that IP. Exclude lookup time and time spent on other IPs. A timeout allows the next distinct offer if time remains. Stop work for that IP after 2 consecutive timeouts. Any other result breaks the streak. |
+| Preflight and TLS probes | Up to 900 seconds from the start through the last probe, including preflight and all pauses, and 26,000,000 target TCP payload bytes read or written by the command. The deadline ends before report output. Resolver traffic does not count as target TCP payload. |
 | TLS input | A plaintext record and an ordinary handshake body each hold at most 16,384 bytes. A session ID has at most 32 bytes. A Certificate body can hold its 3-byte list length plus up to 192 KiB of list data, with at most 16 DER certificates, each up to 64 KiB. |
 | SSH input | Up to 8 pre-banner lines. Each line and the identification line may have up to 255 bytes including the ending. The SSH packet payload cap is 32,768 bytes and the total packet cap is 35,000 bytes. Allow up to 8 `IGNORE` or `DEBUG` packets before the algorithm list. Each algorithm name may have up to 64 bytes. |
 | Memory | Up to 2 MiB of active server-derived buffers and parser state, including certificate parsing. Keep up to 64 KiB of report data per target. |
@@ -147,10 +153,10 @@ or a value above the fixed ceiling before any lookup. The minimum pause is fixed
 
 Use absolute deadlines on a monotonic clock. Apply the smallest remaining time
 and byte allowance before each read or write. Recheck the clock after partial
-I/O and during parsing. Receiving one byte never restarts a timer. Count sent
-and received TCP payload, including framing, alerts, and invalid bytes. The OS
-may receive more than the command reads. Close the socket when a limit stops
-the exchange. An exhausted limit prevents new work in its scope. Mark skipped
+I/O and during parsing. Receiving one byte never restarts a timer. Count the sum
+of TCP payload bytes read and written, including framing, alerts, and invalid
+bytes. The OS may receive more than the command reads. Close the socket when a
+limit stops the exchange. An exhausted limit prevents new work in its scope. Mark skipped
 offers as `couldn't tell (limit reached)` and targets with no TCP connection
 as `not reached` with their reason. A target skipped because the whole run
 exhausted its time or byte budget names that limit in its reason.
@@ -451,6 +457,7 @@ Attach positive findings to the service's `bom-ref` and the offer ID with
 `oyzu-cbom:evidence=server`. The existing certificate reader works on the
 bytes from the reply. A certificate finding points to the service and the
 offer that produced it. It has no file path.
+A signature hash the certificate reader does not report stays unknown.
 
 An endpoint with usable evidence has coverage `incomplete` because the offers
 cover only a sample. Use `unknown` if nothing could be read. Endpoint coverage
@@ -486,12 +493,15 @@ workflow, save the server's CycloneDX report and check it offline.
 oyzu-cbom check server.cdx.json --rules broken-today
 ```
 
-The proposed rules reader uses the service and offer references to pass observed
-facts to the evaluator. Those facts include a selected TLS version, suite or
-group, a certificate's recorded cryptography, or an advertised SSH algorithm.
-Use the same canonical names and known fields as in a file scan. Rule results
-point back to the endpoint and offer. File paths, call provenance, and peer
-trust stay unknown when a rule needs them.
+The rules reader validates each observation's endpoint and sent offer against
+the service record. Pass the validated observations to the evaluator as `server`
+evidence. Built-in rules recognize this evidence without a file path. Use the
+same canonical names and known fields as in a file scan for a selected TLS suite
+or group, a certificate's recorded cryptography, or an advertised SSH algorithm.
+Pass a selected TLS version as a positive TLS fact for that endpoint and offer.
+Keep unobserved versions unknown. Do not treat the selected version as a complete
+list. Rule results point back to the endpoint and offer. File paths, call
+provenance, and peer trust stay unknown when a rule needs them.
 
 A refused, skipped, or inconclusive offer supplies no positive finding. Keep
 each endpoint's coverage and gaps in the rules report, including targets that
@@ -558,11 +568,11 @@ checks.
 | A lookup stalls or fails | Give each lookup its own deadline and discard answers that arrive late. Keep failed lookups visible while other targets continue. | Test results with 32 and 33 addresses, no answers, and resolver errors. Simulate a lookup that never returns and one that returns after 5 seconds. The run ends on time, never dials or prints the late answer, and reports the target as `not reached` with exit 5. Supply five names whose lookups would hang. The fifth lookup never starts. Check the reason in text and the CBOM, and confirm that a reachable target keeps its results. |
 | Proxies, credentials, or follow-on protocols leak data | Each connection uses a direct socket and a fixed offer. | Set proxy, TLS key-log, and credential environment traps. Record the outgoing bytes at a loopback peer. Check the exact initial messages and allowed shutdown. Assert zero requests for authentication, application data, redirects, or certificate URLs. |
 | A connection stalls, drips bytes, floods, or hangs up | Check absolute deadlines and both directions of the byte limits. Keep partial evidence. | With a controlled clock and loopback peers, check the 5-second attempt and 45-second IP deadlines, one active socket, and the 250 ms pause. Test byte caps for both protocols and cleanup at the deadline. Use stalling, flooding, slow bytes, and mid-record close. |
-| Many targets or aliases take too much time or traffic | Count failed dials, share the IP limits, and enforce separate run caps. | Exercise the 12th and 13th attempts with aliases and ports, the 1,300,000-byte IP limit, a single dial after TCP refusal, one timeout followed by a different offer, and two timeouts with no later offer. Check the defaults of 900 seconds and 26,000,000 bytes. Lower each run limit in turn and exhaust it across several targets while each IP is within its own limits. Check that raising a limit fails before lookup. |
+| Many targets or aliases take too much time or traffic | Count failed dials, share the IP limits, and enforce separate run caps. | Exercise the 12th and 13th attempts with aliases and ports, the 1,300,000-byte IP limit, a single dial after TCP refusal, one timeout followed by a different offer, and two timeouts with no later offer. Use the controlled clock to spend more than 45 seconds resolving aliases of one IP. Check that only the run and name budgets charge the lookups and that attempts still share the IP budget. Check the defaults of 900 seconds and 26,000,000 bytes. Lower each run limit in turn and exhaust it across several targets while each IP is within its own limits. Check that raising a limit fails before lookup. |
 | Malformed lengths or repeated messages consume memory | Byte readers have no sockets. Check each length before reading or allocating. Charge repeated and discarded bytes to the same limits. | Feed split and coalesced records, truncated vectors, oversized certificate lists and entries, bad SSH lengths and padding, overlong lines and names, and too many pre-banner or ignored packets. Check the TLS and SSH input caps, 2 MiB of active state, 64 KiB of retained data per target, and the reported reasons. Put both byte readers in `fuzz/targets.json`. |
 | A peer name, error, or address leaks more than the report allows | Keep registry IDs and bounded, validated names. Use `name()` and the terminal sanitizer. Escape JSON with the serializer. | Include ANSI escapes, invalid UTF-8, overlong names, certificate names, aliases, alternate addresses, and a forbidden address. Check JSON, text, stderr, and verbose or debug output. Assert that only the pinned address and allowed names appear. Replay identical evidence at different times and check that only the timestamp changes. |
 | The bill looks like a file scan or suggests full coverage | Put endpoints in services and connect evidence to a service and offer. Keep every gap visible. | Check the mode, service endpoints, property values, and certificate references. Assert no file locations, SARIF, `complete` coverage, or clean scan wording. Check exact output for all exit codes, a cookie-only retry, an ignored key share, required SNI, a general alert or reset, and mixed balancer replies. Early replies imply no trust verdict, hybrid requirement, or SSH negotiation. |
-| A rules check misses a live finding or treats a partial reply as conclusive | Feed observed facts and endpoint coverage from the saved bill to the offline rules check. | Check a bill with selected TLS 1.0 and a target that was never reached. Verify that the rule reports the endpoint and offer, keeps the gap, and exits `3` even in strict mode. With only inconclusive evidence, check exits `0` by default and `4` in strict mode. Assert the bill stays byte-for-byte identical. |
+| A rules check treats a partial reply as conclusive | Feed endpoint coverage from the saved bill to the offline rules check. | With only inconclusive evidence, check exits `0` by default and `4` in strict mode. Assert the bill stays byte-for-byte identical. |
 | An older TLS offer overstates what the reply shows | Use fixed legacy offers after the modern ones. Show the selected version and suite for each reply at that address. | Verify the seven-offer order, initial record version `03 01`, exact suite and extension bytes, and cutoff after ServerHello or the optional certificate. Check both offer 5 byte limits and TLS 1.0, 1.1, 1.2-only, and 1.3-only reply patterns. Check CBC and RC4 with local peers. Assert that `--no-legacy` sends exactly four hellos, shows the omitted offers, and records only sent IDs. Check differing replies to offers 1 and 5. |
 
 ## TLS 1.3 certificate collection comes later

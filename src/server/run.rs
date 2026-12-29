@@ -4,7 +4,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{mpsc, Arc},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use super::{
@@ -12,13 +12,7 @@ use super::{
     limits::{IpWork, Limits, Stop, Stream, Window, LARGE_OFFER, PAUSE, SMALL_OFFER},
 };
 
-struct Answers {
-    addresses: Vec<SocketAddr>,
-    time: Duration,
-}
-
 type Resolver = Arc<dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync>;
-type Preflight = (Vec<Prepared>, BTreeMap<IpAddr, IpWork>);
 
 #[derive(Debug)]
 pub(super) struct Prepared {
@@ -31,13 +25,13 @@ pub(super) fn prepare(
     allow_private: bool,
     limits: Limits,
     run_end: Instant,
-) -> Result<Preflight, &'static str> {
+) -> Result<Vec<Prepared>, &'static str> {
     preflight(
         targets,
         &AddressPolicy::new(allow_private),
         limits,
         run_end,
-        Arc::new(super::address::resolve),
+        Arc::new(move |name, port| super::address::resolve(name, port, limits.answers + 1)),
     )
 }
 
@@ -47,7 +41,7 @@ fn preflight(
     limits: Limits,
     run_end: Instant,
     resolve: Resolver,
-) -> Result<Preflight, &'static str> {
+) -> Result<Vec<Prepared>, &'static str> {
     // Check literals before any DNS work, even if they were given last.
     let literals = targets
         .iter()
@@ -58,7 +52,6 @@ fn preflight(
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut cache = BTreeMap::new();
-    let mut work = BTreeMap::<IpAddr, IpWork>::new();
     let mut abandoned = Vec::new();
     let mut prepared = Vec::new();
     for (target, literal) in targets.into_iter().zip(literals) {
@@ -75,22 +68,22 @@ fn preflight(
                 )
             }) {
                 Err(stop) => Err(*stop),
-                Ok(answer) => {
+                Ok(addresses) => {
                     let pin = policy
-                        .pin(answer.addresses.iter().copied(), target.port)?
+                        .pin(addresses.iter().copied(), target.port)?
                         .ok_or(Stop::LookupEmpty);
-                    if let Ok((address, _)) = pin {
-                        work.entry(address.socket().ip()).or_default().time +=
-                            std::mem::take(&mut answer.time);
+                    if addresses.len() > limits.answers {
+                        Err(Stop::LookupOversized)
+                    } else {
+                        pin
                     }
-                    pin
                 }
             },
             (Host::Ip(_), None) => unreachable!("a literal has one address"),
         };
         prepared.push(Prepared { target, pin });
     }
-    Ok((prepared, work))
+    Ok(prepared)
 }
 
 fn lookup(
@@ -100,7 +93,7 @@ fn lookup(
     run_end: Instant,
     resolve: Resolver,
     abandoned: &mut Vec<JoinHandle<()>>,
-) -> Result<Answers, Stop> {
+) -> Result<Vec<SocketAddr>, Stop> {
     let start = Instant::now();
     if start >= run_end {
         return Err(Stop::RunTime);
@@ -128,19 +121,14 @@ fn lookup(
             Stop::LookupTimeout
         });
     }
-    let addresses = answer
+    let mut addresses = answer
         .map_err(|_| Stop::LookupFailed)?
         .map_err(|_| Stop::LookupFailed)?;
-    if addresses.len() > limits.answers {
-        return Err(Stop::LookupOversized);
-    }
+    addresses.truncate(limits.answers + 1);
     if addresses.is_empty() {
         return Err(Stop::LookupEmpty);
     }
-    Ok(Answers {
-        addresses,
-        time: now - start,
-    })
+    Ok(addresses)
 }
 
 #[derive(Default)]
@@ -196,12 +184,12 @@ impl Plan {
 
 pub(super) fn execute<T>(
     targets: Vec<Prepared>,
-    mut ip_work: BTreeMap<IpAddr, IpWork>,
     limits: Limits,
     run_end: Instant,
     no_legacy: bool,
     mut ask: impl FnMut(Plan, &Target, &mut Stream) -> Probe<T>,
 ) -> Vec<TargetRun<T>> {
+    let mut ip_work = BTreeMap::<IpAddr, IpWork>::new();
     let mut run_bytes = 0;
     let mut run_byte_limit = false;
     let mut last_attempt = None;
@@ -311,6 +299,7 @@ pub(super) fn execute<T>(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     fn names(inputs: &[&str]) -> Vec<Target> {
         inputs
@@ -339,7 +328,7 @@ mod tests {
         )
         .is_err());
         assert_eq!(calls.load(Ordering::Relaxed), 0);
-        let (ready, work) = preflight(
+        let ready = preflight(
             names(&["a.test", "A.test.:888"]),
             &policy,
             limits,
@@ -348,7 +337,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(work.len(), 1);
         assert_eq!(ready[0].pin.unwrap().0.socket().port(), 443);
         assert_eq!(ready[1].pin.unwrap().0.socket().port(), 888);
     }
@@ -356,7 +344,7 @@ mod tests {
     #[test]
     fn lookup_limit_counts_answers_before_deduplication() {
         let end = Instant::now() + Duration::from_secs(2);
-        let (ready, _) = preflight(
+        let ready = preflight(
             names(&[
                 "maximum.test",
                 "oversized.test",
@@ -398,7 +386,7 @@ mod tests {
             lookup: Duration::from_millis(20),
             ..Limits::default()
         };
-        let (ready, work) = preflight(
+        let ready = preflight(
             names(&[
                 "a.test",
                 "b.test",
@@ -425,7 +413,6 @@ mod tests {
         *lock.lock().unwrap() = true;
         wake.notify_all();
         assert!(calls.load(Ordering::Relaxed) <= 4);
-        assert!(work.is_empty());
         assert!(ready[..4]
             .iter()
             .all(|target| target.pin.unwrap_err() == Stop::LookupTimeout));

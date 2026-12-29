@@ -186,11 +186,11 @@ pub fn command(args: impl Iterator<Item = OsString>) -> u8 {
         limits,
     } = options;
     let end = start + limits.run;
-    let (prepared, work) = match run::prepare(targets, allow_private, limits, end) {
+    let prepared = match run::prepare(targets, allow_private, limits, end) {
         Ok(prepared) => prepared,
         Err(error) => return invalid(error),
     };
-    let mut targets = run::execute(prepared, work, limits, end, no_legacy, ask);
+    let mut targets = run::execute(prepared, limits, end, no_legacy, ask);
     targets.sort_by_cached_key(|run| run.prepared.target.authority());
     let report = Report {
         targets,

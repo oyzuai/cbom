@@ -9,7 +9,7 @@
   <rect width="1100" height="510" fill="#f8fafc"/>
   <rect x="18" y="18" width="1064" height="408" rx="8" fill="#eff6ff" stroke="#94a3b8"/>
   <text x="36" y="47" font-size="17" font-weight="bold" fill="#0f172a">Explicit server command</text>
-  <text x="36" y="68" font-size="13" fill="#334155">Preflight and TLS probes  ·  900 s  ·  26,000,000 target TCP payload bytes</text>
+  <text x="36" y="68" font-size="13" fill="#334155">Preflight and TLS probes  ·  900 s  ·  26,000,000 TCP payload bytes read or written</text>
   <path d="M870 84V408" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 5"/>
   <text x="890" y="99" font-size="12" fill="#334155">Target network</text>
   <g fill="#fff" stroke="#475569" stroke-width="1.5">
@@ -35,9 +35,9 @@
   <g text-anchor="middle" font-size="12" fill="#334155">
     <text x="108" y="167">At most 20 targets</text>
     <text x="303" y="163">1 per name · 5 s</text>
-    <text x="303" y="182">At most 32 addresses</text>
+    <text x="303" y="182">32 + overflow check</text>
     <text x="303" y="201">Stop at 4 timed-out workers</text>
-    <text x="519" y="163">Check all usable answers</text>
+    <text x="519" y="163">Check bounded answers</text>
     <text x="519" y="182">Pin one checked address</text>
     <text x="519" y="201">Forbidden stops the run</text>
     <text x="741" y="163">1 socket · 5 s per attempt</text>
