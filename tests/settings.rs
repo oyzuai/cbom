@@ -2686,6 +2686,53 @@ fn wifi_settings_report_only_explicit_algorithms() {
 }
 
 #[test]
+fn wifi_sections_and_unknown_values_are_local_to_the_format() {
+    for (file, text) in [
+        (
+            "test.nmconnection",
+            "group=TKIP\n[Security]\npairwise=CCMP\n[802-1x]\ngroup=TKIP\n",
+        ),
+        (
+            "test.psk",
+            "[wifi-security]\npairwise=CCMP\n[Security]\nPassphrase=PRIVATE_MARKER\n",
+        ),
+        ("test.8021x", "[802-1x]\neap=TLS\n"),
+    ] {
+        assert!(names(&scan(file, text)).is_empty(), "{file}");
+    }
+    for (file, text, field) in [
+        (
+            "test.nmconnection",
+            "[wifi-security]\ngroup=PRIVATE_MARKER;",
+            "group",
+        ),
+        (
+            "test.8021x",
+            "[Security]\nEAP-Method=PRIVATE_MARKER",
+            "EAP-Method",
+        ),
+        (
+            "test.psk",
+            "[Security]\nEncryptedSecurity=PRIVATE_MARKER",
+            "Security",
+        ),
+        (
+            "hostapd.conf",
+            "rsn_pairwise=PRIVATE_MARKER",
+            "rsn_pairwise",
+        ),
+        ("hostapd.conf", "wep_key0=", "WEP"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(unread(&answer).contains(field), "{answer}");
+        for output in [answer.to_string(), written(file, text)] {
+            assert!(!output.contains("PRIVATE_MARKER") && !output.contains("wep_key0"));
+        }
+    }
+}
+
+#[test]
 fn wifi_windows_profile_uses_the_explicit_encryption() {
     let profile = |cipher: &str| {
         format!(
@@ -2707,6 +2754,16 @@ fn wifi_windows_profile_uses_the_explicit_encryption() {
     );
     assert_eq!(names(&answer), ["AES-CCM-128"], "{answer}");
     assert_eq!(places(&answer, "AES-CCM-128"), [("encryption".into(), 4)]);
+    let multiline = scan("net.xml", &profile("\r\n  AES\r\n"));
+    assert_eq!(
+        places(&multiline, "AES-CCM-128"),
+        [("encryption".into(), 5)]
+    );
+    let split = profile("AES<!-- -->PRIVATE_MARKER");
+    let answer = scan("net.xml", &split);
+    assert!(names(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("encryption"), "{answer}");
+    assert!(!written("net.xml", &split).contains("PRIVATE_MARKER"));
     let bad = profile("PRIVATE_MARKER");
     let answer = scan("net.xml", &bad);
     assert!(unread(&answer).contains("encryption"), "{answer}");
