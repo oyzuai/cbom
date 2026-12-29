@@ -62,6 +62,7 @@
     {"name": "Spring password encoders", "forms": "Java and Kotlin constructors and version-named presets", "artifact": "Spring password encoders", "source": "Spring password encoders"},
     {"name": "Framework password hashing in .NET", "forms": "ASP.NET Identity options and BCrypt.Net calls", "artifact": null, "source": "Framework password hashing in .NET"},
     {"name": "Bouncy Castle password generators", "forms": "JVM generator and builder calls", "artifact": null, "source": "Bouncy Castle password hashing"},
+    {"name": "DNSSEC and BIND TSIG", "forms": "DNS master files, BIND key stanzas", "artifact": "DNSSEC", "source": false},
     {"name": "Generators used for secrets", "forms": "Python, JavaScript, TypeScript, PHP and Ruby source", "artifact": "Generators used for secrets", "source": false},
     {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity", "artifact": "Certificates and keys", "source": false},
     {"name": "Chrome P-256 plan", "forms": "X.509 certificates and issuer keys", "artifact": "Chrome P-256 plan", "source": false},

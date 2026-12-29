@@ -147,10 +147,32 @@ fn oid(content: &[u8]) -> Option<String> {
 }
 
 fn bits(number: &[u8]) -> Option<&'static str> {
+    size(bit_length(number)?)
+}
+
+pub(super) fn bit_length(number: &[u8]) -> Option<i32> {
     let zeros = number.iter().take_while(|byte| **byte == 0).count();
     let number = &number[zeros..];
     let first = number.first()?;
-    size(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+    Some(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+}
+
+/// An RSA public key in PKCS #1 or SubjectPublicKeyInfo form.
+pub(super) fn rsa_public_bits(bytes: &[u8]) -> Option<i32> {
+    let mut fields = Der(Der(bytes).only(SEQUENCE)?);
+    if let Some(header) = fields.optional(SEQUENCE) {
+        let mut header = Der(header);
+        if oid(header.of(OID)?)?.as_str() != "1.2.840.113549.1.1.1"
+            || !(header.0.is_empty() || header.0 == [5, 0])
+        {
+            return None;
+        }
+        let public = fields.only(BITS)?.strip_prefix(&[0])?;
+        fields = Der(Der(public).only(SEQUENCE)?);
+    }
+    let modulus = fields.of(INTEGER)?;
+    bit_length(fields.only(INTEGER)?)?;
+    bit_length(modulus)
 }
 
 /// A curve by its number.

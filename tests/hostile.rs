@@ -1976,6 +1976,325 @@ fn a_damaged_extension_signature_keeps_the_findings_read_so_far() {
     assert!(wasm_names(&answer).contains(&"ECDSA-P-256"));
 }
 
+#[test]
+fn dns_reports_open_zone_forms_and_keeps_what_it_reads() {
+    let data = b"$ORIGIN example.\n\
+        @ IN DNSKEY 256 3 250 AQID\n\
+        @ IN DNSKEY 256 3 8 ( AQAB )\n\
+        $INCLUDE other.zone\n\
+        $GENERATE 1-4294967295 host$ IN A 192.0.2.1\n\
+        @ IN TYPE48 \\# 4 0100030F\n\
+        _443._tcp IN TLSA 3 1 0 0102\n";
+    let answer = scan("anything", data, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    for reason in ["250", "RSA key size", "included", "generated", "generic"] {
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    assert!(answer["findings"].to_string().contains("TLS"), "{answer}");
+}
+
+#[test]
+fn dns_requires_records_and_does_not_read_text_or_comments_as_keys() {
+    for text in [
+        &b"These are notes\nexample. IN DS 1 8 99 0102\n"[..],
+        b"DS 1 8 99 0102\nA picture of a KEY\n",
+        b"example. IN TXT \"example. IN DS 1 8 99 0102\"\n; example. IN DS 1 8 99 0102\n",
+        b"example. IN DS 1 8 99 0102\nexample. IN A this-is-not-an-address\n",
+    ] {
+        let answer = scan("document.txt", text, Limits::default());
+        assert!(
+            answer["findings"]["cryptography"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn bind_reads_algorithms_in_key_blocks_and_never_copies_values() {
+    let text = b"// key fake { algorithm hmac-sha512; };\n\
+        view \"external\" { key \"example\" {\n\
+        secret \"private; key fake { algorithm hmac-sha384; };\";\n\
+        algorithm \"hmac-sha256-128\"; }; };\n\
+        key \"other\" { secret \"kept-private\"; algorithm unrecognized-secret; };\n";
+    let answer = scan("named.conf", text, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    let written = answer.to_string();
+    assert!(written.contains("HMAC-SHA-256"), "{answer}");
+    for word in [
+        "kept-private",
+        "unrecognized-secret",
+        "SHA-384",
+        "SHA-512",
+        "private;",
+    ] {
+        assert!(!written.contains(word), "{answer}");
+    }
+}
+
+#[test]
+fn dns_bounds_continuations_and_repeated_records() {
+    let mut text = String::from("$ORIGIN example.\n@ IN DNSKEY 256 3 15 (\n");
+    text.push_str(&"AAAA \n".repeat(100_000));
+    text.push_str(")\n");
+    text.push_str(&"@ IN NSEC3PARAM 1 0 0 -\n".repeat(40_000));
+    let start = Instant::now();
+    let answer = scan("anything", text.as_bytes(), Limits::default());
+    assert!(start.elapsed() < limit::seconds(15));
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("too large"), "{answer}");
+}
+
+#[test]
+fn dns_reads_dkim_key_records() {
+    let text = br#"$ORIGIN example.
+selector._domainkey 3600 IN TXT (
+    "v=DKIM1; k=ed25519; h=sha256; "
+    "p=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=" )
+retired._domainkey 3600 IN TXT "v=DKIM1; p="
+"#;
+    let answer = scan("example.zone", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let findings = answer["findings"].to_string();
+    assert!(
+        findings.contains("Ed25519") && findings.contains("SHA-256"),
+        "{answer}"
+    );
+    assert!(!findings.contains("RSA"), "{answer}");
+}
+
+#[test]
+fn bind_lists_a_private_key_by_algorithm() {
+    let text = b"Private-key-format: v1.3\nAlgorithm: 8 (RSASHA256)\n\
+        Modulus: gYGBgYGBgYGBgYGBgYGBgQ==\nPublicExponent: AQAB\nPrivateExponent: VE9Z\n\
+        Prime1: AQID\nPrime2: AQID\nExponent1: AQID\nExponent2: AQID\nCoefficient: AQID\n";
+    let answer = scan("Kexample.+008+00000.private", text, Limits::default());
+    let findings = answer["findings"].to_string();
+    assert!(
+        findings.contains("RSASSA-PKCS1-128") && findings.contains("private-key"),
+        "{answer}"
+    );
+    let written = answer.to_string();
+    assert!(
+        !written.contains("gYGBgYGB") && !written.contains("VE9Z"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn dns_reads_algorithm_and_digest_mnemonics() {
+    let ed25519 = format!("{}AAA=", "AQID".repeat(10));
+    let ed448 = "AQID".repeat(19);
+    let sha256 = "01".repeat(32);
+    let sha384 = "02".repeat(48);
+    let dsa = format!("AAID{}", "AQID".repeat(70));
+    let p256_signature = format!("{}AA==", "AQID".repeat(21));
+    let rsa_signature = format!("{}AAA=", "AQID".repeat(42));
+    let text = format!(
+        "$ORIGIN example.\n\
+        @ IN DNSKEY 257 3 eD25519 {ed25519}\n\
+        @ IN CDNSKEY 257 3 Ed448 {ed448}\n\
+        child IN DS 12345 rSaShA1 ShA-256 {sha256}\n\
+        child IN CDS 12345 RSASHA256 sha384 {sha384}\n\
+        @ IN RRSIG SOA ECDSAP256SHA256 1 300 20300101000000 20200101000000 12345 example. {p256_signature}\n\
+        @ IN SIG SOA RSAMD5 1 300 20300101000000 20200101000000 12345 example. {rsa_signature}\n\
+        @ IN KEY 0 2 DsA {dsa}\n"
+    );
+    let answer = scan("example.zone", text.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let findings = answer["findings"].to_string();
+    for name in [
+        "Ed25519",
+        "Ed448",
+        "SHA-1",
+        "SHA-256",
+        "SHA-384",
+        "ECDSA-P-256",
+        "MD5",
+        "DSA",
+    ] {
+        assert!(findings.contains(name), "{name}: {answer}");
+    }
+}
+
+#[test]
+fn dns_reads_the_algorithm_names_that_bind_writes() {
+    for (label, wanted) in [
+        ("NSEC3DSA", "DSA"),
+        ("NSEC3RSASHA1", "SHA-1"),
+        ("ECCGOST", "GOST"),
+        ("ECDSA256", "ECDSA-P-256"),
+        ("ECDSA384", "ECDSA-P-384"),
+    ] {
+        let digest = "01".repeat(32);
+        let text = format!("$ORIGIN example.\n@ IN DS 1 {label} 2 {digest}\n");
+        let answer = scan("example.zone", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+        assert!(answer["findings"].to_string().contains(wanted), "{answer}");
+    }
+}
+
+#[test]
+fn dns_tells_of_service_parameters_it_does_not_understand() {
+    for parameter in [
+        r#""ech=AAAA""#,
+        r#""ech"=AAAA"#,
+        r"\101ch=AAAA",
+        "key05=AAAA",
+    ] {
+        let text = format!("$ORIGIN example.\n@ 300 IN HTTPS 1 . alpn=h2 {parameter}\n");
+        let answer = scan("example.zone", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+}
+
+#[test]
+fn a_private_key_leaves_other_rows_to_other_readers() {
+    let text = "Private-key-format: v1.3\nAlgorithm: 13\nPrivateKey: AAAA\n";
+    let answer = scan(
+        "Kexample.private",
+        format!("{text}; hashed with md5\n").as_bytes(),
+        Limits::default(),
+    );
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let answer = scan(
+        "settings.yaml",
+        format!("{text}key: des-ede3-cbc\nssl_ciphers: RC4-MD5\n").as_bytes(),
+        Limits::default(),
+    );
+    assert!(
+        answer["findings"].to_string().contains("RC4")
+            && answer["detectors"]
+                .to_string()
+                .contains("settings.yaml:4 (key)"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn bind_reads_tsig_key_algorithms_by_number() {
+    for (number, algorithm) in [
+        (157, "HMAC-MD5"),
+        (161, "HMAC-SHA-1"),
+        (162, "HMAC-SHA-224"),
+        (163, "HMAC-SHA-256"),
+        (164, "HMAC-SHA-384"),
+        (165, "HMAC-SHA-512"),
+    ] {
+        let text =
+            format!("Private-key-format: v1.3\nAlgorithm: {number}\nKey: dGVzdA==\nBits: AAA=\n");
+        let answer = scan("Kexample.private", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+        assert!(
+            answer["findings"].to_string().contains(algorithm),
+            "{answer}"
+        );
+        assert!(
+            answer["findings"].to_string().contains("secret-key"),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
+    }
+}
+
+#[test]
+fn bind_reads_dnssec_trust_anchors() {
+    let digest = "01".repeat(24);
+    let ed25519 = format!("{}AAA=", "AQID".repeat(10));
+    let ed448 = "BAUG".repeat(19);
+    let text = format!(
+        r#"
+        trust-anchors {{ "example." static-ds 12345 13 4 "{digest} {digest}"; }};
+        view "external" {{
+            managed-keys {{ "example." initial-key 257 3 15 "{ed25519}"; }};
+            trusted-keys {{ "example." 257 3 16 "{ed448}"; }};
+        }};
+"#
+    );
+    let answer = scan("named.conf", text.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let findings = answer["findings"].to_string();
+    for name in ["ECDSA-P-256", "SHA-256", "SHA-384", "Ed25519", "Ed448"] {
+        assert!(findings.contains(name), "{name}: {answer}");
+    }
+}
+
+#[test]
+fn dns_leaves_lists_of_libraries_and_other_settings_alone() {
+    // A list of libraries in a Debian package.
+    let list = b"libexample 5 libexample5 (>= 1.0)\nlibother 1 libother1t64 (>= 2.3)\n";
+    let answer = scan("shlibs", list, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+
+    for text in [
+        &b"file1 in the example folder\n"[..],
+        b"Look in key files\nand in the notes\n",
+    ] {
+        let answer = scan("notes.txt", text, Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+    }
+
+    let text = b"@ IN SOA ns1.example. root.example. 1 2 3 4 5\nssl_ciphers ECDHE-RSA-AES128-GCM-SHA256;\nssl_protocols TLSv1.2;\n";
+    let answer = scan("example.conf", text, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(answer["findings"].to_string().contains("TLS"), "{answer}");
+}
+
+#[test]
+fn dns_tells_of_records_beside_other_lines() {
+    for text in [
+        &b"example. IN DS 1 8 2 0102\nand a note\n"[..],
+        b"example. NEWTYPE some data\nexample. IN DS 1 8 2 0102\n",
+    ] {
+        let answer = scan("example.zone", text, Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+}
+
+#[test]
+fn bind_tells_of_repeated_fields_in_a_private_key() {
+    let text = b" Private-key-format: v1.3\nAlgorithm: 15 (ED25519)\nAlgorithm: 13\n";
+    let answer = scan("Kexample.+015+00000.private", text, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    assert!(unread(&answer).contains("repeated"), "{answer}");
+    let findings = answer["findings"].to_string();
+    assert!(
+        findings.contains("Ed25519") && !findings.contains("ECDSA"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn dns_reads_files_with_letters_of_older_encodings() {
+    let zone =
+        b"; M\xfcller\n@ IN SOA ns1.example. root.example. 1 2 3 4 5\n@ IN NSEC3PARAM 1 0 0 -\n";
+    let answer = scan("anything", zone, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(answer["findings"].to_string().contains("SHA-1"), "{answer}");
+
+    let answer = scan(
+        "anything",
+        &[&zone[..], b"\xff IN NSEC3PARAM 1 0 0 -\n"].concat(),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "covered", "{answer}");
+
+    let answer = scan(
+        "anything",
+        &[&zone[..], b"\xff IN \xff 1 0 0 -\n"].concat(),
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+
+    let keys = b"// M\xfcller\nkey \"a\" { algorithm hmac-sha256; secret \"AAAA\"; };\n";
+    let answer = scan("named.conf", keys, Limits::default());
+    assert!(
+        answer["findings"].to_string().contains("HMAC-SHA-256"),
+        "{answer}"
+    );
+}
+
 /// Numbers that look random and are the same in each run.
 struct Numbers(u64);
 

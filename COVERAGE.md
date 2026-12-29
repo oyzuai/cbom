@@ -11,6 +11,10 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| DNSSEC | Zone | Yes | – | 4 of 4 | 4 of 4 | – | – | 1 of 1 | – | – | – |
+| DNSSEC | Unsigned zone | Yes | – | – | – | – | – | – | – | – | – |
+| DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | 1 of 1 | – |
+| DNSSEC | BIND without keys | Yes | – | – | – | – | – | – | – | – | – |
 | Linux kernel cryptography | C, C++, Rust, Go and Python sources using AF_ALG | Yes | 4 of 4 | 2 of 2 | – | – | – | – | – | – | – |
 | Linux kernel cryptography | Sources using ordinary socket addresses | Yes | – | – | – | – | – | – | – | – | – |
 | Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
@@ -507,6 +511,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Spring password encoders | Java and Kotlin constructors and version-named presets | **Started** | **Started** |
 | Framework password hashing in .NET | ASP.NET Identity options and BCrypt.Net calls | Not yet | **Started** |
 | Bouncy Castle password generators | JVM generator and builder calls | Not yet | **Started** |
+| DNSSEC and BIND TSIG | DNS master files, BIND key stanzas | **Started** | – |
 | Generators used for secrets | Python, JavaScript, TypeScript, PHP and Ruby source | **Started** | – |
 | Certificates and keys | PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity | **Started** | – |
 | Chrome P-256 plan | X.509 certificates and issuer keys | **Started** | – |
