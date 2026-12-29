@@ -34,7 +34,9 @@ place gets a row with the asset name, location, line, caller and evidence.
 The UTF-8 CSV quotes every cell, prefixes possible spreadsheet formulas with
 an apostrophe and stops with an error above 64 MiB. The Markdown table fits
 in 64 KiB and counts the omitted rows by kind. With `--baseline`, Markdown
-continues to show the comparison.
+continues to show the comparison. CSV and HTML reject `--baseline`.
+CSV, HTML and plain scan Markdown request all recorded occurrences, including
+when scanning an artifact without a source checkout.
 
 ## CycloneDX 1.6
 
