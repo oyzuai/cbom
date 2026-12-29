@@ -2137,8 +2137,8 @@ the lists under the table say what is known to go wrong.
          \x20 function come from another file or a macro (#83).\n\
          - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
          \x20 told (#95). For other programs the answer always says that they were read in part.\n\
-         - Times and sums that nothing checks, in gzip, Zstandard, LZ4 and vhdx files, cabinets\n\
-         \x20 and the tables of numbers in an msi, can be made to hold something (#48, #80, #81,\n\
+         - Times and sums that nothing checks, in gzip, Zstandard and LZ4 files, cabinets\n\
+         \x20 and the tables of numbers in an msi, can be made to hold something (#80, #81,\n\
          \x20 #114). So can the times, numbers and marks that a file system keeps of each file\n\
          \x20 (#115).\n\
          - Extended attributes that a tar has of its files aren't told (#49), nor the sums that\n\
@@ -2223,8 +2223,8 @@ the lists under the table say what is known to go wrong.
          - A program put behind the end of a picture is taken for a part of the picture.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
-         - The sums in LZ4 and Zstandard files, dmg images, packages, cabinets and vhdx\n\
-         \x20 disks are not checked, so a change there isn't noticed. What is in them is read\n\
+         - The sums in LZ4 and Zstandard files, dmg images, packages and cabinets\n\
+         \x20 are not checked, so a change there isn't noticed. What is in them is read\n\
          \x20 as it is.\n\
          - A disk image that changes while it is read is told by its size and its times. On\n\
          \x20 a file system that only keeps whole seconds, two changes in one second are one.\n\

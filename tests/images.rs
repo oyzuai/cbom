@@ -490,6 +490,28 @@ fn a_disk_that_needs_another_file_says_so() {
     is_reported("a.vmdk", &told(&large, 1), "only in part in this file");
 }
 
+#[test]
+fn a_vhdx_uses_only_headers_and_region_tables_whose_sums_check() {
+    let name = "dynamic.vhdx";
+    let mut disk = image(name);
+    let expected = scan(name, &disk)["findings"].clone();
+    assert!(expected.to_string().contains("cert.pem"));
+
+    // Make the newest header claim that it has pending changes.
+    disk[(128 << 10) + 48] = 1;
+    assert_eq!(scan(name, &disk)["findings"], expected);
+    // Even the last byte of the other header is covered by its sum.
+    disk[(68 << 10) - 1] ^= 1;
+    is_reported(name, &disk, "damaged");
+
+    let mut disk = image(name);
+    // Leave the signature intact but move the allocation table.
+    disk[(192 << 10) + 34] ^= 0x20;
+    assert_eq!(scan(name, &disk)["findings"], expected);
+    disk[(320 << 10) - 1] ^= 1;
+    is_reported(name, &disk, "damaged");
+}
+
 /// What a disk was before, and what its tables don't lead to.
 #[test]
 fn a_disk_cannot_hide_a_file() {
