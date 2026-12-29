@@ -1132,7 +1132,6 @@ fn by_text(
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
-            && (!text.starts_with("X25519") || names::has_exact_name(text))
     };
     // Which function is meant can't be told, but that one is.
     let mut is_cut = false;
@@ -1158,7 +1157,8 @@ fn by_text(
                 libraries.insert(library.to_owned());
             }
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
-            let runs_on = runs_on(text);
+            let runs_on =
+                runs_on(text) || text.starts_with("X25519") && !names::has_exact_name(text);
             if is_long || runs_on || is_rust && address.is_some_and(|at| is_joined(text, at)) {
                 is_cut |= is_rust || runs_on;
             } else {
