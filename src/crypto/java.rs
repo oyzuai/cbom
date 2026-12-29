@@ -985,7 +985,16 @@ fn uses(
         sizes.push(None);
     }
     let algorithms = meaning(on, name);
-    let has_constituents = algorithms.len() > 1;
+    let password_scheme = algorithms
+        .first()
+        .is_some_and(|algorithm| match algorithm.name {
+            "PBES1" => algorithms.len() > 1,
+            "PBES2" => {
+                names::standard_pbes2(name)
+                    || on == "AlgorithmParameters" && name.eq_ignore_ascii_case("PBES2")
+            }
+            _ => false,
+        });
     for algorithm in algorithms {
         if algorithm.uses_named_parameters() && !parameters.is_empty() {
             into.missed(&at.location, CHOSEN_SIZE);
@@ -999,8 +1008,8 @@ fn uses(
         for size in &sizes {
             let function = on.ends_with("Generator").then_some("keygen");
             let algorithm = algorithm.with(*size);
-            let finding = if algorithm.name == "PBES1"
-                && has_constituents
+            let finding = if matches!(algorithm.name, "PBES1" | "PBES2")
+                && password_scheme
                 && at.evidence != Evidence::LibraryName
             {
                 into.found_password_scheme(algorithm, at.clone())

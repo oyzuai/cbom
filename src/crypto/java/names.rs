@@ -367,6 +367,19 @@ pub(super) fn tink_template(name: &str) -> Option<Algorithm> {
     named(known).map(|algorithm| algorithm.with(bits))
 }
 
+pub(super) fn standard_pbes2(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper
+        .strip_prefix("PBEWITHHMAC")
+        .and_then(|parts| parts.split_once("AND"))
+        .is_some_and(|(hash, cipher)| {
+            matches!(
+                hash,
+                "SHA1" | "SHA224" | "SHA256" | "SHA384" | "SHA512" | "SHA512/224" | "SHA512/256"
+            ) && matches!(cipher, "AES_128" | "AES_256")
+        })
+}
+
 fn password(upper: &str) -> Vec<Algorithm> {
     // PBEWithHmacSHA256AndAES_128 is the second scheme of PKCS #5.
     let scheme = if upper.contains("HMAC") {

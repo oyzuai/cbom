@@ -361,6 +361,12 @@ pub(super) fn password(plain: &str) -> Option<Algorithms> {
         false => "PBES1",
     };
     let digest = names::algorithms(digest)?;
+    if !digest
+        .iter()
+        .all(|algorithm| matches!(algorithm.primitive, Some("hash" | "mac")))
+    {
+        return None;
+    }
     // Bouncy Castle: `PBEWITHSHA256AND256BITAES-CBC-BC`
     let cipher = cipher.strip_suffix("BC").unwrap_or(cipher);
     let cipher = cipher.strip_suffix("CBC").unwrap_or(cipher);

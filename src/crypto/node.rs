@@ -2121,6 +2121,17 @@ impl Reader<'_> {
                 .insert("uses TLS options from a context that could not be read".to_owned());
             return TlsVersions::Conflict;
         }
+        let (protocol, open_protocol) = self.program.tls_property(open, b"secureProtocol");
+        let (flags, open_flags) = self.program.tls_property(open, b"secureOptions");
+        if protocol.is_some()
+            || open_protocol
+            || open_flags
+            || flags.is_some_and(|part| uncertain(part, |value| matches!(value, Value::Number(0))))
+        {
+            self.missed
+                .insert("uses TLS protocol options that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
         let mut bound = |key: &[u8]| -> Result<Option<u8>, ()> {
             let (value, overwritten) = self.program.tls_property(open, key);
             if value.is_none() && !overwritten {

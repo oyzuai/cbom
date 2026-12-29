@@ -1222,7 +1222,6 @@ impl Rules {
             .filter(|id| !id.is_empty());
         crypto_refs(components, &mut inventory);
         crypto_refs(std::slice::from_ref(root), &mut inventory);
-        let mut subject_complete = false;
         let mut unnamed_gap = false;
         for composition in compositions {
             let assemblies = list(composition, "assemblies")?;
@@ -1256,11 +1255,9 @@ impl Rules {
                     evaluation.missed("CBOM reports incomplete or unknown coverage");
                     unnamed_gap = true;
                 }
-            } else if covers_subject {
-                subject_complete = true;
             }
         }
-        if !(own && has_coverage || subject_complete || unnamed_gap) {
+        if !(has_coverage || unnamed_gap) {
             evaluation.missed("CBOM has no coverage information");
         }
         Ok(evaluation.finish(strict))
@@ -1440,8 +1437,8 @@ impl Evaluation<'_> {
         let coverage = records.next();
         let covered =
             coverage.is_some_and(|record| record == "covered") && records.next().is_none();
+        *has_coverage |= require_coverage;
         if require_coverage || parts.peek().is_some() || coverage.is_some() {
-            *has_coverage = true;
             let has_gap = parts.peek().is_some() || !covered;
             if let Some(reference) = component["bom-ref"]
                 .as_str()

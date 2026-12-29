@@ -416,7 +416,12 @@ impl Reader<'_, '_> {
 
     pub(super) fn set(&mut self, algorithms: &[Algorithm], symbol: &str, line: u32) {
         for algorithm in algorithms {
-            self.found(*algorithm, None, symbol, line, Evidence::Config);
+            if matches!(algorithm.name, "PBES1" | "PBES2") {
+                let place = self.place(symbol, line, Evidence::Config);
+                self.into.found_password_scheme(*algorithm, place);
+            } else {
+                self.found(*algorithm, None, symbol, line, Evidence::Config);
+            }
         }
     }
 
