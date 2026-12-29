@@ -460,7 +460,17 @@ struct Block<'a> {
     end: usize,
     head: Option<usize>,
     switch_name: Option<usize>,
+    function: usize,
+    looped: bool,
     names: HashMap<&'a str, Vec<usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteOrder {
+    Unordered,
+    Earlier,
+    SameBlock,
+    Later,
 }
 
 struct Rebinding {
@@ -555,6 +565,7 @@ impl<'a> Scopes<'a> {
                             end = close + 1;
                         }
                         block = scopes.block(&mut stack, end, Some(body))?;
+                        scopes.blocks[block].looped |= syntax.name(at) == Some("for");
                     }
                 }
             }
@@ -583,6 +594,8 @@ impl<'a> Scopes<'a> {
                     block = scopes.block(&mut stack, close, None)?;
                     scopes.blocks[block].switch_name = switches.remove(&at);
                     if let Some(signature) = signatures.remove(&at) {
+                        scopes.blocks[block].function = block;
+                        scopes.blocks[block].looped = false;
                         for (name, index, ty) in signature.params {
                             let value = signature.declaration.map_or(Value::Open, |function| {
                                 Value::Parameter { function, index }
@@ -824,10 +837,13 @@ impl<'a> Scopes<'a> {
         if id == MAX_ENTRIES {
             return None;
         }
+        let parent = *stack.last()?;
         self.blocks.push(Block {
-            parent: *stack.last()?,
+            parent,
             end,
             head,
+            function: self.blocks[parent].function,
+            looped: self.blocks[parent].looped,
             ..Block::default()
         });
         stack.push(id);
@@ -989,20 +1005,43 @@ impl<'a> Scopes<'a> {
         }
     }
 
+    pub(super) fn write_order(&self, at: usize, after: usize, read: usize) -> WriteOrder {
+        let write_block = self.at[at] as usize;
+        let read_block = self.at[read] as usize;
+        let function = self.blocks[read_block].function;
+        if self.has_goto
+            || function == 0
+            || function != self.blocks[write_block].function
+            || self.blocks[read_block].looped
+        {
+            WriteOrder::Unordered
+        } else if after > read {
+            WriteOrder::Later
+        } else if write_block == read_block {
+            WriteOrder::SameBlock
+        } else {
+            WriteOrder::Earlier
+        }
+    }
+
     pub(super) fn possible_values(
         &self,
         local: Local,
         at: usize,
-    ) -> impl Iterator<Item = Span> + '_ {
+        work: &Work<'_>,
+    ) -> Option<impl Iterator<Item = Span> + '_> {
         let writes = self
             .rebindings
             .get(&local.declaration)
             .map_or(&[][..], Vec::as_slice);
         let before = writes.partition_point(|write| write.after <= at);
-        local
-            .initial
-            .into_iter()
-            .chain(writes[..before].iter().filter_map(|write| write.value))
+        work.spend(before + usize::from(local.initial.is_some()))?;
+        Some(
+            local
+                .initial
+                .into_iter()
+                .chain(writes[..before].iter().filter_map(|write| write.value)),
+        )
     }
 
     pub(super) fn declares(&self, at: usize) -> bool {

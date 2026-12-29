@@ -1,4 +1,4 @@
-use super::scopes::{Scopes, Span, Syntax, Value, Work};
+use super::scopes::{Scopes, Span, Syntax, Value, Work, WriteOrder};
 use crate::crypto::go::source::{hash, named, tls, Algorithm, Checks, File, Found, Source, What};
 use crate::crypto::settings::names::suite;
 use std::{
@@ -182,7 +182,7 @@ fn walk(
         results,
         changed: HashSet::new(),
         indirect: HashSet::new(),
-        callbacks: HashSet::new(),
+        callbacks: HashMap::new(),
         limited_callbacks: false,
         config_writes: HashMap::new(),
         imports,
@@ -408,8 +408,17 @@ struct Target {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Storage<'a> {
     Object(usize),
+    Clone(Span),
     ConfigField(usize, &'a str),
     Name(&'a str),
+}
+
+#[derive(Clone, Copy)]
+struct ConfigWrite {
+    at: usize,
+    after: usize,
+    value: Option<Span>,
+    definite: bool,
 }
 
 struct Site<'a> {
@@ -429,9 +438,9 @@ struct Reader<'s, 'a> {
     results: HashMap<&'a str, Span>,
     changed: HashSet<Span>,
     indirect: HashSet<(Field, usize)>,
-    callbacks: HashSet<Storage<'a>>,
+    callbacks: HashMap<Storage<'a>, Vec<(usize, usize)>>,
     limited_callbacks: bool,
-    config_writes: HashMap<(usize, &'a str), Vec<Option<Span>>>,
+    config_writes: HashMap<(usize, &'a str), Vec<ConfigWrite>>,
     imports: u8,
     standard_tls: bool,
     dots: u8,
@@ -856,12 +865,16 @@ impl<'a> Reader<'_, 'a> {
                 return Some(());
             };
             let reaching = self.scopes.reaching(local, from);
-            let alternatives = (possible && reaching.is_none())
-                .then(|| self.scopes.possible_values(local, from))
-                .into_iter()
-                .flatten();
+            let alternatives = if possible && reaching.is_none() {
+                Some(self.scopes.possible_values(local, from, &self.work)?)
+            } else {
+                None
+            };
             let mut matched = false;
-            for initial in reaching.into_iter().chain(alternatives) {
+            for initial in reaching
+                .into_iter()
+                .chain(alternatives.into_iter().flatten())
+            {
                 let (start, end) = self.syntax.bare(initial, &self.work)?;
                 if start < end {
                     let literal = source.is(end - 1, b'}') && !source.is(start, b'*');
@@ -877,6 +890,8 @@ impl<'a> Reader<'_, 'a> {
                 let pointer = local.ty.is_some_and(|(at, _)| source.is(at, b'*'));
                 visit(Some(Storage::Object(local.declaration)), pointer);
             }
+        } else if let Some(origin) = self.clone_source((from, to), steps + 1)? {
+            visit(Some(Storage::Clone(origin)), true);
         } else if let Some(field) = self.config_field((from, to)) {
             if !self
                 .receiver((from, to), steps + 1)?
@@ -901,21 +916,27 @@ impl<'a> Reader<'_, 'a> {
                     visit(Some(Storage::ConfigField(base, field)), true);
                 }
                 let writes = self.config_writes.get(&(base, field));
-                if possible || writes.is_none() {
-                    if let Some(value) = self.keyed_value(base, field)? {
-                        self.visit_storage(value, steps + 1, possible, visit)?;
+                let mut replaced = false;
+                if possible {
+                    for write in writes.into_iter().flatten().rev() {
+                        self.work.spend(1)?;
+                        let order = self.scopes.write_order(write.at, write.after, from);
+                        if order == WriteOrder::Later
+                            || (replaced && order != WriteOrder::Unordered)
+                        {
+                            continue;
+                        }
+                        if let Some(value) = write.value {
+                            self.visit_storage(value, steps + 1, true, visit)?;
+                        } else {
+                            visit(None, true);
+                        }
+                        replaced |= write.definite && order == WriteOrder::SameBlock;
                     }
                 }
-                if possible {
-                    for &value in writes.into_iter().flatten() {
-                        self.work.spend(1)?;
-                        match value {
-                            Some(value) if value.0 < from => {
-                                self.visit_storage(value, steps + 1, true, visit)?;
-                            }
-                            None => visit(None, true),
-                            _ => {}
-                        }
+                if !replaced && (possible || writes.is_none()) {
+                    if let Some(value) = self.keyed_value(base, field)? {
+                        self.visit_storage(value, steps + 1, possible, visit)?;
                     }
                 }
             }
@@ -967,6 +988,19 @@ impl<'a> Reader<'_, 'a> {
         }
         self.unresolved(site.report, Field::Checks, site.at);
         Some(())
+    }
+
+    fn clone_source(&self, (from, to): Span, steps: usize) -> Option<Option<Span>> {
+        if to < from + 5
+            || !self.source().is(to - 4, b'.')
+            || self.syntax.name(to - 3) != Some("Clone")
+            || !self.source().is(to - 2, b'(')
+            || self.syntax.mate(to - 2) != Some(to - 1)
+        {
+            return Some(None);
+        }
+        let origin = (from, to - 4);
+        Some((self.receiver(origin, steps)? == Some((Kind::Tls, 0))).then_some(origin))
     }
 
     fn config_field(&self, (from, to): Span) -> Option<&'a str> {
@@ -1023,19 +1057,45 @@ impl<'a> Reader<'_, 'a> {
         if self.limited_callbacks {
             return Some(true);
         }
-        let mut receivers = HashSet::new();
         if let Some(span) = site.receiver_expr {
-            self.visit_storage(span, 0, true, &mut |receiver, _| {
-                receivers.extend(receiver);
-            })?;
+            self.receiver_has_callback(span, None, 0)
+        } else if let Some(open) = site.receiver {
+            self.storage_has_callback(Storage::Object(open), None, 0)
         } else {
-            receivers.extend(site.receiver.map(Storage::Object));
+            Some(false)
         }
+    }
+
+    fn receiver_has_callback(&self, span: Span, read: Option<usize>, depth: usize) -> Option<bool> {
+        if depth == STEPS {
+            return None;
+        }
+        let mut receivers = HashSet::new();
+        self.visit_storage(span, 0, true, &mut |receiver, _| receivers.extend(receiver))?;
         for receiver in receivers {
-            if self.callbacks.contains(&receiver) {
+            if self.storage_has_callback(receiver, read, depth)? {
                 return Some(true);
             }
-            if let Storage::Object(open) = receiver {
+        }
+        Some(false)
+    }
+
+    fn storage_has_callback(
+        &self,
+        storage: Storage<'a>,
+        read: Option<usize>,
+        depth: usize,
+    ) -> Option<bool> {
+        for &(at, after) in self.callbacks.get(&storage).into_iter().flatten() {
+            self.work.spend(1)?;
+            if read.is_none_or(|read| self.scopes.write_order(at, after, read) != WriteOrder::Later)
+            {
+                return Some(true);
+            }
+        }
+        match storage {
+            Storage::Clone(origin) => self.receiver_has_callback(origin, Some(origin.1), depth + 1),
+            Storage::Object(open) => {
                 for field in ["VerifyConnection", "VerifyPeerCertificate"] {
                     if let Some(value) = self.keyed_value(open, field)? {
                         if !self.is_nil(value)? {
@@ -1043,9 +1103,10 @@ impl<'a> Reader<'_, 'a> {
                         }
                     }
                 }
+                Some(false)
             }
+            _ => Some(false),
         }
-        Some(false)
     }
 
     fn untracked_callbacks(&self) -> Option<bool> {
@@ -1096,6 +1157,7 @@ impl<'a> Reader<'_, 'a> {
                         let targets = self.syntax.split((left, operator), &self.work)?;
                         let count = targets.len();
                         let mut values = None;
+                        let mut after = at + 1;
                         for (index, target) in targets.into_iter().enumerate() {
                             let target = self.syntax.bare(target, &self.work)?;
                             let (first, end) = target;
@@ -1109,12 +1171,12 @@ impl<'a> Reader<'_, 'a> {
                                 && (rebind || callback.is_some() || config.is_some())
                                 && values.is_none()
                             {
-                                let end = self.syntax.statement(
+                                after = self.syntax.statement(
                                     at + 1,
                                     source.tokens.len(),
                                     &self.work,
                                 )?;
-                                values = Some(self.syntax.split((at + 1, end), &self.work)?);
+                                values = Some(self.syntax.split((at + 1, after), &self.work)?);
                             }
                             if rebind && self.local(first)?.is_some() {
                                 if let Some(&value) =
@@ -1128,7 +1190,16 @@ impl<'a> Reader<'_, 'a> {
                                     .as_ref()
                                     .filter(|values| values.len() == count)
                                     .map(|values| values[index]);
-                                config_writes.push(((first, end - 2), field, value));
+                                config_writes.push((
+                                    (first, end - 2),
+                                    field,
+                                    ConfigWrite {
+                                        at,
+                                        after,
+                                        value,
+                                        definite: false,
+                                    },
+                                ));
                             }
                             if let Some(receiver) = callback {
                                 let nil = match &values {
@@ -1138,7 +1209,7 @@ impl<'a> Reader<'_, 'a> {
                                     _ => false,
                                 };
                                 if !nil {
-                                    callback_sites.push(receiver);
+                                    callback_sites.push((receiver, after));
                                 }
                             }
                             if target.0 < target.1
@@ -1199,9 +1270,21 @@ impl<'a> Reader<'_, 'a> {
                 What::Sign(b'&') if self.unary_address(at) => {
                     let operand = self.address_operand(at)?;
                     if let Some(field) = self.config_field(operand) {
-                        config_writes.push(((operand.0, operand.1 - 2), field, None));
+                        config_writes.push((
+                            (operand.0, operand.1 - 2),
+                            field,
+                            ConfigWrite {
+                                at,
+                                after: operand.1,
+                                value: None,
+                                definite: false,
+                            },
+                        ));
                     }
-                    callback_sites.extend(self.callback_receiver(operand));
+                    callback_sites.extend(
+                        self.callback_receiver(operand)
+                            .map(|receiver| (receiver, operand.1)),
+                    );
                     if let Some(target) = self.target(operand)? {
                         self.indirect_write(report, target.field, target.receiver, target.at)?;
                     } else {
@@ -1247,17 +1330,22 @@ impl<'a> Reader<'_, 'a> {
             }
         }
         let mut writes = HashMap::<_, Vec<_>>::new();
-        for (base, field, value) in config_writes {
+        for (base, field, mut write) in config_writes {
+            let mut bases = HashSet::new();
             self.visit_storage(base, 0, true, &mut |receiver, _| {
-                if let Some(Storage::Object(base)) = receiver {
-                    writes.entry((base, field)).or_default().push(value);
-                }
+                bases.insert(receiver);
             })?;
+            write.definite = bases.len() == 1 && write.value.is_some();
+            for base in bases {
+                if let Some(Storage::Object(base)) = base {
+                    writes.entry((base, field)).or_default().push(write);
+                }
+            }
         }
         self.config_writes = writes;
 
-        let mut callbacks = HashSet::new();
-        for span in callback_sites {
+        let mut callbacks = HashMap::<_, Vec<_>>::new();
+        for (span, after) in callback_sites {
             let selected = self.selected(self.receiver(span, 0)?, Field::Checks, 0)?;
             let relevant = match selected {
                 Some((Selection::Known(_), _)) => true,
@@ -1270,8 +1358,8 @@ impl<'a> Reader<'_, 'a> {
                 let (mut located, mut open) = (false, false);
                 self.visit_storage(span, 0, true, &mut |receiver, _| {
                     if let Some(receiver) = receiver {
-                        located |= matches!(receiver, Storage::Object(_));
-                        callbacks.insert(receiver);
+                        located |= matches!(receiver, Storage::Object(_) | Storage::Clone(_));
+                        callbacks.entry(receiver).or_default().push((span.0, after));
                     } else {
                         open = true;
                     }
@@ -1377,8 +1465,7 @@ impl<'a> Reader<'_, 'a> {
                     }
                 } else {
                     let mut possible = Vec::new();
-                    for initial in self.scopes.possible_values(local, from) {
-                        self.work.spend(1)?;
+                    for initial in self.scopes.possible_values(local, from, &self.work)? {
                         if self.changed.insert(initial) {
                             possible.push(initial);
                         }
