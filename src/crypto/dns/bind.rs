@@ -244,27 +244,11 @@ fn valid_secret(text: &str) -> bool {
 }
 
 pub(super) fn base64_len(value: &[u8]) -> Option<usize> {
-    let (mut count, mut padding, mut last) = (0usize, 0usize, 0);
     let digits = value
         .iter()
         .copied()
         .filter(|&byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
-    let length = zone::base64_len(digits.inspect(|&byte| {
-        count += 1;
-        if byte == b'=' {
-            padding += 1;
-        } else {
-            last = byte;
-        }
-    }))?;
-    (count.is_multiple_of(4)
-        && match padding {
-            0 => true,
-            1 => b"AEIMQUYcgkosw048".contains(&last),
-            2 => b"AQgw".contains(&last),
-            _ => false,
-        })
-    .then_some(length)
+    zone::strict_base64_len(digits)
 }
 
 fn hmac(text: &str) -> Result<Algorithm, &'static str> {

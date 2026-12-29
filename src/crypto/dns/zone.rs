@@ -567,26 +567,39 @@ pub(super) fn base64_words(words: &[&str]) -> bool {
 }
 
 pub(super) fn base64_digits(bytes: impl Iterator<Item = u8>) -> bool {
-    base64_len(bytes).is_some()
+    base64_len(bytes, false).is_some()
 }
 
-pub(super) fn base64_len(bytes: impl Iterator<Item = u8>) -> Option<usize> {
-    let (mut digits, mut pad) = (0usize, 0);
+pub(super) fn strict_base64_len(bytes: impl Iterator<Item = u8>) -> Option<usize> {
+    base64_len(bytes, true)
+}
+
+fn base64_len(bytes: impl Iterator<Item = u8>, strict: bool) -> Option<usize> {
+    let (mut digits, mut pad, mut last) = (0usize, 0, 0);
     for byte in bytes {
         match byte {
             b'=' => pad += 1,
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => digits += 1,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => {
+                digits += 1;
+                last = byte;
+            }
             _ => return None,
         }
     }
-    (digits > 0 && matches!((digits % 4, pad), (0 | 2 | 3, 0) | (2, 2) | (3, 1)))
-        .then_some(digits * 3 / 4)
+    let valid = match (digits % 4, pad) {
+        (0, 0) => true,
+        (2 | 3, 0) => !strict,
+        (2, 2) => !strict || b"AQgw".contains(&last),
+        (3, 1) => !strict || b"AEIMQUYcgkosw048".contains(&last),
+        _ => false,
+    };
+    (digits > 0 && valid).then_some(digits * 3 / 4)
 }
 
 enum Action<'a> {
-    Key(u8, &'a [&'a str], usize),
+    Key(u8, &'a [&'a str], Option<usize>),
     Ds(u8, u8, usize),
-    Sig(u8, usize),
+    Sig(u8, Option<usize>),
     Nsec(u8, bool),
     Tlsa(u8, u8, u8, usize),
     Sshfp(u8, u8, usize),
@@ -611,7 +624,7 @@ fn key<'a>(kind: &str, data: &'a [&'a str]) -> Option<Action<'a>> {
     if flags == 0 && algorithm == 0 && body == ["AA=="] && word!(kind, b"CDNSKEY") {
         return Some(Action::Delete);
     }
-    let length = base64_len(body.iter().flat_map(|word| word.bytes()))?;
+    let length = strict_base64_len(body.iter().flat_map(|word| word.bytes()));
     Some(Action::Key(algorithm, body, length))
 }
 
@@ -646,7 +659,7 @@ fn signature<'a>(data: &[&str]) -> Option<Action<'a>> {
     .then_some(())?;
     Some(Action::Sig(
         algorithm,
-        base64_len(sig.iter().flat_map(|word| word.bytes()))?,
+        strict_base64_len(sig.iter().flat_map(|word| word.bytes())),
     ))
 }
 
@@ -766,7 +779,16 @@ impl Action<'_> {
             }
         };
         match self {
-            Self::Key(code, body, _) if rsa(code) => {
+            Self::Key(code, _, None) | Self::Sig(code, None) => {
+                report("algorithm number", code, signature_names(code));
+                missed(
+                    into,
+                    file,
+                    line,
+                    "has a DNS key or signature with invalid Base64",
+                );
+            }
+            Self::Key(code, body, Some(_)) if rsa(code) => {
                 let bits = rsa_bits(body);
                 let minimum = if code == 10 { 1024 } else { 512 };
                 if bits.is_none() {
@@ -791,7 +813,7 @@ impl Action<'_> {
                     found(into, file, line, &label, digest);
                 }
             }
-            Self::Key(code, _, length) => {
+            Self::Key(code, _, Some(length)) => {
                 report("algorithm number", code, signature_names(code));
                 let expected = match code {
                     12 | 13 | 17 | 23 => 64,
@@ -805,7 +827,7 @@ impl Action<'_> {
                     missed(into, file, line, "has a DNS key with an invalid length");
                 }
             }
-            Self::Sig(code, length) => {
+            Self::Sig(code, Some(length)) => {
                 report("algorithm number", code, signature_names(code));
                 let valid = match code {
                     1 | 5 | 7 | 8 => (64..=512).contains(&length),
