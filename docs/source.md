@@ -182,8 +182,9 @@ the cipher is made, or a key size that is a constant, is told alike in both.
   `Argon2`, `JWT` or `Jose`. A declaration of the namespace alone does not account
   for a qualified external type. The scan cannot restore generated declarations or
   implicit imports that are absent from the checkout.
-- Of an `#if`, all choices are read when each is whole by itself. Otherwise it is the one
-  that a current .NET is built with, and the file is reported as read in part if another one
+- The reader skips `#if` branches whose guards cannot hold. It reads the remaining
+  choices when each is whole by itself. For a split declaration or expression, it
+  follows the current .NET branch and reports partial reading if another choice
   may use cryptography.
 - Lambdas, local functions, iterators and `async` methods are named after the method around
   them, in the source and in the assembly. The compiler makes types of their own from them.

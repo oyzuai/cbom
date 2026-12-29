@@ -1534,16 +1534,15 @@ impl<'a> ProjectOwners<'a> {
                     CompileFile::Uncertain {
                         removal,
                         needs_default,
-                    } if !items.unsure => {
-                        if !needs_default
+                    } if !items.unsure
+                        && (!needs_default
                             || project_folder(folders, path) == folder
-                                && items.has_default(folder, path)
-                        {
-                            possible
-                                .entry(path)
-                                .or_default()
-                                .push((folder, removal.as_deref()));
-                        }
+                                && items.has_default(folder, path)) =>
+                    {
+                        possible
+                            .entry(path)
+                            .or_default()
+                            .push((folder, removal.as_deref()));
                     }
                     _ => {}
                 }
