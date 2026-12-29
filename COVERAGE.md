@@ -565,8 +565,10 @@ An answer says what wasn't read. These are the places that are known where it do
 so a file is said to be read completely and has cryptography that isn't listed.
 Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
-- In C and C++ source, direct calls to libcurl, cpr request functions
-  and Qt network managers are followed. Rust clients include
+- C and C++ source covers direct libcurl, cpr, Qt, cpp-httplib, POCO,
+  Boost SSL, cpprestsdk, libwebsockets, Mongoose and gRPC calls and explicit
+  TLS settings in libpq, MySQL and hiredis. Indirect includes, wrappers and
+  settings passed across files can still be missed (#40). Rust clients include
   `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
   connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.
 - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,

@@ -5,6 +5,7 @@
 //! This doesn't compile anything. Which side of an `#ifdef` is built depends on
 //! who builds it, so both are read, and macros are followed within one file.
 
+mod clients;
 mod headers;
 pub(super) use headers::{finish, Later};
 
@@ -577,7 +578,8 @@ fn read_as(
         changed,
         cpp_depth: 0,
         cpp_imports: Vec::new(),
-        qt_managers: Vec::new(),
+        clients: clients::Headers::default(),
+        client_receivers: Vec::new(),
         openssl: false,
         oqs: false,
         wolf: false,
@@ -803,7 +805,8 @@ struct Reader<'a, 'b> {
     headers: headers::Direct,
     local: HashSet<&'a str>,
     changed: HashSet<&'a str>,
-    qt_managers: Vec<(usize, &'a str)>,
+    clients: clients::Headers,
+    client_receivers: Vec<(usize, &'a str, &'a str)>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
@@ -854,6 +857,7 @@ impl<'a> Reader<'a, '_> {
                                 _ => None,
                             };
                             if let Some(path) = header {
+                                self.clients.include(&path);
                                 self.oqs |= path.starts_with("oqs/") && path.ends_with(".h");
                                 self.wolf |=
                                     path.starts_with("wolfssl/wolfcrypt/") && path.ends_with(".h");
@@ -944,8 +948,9 @@ impl<'a> Reader<'a, '_> {
                     if matches!(scope, Scope::Function(_)) {
                         for index in head..at {
                             self.file.budget.spend(1)?;
-                            if self.all[index].kind == Word("QNetworkAccessManager") {
-                                self.qt_manager(index, depth + 1);
+                            if matches!(self.all[index].kind,Word(ty) if self.clients.receiver(ty))
+                            {
+                                self.client_receiver(index, depth + 1);
                             }
                         }
                     }
@@ -967,11 +972,11 @@ impl<'a> Reader<'a, '_> {
                     around = around.and_then(|inside| inside.outer.clone());
                     self.cpp_depth = around.as_ref().map_or(0, |inside| inside.depth);
                     while self
-                        .qt_managers
+                        .client_receivers
                         .last()
-                        .is_some_and(|(depth, _)| *depth > self.cpp_depth)
+                        .is_some_and(|(depth, ..)| *depth > self.cpp_depth)
                     {
-                        self.qt_managers.pop();
+                        self.client_receivers.pop();
                     }
                     while self
                         .cpp_imports
@@ -1376,8 +1381,8 @@ impl<'a> Reader<'a, '_> {
         let Word(word) = self.all[at].kind else {
             return Some(());
         };
-        if word == "QNetworkAccessManager" && caller.is_some() {
-            self.qt_manager(at, self.cpp_depth);
+        if self.clients.receiver(word) && caller.is_some() {
+            self.client_receiver(at, self.cpp_depth);
         }
         let next = self.all.get(at + 1).map(|token| &token.kind);
         let previous = |back| at.checked_sub(back).map(|index| &self.all[index].kind);
@@ -1473,6 +1478,7 @@ impl<'a> Reader<'a, '_> {
         if !runs {
             return Some(());
         }
+        self.client(at, word, caller)?;
         let is_call = next == Some(&Sign(b'('));
         let member = previous(1) == Some(&Sign(b'.'))
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
@@ -1613,6 +1619,7 @@ impl<'a> Reader<'a, '_> {
                 word.strip_suffix("Async").unwrap_or(word),
                 "Get" | "Post" | "Put" | "Patch" | "Delete" | "Head" | "Options"
             )
+            && self.clients.cpr
             && self.scope(at) == "cpr"
         {
             // Options may be in any order. An explicit Url wins over the
@@ -1635,6 +1642,7 @@ impl<'a> Reader<'a, '_> {
             return self.cpp_address(at, argument, place(&format!("cpr::{word}")));
         }
         if is_call
+            && self.clients.qt
             && member
             && matches!(
                 word,
@@ -1648,7 +1656,7 @@ impl<'a> Reader<'a, '_> {
             });
             let first = self.all.get(at + 2).map(|token| &token.kind);
             if first == Some(&Word("QNetworkRequest"))
-                || matches!(receiver, Some(Word(name)) if self.qt_managers.iter().any(|(_, manager)| manager == name))
+                || matches!(receiver, Some(Word(name)) if self.client_receivers.iter().any(|(_, manager,ty)| manager == name && *ty=="QNetworkAccessManager"))
             {
                 return self.cpp_address(at, 0, place(&format!("QNetworkAccessManager::{word}")));
             }
@@ -2164,15 +2172,17 @@ impl<'a> Reader<'a, '_> {
         })
     }
 
-    fn qt_manager(&mut self, at: usize, depth: usize) {
+    fn client_receiver(&mut self, at: usize, depth: usize) {
         let mut rest = self.all[at + 1..].iter().map(|token| &token.kind);
         let name = match rest.next() {
             Some(Sign(b'*' | b'&')) => rest.next(),
             name => name,
         };
         if let Some(Word(name)) = name {
-            if self.qt_managers.len() < 32 {
-                self.qt_managers.push((depth, name));
+            if self.client_receivers.len() < 32 {
+                if let Word(ty) = self.all[at].kind {
+                    self.client_receivers.push((depth, name, ty));
+                }
             } else {
                 self.reasons.insert(ADDRESS);
             }
@@ -2184,7 +2194,8 @@ impl<'a> Reader<'a, '_> {
         let mut seen = false;
         for mut group in values.split(|value| matches!(value, Value::Or)) {
             while let [Value::Name(
-                "Url" | "QNetworkRequest" | "QUrl" | "QString" | "QStringLiteral" | "fromUserInput",
+                "U" | "uri" | "Url" | "QNetworkRequest" | "QUrl" | "QString" | "QStringLiteral"
+                | "fromUserInput",
             ), rest @ ..] = group
             {
                 group = rest;

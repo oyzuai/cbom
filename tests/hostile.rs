@@ -15109,3 +15109,26 @@ fn newer_parameters_need_a_known_set() {
     let a=scan("incompatible.php",b"<?php FFI::cdef('void *EVP_KEM_fetch();', 'libcrypto.so.3')->EVP_KEM_fetch(null, 'ML-DSA-87', null);",Limits::default());
     assert!(!finds(&a, "ML-DSA-87"), "{a}");
 }
+
+#[test]
+fn native_client_options_need_clear_evidence() {
+    let answer = scan(
+        "example.cpp",
+        br#"void demo() { grpc::SslCredentials(x); cpr::Get(cpr::Url{"https://example.org"}); }"#,
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "TLS"), "{answer}");
+    let confusing = b"#include <libwebsockets.h>\nvoid f(){ lws_client_connect_info info; info.ssl_connection=LCCSCF_USE_SSL & 0; lws_client_connect_via_info(&info); }";
+    let answer = scan("example.cpp", confusing, Limits::default());
+    assert!(
+        !finds(&answer, "TLS") && unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+    let declarations = "QWebSocket socket;".repeat(200);
+    let code = format!("#include <QWebSocket>\nvoid f() {{ {declarations} socket.open(url); }}");
+    let answer = scan("example.cpp", code.as_bytes(), Limits::default());
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+}
