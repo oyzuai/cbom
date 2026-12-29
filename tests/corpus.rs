@@ -2144,6 +2144,12 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Wi-Fi inventory covers explicit ciphers and authentication in\n\
+         \x20 `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,\n\
+         \x20 iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,\n\
+         \x20 management frame protection and a passphrase alone do not select a cipher.\n\
+         \x20 802.1X is recorded as TLS without identifying the negotiated EAP method.\n\
+         \x20 Defaults, negotiated suites and credentials are outside this inventory.\n\
          - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
          \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
          - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\

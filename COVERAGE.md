@@ -571,6 +571,12 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- Wi-Fi inventory covers explicit ciphers and authentication in
+  `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,
+  iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,
+  management frame protection and a passphrase alone do not select a cipher.
+  802.1X is recorded as TLS without identifying the negotiated EAP method.
+  Defaults, negotiated suites and credentials are outside this inventory.
 - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
   arrays. An unknown receiver or an argument chosen at run time can leave the call open.
 - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
