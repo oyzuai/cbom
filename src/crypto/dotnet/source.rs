@@ -32,6 +32,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
     rc::Rc,
+    sync::Arc,
 };
 
 /// How deep expressions may go. People write a tenth of it.
@@ -78,7 +79,7 @@ enum CompileFile {
 }
 
 struct Removal {
-    when: Rc<CompileCondition>,
+    when: Arc<CompileCondition>,
     needs_default: bool,
 }
 
@@ -710,7 +711,7 @@ fn project_usings(
     file.budget
         .spend(text.len().saturating_mul(2))
         .ok_or(SPENT)?;
-    let mut elements: Vec<(&str, bool, Option<Rc<CompileCondition>>)> = Vec::new();
+    let mut elements: Vec<(&str, bool, Option<Arc<CompileCondition>>)> = Vec::new();
     let mut imports = Vec::new();
     let mut item: Option<(usize, Item)> = None;
     for event in Xml::new(text) {
@@ -735,7 +736,7 @@ fn project_usings(
                     .is_some_and(|&(_, conditional, _)| conditional);
                 let guard = match (branch, inherited, condition) {
                     (false, false, Some(condition)) => {
-                        CompileCondition::read(&condition.value).map(Rc::new)
+                        CompileCondition::read(&condition.value).map(Arc::new)
                     }
                     (false, true, None) => elements.last().and_then(|(_, _, guard)| guard.clone()),
                     _ => None,
