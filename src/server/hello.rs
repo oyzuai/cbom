@@ -59,8 +59,15 @@ impl Offer {
                 }
     }
 
-    pub(super) fn allows_signature(self, id: u16) -> bool {
-        SIGNATURES.contains(&id)
+    pub(super) fn allows_signature(self, suite: u16, id: u16) -> bool {
+        let compatible = match suite {
+            0xc02b | 0xc02c | 0xcca9 => matches!(id, 0x0403 | 0x0503 | 0x0807),
+            0xc02f | 0xc030 | 0xcca8 => {
+                matches!(id, 0x0401 | 0x0501 | 0x0804 | 0x0805 | 0x0809 | 0x080a)
+            }
+            _ => false,
+        };
+        self.suites.contains(&suite) && SIGNATURES.contains(&id) && compatible
     }
 
     pub(super) fn hello(self, name: Option<&str>, random: [u8; 32]) -> Vec<u8> {

@@ -203,6 +203,7 @@ pub(super) fn execute<T>(
     mut ask: impl FnMut(Plan, &Target, &mut Stream) -> Probe<T>,
 ) -> Vec<TargetRun<T>> {
     let mut run_bytes = 0;
+    let mut run_byte_limit = false;
     let mut last_attempt = None;
     let mut report = Vec::new();
     for prepared in targets {
@@ -223,7 +224,7 @@ pub(super) fn execute<T>(
                 if Instant::now() >= run_end {
                     return Err(Stop::RunTime);
                 }
-                if run_bytes >= limits.run_bytes {
+                if run_byte_limit || run_bytes >= limits.run_bytes {
                     return Err(Stop::RunBytes);
                 }
                 if usize::from(id) > limits.offers {
@@ -277,6 +278,7 @@ pub(super) fn execute<T>(
                 let end = Instant::now();
                 ip.record(end - ip_start, bytes, answer.stop);
                 run_bytes += bytes;
+                run_byte_limit = answer.stop == Some(Stop::RunBytes);
                 last_attempt = Some(end);
                 if answer.stop == Some(Stop::DialRefused) {
                     finished = answer.stop;

@@ -31,7 +31,12 @@ fn hello(version: u16, random: [u8; 32], suite: u16, extensions: &[u8]) -> Vec<u
 }
 
 fn read_bytes(id: u8, bytes: &[u8]) -> Reply {
-    read(Cursor::new(bytes), Offer::new(id), matches!(id, 1 | 5))
+    read(
+        Cursor::new(bytes),
+        Offer::new(id),
+        matches!(id, 1 | 5),
+        false,
+    )
 }
 
 fn chunks(bytes: &[u8], size: usize) -> Vec<u8> {

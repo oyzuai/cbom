@@ -137,7 +137,7 @@ or a value above the fixed ceiling before any lookup. The minimum pause is fixed
 | Across connections | 1 target socket at a time. Wait at least 250 ms from the end of one attempt to the start of the next, including after a failed dial or when changing addresses. |
 | Per connection attempt | Up to 5 seconds from before the dial through the last parse or close. TLS offers 1–4 each get 250,000 bytes. Offers 5–7 each get 16,384 bytes, except offer 5 gets 250,000 bytes if it may read a certificate. An SSH attempt gets 65,536 bytes. |
 | Per target | Up to 7 TLS attempts, or 4 with `--no-legacy`. SSH makes 1 attempt. Dial each scheduled offer at most once. Stop checking that target after a TCP refusal. |
-| Per pinned IP | Up to 12 TCP attempts, including failed dials, 45 seconds of work, and 1,300,000 payload bytes. Count lookup, dial, write, read, parse, and pauses before attempts for that IP. Exclude time spent on other IPs. Charge each distinct name's lookup time once to its pinned IP. A timeout allows the next distinct offer if time remains. Stop work for that IP after 2 consecutive timeouts. Any other result breaks the streak. |
+| Per pinned IP | Up to 12 TCP attempts, including failed dials, and 1,300,000 payload bytes. Dial, write, read, parse, and pauses draw from a 45-second allowance, reduced once per distinct name by its successful lookup time. DNS itself follows the lookup and run deadlines. Exclude time spent on other IPs. A timeout allows the next distinct offer if time remains. Stop work for that IP after 2 consecutive timeouts. Any other result breaks the streak. |
 | Whole run | Up to 900 seconds from the start, including preflight and all pauses, and 26,000,000 target TCP payload bytes. The run has its own deadline and byte counter. Resolver traffic does not count as target TCP payload. |
 | TLS input | A plaintext record and an ordinary handshake body each hold at most 16,384 bytes. A session ID has at most 32 bytes. A Certificate body can hold its 3-byte list length plus up to 192 KiB of list data, with at most 16 DER certificates, each up to 64 KiB. |
 | SSH input | Up to 8 pre-banner lines. Each line and the identification line may have up to 255 bytes including the ending. The SSH packet payload cap is 32,768 bytes and the total packet cap is 35,000 bytes. Allow up to 8 `IGNORE` or `DEBUG` packets before the algorithm list. Each algorithm name may have up to 64 bytes. |
@@ -305,7 +305,9 @@ Stop at the first record that requires decryption. [RFC 9846, §§4.2.3–4.2.4,
   2-byte-length signature. Check the group and signature scheme against the offer. Require a
   32-byte X25519 point, or a byte `04` followed by 64 or 96 bytes for P-256 or
   P-384. Check signature framing without verifying the signature. Record the
-  group and signature scheme as observed values.
+  group and signature as observed values. In TLS 1.2 the ECDSA signature field
+  names the signature algorithm and hash. The certificate can identify the
+  signing curve separately.
   Keep the selected version and suite if a later message fails. End after the
   server's empty ServerHelloDone (`0e 00 00 00`), or sooner on failure or a limit.
   Send no ClientKeyExchange, Finished, or answer to CertificateRequest.
@@ -432,6 +434,9 @@ has no way to merge this bill into a scan and writes no SARIF.
 With no format or output file specified, a terminal gets text and redirected
 output gets CycloneDX. Select either with `--format text` or
 `--format cyclonedx` and use `--output FILE` to write a file.
+The address checks and authentication rules apply to the TLS probes. Output
+paths use the operating system's file access, including network access and
+authentication when writing to remote storage.
 
 Use one entry in CycloneDX `services` per target. Its `endpoints` list identifies
 the target by protocol, name or literal, and port, for example

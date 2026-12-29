@@ -37,7 +37,7 @@ or have permission to test. Use --allow-private to include private addresses.
 
 The default schedule sends TLS 1.0, TLS 1.1, and older-suite TLS 1.2 hellos,
 including RC4 and 3DES, to find outdated settings. Current TLS client standards
-forbid those old versions and RC4. These checks stop before authentication and
+forbid those old versions and RC4. TLS probes stop before TLS authentication and
 send no application data. Intrusion detection may log the hellos as a scan or
 temporarily block your address. --no-legacy sends only the four modern offers.
 
@@ -45,7 +45,7 @@ temporarily block your address. --no-legacy sends only the four modern offers.
 --allow-private            Permit eligible private and loopback addresses.
 --no-legacy                Omit the three legacy offers.
 --format text|cyclonedx    A terminal gets text and redirected output gets a CBOM.
---output FILE, -o FILE     Write the report to a file.
+--output FILE, -o FILE     Write via the OS, which can authenticate to remote storage.
 --max-targets N            Lower the number of target arguments (20).
 --lookup-ms N              Lower the per-name lookup deadline (5000 ms).
 --max-answers N            Lower the number of addresses per lookup (32).
@@ -54,7 +54,7 @@ temporarily block your address. --no-legacy sends only the four modern offers.
 --attempt-bytes N          Lower the TCP payload cap per offer (see docs/servers.md).
 --max-offers N             Lower the number of offers per target (7, or 4 with --no-legacy).
 --ip-attempts N            Lower the number of dials per IP (12).
---ip-ms N                  Lower the working time per IP (45000 ms).
+--ip-ms N                  Lower the TCP work allowance per IP (45000 ms).
 --ip-bytes N               Lower the TCP payload cap per IP (1300000 bytes).
 --ip-timeouts N            Lower the consecutive timeout limit per IP (2).
 --run-ms N                 Lower the run deadline (900000 ms).
@@ -250,14 +250,19 @@ fn ask(plan: Plan, target: &Target, stream: &mut Stream) -> Probe<Reply> {
         return probe;
     }
     let offer = Offer::new(plan.id);
-    let hello = offer.hello(target.sni(), random);
+    let name = target.sni();
+    let hello = offer.hello(name, random);
+    if let Err(stop) = stream.check_write(hello.len()) {
+        probe.stop = Some(stop);
+        return probe;
+    }
     let sent = stream.write_all(&hello);
     probe.sent = stream.written >= hello.len();
     if let Err(error) = sent {
         probe.stop = Some(Stop::io(&error));
         return probe;
     }
-    let response = reply::read(&mut *stream, offer, plan.read_certificates);
+    let response = reply::read(&mut *stream, offer, plan.read_certificates, name.is_some());
     probe.got_certificate = !response.chain.is_empty();
     probe.stop = match response.gap {
         Some(Failure::Transport(stop)) => Some(stop),
@@ -268,7 +273,7 @@ fn ask(plan: Plan, target: &Target, stream: &mut Stream) -> Probe<Reply> {
         if let Some(selected) = response.selected {
             let [major, minor] = selected.version.min(0x0303).to_be_bytes();
             let alerts = [21, major, minor, 0, 2, 1, 90, 21, major, minor, 0, 2, 1, 0];
-            if stream.can_write(alerts.len()) {
+            if stream.check_write(alerts.len()).is_ok() {
                 if let Err(error) = stream.write_all(&alerts) {
                     probe.stop = Some(Stop::io(&error));
                 }
@@ -290,6 +295,6 @@ pub fn fuzz_reply(data: &[u8]) -> String {
     };
     let offer = Offer::new(id % 7 + 1);
     let input = io::Cursor::new(&body[..body.len().min(limits::LARGE_OFFER)]);
-    let parsed = reply::read(input, offer, matches!(offer.id, 1 | 5));
+    let parsed = reply::read(input, offer, matches!(offer.id, 1 | 5), id & 0x80 != 0);
     format!("{parsed:?}")
 }

@@ -112,10 +112,9 @@ pub(super) fn connect(address: Checked, remaining: Duration) -> io::Result<TcpSt
     TcpStream::connect_timeout(&socket, remaining)
 }
 
-#[derive(Default)]
 pub(super) struct AddressPolicy {
     allow_private: bool,
-    broadcasts: BTreeSet<Ipv4Addr>,
+    broadcasts: Option<BTreeSet<Ipv4Addr>>,
 }
 
 impl AddressPolicy {
@@ -159,9 +158,6 @@ impl AddressPolicy {
                     | [169, 254, ..]
                     | [100, 100, 100, 200]
                     | [168, 63, 129, 16] => return Err("forbidden address"),
-                    _ if self.broadcasts.contains(&ip) => {
-                        return Err("forbidden address: directed broadcast")
-                    }
                     [10 | 127, ..]
                     | [172, 16..=31, ..]
                     | [192, 168, ..]
@@ -191,6 +187,15 @@ impl AddressPolicy {
                 }
             }
         };
+        if let IpAddr::V4(ip) = ip {
+            let broadcasts = self
+                .broadcasts
+                .as_ref()
+                .ok_or("address policy unavailable: could not read local IPv4 routing data")?;
+            if broadcasts.contains(&ip) {
+                return Err("forbidden address: directed broadcast");
+            }
+        }
         match (private, self.allow_private) {
             (false, _) => Ok(Decision::Public),
             (true, true) => Ok(Decision::Private),
@@ -201,28 +206,38 @@ impl AddressPolicy {
 
 // Linux lists the routes it considers broadcast, including subnet-directed ones.
 #[cfg(target_os = "linux")]
-fn local_broadcasts() -> BTreeSet<Ipv4Addr> {
+fn local_broadcasts() -> Option<BTreeSet<Ipv4Addr>> {
+    read_broadcasts(std::fs::File::open("/proc/net/fib_trie").ok()?).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn read_broadcasts(reader: impl io::Read) -> io::Result<BTreeSet<Ipv4Addr>> {
     use std::io::Read;
-    let Ok(file) = std::fs::File::open("/proc/net/fib_trie") else {
-        return BTreeSet::new();
-    };
+
+    const MAX_ROUTES: usize = 1 << 20;
     let mut routes = String::new();
-    let _ = file.take(1 << 20).read_to_string(&mut routes);
+    reader
+        .take(MAX_ROUTES as u64 + 1)
+        .read_to_string(&mut routes)?;
+    if routes.len() > MAX_ROUTES {
+        return Err(io::Error::other("routing snapshot exceeds its size limit"));
+    }
     let mut address: Option<Ipv4Addr> = None;
     let mut broadcasts = BTreeSet::new();
     for line in routes.lines().map(str::trim) {
         if let Some(ip) = line.strip_prefix("|-- ") {
             address = ip.parse().ok();
         } else if line.ends_with(" BROADCAST") {
-            broadcasts.extend(address);
+            let ip = address.ok_or_else(|| io::Error::other("invalid broadcast route"))?;
+            broadcasts.insert(ip);
         }
     }
-    broadcasts
+    Ok(broadcasts)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn local_broadcasts() -> BTreeSet<Ipv4Addr> {
-    BTreeSet::new()
+fn local_broadcasts() -> Option<BTreeSet<Ipv4Addr>> {
+    Some(BTreeSet::new())
 }
 
 pub(super) fn resolve(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
@@ -261,7 +276,7 @@ mod tests {
     fn every_resolver_address_must_pass_before_pinning() {
         let check = AddressPolicy {
             allow_private: true,
-            broadcasts: ["192.0.2.255".parse().unwrap()].into(),
+            broadcasts: Some(["192.0.2.255".parse().unwrap()].into()),
         };
         let answers = [
             "[2001:db8::1]:111",

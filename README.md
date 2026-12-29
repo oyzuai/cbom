@@ -121,15 +121,17 @@ scan it, and write down what was found and what was missed.
 ## Ask a server
 
 Use `oyzu-cbom server NAME[:PORT]` to ask a TLS server you own or have permission
-to test. Only this command connects to anything, and only to the targets you
-name. Use `--format text` for a terminal report or `--format cyclonedx --output
+to test. TLS probes connect to checked addresses for the targets you name.
+Use `--format text` for a terminal report or `--format cyclonedx --output
 server.cdx.json` for a server CBOM. A report shows what each reply selected,
 which versions a server explicitly refused, and what the check couldn't tell.
 
 By default it sends older TLS hellos as well as modern ones. Use `--no-legacy`
 to send only the four modern offers. Use `--allow-private` for eligible private
-and loopback addresses. The check stops before authentication and reads only
-certificates sent in the clear. See [server checks](docs/servers.md) for the
+and loopback addresses. TLS probes stop before TLS authentication and read only
+certificates sent in the clear. The operating system handles file output,
+including network access and authentication when writing to remote storage.
+See [server checks](docs/servers.md) for the
 offers, limits, and exit codes.
 
 ## In CI

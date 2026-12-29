@@ -70,7 +70,7 @@ pub(super) struct Reply {
     pub(super) close_alerts: bool,
 }
 
-pub(super) fn read(input: impl Source, offer: Offer, certificates: bool) -> Reply {
+pub(super) fn read(input: impl Source, offer: Offer, certificates: bool, sent_name: bool) -> Reply {
     let mut reader = Records {
         input,
         record: [0; PLAINTEXT],
@@ -79,7 +79,7 @@ pub(super) fn read(input: impl Source, offer: Offer, certificates: bool) -> Repl
         tls13: offer.tls13(),
     };
     let mut reply = Reply::default();
-    match flight(&mut reader, offer, certificates, &mut reply) {
+    match flight(&mut reader, offer, certificates, sent_name, &mut reply) {
         Ok(()) => reply.close_alerts = true,
         Err(failure) => {
             reply.refused = reply.selected.is_none() && matches!(failure, Failure::Alert(2, 70));
@@ -195,13 +195,14 @@ fn flight(
     reader: &mut Records<impl Source>,
     offer: Offer,
     certificates: bool,
+    sent_name: bool,
     out: &mut Reply,
 ) -> Result<(), Failure> {
     let (2, len) = reader.message()? else {
         return Err(Failure::Bad("expected ServerHello"));
     };
     let body = reader.body(len)?;
-    let parsed = server_hello(&body, offer)
+    let parsed = server_hello(&body, offer, sent_name)
         .ok_or(Failure::Bad("invalid ServerHello or HelloRetryRequest"))?;
     reader.input.check()?;
     out.selected = Some(parsed);
@@ -221,8 +222,8 @@ fn flight(
         return Err(Failure::Bad("expected ECDHE ServerKeyExchange"));
     };
     let key = reader.body(len)?;
-    let (group, signature) =
-        key_exchange(&key, offer).ok_or(Failure::Bad("invalid ECDHE ServerKeyExchange"))?;
+    let (group, signature) = key_exchange(&key, offer, parsed.suite)
+        .ok_or(Failure::Bad("invalid ECDHE ServerKeyExchange"))?;
     reader.input.check()?;
     if let Some(selected) = out.selected.as_mut() {
         selected.group = Some(group);
@@ -274,7 +275,7 @@ impl<'a> Bytes<'a> {
     }
 }
 
-fn server_hello(body: &[u8], offer: Offer) -> Option<Selection> {
+fn server_hello(body: &[u8], offer: Offer, sent_name: bool) -> Option<Selection> {
     let mut bytes = Bytes(body);
     let legacy = bytes.word()?;
     let retry = bytes.take(32)? == RETRY;
@@ -330,7 +331,7 @@ fn server_hello(body: &[u8], offer: Offer) -> Option<Selection> {
                     group = Some(picked);
                     2
                 }
-                (false, 0, []) => 3,
+                (false, 0, []) if sent_name => 3,
                 (false, 11, [n, formats @ ..])
                     if usize::from(*n) == formats.len() && formats.contains(&0) =>
                 {
@@ -356,7 +357,7 @@ fn server_hello(body: &[u8], offer: Offer) -> Option<Selection> {
     })
 }
 
-fn key_exchange(body: &[u8], offer: Offer) -> Option<(u16, u16)> {
+fn key_exchange(body: &[u8], offer: Offer, suite: u16) -> Option<(u16, u16)> {
     let mut bytes = Bytes(body);
     if bytes.byte()? != 3 {
         return None;
@@ -373,7 +374,10 @@ fn key_exchange(body: &[u8], offer: Offer) -> Option<(u16, u16)> {
         _ => false,
     };
     let signature = bytes.word()?;
-    if !valid || !offer.allows_signature(signature) || bytes.vector()?.is_empty() || !bytes.empty()
+    if !valid
+        || !offer.allows_signature(suite, signature)
+        || bytes.vector()?.is_empty()
+        || !bytes.empty()
     {
         return None;
     }

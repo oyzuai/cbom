@@ -314,8 +314,12 @@ impl Stream {
         self.window.remaining().map(|_| ())
     }
 
-    pub(super) fn can_write(&self, size: usize) -> bool {
-        self.window.remaining().is_ok() && size <= self.window.bytes.saturating_sub(self.used)
+    pub(super) fn check_write(&self, size: usize) -> Result<(), Stop> {
+        self.check_time()?;
+        if size > self.window.bytes.saturating_sub(self.used) {
+            return Err(self.window.byte_stop);
+        }
+        Ok(())
     }
 
     fn finish(&mut self, io: io::Result<usize>, write: bool) -> io::Result<usize> {

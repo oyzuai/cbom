@@ -155,7 +155,7 @@ fn a_run_byte_limit_names_a_target_it_left_out() {
         "--format",
         "text",
         "--run-bytes",
-        "32",
+        "113",
         &first,
         &second_address,
     ]);
@@ -179,7 +179,7 @@ fn a_run_byte_limit_names_a_target_it_left_out() {
         .unwrap();
     let mut bytes = Vec::new();
     accepted.read_to_end(&mut bytes).unwrap();
-    assert_eq!(bytes.len(), 32);
+    assert_eq!(bytes.len(), 113);
     second.set_nonblocking(true).unwrap();
     assert!(second.accept().is_err());
 }
