@@ -37,8 +37,11 @@ pub(super) fn parameter_issue(parameters: &[&str], has_ech: bool) -> Option<&'st
 
     let mut codes = BTreeSet::new();
     let mut names = BTreeSet::new();
-    for (key, _) in fields {
+    for (key, value) in fields {
         let first = if let Some(code) = key_code(key) {
+            if has_ech && code == 1 && !valid_alpn(key, value) {
+                return Some("has an ALPN service parameter that is not read");
+            }
             codes.insert(code)
         } else if has_ech {
             names.insert(key.to_ascii_lowercase())
@@ -82,6 +85,28 @@ pub(super) fn parameter_issue(parameters: &[&str], has_ech: bool) -> Option<&'st
         }
     });
     invalid.then_some("has a mandatory service parameter that is missing or not read")
+}
+
+fn valid_alpn(key: &str, value: &str) -> bool {
+    let mut bytes = Vec::new();
+    if character_bytes(value, &mut bytes).is_none() || bytes.is_empty() {
+        return false;
+    }
+    if word!(key, b"alpn") {
+        return true;
+    }
+
+    let mut wire = bytes.as_slice();
+    while let Some((&length, rest)) = wire.split_first() {
+        if length == 0 {
+            return false;
+        }
+        let Some(next) = rest.get(usize::from(length)..) else {
+            return false;
+        };
+        wire = next;
+    }
+    true
 }
 
 fn key_code(key: &str) -> Option<u16> {
