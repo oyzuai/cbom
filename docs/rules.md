@@ -239,6 +239,7 @@ unresolved name leaves the key-exchange choice open.
 
 For standalone exchange rules, SSH uses the first applicable list.
 Includes or conditional settings can leave precedence open.
+The reader tracks the destination and any SSH jump connection separately.
 
 A generic HPKE finding leaves the ECDH choice open. A recorded
 post-quantum or hybrid choice is outside the standalone ECDH rule.

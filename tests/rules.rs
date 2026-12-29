@@ -610,7 +610,10 @@ fn offered_tls(lines: &[u64], groups: &[&str]) -> Value {
         .collect::<Vec<_>>());
     component["cryptoProperties"]["protocolProperties"]["cipherSuites"] =
         json!([{"tlsGroups":groups}]);
-    let mut properties = vec![json!({"name":"oyzu-cbom:groups-from","value":"config"})];
+    let mut properties = vec![
+        json!({"name":"oyzu-cbom:groups-from","value":"config"}),
+        json!({"name":"oyzu-cbom:coverage","value":"covered"}),
+    ];
     properties.extend(
         groups
             .iter()

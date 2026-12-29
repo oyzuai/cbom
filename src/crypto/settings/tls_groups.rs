@@ -149,7 +149,7 @@ pub(super) fn group_inventory(reader: &mut Reader, value: &str, shown: &str, lin
             return reader.missed(shown, line, TOO_MUCH);
         }
         if let Some(algorithm) = group(name.trim_start_matches(['?', '*'])).and_then(agreement) {
-            reader.set(&[algorithm], shown, line);
+            reader.found(algorithm, Some("tls-offer"), shown, line, Evidence::Config);
         }
     }
 }
@@ -276,7 +276,7 @@ fn read_offers(
         if is_selected {
             reader.named_group(group, shown, line, Evidence::Config);
         } else if let Some(algorithm) = agreement(group) {
-            reader.set(&[algorithm], shown, line);
+            reader.found(algorithm, Some("tls-offer"), shown, line, Evidence::Config);
         }
     }
     true

@@ -1138,6 +1138,9 @@ impl Rule {
                             (uses & crypto::use_bit("key-exchange") != 0).then_some(false)
                         }
                         (Some("HPKE"), "ECDH") if self.standalone_exchange() => asset.hpke_ecdh,
+                        _ if !self.public_key_transition() => {
+                            asset.family.map(|known| known == family)
+                        }
                         _ => asset.family_known.then_some(asset.family == Some(family)),
                     };
                     Answer::known(belongs)
@@ -1974,8 +1977,6 @@ struct OfferIndex<'a> {
     roots: BTreeMap<&'a str, (bool, bool)>,
     nested_sites: BTreeSet<OfferKey<'a>>,
     covered_sites: BTreeSet<OfferKey<'a>>,
-    covered_refs: BTreeSet<&'a str>,
-    document_covered: bool,
     direct_unread: BTreeSet<&'a str>,
     unscoped_unread: bool,
     unplaced_unread: bool,
@@ -2165,25 +2166,11 @@ impl<'a> OfferIndex<'a> {
     ) -> Result<(), String> {
         let mut compositions = BTreeSet::new();
         let subject = &document["metadata"]["component"];
-        let subject_ref = subject["bom-ref"]
-            .as_str()
-            .filter(|id| !id.is_empty() && subject["type"] != "cryptographic-asset");
-        let supports_crypto = matches!(document["specVersion"].as_str(), Some("1.6" | "1.7"));
         for composition in list(document, "compositions")? {
             spend(16)?;
             let assemblies = list(composition, "assemblies")?;
             let dependencies = list(composition, "dependencies")?;
             if composition["aggregate"] == "complete" {
-                if supports_crypto {
-                    self.document_covered |= assemblies.is_empty()
-                        && dependencies.is_empty()
-                        && composition.get("vulnerabilities").is_none()
-                        || subject_ref.is_some_and(|id| assemblies.iter().any(|item| item == id));
-                    for id in assemblies.iter().filter_map(Value::as_str) {
-                        spend(16 + id.len())?;
-                        self.covered_refs.insert(id);
-                    }
-                }
                 continue;
             }
             for item in assemblies.iter().chain(dependencies) {
@@ -2255,7 +2242,6 @@ impl<'a> OfferIndex<'a> {
             let mut gap = (coverage_gap || composition_gap) && !noted;
             let covered = covered_here
                 || noted && single_status && status.is_some_and(|word| word == "partial")
-                || reference.is_some_and(|id| self.covered_refs.contains(id))
                 || parent.is_some_and(|(_, covered)| covered);
             for value in notes {
                 let note = value.as_str().unwrap_or_default();
@@ -2363,11 +2349,7 @@ impl<'a> OfferIndex<'a> {
         {
             return true;
         }
-        let covered = self.document_covered
-            || self.covered_sites.contains(&key)
-            || set
-                .reference
-                .is_some_and(|id| self.covered_refs.contains(id));
+        let covered = self.covered_sites.contains(&key);
         if self.nested_sites.contains(&key) && covered {
             return false;
         }

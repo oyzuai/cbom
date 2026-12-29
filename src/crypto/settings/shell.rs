@@ -917,6 +917,7 @@ fn shell(reader: &mut Reader, command: &Command, call: &Call) {
 /// `find . -exec md5sum {} \;`
 fn find(reader: &mut Reader, call: &Call) {
     let mut rest = call.words;
+    let mut position = 0;
     let starts = |word: &String| matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir");
     while let Some(at) = rest.iter().position(starts) {
         rest = &rest[at + 1..];
@@ -926,11 +927,13 @@ fn find(reader: &mut Reader, call: &Call) {
             return call.missed(reader, TOO_MUCH);
         }
         reader.depth += 1;
+        position += 1;
         run(
             reader,
             &Command {
                 words: rest[..end].to_vec(),
                 line: call.line,
+                position,
                 ..Command::default()
             },
         );
@@ -977,7 +980,7 @@ fn ssh_arguments(
                     } else {
                         attached
                     };
-                    if matches!(flag, 'c' | 'm' | 'o') {
+                    if matches!(flag, 'c' | 'J' | 'm' | 'o') {
                         options.push((flag, value));
                     }
                     break;
@@ -1121,6 +1124,10 @@ fn run(reader: &mut Reader, command: &Command) {
             all(reader, &words[..1.min(words.len())]);
         }
         "trap" => {}
+        "find" if command.position != 0 => reader
+            .at_setting(format!("command {}", command.position), |reader| {
+                find(reader, &call)
+            }),
         "find" => find(reader, &call),
         "." | "source" => {
             if let Some(path) = call.first() {
@@ -1834,9 +1841,11 @@ fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
     }
     let mut precedence_open = problem.is_some();
     let mut exchange = None;
+    let mut jump = None;
     let mut option = |flag: char, value: &str| {
         let (name, value) = match flag {
             'c' => ("Ciphers", value),
+            'J' => ("ProxyJump", value),
             'm' => ("MACs", value),
             _ => match value.trim().split_once(['=', ' ', '\t']) {
                 Some((name, value)) if !is_open(name) => {
@@ -1850,6 +1859,17 @@ fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
             },
         };
         let name_lower = low(name);
+        match name_lower.as_str() {
+            "proxyjump" => {
+                jump.get_or_insert(!value.eq_ignore_ascii_case("none"));
+                return;
+            }
+            "proxycommand" => {
+                jump.get_or_insert(false);
+                return;
+            }
+            _ => {}
+        }
         if !matches!(
             &*name_lower,
             "ciphers"
@@ -1894,6 +1914,11 @@ fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
                 option('o', value);
             }
         }
+    }
+    if jump == Some(true) {
+        reader.at_setting("jump connection".to_owned(), |reader| {
+            reader.found(ssh(), None, &call.shown, call.line, Evidence::OwnCall);
+        });
     }
     reader.found(
         ssh(),
