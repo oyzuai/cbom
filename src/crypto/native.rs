@@ -1336,15 +1336,15 @@ fn unnamed(
             Some(at..at.checked_add(usize::try_from(size).ok()?)?)
         })
         .collect();
-    let arm = object.architecture() == object::Architecture::Aarch64;
-    let mut searched = 0;
+    let mut searched = 0usize;
     for range in &code {
-        searched += range.len().min(file.bytes.len());
+        searched = searched.checked_add(range.len().min(file.bytes.len()))?;
     }
     file.budget.spend(searched)?;
-    let mut found = by_marks(&marks::find_with_names(
+    let mut found = by_marks(&marks::find_in_object(
         file.bytes,
-        if arm { &code } else { &[] },
+        &code,
+        object,
         own.iter().map(|algorithm| algorithm.name),
     ));
     let aes = calls::aes(object, file.bytes, &code);

@@ -20,3 +20,11 @@ The checked-in objects were made through LLVM 19's target machine C API.
 | Mips.o | mips-unknown-linux-gnu | mips32 |
 | PowerPC.o | powerpc-unknown-linux-gnu | generic |
 | RISCV.o | riscv64-unknown-linux-gnu | generic-rv64 |
+
+The instruction layouts follow the Arm Architecture Reference Manual
+for A-profile architecture (DDI 0487, A32), MIPS32 Architecture for
+Programmers Volume II revision 2.62, Power ISA 3.1B Book I and the RISC-V
+Unprivileged ISA 20240411 (RV32I and RV64I). The Arm, MIPS and PowerPC
+readers assume fixed-width instructions. They do not interpret Thumb,
+microMIPS or VLE. The RISC-V reader skips compressed instructions.
+The labels are from the existing FIPS 180-4 inventory test.
