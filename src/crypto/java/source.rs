@@ -391,6 +391,7 @@ const OTHER_MODULES: &[(&str, &[&str])] = &[
 /// a name, a ticket or an element says nothing about an algorithm.
 const OTHER_CALLS: &[(&str, &[&str])] = &[
     ("javax/security/auth/kerberos/KerberosKey", &["<init>"]),
+    ("javax/security/auth/kerberos/KerberosTicket", &["refresh"]),
     (
         "javax/security/sasl/Sasl",
         &["createSaslClient", "createSaslServer"],
@@ -2036,6 +2037,12 @@ impl<'a> Follower<'a> {
         out
     }
 
+    fn has_implementation(&self, methods: &[At]) -> bool {
+        methods
+            .iter()
+            .any(|method| self.all.method(*method).has_code)
+    }
+
     fn target(&self, program: &mut Program, known: &Known, file: usize, call: u32) -> Target {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
@@ -2924,15 +2931,17 @@ impl<'a> Follower<'a> {
         for (number, class, name) in self.handled(&mut into.java.program, file) {
             let handle = &unit.handles[number];
             let methods = self.methods(class, name);
-            if methods.is_empty() {
+            if !self.has_implementation(&methods) {
                 let spot = spot(handle.method, Some(handle.line), None);
                 let program = &into.java.program;
                 let outside = self.outside_method(program, class, name);
                 let unread =
                     outside.filter(|owner| is_other_call(program.name(*owner), program.name(name)));
-                self.hands_on(into, unread.unwrap_or(class), name, spot);
-                if outside.is_some() && unread.is_none() {
-                    chosen(into, &self.all.files[file].path);
+                if unread.is_some() || methods.is_empty() {
+                    self.hands_on(into, unread.unwrap_or(class), name, spot);
+                    if outside.is_some() && unread.is_none() {
+                        chosen(into, &self.all.files[file].path);
+                    }
                 }
             }
             for method in methods {
@@ -3493,6 +3502,25 @@ impl<'a> Follower<'a> {
                 }
             }
             Target::Methods(methods) => {
+                if !self.has_implementation(&methods) {
+                    let on = about.on.or(about.receiver);
+                    let class = match on.map(|on| self.known[file].kinds[on as usize]) {
+                        Some(Kind::Of(class, 0) | Kind::Class(class)) => Some(class),
+                        None => Some(
+                            unit.classes[unit.methods[about.method as usize].class as usize].path,
+                        ),
+                        _ => None,
+                    };
+                    let program = &into.java.program;
+                    let unread = class
+                        .and_then(|class| self.outside_method(program, class, about.name))
+                        .filter(|owner| {
+                            is_other_call(program.name(*owner), program.name(about.name))
+                        });
+                    if let Some(owner) = unread {
+                        self.not_told(into, owner, Some(about.name), file);
+                    }
+                }
                 let mut to = Vec::new();
                 for method in methods {
                     let texts = self.signatures[method.0][method.1 as usize].texts.clone();
