@@ -552,9 +552,12 @@ The tests start their own peers on `127.0.0.1` with `--allow-private`.
 An injected resolver exercises DNS answers without sending DNS queries.
 The [Linux comparison](../tests/corpus/server-tls-linux.sh) starts OpenSSL,
 nginx, and Go with access to loopback only. It checks selected versions and
-suites against local `openssl s_client` results, including TLS 1.0 and 1.1,
-TLS 1.2 with CBC and GCM, and TLS 1.3. Compare initial replies as evidence
-for the same offer only when the reference client can send a matching offer.
+suites against local `openssl s_client` results for TLS 1.0 and 1.1 and
+TLS 1.2 with CBC and GCM. For TLS 1.3, `s_client` checks the fixture's
+configuration with a full handshake. The probe sends an empty key-share list,
+and the script requires the version, suite, and group in the same retry for
+offer 2. Compare initial replies as evidence for the same offer only when the
+reference client can send a matching offer.
 OpenSSH comparison belongs with the SSH implementation.
 [OpenSSL server options][opensslserver].
 

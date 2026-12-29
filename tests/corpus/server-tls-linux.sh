@@ -95,12 +95,13 @@ observations = [json.loads(item["value"])
                 for asset in bill["components"] if asset["name"] == "TLS"
                 for item in asset["properties"] if item["name"] == "oyzu-cbom:server-observation"]
 assert any(observed["version"] == version and observed["suite"] == suite
-           and observed["offer"] == int(offer) for observed in observations), observations
+           and observed["offer"] == int(offer)
+           and (version != "TLS 1.3" or observed.get("group") == "X25519")
+           for observed in observations), observations
 certs = [asset for asset in bill["components"]
          if asset["cryptoProperties"]["assetType"] == "certificate"]
 if version == "TLS 1.3":
     assert not certs, certs
-    assert any(o.get("group") == "X25519" for o in observations if o["version"] == version), observations
 elif version == "TLS 1.2":
     assert any(c["cryptoProperties"]["certificateProperties"]["fingerprint"]["content"]
                == fingerprint for c in certs), certs
@@ -129,6 +130,8 @@ listen=$(port)
 openssl s_server -accept "127.0.0.1:$listen" -cert cert.pem -key key.pem -www \
     -tls1_3 -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256 > server.log 2>&1 &
 child=$!
+# s_client completes a handshake to check the fixture configuration. The
+# probe has an empty key share and reports parameters from the retry.
 compare 'OpenSSL TLS 1.3' "127.0.0.1:$listen" 'TLS 1.3' 2 \
     -tls1_3 -groups X25519 -ciphersuites TLS_AES_128_GCM_SHA256
 stop_peer
