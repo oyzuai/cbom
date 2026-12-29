@@ -1017,7 +1017,7 @@ fn uses(
                 into.found(algorithm, function, at.clone())
             };
             if on == "Cipher"
-                && (matches!(algorithm.name, "PBES1" | "PBES2")
+                && (matches!(algorithm.name, "PBES1" | "PBES2" | "RSA")
                     || matches!(
                         algorithm.primitive,
                         Some("ae" | "block-cipher" | "key-wrap" | "pke" | "stream-cipher")
