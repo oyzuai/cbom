@@ -26,7 +26,7 @@ fn go_curve_names_in_settings() {
         ),
         (
             "haproxy.cfg",
-            "global\n ssl-default-bind-curves prime256v1:secp384r1\n",
+            "global\n ssl-default-bind-curves prime256v1:secp384r1\nfrontend example\n bind :443 ssl\n",
         ),
         (
             "Caddyfile",

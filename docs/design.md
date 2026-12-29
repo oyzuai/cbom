@@ -1120,11 +1120,12 @@ file identifies its own SunJSSE list. With several JDKs, the finding says
 that it cannot tell which one runs the classes. A class that calls
 `SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
 property takes precedence. The reader also recognizes that property in
-`jvm.options`, `*.vmoptions`, and Java launcher argument files. The settings
-reader understands quoting, comments, line continuation and version prefixes
-in VM option files. It reads VM properties before the class, JAR or module
-entry point. A static `java @file` names an argument file in the scan. A
-missing or dynamic file leaves a coverage reason. The Java launcher does not
+`jvm.options`, `*.vmoptions`, and Java launcher argument files. The reader
+accepts Java version prefixes in VM options and quoted or continued arguments
+in launcher files
+up to the class, JAR or module entry point. A static `java @file` reference
+requires that exact path to have been read as Java arguments. Unresolved
+and dynamic references leave a coverage reason. The launcher does not
 recursively expand argument files.
 
 For rustls, a crate path in the program gives the crate version, and linked

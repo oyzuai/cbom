@@ -676,10 +676,12 @@ impl Reader<'_, '_> {
         }
         if is_name(&leaf) && leaf != "checksum" {
             // `tls_group`, and not where a file is.
-            if is_crypto(name) && value.len() <= MAX_VALUE && !is_place(&leaf, value) {
-                if !self.go_curves(name, value, &path.shown(name), line) {
-                    self.unnamed(path, name, &leaf, value, line);
-                }
+            if is_crypto(name)
+                && value.len() <= MAX_VALUE
+                && !is_place(&leaf, value)
+                && !self.go_curves(name, value, &path.shown(name), line)
+            {
+                self.unnamed(path, name, &leaf, value, line);
             }
             return;
         }

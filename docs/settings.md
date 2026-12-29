@@ -135,12 +135,13 @@ The reader recognizes `main.cf`, `main.cf.proto`, `main.cf.tls`, `master.cf`,
 and `master.cf.proto`. It reads TLS security levels, legacy enable and enforce
 switches, wrapper mode, fingerprint digests, and explicit groups and OpenSSL
 cipher lists. A cipher grade gives the reader only a group of ciphers.
-Certificate and key file parameters name inputs. Session caches and logging add no algorithms. ECDH grades and DH parameter files leave the selected parameters open.
+Certificate and key file parameters name inputs. Session caches and logging
+add no algorithms.
 
 Protocol settings accept named versions, exclusions and inclusive bounds.
 Bounds can use hexadecimal versions. A lower bound without an upper bound
 reports the known versions in range and leaves later versions open. An
-empty protocol list allows all available versions. An exclusion-only list reports the remaining known versions and leaves later versions open.
+empty protocol list allows all available versions.
 
 The last assignment wins in `main.cf` and in each `master.cf` service. Both
 forms of `-o` use the same settings table. Leading whitespace continues
@@ -180,7 +181,7 @@ blocks under proxies and `intercept`. It reports password hash schemes from
 It reads `curves`, `ciphers` and `protocols` in site `tls` blocks, and
 `key_type` there and in the global options. It recognizes HTTPS upstreams
 and the HTTP transport's `tls`, final `tls_curves` list and
-`tls_insecure_skip_verify`. Caddy supplies its runtime defaults. Named HTTPS listeners still use TLS with
+`tls_insecure_skip_verify`. Named HTTPS listeners still use TLS with
 `auto_https off`, which disables automated certificate management and redirects.
 [Caddy 2.11.4 adapter test](https://github.com/caddyserver/caddy/blob/v2.11.4/caddytest/integration/caddyfile_adapt/auto_https_off.caddyfiletest)
 
@@ -189,9 +190,6 @@ unresolved directive and TLS choices, client certificate policies, unmodeled
 TLS options and custom directives. Settings in snippets and named routes
 remain deferred until their use can be resolved. Invalid TLS arguments, unsupported block layouts and
 unclosed blocks also get coverage reasons.
-
-The reported real-file sample counts and resource measurements were taken at
-`8dbcfeef`. The settings branch underneath this change was at `4053911c`.
 
 ## What isn't known
 
