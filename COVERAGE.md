@@ -791,6 +791,13 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   them, though. See the disk metadata rule in `docs/design.md`.
 - A Rust crate with a familiar name can be mistaken for a dependency when neither
   a workspace path nor a package list identifies it.
+- Clear metadata can identify LUKS 1 and 2 AES volumes, traditional and WinZip AES ZIP,
+  7z AES, PDF Standard encryption, Office Standard and Agile, and KeePass KDBX 3 and 4.
+  The contents remain unread. PDF support requires a direct reference in the final
+  trailer or cross-reference stream to an ordinary encryption dictionary. LUKS 2 reads
+  the primary header only, up to 1 MiB with up to 64 KiB of JSON. Office and KeePass
+  metadata are limited to 1 MiB. SQLCipher settings come from explicit SQL pragmas,
+  never from guessing which database a file might be.
 - Archives are opened down to 8 levels. What is further down is named as not read.
 - A 7z too large to hold in memory can be read in up to three passes when it
   occupies a 7z folder by itself. Other large nested archives may be skipped.

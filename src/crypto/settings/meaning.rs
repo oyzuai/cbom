@@ -395,7 +395,7 @@ impl Reader<'_, '_> {
         self.into.found(algorithm, function, place)
     }
 
-    fn place(&mut self, symbol: &str, line: u32, evidence: Evidence) -> Occurrence {
+    pub(super) fn place(&mut self, symbol: &str, line: u32, evidence: Evidence) -> Occurrence {
         self.said += 1;
         let evidence = match evidence {
             Evidence::OwnCall if self.installed => Evidence::DependencyCall,

@@ -316,6 +316,185 @@ fn unread(answer: &Value) -> String {
 }
 
 #[test]
+fn container_metadata_keeps_costs_as_numbers() {
+    let mut disk = vec![0; 592];
+    disk[..8].copy_from_slice(b"LUKS\xba\xbe\0\x01");
+    disk[8..11].copy_from_slice(b"aes");
+    disk[40..51].copy_from_slice(b"xts-plain64");
+    disk[72..78].copy_from_slice(b"sha256");
+    disk[108..112].copy_from_slice(&64u32.to_be_bytes());
+    disk[208..212].copy_from_slice(&0xac71f3u32.to_be_bytes());
+    disk[212..216].copy_from_slice(&u32::MAX.to_be_bytes());
+    disk[216..224].copy_from_slice(b"not-here");
+    let answer = scan("disk", &disk, Limits::default());
+    assert!(unread(&answer).contains("encrypted with LUKS"), "{answer}");
+    for choice in ["AES-XTS-256", "PBKDF2", "SHA-256"] {
+        assert!(names(&answer).contains(&choice.to_owned()), "{answer}");
+    }
+    assert!(answer.to_string().contains("4294967295"));
+    assert!(!answer.to_string().contains("not-here"));
+
+    let mut v2 = vec![0; 16384];
+    v2[..8].copy_from_slice(b"LUKS\xba\xbe\0\x02");
+    v2[8..16].copy_from_slice(&16384u64.to_be_bytes());
+    let json=br#"{"segments":{"0":{"type":"crypt","encryption":"aes-xts-plain64"}},"keyslots":{"0":{"type":"luks2","key_size":32,"kdf":{"type":"argon2id","memory":4294967295,"time":4,"cpus":2}}},"digests":{"0":{"segments":["0"],"keyslots":["0"]}}}"#;
+    v2[4096..4096 + json.len()].copy_from_slice(json);
+    let answer = scan("disk", &v2, Limits::default());
+    assert!(names(&answer).contains(&"Argon2id".to_owned()), "{answer}");
+    assert!(
+        names(&answer).contains(&"AES-XTS-128".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("4294967295"));
+    assert!(unread(&answer).contains("encrypted with LUKS"));
+}
+
+#[test]
+fn container_metadata_uses_explicit_sqlcipher_settings() {
+    for (v, count) in [(1, 4000), (3, 64000), (4, 256000)] {
+        let sql = format!("PRAGMA cipher='aes-256-cbc';PRAGMA cipher_compatibility={v};");
+        let answer = scan("settings.sql", sql.as_bytes(), Limits::default());
+        assert!(
+            names(&answer).contains(&"AES-CBC-256".to_owned()),
+            "{answer}"
+        );
+        assert!(answer.to_string().contains(&count.to_string()), "{answer}");
+    }
+    let answer = scan(
+        "settings.sql",
+        b"PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512; PRAGMA kdf_iter = 256000;",
+        Limits::default(),
+    );
+    assert!(names(&answer).contains(&"PBKDF2".to_owned()), "{answer}");
+    assert!(
+        names(&answer).contains(&"HMAC-SHA-512".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("256000"));
+    let unrelated = scan(
+        "plain.sql",
+        b"-- PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA1;\nSELECT 1;",
+        Limits::default(),
+    );
+    assert!(names(&unrelated).is_empty());
+}
+
+#[test]
+fn container_metadata_reads_kdbx_office_and_pdf_headers() {
+    let mut vault = b"\x03\xd9\xa2\x9a\x67\xfb\x4b\xb5\x01\0\x03\0\x02\x10\0".to_vec();
+    vault.extend(0x31c1f2e6bf714350be5805216afc5affu128.to_be_bytes());
+    vault.extend([6, 8, 0]);
+    vault.extend(98765u64.to_le_bytes());
+    vault.extend([0, 0, 0]);
+    let answer = scan("vault.kdbx", &vault, Limits::default());
+    assert!(
+        names(&answer).contains(&"AES-CBC-256".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("98765"));
+    assert!(unread(&answer).contains("KeePass"));
+
+    let office=[b"\x04\0\x04\0\x40\0\0\0".as_slice(),br#"<encryption><keyData cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" keyBits="256"/><p:encryptedKey hashAlgorithm="SHA512" spinCount="100000" encryptedKeyValue="not-here"/></encryption>"#].concat();
+    let answer = scan("EncryptionInfo", &office, Limits::default());
+    assert!(names(&answer).contains(&"SHA-512".to_owned()), "{answer}");
+    assert!(answer.to_string().contains("100000"));
+    assert!(!answer.to_string().contains("not-here"));
+    assert!(unread(&answer).contains("Office"));
+
+    let body="%PDF-1.7\n2 0 obj\n<< /Filter /Standard /V 5 /R 6 /CF << /StdCF << /CFM /AESV3 >> >> >>\nendobj\n";
+    for (id, encrypted) in [(2, true), (3, false)] {
+        let pdf = format!(
+            "{body}xref\ntrailer\n<< /Encrypt {id} 0 R >>\nstartxref\n{}\n%%EOF",
+            body.len()
+        );
+        let answer = scan("test.pdf", pdf.as_bytes(), Limits::default());
+        assert_eq!(
+            names(&answer).contains(&"AES-CBC-256".to_owned()),
+            encrypted,
+            "{answer}"
+        );
+        assert!(unread(&answer).contains("PDF"), "{answer}");
+    }
+}
+
+#[test]
+fn container_metadata_reports_encrypted_archives() {
+    let list = [
+        23, 6, 0, 1, 9, 16, 0, 7, 11, 1, 0, 1, 0x24, 6, 0xf1, 7, 1, 1, 19, 12, 16, 0, 0,
+    ];
+    let mut seven = b"7z\xbc\xaf\x27\x1c\0\x04\0\0\0\0".to_vec();
+    seven.extend(16u64.to_le_bytes());
+    seven.extend((list.len() as u64).to_le_bytes());
+    seven.extend([0; 20]);
+    seven.extend(list);
+    let answer = scan("archive.7z", &seven, Limits::default());
+    assert!(
+        names(&answer).contains(&"AES-CBC-256".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("524288"));
+    assert!(unread(&answer).contains("behind a password"));
+
+    for (method, extra, algorithm) in [
+        (0, &[][..], "ZipCrypto"),
+        (
+            99,
+            &[1, 0x99, 7, 0, 2, 0, b'A', b'E', 3, 0, 0][..],
+            "AES-CTR-256",
+        ),
+    ] {
+        let mut local = b"PK\x03\x04\x14\0\x01\0".to_vec();
+        local.extend([method, 0]);
+        local.extend([0; 8]);
+        local.extend(32u32.to_le_bytes());
+        local.extend(2u32.to_le_bytes());
+        local.extend([1, 0, extra.len() as u8, 0]);
+        let mut directory = b"PK\x01\x02\x14\0".to_vec();
+        directory.extend(&local[4..]);
+        directory.extend([0; 14]);
+        directory.push(b'x');
+        directory.extend(extra);
+        local.push(b'x');
+        local.extend(extra);
+        local.extend([0; 32]);
+        let start = local.len();
+        local.extend(&directory);
+        local.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        local.extend((directory.len() as u32).to_le_bytes());
+        local.extend((start as u32).to_le_bytes());
+        local.extend([0; 2]);
+        let answer = scan("archive.zip", &local, Limits::default());
+        assert!(names(&answer).contains(&algorithm.to_owned()), "{answer}");
+        assert!(unread(&answer).contains("encrypted"));
+    }
+}
+
+#[test]
+fn container_metadata_refuses_ambiguous_headers() {
+    let mut v2 = vec![0; 16384];
+    v2[..8].copy_from_slice(b"LUKS\xba\xbe\0\x02");
+    v2[8..16].copy_from_slice(&16384u64.to_be_bytes());
+    let json=br#"{"keyslots":{},"keyslots":{"0":{"type":"luks2","key_size":32,"kdf":{"type":"pbkdf2","hash":"sha1","iterations":20}}}}"#;
+    v2[4096..4096 + json.len()].copy_from_slice(json);
+    let answer = scan("vault.img", &v2, Limits::default());
+    assert!(names(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("encryption metadata"), "{answer}");
+    for (marker, extra, copies) in [("obj", "", 2), ("object", "", 1), ("obj", "/CFM /V2", 1)] {
+        let obj = format!(
+            "1 0 {marker}\n<< /Filter /Standard /V 4 /R 4 /CFM /AESV2 {extra} >>\nendobj\n"
+        );
+        let body = format!("%PDF-1.7\n{}", obj.repeat(copies));
+        let pdf = format!(
+            "{body}xref\ntrailer\n<< /Encrypt 1 0 R >>\nstartxref\n{}\n%%EOF",
+            body.len()
+        );
+        let answer = scan("test.pdf", pdf.as_bytes(), Limits::default());
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(unread(&answer).contains("PDF"), "{answer}");
+    }
+}
+
+#[test]
 fn mozilla_cose_manifest_is_signing_metadata() {
     let metadata = b"Manifest-Version: 1.0\n\nName: rules.json\nDigest-Algorithms: SHA1 SHA256\nSHA1-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nSHA256-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\n";
     let metadata = std::str::from_utf8(metadata).unwrap();
