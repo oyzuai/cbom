@@ -2184,6 +2184,9 @@ the lists under the table say what is known to go wrong.
          \x20\x20dependencies identify known cryptography libraries. Go sums must match go.mod.\n\
          \x20\x20A lock record alone names a library without proving a call. Aliases, calculated\n\
          \x20\x20versions and alternate layouts may be missed.\n\
+         - Elixir and Erlang source uses the BEAM call tables for literal calls and TLS\n\
+         \x20 options. Simple aliases, imports, pipes, module attributes and Erlang defines\n\
+         \x20 are followed. Generated code, computed arguments and other macros can be missed.\n\
          - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and\n\
          \x20 literal addresses of std.http.Client are read. Computed selectors and calls through\n\
          \x20 wrappers may be missed. Optimized builds can lose their function names.\n\

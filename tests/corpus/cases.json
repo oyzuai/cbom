@@ -7624,10 +7624,26 @@
       ]
     },
     {
+      "artifact": "cbom_planted.erl",
+      "stack": "Elixir and Erlang",
+      "shape": "Erlang source of the BEAM module",
+      "source": true,
+      "planted": ["beam"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "cbom_planted.beam",
       "stack": "Elixir and Erlang",
       "shape": "BEAM module",
       "planted": ["beam"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_indirect.ex",
+      "stack": "Elixir and Erlang",
+      "shape": "Elixir source with apply and capture syntax",
+      "source": true,
+      "planted": ["beam-indirect"],
       "coverage": "covered"
     },
     {
@@ -7678,8 +7694,7 @@
       "stack": "Elixir and Erlang",
       "shape": "Hex package with a BEAM module and source",
       "planted": ["beam@cbom_planted.beam"],
-      "coverage": "partial",
-      "unread": ["source code is not read yet"]
+      "coverage": "covered"
     },
     {
       "artifact": "joined-kotlin.jar",

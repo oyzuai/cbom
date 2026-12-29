@@ -2700,6 +2700,147 @@ fn damaged_rust_programs() {
 }
 
 #[test]
+fn beam_source_literals_attributes_and_imports() {
+    let a=scan("calls.exs",br#"
+defmodule Sample do
+ alias Bcrypt, as: Password
+ import :crypto, only: [hash: 2]
+ @kind :sha384
+ def choices(data, key) do
+   @kind |> hash(data)
+   Password.hash_pwd_salt(data)
+   :crypto.mac(:hmac, :sha256, key, data)
+   :crypto.crypto_one_time(:aes_128_cbc, key, key, data, true)
+   :crypto.pbkdf2_hmac(:sha512, key, data, 1000, 32)
+   :ssl.connect(data, verify: :verify_none, versions: [:"tlsv1.3"], ciphers: ["TLS_AES_128_GCM_SHA256"])
+ end
+end
+"#,Limits::default());
+    for name in [
+        "SHA-384",
+        "bcrypt",
+        "HMAC-SHA-256",
+        "AES-CBC-128",
+        "PBKDF2",
+        "HMAC-SHA-512",
+        "TLS",
+        "AES-GCM-128",
+    ] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert_eq!(state(&a), "covered", "{a}");
+    let tls = a["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["versions"], json!(["1.3"]));
+    assert_eq!(tls["certificate_check"], "off");
+    let a = scan(
+        "calls.erl",
+        br#"-module(calls).
+-define(HASH, sha256).
+-import(crypto, [hash/2]).
+f(Data) -> hash(?HASH,Data).
+"#,
+        Limits::default(),
+    );
+    assert!(finds(&a, "SHA-256"), "{a}");
+}
+
+#[test]
+fn beam_source_uses_only_known_calls() {
+    let a = scan(
+        "a.ex",
+        br#"
+ alias Plug.Crypto.KeyGenerator
+ KeyGenerator.generate(secret,salt)
+ Argon2.hash_pwd_salt(pass)
+ Mint.HTTP.connect(:https,host,443)
+ Finch.build(:get,"https://example.invalid/PRIVATE_MARKER")
+ Req.get!("https://example.invalid")
+ :hackney.request(:get, "https://example.invalid", [], "", [])
+ Joken.Signer.create("HS256",secret)
+ "#,
+        Limits::default(),
+    );
+    for name in ["TLS", "PBKDF2", "Argon2", "HMAC-SHA-256"] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert!(!a.to_string().contains("PRIVATE_MARKER"));
+    let a = scan(
+        "a.ex",
+        br#"use SomeFramework
+ # :crypto.hash(:md5, data)
+ msg = ":crypto.hash(:md5, data)"
+ Other.hash(:md5, data)
+ "#,
+        Limits::default(),
+    );
+    assert_eq!(state(&a), "covered", "{a}");
+    assert!(!finds(&a, "MD5"));
+    let a = scan(
+        "a.ex",
+        br#"use CustomCrypto, digest: :sha256"#,
+        Limits::default(),
+    );
+    assert_ne!(state(&a), "covered", "{a}");
+    let a = scan("a.ex", b":crypto.hash(chosen(),data)", Limits::default());
+    assert_ne!(state(&a), "covered");
+    let a = scan(
+        "calls.ex",
+        br#"defmodule One do
+ alias Bcrypt, as: Old
+ h = &:crypto.hash/2
+ h = other
+ h.(:md5, data)
+end
+Old.hash_pwd_salt(data)
+"#,
+        Limits::default(),
+    );
+    assert!(!finds(&a, "MD5") && !finds(&a, "bcrypt"), "{a}");
+    let many = format!(":crypto.hash({}:md5, data)", "arg: ".repeat(25_000));
+    let a = scan("wide.ex", many.as_bytes(), Limits::default());
+    assert_ne!(state(&a), "covered");
+    let deep = format!(":crypto.hash({}:md5, data)", "[".repeat(100_000));
+    let a = scan("deep.ex", deep.as_bytes(), Limits::default());
+    assert_ne!(state(&a), "covered");
+}
+
+#[test]
+fn beam_source_joins_the_compiled_module() {
+    let mut source = scan(
+        "cbom_planted.erl",
+        include_bytes!("corpus/src/beam/cbom_planted.erl"),
+        Limits::default(),
+    );
+    let mut compiled = scan(
+        "cbom_planted.beam",
+        &built("cbom_planted.beam"),
+        Limits::default(),
+    );
+    oyzu_cbom::join::join(
+        &mut source,
+        &mut [("cbom_planted.beam".to_owned(), &mut compiled)],
+    );
+    for name in ["AES-GCM-128", "SHA-256", "TLS"] {
+        for a in [&source, &compiled] {
+            let f = a["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == name)
+                .unwrap();
+            let count = f["occurrences"].as_array().unwrap().len();
+            assert!(count > 0);
+            assert_eq!(f["ships"], json!({"yes":count}), "{a}");
+        }
+    }
+}
+
+#[test]
 fn beam_code_version_and_opcode_are_not_guessed() {
     let bytes = built("cbom_planted.beam");
     let header = bytes.windows(4).position(|word| word == b"Code").unwrap() + 8;

@@ -302,14 +302,16 @@ the lists under the table say what is known to go wrong.
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
+| Elixir and Erlang | Erlang source of the BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
+| Elixir and Erlang | Elixir source with apply and capture syntax | Yes | – | 2 of 2 | – | – | – | – | – | – | – |
 | Elixir and Erlang | Elixir module compiled from apply and capture syntax | Yes | – | 2 of 2 | – | – | – | – | – | – | – |
 | Elixir and Erlang | BEAM module without calls to cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Elixir and Erlang | OTP 25 module calling legacy crypto and httpc | Yes | 2 of 2 | 2 of 2 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | OTP 25 module with crypto imports and captures | In part, and it says so | 1 of 1 | 4 of 4 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | OTP 25 ordinary callbacks and dynamic module | Yes | – | – | – | – | – | – | – | – | – |
 | Elixir and Erlang | OTP application archive | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
-| Elixir and Erlang | Hex package with a BEAM module and source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
+| Elixir and Erlang | Hex package with a BEAM module and source | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | – | – | – | – | – | – | – | – |
@@ -483,7 +485,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
-| Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | Not yet |
+| Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | **Started** |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
 | Lua | Rocks, OpenResty apps | **Started** | **Started** |
@@ -608,6 +610,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   dependencies identify known cryptography libraries. Go sums must match go.mod.
   A lock record alone names a library without proving a call. Aliases, calculated
   versions and alternate layouts may be missed.
+- Elixir and Erlang source uses the BEAM call tables for literal calls and TLS
+  options. Simple aliases, imports, pipes, module attributes and Erlang defines
+  are followed. Generated code, computed arguments and other macros can be missed.
 - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and
   literal addresses of std.http.Client are read. Computed selectors and calls through
   wrappers may be missed. Optimized builds can lose their function names.
