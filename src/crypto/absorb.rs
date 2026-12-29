@@ -148,7 +148,7 @@ impl Cryptography {
     pub(crate) fn cacheable(&self) -> bool {
         !self.is_source
             && !self.is_full
-            && !self.unread.entries.contains_key(MORE_AOT_PLACES)
+            && !self.unread.has(MORE_AOT_PLACES)
             && self.dotnet.cacheable()
             && self.java.cacheable()
     }
@@ -201,8 +201,8 @@ impl Cryptography {
             || self.unread_paths.is_some() != unread_paths.is_some()
             || self.kept.checked_add(kept)? > MAX_KEPT
             || self.aot_kept.checked_add(aot_kept)? > MAX_AOT_KEPT
-            || self.unread.entries.contains_key(MORE_AOT_PLACES)
-            || unread.entries.contains_key(MORE_AOT_PLACES)
+            || self.unread.has(MORE_AOT_PLACES)
+            || unread.has(MORE_AOT_PLACES)
             || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
             || self.keys.len() + keys.len() > MAX_KEYS
             || self.unread.free + unread.free >= MAX_REASONS
