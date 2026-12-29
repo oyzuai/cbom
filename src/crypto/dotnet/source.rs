@@ -5831,6 +5831,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         .text
                         .filter(|&word| word != LONG)
                         .map(|word| self.all.words.text(word));
+                    if &*ty.path == "System.Type" {
+                        if let (Some(reader), Some(text)) = (&mut self.reader, text) {
+                            reader.place.line = Some(line);
+                            reader.reflected(text);
+                        }
+                    }
                     if text.is_some_and(|text| {
                         let type_name = text.split(',').next().unwrap_or_default().trim();
                         let Some((space, name)) = type_name.rsplit_once('.') else {
