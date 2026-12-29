@@ -104,6 +104,14 @@ fn portable_pdb_cli_uses_only_supplied_symbols_in_either_order() {
             );
             for line in [42, 45] {
                 assert!(
+                    json["records"].as_array().unwrap().iter().any(|row| {
+                        row["artifact"] == "app.dll"
+                            && row["location"] == "app.dll"
+                            && row["source_location"] == format!("Here.cs:{line}")
+                    }),
+                    "{json}"
+                );
+                assert!(
                     csv.contains(&format!(r#""app.dll (Here.cs:{line})","{line}""#)),
                     "{csv}"
                 );
