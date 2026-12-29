@@ -265,7 +265,13 @@ fn signature(plain: &str) -> Option<Algorithms> {
                 "DSA" => "DSA",
                 _ => return None,
             };
-            return Some([all(&[scheme]), vec![digest]].concat());
+            return Some(
+                [all(&[scheme]), vec![digest]]
+                    .concat()
+                    .into_iter()
+                    .map(Algorithm::for_signature)
+                    .collect(),
+            );
         }
         // `ecdsa-with-SHA256`.
         let (scheme, digest) = (digest, hash(scheme)?);
@@ -274,7 +280,13 @@ fn signature(plain: &str) -> Option<Algorithms> {
             "ECDSA" | "DSA" => scheme,
             _ => return None,
         };
-        return Some([all(&[scheme]), vec![digest]].concat());
+        return Some(
+            [all(&[scheme]), vec![digest]]
+                .concat()
+                .into_iter()
+                .map(Algorithm::for_signature)
+                .collect(),
+        );
     }
     let (scheme, mut rest) = starts(
         plain,
@@ -333,7 +345,10 @@ fn signature(plain: &str) -> Option<Algorithms> {
     if rest == "256" && scheme.name == "RSAES-OAEP" {
         return Some(vec![scheme, named("SHA-256")?]);
     }
-    let digest = rest.starts_with("SHA").then(|| hash(rest))??;
+    let digest = (rest.starts_with("SHA") || rest.starts_with("MD5")).then(|| hash(rest))??;
+    if scheme.primitive == Some("signature") {
+        return Some(vec![scheme.for_signature(), digest.for_signature()]);
+    }
     Some(vec![scheme, digest])
 }
 

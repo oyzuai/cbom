@@ -9,7 +9,8 @@ use super::{
     super::{
         algorithms::{curve, size, ssh, tls, Algorithm},
         checks::{self, Checks},
-        Cryptography, Evidence, File, Finding, Occurrence, WorkParameters, WorkValue, NO_SETTINGS,
+        Cryptography, Evidence, File, Finding, Occurrence, TlsVersions, WorkParameters, WorkValue,
+        NO_SETTINGS,
     },
     java,
     names::{self, Algorithms, Word},
@@ -86,6 +87,20 @@ pub(super) struct Setting<'a> {
 
 pub(super) fn alone<'a>(_: &[&str]) -> Option<&'a str> {
     None
+}
+
+pub(super) fn ssl_protocol_version(word: &str, openssl: bool) -> Option<&'static str> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "sslv2" if !openssl => "SSL 2.0",
+        "sslv3" => "SSL 3.0",
+        "tlsv1" => "1.0",
+        "tlsv1.1" => "1.1",
+        "tlsv1.2" => "1.2",
+        "tlsv1.3" => "1.3",
+        "dtlsv1" if openssl => "DTLS 1.0",
+        "dtlsv1.2" if openssl => "DTLS 1.2",
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -407,7 +422,12 @@ impl Reader<'_, '_> {
 
     pub(super) fn set(&mut self, algorithms: &[Algorithm], symbol: &str, line: u32) {
         for algorithm in algorithms {
-            self.found(*algorithm, None, symbol, line, Evidence::Config);
+            if matches!(algorithm.name, "PBES1" | "PBES2") {
+                let place = self.place(symbol, line, Evidence::Config);
+                self.into.found_password_scheme(*algorithm, place);
+            } else {
+                self.found(*algorithm, None, symbol, line, Evidence::Config);
+            }
         }
     }
 
@@ -446,6 +466,29 @@ impl Reader<'_, '_> {
         let told = read(self);
         self.caller = outer;
         told
+    }
+
+    pub(super) fn tls_versions(
+        &mut self,
+        symbol: &str,
+        line: u32,
+        versions: TlsVersions,
+    ) -> &mut Finding {
+        let place = self.place(symbol, line, Evidence::Config);
+        self.into.found_versions(place, versions)
+    }
+
+    pub(super) fn openssl_bound(&mut self, symbol: &str, line: u32, value: &str, minimum: bool) {
+        if let Some(version) = ssl_protocol_version(value, true) {
+            self.tls_versions(symbol, line, TlsVersions::bound(version, minimum))
+                .versions
+                .insert(version);
+        } else if value.eq_ignore_ascii_case("None") {
+            self.tls(symbol, line);
+        } else {
+            self.missed(symbol, line, if is_open(value) { CHOSEN } else { UNKNOWN });
+            self.tls_versions(symbol, line, TlsVersions::Conflict);
+        }
     }
 
     pub(super) fn named_group(
@@ -1135,7 +1178,22 @@ impl Reader<'_, '_> {
         let Setting { shown, line, .. } = *one.of;
         // `TLS 1.2` is one, too.
         if let Some(version) = names::version(one.value, true) {
-            self.tls(shown, line).versions.insert(version);
+            let facts = match one.low {
+                "minprotocol"
+                | "minprotocolversion"
+                | "minimumprotocolversion"
+                | "tlsminversion"
+                | "sslminversion" => TlsVersions::bound(version, true),
+                "maxprotocol"
+                | "maxprotocolversion"
+                | "maximumprotocolversion"
+                | "tlsmaxversion"
+                | "sslmaxversion" => TlsVersions::bound(version, false),
+                _ => TlsVersions::Unseen,
+            };
+            self.tls_versions(shown, line, facts)
+                .versions
+                .insert(version);
             return true;
         }
         let mut is_left = false;

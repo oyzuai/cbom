@@ -367,7 +367,12 @@ fn options(reader: &mut Reader, words: &[String], line: u32, default_used: Optio
             }
             "ssl-min-ver" | "ssl-max-ver" => {
                 let value = words.next().unwrap_or_default();
-                setting(reader, "MinProtocol", word, value, line);
+                let bound = if word == "ssl-min-ver" {
+                    "MinProtocol"
+                } else {
+                    "MaxProtocol"
+                };
+                setting(reader, bound, word, value, line);
             }
             "crt-list" => {
                 cert_list = true;

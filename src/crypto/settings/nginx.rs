@@ -1,8 +1,11 @@
 //! The settings of nginx: a name, values, and `;` or a block in braces.
 
 use super::{
-    super::{checks::Checks, Evidence},
-    meaning::{alone, low, names_any, Reader, Setting, BROKEN, LEFT, OPEN, TOO_MUCH, UNKNOWN},
+    super::{checks::Checks, Evidence, TlsVersions},
+    meaning::{
+        alone, is_open, low, names_any, ssl_protocol_version, Reader, Setting, BROKEN, CHOSEN,
+        LEFT, OPEN, TOO_MUCH, UNKNOWN,
+    },
     names, tls_groups,
 };
 
@@ -73,7 +76,9 @@ const OTHERS: &[&str] = &[
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut words: Vec<String> = Vec::new();
-    let (mut line, mut start) = (1, 1);
+    let mut line = 1;
+    let mut start = (1, 0);
+    let mut last_version_line = None;
     let (mut row_at, mut column) = (0, 1);
     let mut blocks = vec![0];
     let mut next_block = 0;
@@ -99,10 +104,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     );
                 }
                 let block = *blocks.last().expect("root block");
-                if letter != ';' || !groups.read(&words, start, column, block, blocks.len()) {
-                    directive(reader, &words, start, column);
+                if letter != ';' || !groups.read(&words, start.0, column, block, blocks.len()) {
+                    directive(reader, &words, start, column, &mut last_version_line);
                 } else if groups.settings.len() == MAX_GROUP_SETTINGS {
-                    return groups.stop(reader, "", start, TOO_MUCH);
+                    return groups.stop(reader, "", start.0, TOO_MUCH);
                 }
                 words.clear();
                 match letter {
@@ -122,7 +127,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
             _ => {
                 if words.is_empty() {
-                    start = line;
+                    start = (line, at);
                     column = at - row_at + 1;
                 }
                 let mut word = String::new();
@@ -159,7 +164,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     letters.next();
                 }
                 if !closed {
-                    return groups.stop(reader, "", start, BROKEN);
+                    return groups.stop(reader, "", start.0, BROKEN);
                 }
                 words.push(variables(&word));
                 debug_assert!(at < text.len());
@@ -167,7 +172,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     if !words.is_empty() || blocks.len() > 1 {
-        directive(reader, &words, start, column);
+        directive(reader, &words, start, column, &mut last_version_line);
         return groups.stop(reader, "", line, BROKEN);
     }
     groups.tell(reader, true);
@@ -325,7 +330,13 @@ fn variables(word: &str) -> String {
     out
 }
 
-fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
+fn directive(
+    reader: &mut Reader,
+    words: &[String],
+    (line, offset): (u32, usize),
+    column: usize,
+    last_version_line: &mut Option<u32>,
+) {
     let Some((name, values)) = words.split_first() else {
         return;
     };
@@ -357,15 +368,46 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
                 reader.includes(&value, line);
             }
         }
-        "ssl_protocols" | "ssl_ciphers" => setting(name, &value),
+        "ssl_protocols" => {
+            let mut list = Vec::new();
+            let mut complete = !values.is_empty();
+            for word in values {
+                match ssl_protocol_version(word, false) {
+                    Some(version) => list.push(version),
+                    _ => {
+                        complete = false;
+                        reader.missed(name, line, if is_open(word) { CHOSEN } else { UNKNOWN });
+                    }
+                }
+            }
+            if values.is_empty() {
+                reader.missed(name, line, BROKEN);
+            }
+            let facts = if complete {
+                TlsVersions::list(list.iter().copied())
+            } else {
+                TlsVersions::Conflict
+            };
+            let symbol = version_symbol(name, reader.at(line), offset, last_version_line);
+            reader
+                .tls_versions(&symbol, line, facts)
+                .versions
+                .extend(list);
+        }
+        "ssl_ciphers" => setting(name, &value),
         "ssl_ecdh_curve" => reader.missed(name, line, BROKEN),
         "ssl_conf_command" => {
-            if let Some((command, value)) = values.split_first() {
-                let value = value.join(" ");
+            if let Some((command, args)) = values.split_first() {
+                let command_name = command.to_ascii_lowercase();
                 if tls_groups::is_openssl_command(command) {
                     reader.missed(command, line, BROKEN);
+                } else if matches!(command_name.as_str(), "minprotocol" | "maxprotocol") {
+                    let value = if let [arg] = args { arg.as_str() } else { "" };
+                    let symbol =
+                        version_symbol(command, reader.at(line), offset, last_version_line);
+                    reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
                 } else {
-                    setting(command, &value);
+                    setting(command, &args.join(" "));
                 }
             } else {
                 reader.missed(name, line, BROKEN);
@@ -401,6 +443,9 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
         "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("off") => {
             reader.checked(Checks::Off, name, line, Evidence::Config);
         }
+        "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("on") => {
+            reader.checked(Checks::On, name, line, Evidence::Config);
+        }
         "secure_link_md5" => {
             for md5 in names::algorithms("MD5").unwrap_or_default() {
                 reader.found(md5, None, name, line, Evidence::Config);
@@ -416,6 +461,14 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
                 reader.missed(name, line, UNKNOWN);
             }
         }
+    }
+}
+
+fn version_symbol(name: &str, line: u32, offset: usize, last_line: &mut Option<u32>) -> String {
+    if last_line.replace(line) == Some(line) {
+        format!("{name} (byte {offset})")
+    } else {
+        name.to_owned()
     }
 }
 
