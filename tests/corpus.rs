@@ -2146,7 +2146,10 @@ the lists under the table say what is known to go wrong.
          \n\
          - C and C++ source covers direct libcurl, cpr, Qt, cpp-httplib, POCO,\n\
          \x20 Boost SSL, cpprestsdk, libwebsockets, Mongoose and gRPC calls and explicit\n\
-         \x20 TLS settings in libpq, MySQL and hiredis. Indirect includes, wrappers and\n\
+         \x20 TLS settings in libpq, MySQL and hiredis. This includes QSslSocket pointers\n\
+         \x20 assigned with `new` and used in the same function, and POCO HTTPS sessions\n\
+         \x20 constructed with `std::make_unique` or `std::make_shared`.\n\
+         \x20 Indirect includes, wrappers and\n\
          \x20 settings passed across files can still be missed (#40). Rust clients include\n\
          \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS\n\
          \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.\n\

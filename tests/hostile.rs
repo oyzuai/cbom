@@ -15937,6 +15937,18 @@ fn newer_parameters_need_a_known_set() {
 }
 
 #[test]
+fn native_allocated_clients_share_the_receiver_limit() {
+    let assignments = "sock = new QSslSocket(this);".repeat(200);
+    let code = format!("#include <QSslSocket>\nvoid f() {{ {assignments} }}");
+    let answer = scan("example.cpp", code.as_bytes(), Limits::default());
+    assert!(!finds(&answer, "TLS"), "{answer}");
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn native_client_options_need_clear_evidence() {
     let answer = scan(
         "example.cpp",

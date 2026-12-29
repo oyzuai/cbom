@@ -541,6 +541,34 @@ fn many_connections_take_no_long_time() {
 }
 
 #[test]
+fn cpp_allocated_tls_clients_require_the_right_type_and_operation() {
+    check(
+        "client.cpp",
+        "#include <QSslSocket>\n",
+        &[
+            ("void f() { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
+            ("void f() { auto *sock = new QSslSocket(); sock->startClientEncryption(); }", TLS),
+            ("C::C(int x) : field{x} { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
+            ("C::C(int x) : field{x} { obj.sock = new QSslSocket(this); sock->startClientEncryption(); }", NOTHING),
+            ("void f() { sock = new QSslSocket(this); sock->connectToHost(host, 80); }", NOTHING),
+            ("void f() { sock = new QSslSocket(); other->startClientEncryption(); }", NOTHING),
+            ("void f() { sock = new QSslSocket(); } void g() { sock->startClientEncryption(); }", NOTHING),
+        ],
+    );
+    check(
+        "client.cpp",
+        "#include <Poco/Net/HTTPSClientSession.h>\n",
+        &[
+            ("using Poco::Net::HTTPSClientSession; void f() { auto s = std::make_unique<HTTPSClientSession>(host); }", TLS),
+            ("void f() { auto s = std::make_shared<Poco::Net::HTTPSClientSession>(host); }", TLS),
+            ("void f() { auto s = std::make_unique<HTTPClientSession>(host); }", NOTHING),
+            ("void f() { auto s = std::make_unique<Other::HTTPSClientSession>(host); }", NOTHING),
+            ("void f() { auto s = other::make_unique<Poco::Net::HTTPSClientSession>(host); }", NOTHING),
+        ],
+    );
+}
+
+#[test]
 fn native_client_headers_and_connections() {
     for (header, yes, no) in [
         (
