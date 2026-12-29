@@ -990,7 +990,7 @@ fn uses(
         .is_some_and(|algorithm| match algorithm.name {
             "PBES1" => algorithms.len() > 1,
             "PBES2" => {
-                names::standard_pbes2(name)
+                names::standard_pbes2(on, name)
                     || on == "AlgorithmParameters" && name.eq_ignore_ascii_case("PBES2")
             }
             _ => false,
