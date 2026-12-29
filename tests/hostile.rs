@@ -1841,6 +1841,53 @@ fn a_key_is_known_across_its_public_encodings_and_places() {
 }
 
 #[test]
+fn openpgp_public_standard_examples_and_bad_envelopes() {
+    let key = include_str!("public-packets/key.asc");
+    let cases = [
+        (key, &["Ed25519 public key"][..]),
+        (
+            include_str!("public-packets/signature.asc"),
+            &["Ed25519", "SHA-256"][..],
+        ),
+        (
+            include_str!("public-packets/certificate.asc"),
+            &["X25519 public key", "Ed25519 public key", "SHA-512"][..],
+        ),
+    ];
+    for (text, choices) in cases {
+        let answer = scan("public.asc", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+        for choice in choices {
+            assert!(names(&answer).iter().any(|v| v == choice), "{answer}")
+        }
+    }
+    let wrong = key.replace("END PGP PUBLIC KEY BLOCK", "END PGP MESSAGE");
+    let short = [0xc2, 11, 4, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0];
+    for (name, data) in [
+        ("wrong.asc", wrong.as_bytes()),
+        ("short.sig", &short[..]),
+        (
+            "bad.age",
+            b"age-encryption.org/v1\n-> X25519 invalid\nAA\n--- invalid\n",
+        ),
+    ] {
+        let answer = scan(name, data, Limits::default());
+        assert!(
+            names(&answer).is_empty() && state(&answer) != "covered",
+            "{answer}"
+        );
+    }
+    let mut elgamal = vec![0xce, 142, 4, 0, 0, 0, 0, 16, 4, 0];
+    elgamal.extend([0xb1; 128]);
+    elgamal.extend([0, 2, 2, 0, 3, 5]);
+    let answer = scan("subkey.gpg", &elgamal, Limits::default());
+    assert!(
+        names(&answer).contains(&"ElGamal-1024 public key".to_owned()),
+        "{answer}"
+    );
+}
+
+#[test]
 fn openpgp_public_inventory_excludes_user_ids() {
     // The first magnitude byte has its high bit set. It is unsigned here.
     let mut rsa = vec![0xc6, 141, 4, 0, 0, 0, 0, 1, 4, 0];
@@ -1910,7 +1957,7 @@ fn openpgp_packets_and_age_recipients_are_bounded() {
     }
     let answer = scan("nested.pgp", &nested, Limits::default());
     assert!(unread(&answer).contains("OpenPGP"), "{answer}");
-    let age=b"age-encryption.org/v1\n-> X25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-> opaque hidden-recipient\nAA\n--- AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n";
+    let age=b"age-encryption.org/v1\n-> X25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-> opaque hidden-recipient\nAA\n--- AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n";
     let answer = scan("file.age", age, Limits::default());
     assert!(names(&answer).contains(&"X25519".to_owned()), "{answer}");
     assert!(!answer.to_string().contains("hidden-recipient"));
