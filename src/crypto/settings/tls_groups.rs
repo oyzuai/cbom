@@ -80,7 +80,7 @@ pub(super) fn agreement(group: &'static str) -> Option<Algorithm> {
         "MLKEM768" => return named("ML-KEM-768"),
         "MLKEM1024" => return named("ML-KEM-1024"),
         _ if group.starts_with("ffdhe") => return ffdhe(group),
-        _ => return Some(named("ECDH")?.with(Some(group))),
+        _ => return Some(named("ECDH")?.with(Some(group.strip_suffix("tls13").unwrap_or(group)))),
     };
     Some(Algorithm {
         name: hybrid,
@@ -147,7 +147,7 @@ pub(super) fn group_inventory(reader: &mut Reader, value: &str, shown: &str, lin
         if index == MAX_GROUPS {
             return reader.missed(shown, line, TOO_MUCH);
         }
-        if let Some(algorithm) = group(name).and_then(agreement) {
+        if let Some(algorithm) = group(name.trim_start_matches(['?', '*'])).and_then(agreement) {
             reader.set(&[algorithm], shown, line);
         }
     }

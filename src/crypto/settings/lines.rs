@@ -393,7 +393,7 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
                 }
                 _ => reader.missed(name, line, UNKNOWN),
             },
-            "include" => reader.includes(&variables(value), line),
+            "include" => reader.missed_at(name, line, "includes an unresolved stunnel directory"),
             "verify" | "verifychain" | "verifypeer" | "requirecert" | "checkhost" | "checkip"
             | "checkemail" | "cafile" | "capath" | "cert" | "key" | "psksecrets"
             | "pskidentity" | "crlfile" | "crlpath" => {
@@ -502,6 +502,8 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         .filter_map(|(_, row)| row.trim().strip_prefix('[')?.split(']').next())
         .map(str::trim)
         .collect();
+    let mut section = "default";
+    let mut groups = BTreeMap::new();
     for (line, row) in &rows {
         let row = row.trim();
         // OpenSSL has the first, with or without `=`, and MySQL the others.
@@ -514,6 +516,9 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             reader.includes(&variables(uncommented(path)), *line);
             continue;
         }
+        if let Some((name, _)) = row.strip_prefix('[').and_then(|row| row.split_once(']')) {
+            section = name.trim();
+        }
         if row.is_empty() || row.starts_with(['#', ';', '[', '.']) {
             continue;
         }
@@ -525,6 +530,21 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             continue;
         };
         let name = name.trim();
+        let (group_section, command) = name.split_once("::").unwrap_or((section, name));
+        let command = command.split_once('.').map_or(command, |(_, name)| name);
+        let value = uncommented(value).trim();
+        if super::tls_groups::is_openssl_command(command) {
+            let value = ['"', '\'']
+                .iter()
+                .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
+                .unwrap_or(value);
+            if let Some((previous, name, line)) =
+                groups.insert(group_section, (value, command, *line))
+            {
+                super::tls_groups::group_inventory(reader, &variables(previous), name, line);
+            }
+            continue;
+        }
         // `1.commonName` has a number so that there can be several.
         let name = name.split_once('.').map_or(name, |(number, rest)| {
             match number.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -532,16 +552,7 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
                 false => name,
             }
         });
-        let value = uncommented(value).trim();
         if sections.contains(value) {
-            continue;
-        }
-        if super::tls_groups::is_openssl_command(name) {
-            let value = ['"', '\'']
-                .iter()
-                .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
-                .unwrap_or(value);
-            super::tls_groups::offers(reader, &variables(value), name, *line, true);
             continue;
         }
         let is_command = COMMANDS.contains(&&*low(name));
@@ -555,6 +566,9 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             kind: "",
             beside: &alone,
         });
+    }
+    for (value, name, line) in groups.into_values() {
+        super::tls_groups::offers(reader, &variables(value), name, line, true);
     }
 }
 

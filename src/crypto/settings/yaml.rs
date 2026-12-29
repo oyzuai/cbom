@@ -139,18 +139,15 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         if list.malformed || !list.sequence || list.items != list.texts {
             if list.malformed || !list.sequence {
                 yaml.tree.skip_level(level);
+            } else {
+                yaml.tree.keep_envoy_group_inventory(level);
             }
             reader.missed_at(
                 &yaml.tree.field_location(level),
                 list.line,
                 "has a TLS list that could not be read completely",
             );
-        }
-        if list.sequence
-            && !list.malformed
-            && !list.supported_groups
-            && yaml.tree.keep_envoy_group_inventory(level)
-        {
+        } else if !list.supported_groups && yaml.tree.keep_envoy_group_inventory(level) {
             reader.missed_at(
                 &yaml.tree.field_location(level),
                 list.line,
