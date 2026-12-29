@@ -78,7 +78,7 @@ pub(super) fn fill(
 }
 
 /// The same for what Ruby puts into a text, as Chef and Puppet have it: `<%= a %>`.
-pub(super) fn fill_ruby(text: &str) -> Option<String> {
+pub(super) fn fill_ruby(text: &str, branches: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("<%") {
@@ -88,6 +88,19 @@ pub(super) fn fill_ruby(text: &str) -> Option<String> {
         let does = &tail[2..length];
         match does.strip_prefix('=') {
             Some(value) => out.push(if is_crypto(value) { OPEN_NAMED } else { OPEN }),
+            None if branches => {
+                let code = does.trim().trim_matches('-').trim();
+                let keyword = code
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next();
+                out.extend(match keyword {
+                    Some("if" | "unless" | "case" | "for" | "while" | "until" | "begin") => {
+                        Some(BRANCH_START)
+                    }
+                    Some("end") => Some(BRANCH_END),
+                    _ => None,
+                });
+            }
             None if does.trim_start_matches('-').trim_start().starts_with("els") => out.push(OPEN),
             None => {}
         }

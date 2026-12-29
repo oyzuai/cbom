@@ -63,6 +63,7 @@ const WITH_VALUE: &[&str] = &[
     "agent-send",
     "backlog",
     "check-proto",
+    "comment",
     "downinter",
     "error-limit",
     "fall",

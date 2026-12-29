@@ -491,6 +491,7 @@ struct TlsBounds {
     excluded: u16,
     enabled: u16,
     unread: bool,
+    included: bool,
 }
 
 impl TlsBounds {
@@ -509,7 +510,6 @@ impl TlsBounds {
             *range.bound(minimum) = Some(fact);
         }
         self.place.get_or_insert(place);
-        self.names.extend(version);
     }
 
     fn clear(&mut self, minimum: bool, place: Occurrence) {
@@ -523,7 +523,9 @@ impl TlsBounds {
         let fact = range.versions();
         let enabled = self.enabled & mask;
         let excluded = self.excluded & mask;
-        if self.unread {
+        if self.included {
+            TlsVersions::Open(0)
+        } else if self.unread {
             let excluded = if incomplete { 0 } else { fact.exclusions() };
             TlsVersions::Open(0).with_exclusions(excluded)
         } else if incomplete {

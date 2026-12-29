@@ -374,6 +374,7 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
     }
     let mut section = 0;
     let mut bounds: BTreeMap<usize, TlsBounds> = BTreeMap::new();
+    let mut included_at = None;
     for (line, row) in &rows {
         if limit == Some(*line) {
             reader.missed("", *line, TOO_MUCH);
@@ -388,8 +389,9 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         let include = [".include", "!includedir", "!include"]
             .iter()
             .find_map(|word| row.strip_prefix(word))
-            .filter(|path| path.starts_with([' ', '\t', '=']));
+            .filter(|path| path.is_empty() || path.starts_with([' ', '\t', '=']));
         if let Some(path) = include {
+            included_at.get_or_insert(*line);
             let path = path.trim_start_matches([' ', '\t', '=']);
             reader.includes(&variables(uncommented(path)), *line);
             continue;
@@ -407,29 +409,34 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         let written_name = name.trim();
         let name = command_name(written_name);
         let value = setting_value(uncommented(value));
-        if sections.contains_key(value)
-            || last
-                .get(&(section, written_name))
-                .is_some_and(|end| line != end)
-        {
+        if sections.contains_key(value) {
             continue;
         }
+        let effective = last
+            .get(&(section, written_name))
+            .is_none_or(|end| line == end);
         let value = variables(value);
         let key = low(name);
         if matches!(&*key, "minprotocol" | "maxprotocol") {
             let minimum = key == "minprotocol";
             let pair = bounds.entry(section).or_default();
-            let place = reader.place(name, *line, Evidence::Config);
             if !reader.value_fits(&value) {
                 reader.missed(name, *line, TOO_MUCH);
-                pair.add(minimum, None, place);
+                if effective {
+                    pair.add(minimum, None, reader.place(name, *line, Evidence::Config));
+                }
                 continue;
             }
+            let version = ssl_protocol_version(&value, true);
+            pair.names.extend(version);
+            if !effective {
+                continue;
+            }
+            let place = reader.place(name, *line, Evidence::Config);
             if value.eq_ignore_ascii_case("none") {
                 pair.clear(minimum, place);
                 continue;
             }
-            let version = ssl_protocol_version(&value, true);
             if version.is_none() {
                 reader.missed(name, *line, if is_open(&value) { CHOSEN } else { UNKNOWN });
             }
@@ -439,14 +446,20 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         if key == "protocol" && !sections.is_empty() {
             let pair = bounds.entry(section).or_default();
             if !reader.value_fits(&value) {
-                pair.unread = true;
-                if pair.place.is_none() {
-                    pair.place = Some(reader.place(name, *line, Evidence::Config));
+                if effective {
+                    pair.unread = true;
+                    if pair.place.is_none() {
+                        pair.place = Some(reader.place(name, *line, Evidence::Config));
+                    }
                 }
                 reader.missed(name, *line, TOO_MUCH);
                 continue;
             }
-            if let Some(complete) = protocol_edits(&value, pair, *line) {
+            let edits = protocol_edits(&value, pair, *line, effective);
+            if !effective {
+                continue;
+            }
+            if let Some(complete) = edits {
                 if pair.place.is_none() {
                     pair.place = Some(reader.place(name, *line, Evidence::Config));
                 }
@@ -455,6 +468,9 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
                 }
                 continue;
             }
+        }
+        if !effective {
+            continue;
         }
         let is_command = COMMANDS.contains(&&*key);
         reader.setting(&Setting {
@@ -468,7 +484,8 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             beside: &alone,
         });
     }
-    for pair in bounds.into_values() {
+    for mut pair in bounds.into_values() {
+        pair.included = included_at.is_some();
         if let Some(line) = pair.group.filter(|_| {
             pair.ranges
                 .iter()
@@ -494,11 +511,16 @@ fn command_name(name: &str) -> &str {
     })
 }
 
-fn protocol_edits(value: &str, pair: &mut TlsBounds, line: u32) -> Option<bool> {
+fn protocol_edits(value: &str, pair: &mut TlsBounds, line: u32, effective: bool) -> Option<bool> {
     let mut recognized = false;
+    let mut complete = true;
     for word in value.split(',').map(str::trim) {
         let version = word.strip_prefix(['+', '-']).unwrap_or(word);
         if version.eq_ignore_ascii_case("all") {
+            recognized = true;
+            if !effective || !complete {
+                continue;
+            }
             if word.starts_with('-') {
                 pair.excluded = 0b1111_1110;
                 pair.enabled = 0;
@@ -507,15 +529,21 @@ fn protocol_edits(value: &str, pair: &mut TlsBounds, line: u32) -> Option<bool> 
                 pair.excluded = 0;
                 pair.group = Some(line);
             }
-            recognized = true;
             continue;
         }
         let Some((version, index)) = super::names::version(version, false)
             .and_then(|version| Some((version, tls_version(version)?)))
         else {
-            pair.unread = true;
-            return (recognized || is_open(value)).then_some(false);
+            complete = false;
+            continue;
         };
+        recognized = true;
+        if !word.starts_with('-') {
+            pair.names.insert(version);
+        }
+        if !effective || !complete {
+            continue;
+        }
         let bit = 1 << index;
         let sibling = match version {
             "1.0" => "DTLS 1.0",
@@ -531,11 +559,10 @@ fn protocol_edits(value: &str, pair: &mut TlsBounds, line: u32) -> Option<bool> 
         } else {
             pair.excluded &= !mask;
             pair.enabled |= bit;
-            pair.names.insert(version);
         }
-        recognized = true;
     }
-    Some(true)
+    pair.unread |= effective && !complete;
+    (recognized || is_open(value)).then_some(complete)
 }
 
 /// The value without what is said about it behind a `#`.
