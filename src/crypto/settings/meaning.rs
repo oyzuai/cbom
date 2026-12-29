@@ -723,6 +723,7 @@ impl Reader<'_, '_> {
                 || one.is_crypto()
                 || one.tls_list().is_some()
                 || one.is_version()
+                || one.is_ssl_mode()
                 || chooses(setting.name)
                 || names_any(setting.name)
                 || has_tls_address(value)
@@ -957,7 +958,7 @@ impl Reader<'_, '_> {
             }
         } else if one.is_version() {
             return self.versions(one);
-        } else if low.ends_with("protocol") || low == "scheme" || low.ends_with("sslmode") {
+        } else if low.ends_with("protocol") || low == "scheme" || one.is_ssl_mode() {
             return self.protocol(one);
         } else if one.is_tls_end() {
             self.tls(one.of.shown, one.of.line);
@@ -1412,6 +1413,10 @@ impl One<'_, '_> {
                 return None;
             },
         )
+    }
+
+    fn is_ssl_mode(&self) -> bool {
+        self.low.ends_with("sslmode")
     }
 
     /// It says how a connection with TLS ends here, so there is one.
