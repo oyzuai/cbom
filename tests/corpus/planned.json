@@ -80,7 +80,7 @@
     {"name": "Ansible", "forms": "Playbooks, roles, vaults", "artifact": "Ansible", "source": "Ansible"},
     {"name": "Chef, Puppet", "forms": "Manifests, recipes, attributes, templates", "artifact": "Puppet and Chef", "source": "Puppet and Chef"},
     {"name": "Dockerfiles", "forms": "-", "artifact": null, "source": "Dockerfiles"},
-    {"name": "Build and CI files", "forms": "-", "artifact": null, "source": true},
+    {"name": "Build and CI files", "forms": "Sigstore bundles, signing commands", "artifact": "Build and CI files", "source": "Build and CI files"},
     {"name": "Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
     {"name": "stunnel settings", "forms": "Files", "artifact": "stunnel settings", "source": "stunnel settings"},
     {"name": "Plain settings of other programs", "forms": "Assignments and sections", "artifact": "Plain settings", "source": "Plain settings"},

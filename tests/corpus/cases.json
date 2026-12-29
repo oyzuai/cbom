@@ -1316,6 +1316,12 @@
         "kind": "digest"
       }
     ],
+    "release-bundle": [
+      {"name":"SHA-256","kind":"digest","evidence":"config"}
+    ],
+    "release-command": [
+      {"name":"Ed25519","kind":"signature"}
+    ],
     "docker": [
       {
         "name": "Camellia-CBC-256",
@@ -6512,6 +6518,21 @@
         "CloudFront lists groups for the service only",
         "a variable or template chooses which"
       ]
+    },
+    {
+      "artifact": "release.sigstore.json",
+      "stack": "Build and CI files",
+      "shape": "Sigstore message digest",
+      "planted": ["release-bundle"],
+      "coverage": "partial",
+      "unread": ["signature algorithm is not stated"]
+    },
+    {
+      "artifact": "release-signing.yaml",
+      "stack": "Build and CI files",
+      "shape": "Workflow with a minisign command",
+      "planted": ["release-command"],
+      "coverage": "covered"
     },
     {
       "artifact": "Dockerfile",

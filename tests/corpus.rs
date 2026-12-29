@@ -2319,6 +2319,13 @@ the lists under the table say what is known to go wrong.
          - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
          \x20 and the names that an old Windows program keeps for debugging are not files,\n\
          \x20 and nothing says that they were not read.\n\
+         - Release signing metadata covers Sigstore bundles, cosign signatures and\n\
+         \x20 OCI descriptors, including explicit digest names, certificates and log\n\
+         \x20 entries. A detached base64 signature alone identifies no algorithm.\n\
+         \x20 Shell and CI steps include cosign, GPG, SignTool, codesign, jarsigner,\n\
+         \x20 minisign, OpenSSL dgst and GitHub attestation actions. GitLab script\n\
+         \x20 commands are read independently of Sigstore identity tokens.\n\
+         \x20 These findings do not verify a signature, certificate or log inclusion.\n\
          - For a Windows program or an msi, the certificates and algorithms of a signature\n\
          \x20 are listed. Whether the signature is right is not looked at,\n\
          \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\

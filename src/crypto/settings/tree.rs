@@ -572,6 +572,34 @@ impl Tree {
         let Setting {
             name, value, line, ..
         } = *setting;
+        // A workflow step identifies the signer, never a successful signing.
+        if name == "uses" && &*self.levels[leaf.level].name == "steps" {
+            if let Some((action, _)) = value
+                .split_once('@')
+                .filter(|(_, version)| !version.is_empty())
+            {
+                if matches!(
+                    action,
+                    "actions/attest"
+                        | "actions/attest-build-provenance"
+                        | "actions/attest-sbom"
+                        | "sigstore/gh-action-sigstore-python"
+                ) {
+                    return reader.missed(action, line, super::shell::SIGNING_KEY);
+                }
+            }
+        }
+        if name == "aud"
+            && value == "sigstore"
+            && &*self.levels[leaf.level].name == "SIGSTORE_ID_TOKEN"
+            && reader.file.name() == ".gitlab-ci.yml"
+        {
+            reader.into.note(
+                reader.file.path,
+                "declares a GitLab Sigstore identity token, which alone does not show signing",
+            );
+            return;
+        }
         // What encrypts the things that Kubernetes keeps is known by its name.
         if setting.kind == "EncryptionConfiguration" && self.provider(reader, leaf) {
             return;

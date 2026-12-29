@@ -38,6 +38,7 @@ mod native;
 mod node;
 mod plist;
 mod python;
+mod release;
 mod rust;
 mod scripts;
 mod settings;
@@ -1582,6 +1583,10 @@ impl Cryptography {
             file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
         }
         let marks = material::embedded(self, file, is_text);
+        if extension.is_none() && release::read(self, file) {
+            self.read += 1;
+            return Ok(());
+        }
         if extension.is_none() && settings::policy::remember(self, file) {
             self.read += 1;
             return Ok(());
