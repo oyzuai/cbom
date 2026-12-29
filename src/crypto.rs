@@ -957,6 +957,7 @@ enum Kind {
     /// Dart that is only compiled in part.
     Dart,
     Beam,
+    BeamSource,
     Go,
     GoSource,
     Java,
@@ -1534,6 +1535,9 @@ impl Cryptography {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
+            Kind::Other(_) if self.is_source && java::groovy::matches(file.name()) => {
+                Kind::JavaSource
+            }
             kind @ (Kind::Unknown | Kind::Text | Kind::Other(_)) if self.is_source => {
                 match dotnet::DotnetSource::of(file.name()) {
                     Some(source) => Kind::DotnetSource(source),
@@ -1666,6 +1670,7 @@ impl Cryptography {
             }
             Kind::Dart => dart::unfinished(self, file)?,
             Kind::Beam => beam::read(self, file)?,
+            Kind::BeamSource => beam::source::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -2135,7 +2140,7 @@ fn kind(file: &File) -> Kind {
         return Kind::Beam;
     }
     if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
-        return Kind::Other("Elixir or Erlang source code is not read yet");
+        return Kind::BeamSource;
     }
     if matches!(extension, "app" | "rel")
         && beam::release_manifest(extension, bytes)

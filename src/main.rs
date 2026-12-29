@@ -49,6 +49,7 @@ fn usage() -> String {
         "Finds the cryptography inside built software.
 
 Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--spec-version 1.6|1.7] [--output FILE] [ARTIFACT...]
+       {TOOL} merge FILE... [--output FILE]
        {TOOL} scan --rules RULES [--strict] [--format FORMAT] [ARTIFACT...]
        {TOOL} scan --format reports --output NEW_FOLDER [--rules RULES] [ARTIFACT...]
        {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
@@ -213,6 +214,9 @@ fn options() -> Result<Option<Options>, String> {
         }
         return Ok(Some(options));
     }
+    if options.baseline.is_some() && matches!(options.format, Some(Format::Csv | Format::Html)) {
+        return Err("CSV and HTML need a scan without --baseline".into());
+    }
     if options.rules.is_some() && options.baseline.is_some() {
         return Err("--rules and --baseline select different reports".to_owned());
     }
@@ -247,7 +251,38 @@ fn options() -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
+fn merge_files() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(2);
+    let mut paths = Vec::new();
+    let mut output = None;
+    while let Some(arg) = args.next() {
+        if arg == "--output" && output.is_none() {
+            output = Some(PathBuf::from(args.next().ok_or("--output needs a file")?));
+        } else if arg.to_string_lossy().starts_with('-') {
+            return Err("merge takes CycloneDX files and optionally --output FILE".into());
+        } else {
+            paths.push(PathBuf::from(arg));
+        }
+    }
+    let bytes = json_bytes(&oyzu_cbom::merge::files(&paths)?)?;
+    match output {
+        Some(file) => write_file(&file, &bytes),
+        None => io::stdout()
+            .write_all(&bytes)
+            .map_err(|error| error.to_string()),
+    }
+}
+
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "merge") {
+        return match merge_files() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{TOOL}: {}", printable(&error));
+                ExitCode::FAILURE
+            }
+        };
+    }
     match options() {
         Ok(None) => println!("{}", usage()),
         Ok(Some(options)) => match run(&options) {
@@ -530,7 +565,10 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if track {
             detector = detector.tracking_paths();
         }
-        if options.source.is_some() {
+        if options.source.is_some()
+            || (options.baseline.is_none()
+                && matches!(format, Format::Csv | Format::Html | Format::Markdown))
+        {
             detector = detector.naming_all();
         }
         let is_text = format == Format::Text && options.baseline.is_none();

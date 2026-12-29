@@ -17,6 +17,7 @@ the lists under the table say what is known to go wrong.
 | DNSSEC | Unsigned zone | Yes | – | – | – | – | – | – | – | – | – |
 | DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | 1 of 1 | – |
 | DNSSEC | BIND without keys | Yes | – | – | – | – | – | – | – | – | – |
+| Linux kernel cryptography | x86-64 ELF module with direct allocator relocations | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – | – |
 | Linux kernel cryptography | C, C++, Rust, Go and Python sources using AF_ALG | Yes | 4 of 4 | 2 of 2 | – | – | – | – | – | – | – |
 | Linux kernel cryptography | Sources using ordinary socket addresses | Yes | – | – | – | – | – | – | – | – | – |
 | Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
@@ -304,14 +305,16 @@ the lists under the table say what is known to go wrong.
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
+| Elixir and Erlang | Erlang source of the BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
+| Elixir and Erlang | Elixir source with apply and capture syntax | Yes | – | 2 of 2 | – | – | – | – | – | – | – |
 | Elixir and Erlang | Elixir module compiled from apply and capture syntax | Yes | – | 2 of 2 | – | – | – | – | – | – | – |
 | Elixir and Erlang | BEAM module without calls to cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Elixir and Erlang | OTP 25 module calling legacy crypto and httpc | Yes | 2 of 2 | 2 of 2 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | OTP 25 module with crypto imports and captures | In part, and it says so | 1 of 1 | 4 of 4 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | OTP 25 ordinary callbacks and dynamic module | Yes | – | – | – | – | – | – | – | – | – |
 | Elixir and Erlang | OTP application archive | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
-| Elixir and Erlang | Hex package with a BEAM module and source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
+| Elixir and Erlang | Hex package with a BEAM module and source | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | – | – | – | – | – | – | – | – |
@@ -465,7 +468,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala | Jars with JVM classes | **Started** | Not yet |
-| Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
+| Groovy | Jars with JVM classes, including the two call-site formats | **Started** | **Started** |
 | Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Third-party .NET cryptography calls | Assembly references | **Started** | **Started** |
@@ -479,13 +482,13 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
-| Linux kernel cryptography | ELF programs | Not yet | **Started** |
+| Linux kernel cryptography | ELF programs and kernel modules | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Source and Linux ELF with Zig function names | **Started** | **Started** |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
 | Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
-| Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | Not yet |
+| Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | **Started** |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
 | Lua | Rocks, OpenResty apps | **Started** | **Started** |
@@ -599,6 +602,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts
   rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields
   in properties. See [the output formats](docs/output.md).
+- Offline merge joins libraries by exact package URL or digest. Names alone
+  do not identify a component. Signed input, conflicting identities and inputs
+  over the [document limits](docs/output.md#joining-inventories) are rejected.
 - Wi-Fi inventory covers explicit ciphers and authentication in
   `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,
   iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,
@@ -610,6 +616,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   dependencies identify known cryptography libraries. Go sums must match go.mod.
   A lock record alone names a library without proving a call. Aliases, calculated
   versions and alternate layouts may be missed.
+- Elixir and Erlang source uses the BEAM call tables for literal calls and TLS
+  options. Simple aliases, imports, pipes, module attributes and Erlang defines
+  are followed. Generated code, computed arguments and other macros can be missed.
 - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and
   literal addresses of std.http.Client are read. Computed selectors and calls through
   wrappers may be missed. Optimized builds can lose their function names.
@@ -692,6 +701,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   is not seen.
 - A Java method that is looked up by its name is reported if it can be one that
   gives an algorithm. That is said for each file, and not which algorithm it is.
+- Java reports calls even when no path from an entry point is known.
+  The [reachability experiment](docs/reachability.md) runs in tests only.
 - Java and Kotlin source report unexplained uses of known libraries. For
   unlisted libraries they look for whole words such as `crypto` or `jwt`
   in imports and resolved type names. Unlisted names without a word on
@@ -715,6 +726,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   row or empty field means unknown. Availability alone never creates a finding.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
+- Groovy source, build.gradle and Jenkinsfile follow direct Java factories,
+  named constructors and selected string, URL and TLS operations. Dynamic
+  calls, slashy strings and unresolved interpolations can leave a choice open.
+  Gradle and Jenkins plugins are not executed.
 - Java that opens an address is known by a list of what does that in Java
   itself and in well known libraries. A library that isn't in it can connect
   with TLS without being listed.
@@ -724,6 +739,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   argument unpacking and dynamically selected members can leave the choice open.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- Linux ELF reports distinguish a filled AF_ALG socket address from a socket call
+  with separate algorithm strings. On x86-64 an ELF .ko module can also name
+  an algorithm through a read-only literal loaded immediately before a direct
+  crypto_alloc_* call or tail jump. Other module call sequences and architectures
+  leave the choice unread.
 - The source of C is read as C99 or later, where `//` starts a comment.
 - The source of C and C++ is read without the headers of others and without
   knowing how it is built: both sides of an `#ifdef` count, and a constant or

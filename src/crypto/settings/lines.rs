@@ -23,7 +23,8 @@ pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
         return reader.missed("", 1, TOO_MUCH);
     }
     let text = text.trim_start_matches('\u{feff}');
-    if super::is_wireguard(text.as_bytes()) {
+    // A peer may follow a long comment block. This text is already budgeted.
+    if super::is_wireguard(text.as_bytes(), MAX_ROWS) {
         return super::vpn::wireguard(reader, text);
     }
     if format == Format::Plain && super::vpn::profile(text) {

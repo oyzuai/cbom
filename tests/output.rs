@@ -641,3 +641,288 @@ fn legacy_properties_preserve_newer_fields() {
         json!([{"name":"suite"}])
     );
 }
+
+#[test]
+fn merge_preserves_identity_evidence_and_incomplete_coverage() {
+    let demo = Demo::new("merge");
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .current_dir(&demo.0)
+            .arg("merge")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let mut sbom = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,
+      "metadata":{"component":{"type":"application","name":"app","bom-ref":"root"}},
+      "components":[{"bom-ref":"common","type":"library","name":"lib","purl":"pkg:cargo/lib@1","licenses":[{"license":{"id":"MIT"}}]},
+      {"bom-ref":"different","type":"library","name":"lib"}],
+      "dependencies":[{"ref":"root","dependsOn":["common","different"]}]});
+    fs::write(demo.0.join("app"), sbom.to_string()).unwrap();
+    assert_eq!(run(&["app", "app"]), sbom);
+    for file in ["a", "b"] {
+        let cbom = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,
+      "components":[{"bom-ref":"root","type":"library","name":"lib","purl":"pkg:cargo/lib@1"},
+      {"bom-ref":"common","type":"cryptographic-asset","name":"SHA-256","cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"hash"}},"evidence":{"occurrences":[{"location":file}]},"properties":[{"name":"oyzu-cbom:occurrence-usedforsecurity","value":json!({"occurrence":0,"value":false}).to_string()}]}],
+      "dependencies":[{"ref":"root","provides":["common"]}],
+      "compositions":[{"aggregate":"incomplete","dependencies":["root"]}]});
+        fs::write(demo.0.join(file), cbom.to_string()).unwrap();
+    }
+    let out = run(&["a", "b", "app"]);
+    assert_eq!(out, run(&["app", "b", "a", "a"]));
+    let parts = out["components"].as_array().unwrap();
+    assert_eq!(parts.len(), 3, "{out}");
+    let lib = parts.iter().find(|c| c.get("purl").is_some()).unwrap();
+    assert_eq!(lib["licenses"][0]["license"]["id"], "MIT");
+    let alg = parts
+        .iter()
+        .find(|c| c.get("cryptoProperties").is_some())
+        .unwrap();
+    assert_eq!(alg["evidence"]["occurrences"].as_array().unwrap().len(), 2);
+    for (i, prop) in alg["properties"].as_array().unwrap().iter().enumerate() {
+        let data: Value = serde_json::from_str(prop["value"].as_str().unwrap()).unwrap();
+        assert_eq!(data["occurrence"], i);
+    }
+    assert_eq!(alg["properties"].as_array().unwrap().len(), 2);
+    let schema = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(format!("tests/schemas/{name}.schema.json")).unwrap())
+            .unwrap()
+    };
+    let mut registry = jsonschema::Registry::new();
+    for name in ["cryptography-defs", "spdx", "jsf-0.82"] {
+        registry = registry
+            .add(
+                format!("http://cyclonedx.org/schema/{name}.schema.json"),
+                schema(name),
+            )
+            .unwrap();
+    }
+    let registry = registry.prepare().unwrap();
+    let validator = jsonschema::options()
+        .with_registry(&registry)
+        .build(&schema("bom-1.7"))
+        .unwrap();
+    validator.validate(&out).unwrap();
+    let edges = out["dependencies"].as_array().unwrap();
+    assert!(edges
+        .iter()
+        .any(|d| d["ref"] == lib["bom-ref"] && d["provides"][0] == alg["bom-ref"]));
+    assert_eq!(out["compositions"][0]["dependencies"][0], lib["bom-ref"]);
+    assert_eq!(out["compositions"][0]["aggregate"], "incomplete");
+    let hash = json!([{"alg":"SHA-256","content":"a".repeat(64)}]);
+    sbom["components"][0]["hashes"] = hash.clone();
+    fs::write(demo.0.join("app"), sbom.to_string()).unwrap();
+    let digest = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"type":"library","name":"other","hashes":hash}]});
+    fs::write(demo.0.join("digest"), digest.to_string()).unwrap();
+    assert_eq!(
+        run(&["digest", "app"])["components"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn merge_rejects_ambiguous_identity_and_unresolved_local_refs() {
+    let demo = Demo::new("merge-errors");
+    let rejects = |values: &[Value]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        command.current_dir(&demo.0).arg("merge");
+        for (i, value) in values.iter().enumerate() {
+            fs::write(demo.0.join(i.to_string()), value.to_string()).unwrap();
+            command.arg(i.to_string());
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE_MARKER"));
+    };
+    let doc = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"bom-ref":"one","type":"library","name":"lib","purl":"pkg:cargo/lib@1","hashes":[{"alg":"SHA-256","content":"a".repeat(64)}]}]});
+    let mut other = doc.clone();
+    other["components"][0]["hashes"][0]["content"] = json!("b".repeat(64));
+    rejects(&[doc.clone(), other]);
+    let mut other = doc.clone();
+    other["components"][0]["type"] = json!("application");
+    rejects(&[doc.clone(), other]);
+    let mut other = doc.clone();
+    other["dependencies"] = json!([{"ref":"merged:1"}]);
+    rejects(&[other]);
+    let mut other = doc.clone();
+    other["signature"] = json!({"value":"PRIVATE_MARKER"});
+    rejects(&[other]);
+    let mut other = doc.clone();
+    other["components"] = json!([doc["components"][0], doc["components"][0]]);
+    rejects(&[other]);
+}
+
+#[test]
+fn merge_round_trip_keeps_native_roots_and_callers() {
+    let demo = Demo::new("merge-native");
+    let command = |args: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .current_dir(&demo.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        serde_json::from_slice::<Value>(&run.stdout).unwrap()
+    };
+    for (file, digest) in [("a.py", "md5"), ("b.py", "sha256")] {
+        fs::write(
+            demo.0.join(file),
+            format!("import hashlib\ndef checksum(data):\n    return hashlib.{digest}(data)\n"),
+        )
+        .unwrap();
+        let scan = command(&["scan", file]);
+        fs::write(demo.0.join(format!("{file}.json")), scan.to_string()).unwrap();
+    }
+    let joined = command(&["merge", "a.py.json", "b.py.json"]);
+    fs::write(demo.0.join("joined.json"), joined.to_string()).unwrap();
+    let diff = command(&["diff", "joined.json", "joined.json", "--format", "json"]);
+    assert_eq!(diff["comparable"], true, "{diff}");
+    assert_eq!(diff["warnings"], json!([]), "{diff}");
+    let changes = diff["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{diff}");
+    for (name, file, caller) in [
+        ("MD5", "a.py", "a.checksum"),
+        ("SHA-256", "b.py", "b.checksum"),
+    ] {
+        assert!(
+            changes.iter().any(|v| v["state"] == "stayed"
+                && v["algorithm"] == name
+                && v["caller"] == caller
+                && v["location"] == file),
+            "{diff}"
+        );
+        let asset = joined["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap();
+        let id = asset["evidence"]["occurrences"][0]["bom-ref"]
+            .as_str()
+            .unwrap();
+        assert!(
+            id.contains("checksum") && id.ends_with(asset["bom-ref"].as_str().unwrap()),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn merge_rejects_conflicting_algorithms_even_when_the_package_matches() {
+    let doc = |name: &str, primitive: &str| {
+        json!({
+        "bomFormat":"CycloneDX","specVersion":"1.7","version":1,
+        "components":[{"type":"cryptographic-asset","name":name,"purl":"pkg:cargo/example@1",
+        "cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":primitive}}}]
+    }).to_string()
+    };
+    for other in [doc("SHA-224", "hash"), doc("SHA-256", "mac")] {
+        let answer = oyzu_cbom::merge::pair(doc("SHA-256", "hash").as_bytes(), other.as_bytes());
+        assert!(answer.is_err(), "{answer:?}");
+    }
+}
+
+#[test]
+fn merge_primary_file_keeps_the_native_path_for_comparison() {
+    let demo = Demo::new("merge-primary");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .current_dir(&demo.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    fs::write(
+        demo.0.join("a.py"),
+        "import hashlib\ndef checksum(data):\n    return hashlib.sha256(data)\n",
+    )
+    .unwrap();
+    let scan = run(&["scan", "a.py"]);
+    fs::write(demo.0.join("scan.json"), scan.to_string()).unwrap();
+    let file = scan["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "file")
+        .unwrap();
+    for (name, same) in [("Other", false), ("a.py", true), ("Release artifact", true)] {
+        let hashes = if same {
+            file["hashes"].clone()
+        } else {
+            json!([{"alg":"SHA-256","content":"0".repeat(64)}])
+        };
+        let sbom = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"metadata":{"component":{"type":"file","name":name,"bom-ref":"root","hashes":hashes}},"components":[]});
+        fs::write(demo.0.join("sbom.json"), sbom.to_string()).unwrap();
+        let merged = run(&["merge", "sbom.json", "scan.json"]);
+        assert_eq!(merged, run(&["merge", "scan.json", "sbom.json"]));
+        assert_eq!(merged["metadata"]["component"]["name"], name);
+        fs::write(demo.0.join("merged.json"), merged.to_string()).unwrap();
+        assert_eq!(
+            run(&["validate", "merged.json", "--format", "json"])["valid"],
+            true
+        );
+        let diff = run(&["diff", "merged.json", "merged.json", "--format", "json"]);
+        assert_eq!(diff["comparable"], true, "{diff}");
+        assert_eq!(diff["warnings"], json!([]), "{diff}");
+        let changes = diff["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["state"], "stayed");
+        assert_eq!(changes[0]["location"], "a.py");
+        assert_eq!(changes[0]["caller"], "a.checksum");
+    }
+}
+
+#[test]
+fn inventory_tables_keep_every_recorded_artifact_location() {
+    let demo = Demo::new("tables-places");
+    fs::write(
+        demo.0.join("demo.sh"),
+        format!("#!/bin/sh\n{}", "sha256sum input.txt\n".repeat(25)),
+    )
+    .unwrap();
+    for format in ["csv", "markdown", "html"] {
+        let text = stdout(
+            demo.scan(&["--format", format, "demo.sh"])
+                .output()
+                .unwrap(),
+        );
+        let found = if format == "html" {
+            text.matches("class=\"place\">demo.sh:").count()
+        } else {
+            text.lines().filter(|row| row.contains("SHA-256")).count()
+        };
+        assert_eq!(found, 25, "{format}");
+    }
+}
+
+#[test]
+fn inventory_tables_reject_an_ignored_baseline_before_reading() {
+    let demo = Demo::new("tables-baseline");
+    for format in ["csv", "html"] {
+        let output = demo
+            .scan(&[
+                "--baseline",
+                "missing.cdx.json",
+                "--format",
+                format,
+                "demo.sh",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{format}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--baseline"));
+        assert!(output.stdout.is_empty());
+    }
+}

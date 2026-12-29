@@ -83,6 +83,9 @@ impl Files {
 }
 
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    if super::groovy::matches(file.name()) {
+        return super::groovy::read(into, file);
+    }
     let text = std::str::from_utf8(file.bytes);
     let text = text.map_err(|_| "is not text that can be read")?;
     if into.java.program.is_full() {

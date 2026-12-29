@@ -1929,6 +1929,55 @@ fn what_ansible_does_is_read_as_its_modules_have_it() {
 }
 
 #[test]
+fn release_signing_steps_name_only_explicit_choices() {
+    for (command, expected) in [
+        ("cosign sign image", "cosign"),
+        ("gpg --sign --digest-algo SHA256 app", "SHA-256"),
+        ("signtool sign /fd SHA384 app.exe", "SHA-384"),
+        (
+            "codesign --sign identity --digest-algorithm sha256 app",
+            "SHA-256",
+        ),
+        ("openssl dgst -sha512 -sign private.pem app", "SHA-512"),
+    ] {
+        let answer = scan("sign.sh", command);
+        assert!(answer.to_string().contains(expected), "{answer}");
+        assert!(unread(&answer).contains("signing key"), "{answer}");
+    }
+    for (command, expected) in [
+        (
+            "jarsigner -sigalg SHA256withRSA -digestalg SHA384 app.jar alias",
+            "RSASSA-PKCS1",
+        ),
+        ("minisign -S -m file", "Ed25519"),
+    ] {
+        let answer = scan("sign.sh", command);
+        assert!(names(&answer).contains(&expected), "{answer}");
+    }
+    let text="jobs:\n  release:\n    steps:\n      - uses: actions/attest@v4\n      - run: jarsigner -storepass SECRET -sigalg SHA256withRSA f.jar alias\n";
+    let answer = written(".github/workflows/sign.yml", text);
+    assert!(
+        answer.contains("actions/attest")
+            && answer.contains("RSASSA-PKCS1")
+            && !answer.contains("SECRET"),
+        "{answer}"
+    );
+    let answer = scan(
+        ".gitlab-ci.yml",
+        "sign:\n  script:\n    - cosign sign-blob artifact\n",
+    );
+    assert!(unread(&answer).contains("cosign"), "{answer}");
+    for name in [
+        "cosign verify app",
+        "minisign -V -m app",
+        "jarsigner -verify file.jar",
+        "echo 'cosign sign image'",
+    ] {
+        assert!(!unread(&scan("script.sh", name)).contains("signing key"));
+    }
+}
+
+#[test]
 #[rustfmt::skip]
 fn what_scripts_of_windows_do_is_read() {
     let tls = r"HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL";
@@ -2698,50 +2747,29 @@ fn system_crypto_policy_does_not_use_disabled_algorithms() {
 }
 
 #[test]
-fn release_signing_steps_name_only_explicit_choices() {
-    for (command, expected) in [
-        ("cosign sign image", "cosign"),
-        ("gpg --sign --digest-algo SHA256 app", "SHA-256"),
-        ("signtool sign /fd SHA384 app.exe", "SHA-384"),
-        (
-            "codesign --sign identity --digest-algorithm sha256 app",
-            "SHA-256",
-        ),
-        ("openssl dgst -sha512 -sign private.pem app", "SHA-512"),
-    ] {
-        let answer = scan("sign.sh", command);
-        assert!(answer.to_string().contains(expected), "{answer}");
-        assert!(unread(&answer).contains("signing key"), "{answer}");
+fn vpn_late_peer_in_plain_profile() {
+    let many = format!("[Interface]\n{}[Peer]\n", "# comment\n".repeat(1100));
+    let answer = scan("wg0.conf", &many);
+    for name in ["X25519", "ChaCha20-Poly1305", "BLAKE2s"] {
+        assert_eq!(
+            places(&answer, name),
+            [("[Peer]".to_owned(), 1102)],
+            "{answer}"
+        );
     }
-    for (command, expected) in [
-        (
-            "jarsigner -sigalg SHA256withRSA -digestalg SHA384 app.jar alias",
-            "RSASSA-PKCS1",
-        ),
-        ("minisign -S -m file", "Ed25519"),
-    ] {
-        let answer = scan("sign.sh", command);
-        assert!(names(&answer).contains(&expected), "{answer}");
-    }
-    let text="jobs:\n  release:\n    steps:\n      - uses: actions/attest@v4\n      - run: jarsigner -storepass SECRET -sigalg SHA256withRSA f.jar alias\n";
-    let answer = written(".github/workflows/sign.yml", text);
-    assert!(
-        answer.contains("actions/attest")
-            && answer.contains("RSASSA-PKCS1")
-            && !answer.contains("SECRET"),
-        "{answer}"
-    );
-    let answer = scan(
-        ".gitlab-ci.yml",
-        "sign:\n  script:\n    - cosign sign-blob artifact\n",
-    );
-    assert!(unread(&answer).contains("cosign"), "{answer}");
-    for name in [
-        "cosign verify app",
-        "minisign -V -m app",
-        "jarsigner -verify file.jar",
-        "echo 'cosign sign image'",
-    ] {
-        assert!(!unread(&scan("script.sh", name)).contains("signing key"));
+    let unrelated = scan("app.conf", "[Interface]\nMode=local\n");
+    assert!(places(&unrelated, "X25519").is_empty());
+}
+
+#[test]
+fn vpn_tabbed_kerberos_includes_stay_unread() {
+    for key in ["include", "includedir"] {
+        let text =
+            format!("{key}\tPRIVATE_MARKER\n[libdefaults]\npermitted_enctypes = aes128-cts\n");
+        let answer = scan("krb5.conf", &text);
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("refers to other Kerberos settings"));
+        assert!(!places(&answer, "AES-128").is_empty());
+        assert!(!written("krb5.conf", &text).contains("PRIVATE_MARKER"));
     }
 }

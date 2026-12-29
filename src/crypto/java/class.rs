@@ -203,8 +203,39 @@ impl<'a> Class<'a> {
         }
         class.fields = class.members(&mut reader)?;
         class.methods = class.members(&mut reader)?;
+        class.named.source = class.source_name(Reader::new(&bytes[reader.at..]));
         class.bindings = class.bindings(&mut reader).unwrap_or_default();
         Some(class)
+    }
+
+    // JVMS 21 §4.7.10. Groovy can compile get.groovy to G.class.
+    // Only an unambiguous basename may contribute to a source join.
+    fn source_name(&self, mut attributes: Reader<'a>) -> Option<String> {
+        let mut source = None;
+        for _ in 0..attributes.u2()? {
+            self.budget.spend(16)?;
+            let attribute = self.text(attributes.u2()?);
+            let length = attributes.u4()? as usize;
+            let mut content = Reader::new(attributes.take(length)?);
+            if attribute != Some("SourceFile") {
+                continue;
+            }
+            if length != 2 || source.is_some() {
+                return None;
+            }
+            let file = self.text(content.u2()?)?;
+            if file.len() > 200
+                || !super::groovy::matches(file)
+                || file.starts_with('.')
+                || !file
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return None;
+            }
+            source = Some(file.to_owned());
+        }
+        source
     }
 
     fn bindings(&self, reader: &mut Reader<'a>) -> Option<Vec<Binding>> {

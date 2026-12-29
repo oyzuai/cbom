@@ -188,6 +188,123 @@ fn address(bytes: &[u8]) -> Option<(Class, Option<&str>)> {
     Some((kind, text))
 }
 
+/// In an ELF module addresses have not been assigned yet. Pair the literal
+/// relocation into the first argument with the very next direct call or tail
+/// jump. Other instruction sequences and architectures stay unread.
+pub(super) fn module(
+    into: &mut Cryptography,
+    file: &File,
+    object: &object::File,
+    evidence: Evidence,
+    wanted: &mut std::collections::BTreeSet<&str>,
+) -> Result<(), &'static str> {
+    use object::{elf, ObjectSymbol, RelocationFlags, RelocationTarget};
+    if object.architecture() != object::Architecture::X86_64 || !object.is_little_endian() {
+        return Err(kernel::UNREAD);
+    }
+    let mut room = 65_536usize;
+    for section in object.sections() {
+        file.budget.spend(64).ok_or(SPENT)?;
+        if section.kind() != SectionKind::Text {
+            continue;
+        }
+        let code = section.data().map_err(|_| kernel::UNREAD)?;
+        // ELF relocation records need not be sorted. GCC can emit tail
+        // jumps after all the other relocations in the section.
+        let mut relocations = BTreeMap::new();
+        for (offset, change) in section.relocations() {
+            file.budget.spend(128).ok_or(SPENT)?;
+            room = room.checked_sub(1).ok_or(SPENT)?;
+            if relocations.insert(offset, change).is_some() {
+                return Err(kernel::UNREAD);
+            }
+        }
+        let mut previous = None;
+        for (offset, change) in relocations {
+            let prior = previous.take();
+            let at = usize::try_from(offset).map_err(|_| kernel::UNREAD)?;
+            if code.get(at..).is_none_or(|rest| rest.len() < 4) {
+                return Err(kernel::UNREAD);
+            }
+            let RelocationTarget::Symbol(index) = change.target() else {
+                continue;
+            };
+            let RelocationFlags::Elf { r_type } = change.flags() else {
+                continue;
+            };
+            let prefix = &code[..at];
+            // mov $literal,%rdi or lea literal(%rip),%rdi
+            let adjust = match r_type {
+                elf::R_X86_64_32S if prefix.ends_with(&[0x48, 0xc7, 0xc7]) => Some(0),
+                // Only unprefixed mov $literal,%edi. A REX or operand-size
+                // prefix can change the register or the immediate width.
+                elf::R_X86_64_32
+                    if prefix.ends_with(&[0xbf])
+                        && !matches!(prefix.iter().rev().nth(1), Some(0x40..=0x4f | 0x66)) =>
+                {
+                    Some(0)
+                }
+                elf::R_X86_64_PC32 if prefix.ends_with(&[0x48, 0x8d, 0x3d]) => Some(4),
+                _ => None,
+            };
+            if let Some(adjust) = adjust {
+                previous = Some((at + 4, index, change.addend().checked_add(adjust)));
+                continue;
+            }
+            if !matches!(r_type, elf::R_X86_64_PLT32 | elf::R_X86_64_PC32)
+                || !matches!(prefix.last(), Some(0xe8 | 0xe9))
+                || change.addend() != -4
+            {
+                continue;
+            }
+            let callee = object.symbol_by_index(index).map_err(|_| kernel::UNREAD)?;
+            if !callee.is_undefined() {
+                continue;
+            }
+            let name = super::calls::name(&callee, file.bytes.len(), file.budget).ok_or(SPENT)?;
+            if !name.starts_with("crypto_alloc_") || super::function(name).is_none() {
+                continue;
+            }
+            let text = prior.and_then(|(end, target, addend)| {
+                if end != at - 1 {
+                    return None;
+                }
+                let symbol = object.symbol_by_index(target).ok()?;
+                let data = object.section_by_index(symbol.section_index()?).ok()?;
+                if !matches!(
+                    data.kind(),
+                    SectionKind::ReadOnlyData | SectionKind::ReadOnlyString
+                ) {
+                    return None;
+                }
+                let start = usize::try_from(symbol.address().checked_add_signed(addend?)?).ok()?;
+                let bytes = data.data().ok()?.get(start..)?;
+                let len = bytes
+                    .iter()
+                    .take(kernel::MAX_TEXT + 1)
+                    .position(|b| *b == 0)?;
+                std::str::from_utf8(&bytes[..len]).ok()
+            });
+            wanted.remove(name);
+            if let Some(text) = text {
+                if let Some(selection) = kernel::literal(text, None, file.budget)? {
+                    kernel::found(into, file, selection, evidence, None, name, text);
+                    continue;
+                }
+                if kernel::checksum(text) {
+                    continue;
+                }
+            }
+            into.missed(file.path, kernel::UNREAD);
+        }
+    }
+    if wanted.is_empty() {
+        Ok(())
+    } else {
+        Err(kernel::UNREAD)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

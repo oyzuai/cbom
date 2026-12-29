@@ -47,6 +47,10 @@
       {"name": "BLAKE2s", "kind": "digest", "evidence": "linked"},
       {"name": "scrypt", "kind": "password", "evidence": "linked"}
     ],
+    "kernel-module": [
+      {"name": "AES-CBC", "kind": "cipher", "evidence": "own-call"},
+      {"name": "HMAC-SHA-256", "kind": "digest", "evidence": "own-call"}
+    ],
     "linux-kernel": [
       {"name": "AES-CBC", "kind": "cipher", "in": "cipher.c"},
       {"name": "HMAC-SHA-1", "kind": "digest", "in": "digest.cpp"},
@@ -3916,6 +3920,14 @@
       "coverage": "covered"
     },
     {
+      "artifact": "kernel-module.ko",
+      "stack": "Linux kernel cryptography",
+      "shape": "x86-64 ELF module with direct allocator relocations",
+      "planted": ["kernel-module"],
+      "coverage": "partial",
+      "unread": ["has code of its own"]
+    },
+    {
       "artifact": "linux-kernel-source.tar",
       "stack": "Linux kernel cryptography",
       "shape": "C, C++, Rust, Go and Python sources using AF_ALG",
@@ -7647,10 +7659,26 @@
       ]
     },
     {
+      "artifact": "cbom_planted.erl",
+      "stack": "Elixir and Erlang",
+      "shape": "Erlang source of the BEAM module",
+      "source": true,
+      "planted": ["beam"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "cbom_planted.beam",
       "stack": "Elixir and Erlang",
       "shape": "BEAM module",
       "planted": ["beam"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cbom_indirect.ex",
+      "stack": "Elixir and Erlang",
+      "shape": "Elixir source with apply and capture syntax",
+      "source": true,
+      "planted": ["beam-indirect"],
       "coverage": "covered"
     },
     {
@@ -7701,8 +7729,7 @@
       "stack": "Elixir and Erlang",
       "shape": "Hex package with a BEAM module and source",
       "planted": ["beam@cbom_planted.beam"],
-      "coverage": "partial",
-      "unread": ["source code is not read yet"]
+      "coverage": "covered"
     },
     {
       "artifact": "joined-kotlin.jar",
@@ -7797,6 +7824,11 @@
     {"artifact": "secret-generators-clean.zip", "stack": "Generators used for secrets", "shape": "Clean source ZIP", "planted": [], "coverage": "covered"}
   ],
   "joined": [
+    {
+      "stack": "Groovy",
+      "source": "groovy",
+      "artifact": "groovy40-get.jar"
+    },
     {
       "stack": "C#",
       "source": "csharp",
