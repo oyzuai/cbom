@@ -2271,6 +2271,12 @@ the lists under the table say what is known to go wrong.
          \x20 that moved a library below a name of its own, can hide the library.\n\
          - Android code in the assets of an app, which the app may load by itself, is\n\
          \x20 taken for a part of the app.\n\
+         - [Upstream post-quantum releases](knowledge/pq-releases.json) report documented\n\
+         \x20 capabilities for exact reviewed versions of OpenSSL and AWS-LC native banners,\n\
+         \x20 rustls crates and Java bcprov-jdk18on or bcprov-jdk15to18 packages. Other\n\
+         \x20 table entries are reference data for review. Build options,\n\
+         \x20 provider selection and distribution backports may change availability. A missing\n\
+         \x20 row or empty field means unknown. Availability alone never creates a finding.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
          - Java that opens an address is known by a list of what does that in Java\n\

@@ -695,6 +695,12 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   that moved a library below a name of its own, can hide the library.
 - Android code in the assets of an app, which the app may load by itself, is
   taken for a part of the app.
+- [Upstream post-quantum releases](knowledge/pq-releases.json) report documented
+  capabilities for exact reviewed versions of OpenSSL and AWS-LC native banners,
+  rustls crates and Java bcprov-jdk18on or bcprov-jdk15to18 packages. Other
+  table entries are reference data for review. Build options,
+  provider selection and distribution backports may change availability. A missing
+  row or empty field means unknown. Availability alone never creates a finding.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
 - Java that opens an address is known by a list of what does that in Java
