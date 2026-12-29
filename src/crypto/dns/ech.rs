@@ -2,7 +2,7 @@
 
 use super::{
     character_bytes, found, missed,
-    zone::{base64_digits, number},
+    zone::{number, strict_base64_len},
     Cryptography, File,
 };
 use crate::crypto::{
@@ -197,7 +197,7 @@ pub(super) fn read(
         let decoded;
         let payload = if wire {
             Some(bytes.as_slice())
-        } else if base64_digits(bytes.iter().copied()) {
+        } else if strict_base64_len(bytes.iter().copied()).is_some() {
             decoded = material::base64(&bytes);
             decoded.as_deref()
         } else {
