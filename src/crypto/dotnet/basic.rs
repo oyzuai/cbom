@@ -2834,6 +2834,7 @@ fn builtin(part: Part<'_>) -> Option<Word> {
         "byte" => Some(BYTE),
         "char" => Some(CHAR),
         "integer" => Some(INT),
+        "long" => Some(LONG_TYPE),
         "object" => Some(OBJECT),
         "string" => Some(STRING),
         _ => None,

@@ -2948,8 +2948,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             FLOAT_DIV
                 if !left.is_choice
                     && !right.is_choice
-                    && matches!(left.of.is, Is::Outside(INT) | Is::Unknown)
-                    && matches!(right.of.is, Is::Outside(INT) | Is::Unknown)
+                    && left.of.arrays == 0
+                    && right.of.arrays == 0
+                    && matches!(left.of.is, Is::Outside(INT | LONG_TYPE) | Is::Unknown)
+                    && matches!(right.of.is, Is::Outside(INT | LONG_TYPE) | Is::Unknown)
                     && a.unsigned_abs() <= 1 << 53
                     && b.unsigned_abs() <= 1 << 53
                     && a.checked_rem(b) == Some(0) =>

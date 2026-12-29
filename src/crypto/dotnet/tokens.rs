@@ -53,7 +53,7 @@ words! {
     INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove" RAISE "raise"
     BOOL "bool" STRING "string" INT "int" BYTE "byte" OBJECT "object" CHAR "char" INVOKE "Invoke"
     ALIAS "alias" EXTENSION "extension" ASSEMBLY "assembly" CTOR ".ctor"
-    LONG "\0"
+    LONG "\0" LONG_TYPE "\0long"
 }
 /// Up to here they can't be names of anything else.
 fn is_reserved(word: Word) -> bool {
@@ -108,7 +108,10 @@ pub(super) fn is_free(word: Word) -> bool {
 
 /// Whether the language has a type by this name.
 pub(super) fn is_built_in(word: Word) -> bool {
-    matches!(word, BOOL | STRING | INT | BYTE | OBJECT | CHAR | VOID)
+    matches!(
+        word,
+        BOOL | STRING | INT | LONG_TYPE | BYTE | OBJECT | CHAR | VOID
+    )
 }
 
 /// Every name and text once.
