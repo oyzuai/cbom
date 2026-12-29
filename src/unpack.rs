@@ -106,7 +106,7 @@ impl Room {
 
 const ATTRIBUTES: &str = "are extended attributes, which are not read yet";
 
-fn attribute_name(file: &str, name: &str) -> String {
+pub(crate) fn attribute_name(file: &str, name: &str) -> String {
     match (file, name) {
         ("", name) => format!("(attribute {name})"),
         (file, "") => format!("{file} (attributes)"),
@@ -115,7 +115,7 @@ fn attribute_name(file: &str, name: &str) -> String {
 }
 
 /// Give out what is known of an extended attribute by its value.
-fn show_attribute(file: &str, name: &str, value: Vec<u8>, out: &mut dyn Out) {
+pub(crate) fn show_attribute(file: &str, name: &str, value: Vec<u8>, out: &mut dyn Out) {
     let path = attribute_name(file, name);
     match attribute::<()>(name, value) {
         tree::Node::Unread(reason) => out.missed(&path, reason),

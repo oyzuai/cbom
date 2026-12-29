@@ -2145,8 +2145,7 @@ the lists under the table say what is known to go wrong.
          \x20 and the tables of numbers in an msi, can be made to hold something (#80,\n\
          \x20 #114). So can the times, numbers and marks that a file system keeps of each file\n\
          \x20 (#115).\n\
-         - Extended attributes that a tar has of its files aren't told (#49), nor the sums that\n\
-         \x20 packages keep of their files (#32).\n\
+         - The sums that packages keep of their files aren't told (#32).\n\
          - On Windows, a file that someone else changes while it is read, and then gives its\n\
          \x20 old time, can have the digest of other contents than those that were read (#67).\n\
          \n\
@@ -2236,7 +2235,6 @@ the lists under the table say what is known to go wrong.
          \x20 looked at. Nor is what APFS keeps of older states of the disk, and of which\n\
          \x20 blocks are free. What stands behind the end of a file in its last block is\n\
          \x20 looked at in the file systems of macOS only.\n\
-         - The extended attributes that a tar has of its files are not looked at.\n\
          - What stands between the files that .NET, Bun, Deno or Node pack into a program,\n\
          \x20 the names that an old Windows program keeps for debugging, and the numbers in\n\
          \x20 the tables of an msi are not files, and nothing says that they weren't read.\n\

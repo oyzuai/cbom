@@ -559,8 +559,7 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   and the tables of numbers in an msi, can be made to hold something (#80,
   #114). So can the times, numbers and marks that a file system keeps of each file
   (#115).
-- Extended attributes that a tar has of its files aren't told (#49), nor the sums that
-  packages keep of their files (#32).
+- The sums that packages keep of their files aren't told (#32).
 - On Windows, a file that someone else changes while it is read, and then gives its
   old time, can have the digest of other contents than those that were read (#67).
 
@@ -651,7 +650,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   looked at. Nor is what APFS keeps of older states of the disk, and of which
   blocks are free. What stands behind the end of a file in its last block is
   looked at in the file systems of macOS only.
-- The extended attributes that a tar has of its files are not looked at.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program,
   the names that an old Windows program keeps for debugging, and the numbers in
   the tables of an msi are not files, and nothing says that they weren't read.

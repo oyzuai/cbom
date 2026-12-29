@@ -1116,6 +1116,14 @@ impl Walk<'_, '_> {
             }
             match entry {
                 Entry::File(_, _) => unreachable!(),
+                Entry::Attribute(key, Some(value)) => {
+                    let mut files = Files::new(self, archive, depth);
+                    unpack::show_attribute(name, key, value, &mut files);
+                }
+                Entry::Attribute(key, None) => {
+                    let path = unpack::attribute_name(name, key);
+                    self.inner(archive, &path, Some(DAMAGED), &mut io::empty(), depth);
+                }
                 Entry::Missed(reason) => {
                     self.inner(archive, name, Some(reason), &mut io::empty(), depth);
                 }

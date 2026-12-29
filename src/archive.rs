@@ -127,6 +127,8 @@ fn number(field: &[u8]) -> Option<u64> {
 /// What there is by a name.
 pub enum Entry<'a> {
     File(&'a mut dyn Read, u64),
+    /// A file's extended attribute, or a value that could not be decoded.
+    Attribute(&'a str, Option<Vec<u8>>),
     /// Why it can't be read.
     Missed(&'static str),
     /// A folder, or something else that has no contents.
@@ -159,6 +161,9 @@ struct About {
     size: Option<u64>,
     holes: bool,
     link: Option<String>,
+    // Some writers give each attribute twice, once in each form.
+    extra: std::collections::BTreeSet<(String, Option<Vec<u8>>)>,
+    kept: usize,
 }
 
 /// Everything in the input is shown, or reported: also what stands behind the
@@ -172,6 +177,7 @@ pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
             None => match next(input)? {
                 Some(block) => block,
                 // Some writers leave out the empty blocks at the end.
+                None if !about.extra.is_empty() => return Err(damaged()),
                 None => return Ok(()),
             },
         };
@@ -204,8 +210,14 @@ pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
                     }
                 }
                 b'x' => attributes(&text, &mut about)?,
-                // What holds for the whole archive.
-                _ => {}
+                // What holds for the whole archive need only be read once.
+                _ => {
+                    let mut global = About::default();
+                    attributes(&text, &mut global)?;
+                    for (key, value) in global.extra {
+                        each("(global)", Entry::Attribute(&key, value));
+                    }
+                }
             }
             continue;
         }
@@ -214,9 +226,18 @@ pub fn tar(input: &mut dyn Read, each: &mut Each) -> io::Result<()> {
             size,
             holes,
             link,
+            extra,
+            ..
         } = std::mem::take(&mut about);
         let size = size.unwrap_or(stated);
         let name = name.unwrap_or_else(|| short_name(&block));
+        // A long path must not be copied once for each of many small attributes.
+        if name.len().saturating_mul(extra.len()) > MAX_NAMES {
+            return Err(damaged());
+        }
+        for (key, value) in extra {
+            each(name.trim_end_matches('/'), Entry::Attribute(&key, value));
+        }
         if matches!(kind, b'1' | b'2') {
             let link = link.unwrap_or_else(|| self::text(&block[157..257]));
             // The one kind leads to another entry, by its whole name.
@@ -315,10 +336,63 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
             about.size = Some(stated.and_then(|s| s.parse().ok()).ok_or_else(damaged)?);
         } else if line.starts_with(b"GNU.sparse.") {
             about.holes = true;
+        } else if line.starts_with(b"SCHILY.xattr.") || line.starts_with(b"LIBARCHIVE.xattr.") {
+            about.kept += length;
+            if about.kept > MAX_ATTRIBUTES as usize {
+                return Err(damaged());
+            }
+            let equal = line.iter().position(|b| *b == b'=').ok_or_else(damaged)?;
+            let (key, value) = (&line[..equal], &line[equal + 1..]);
+            let pair = if let Some(key) = key.strip_prefix(b"SCHILY.xattr.") {
+                (
+                    String::from_utf8_lossy(key).into_owned(),
+                    Some(value.to_vec()),
+                )
+            } else {
+                let key = key.strip_prefix(b"LIBARCHIVE.xattr.").ok_or_else(damaged)?;
+                (attribute_key(key), attribute_value(value))
+            };
+            about.extra.insert(pair);
         }
         text = &text[length..];
     }
     Ok(())
+}
+
+/// Libarchive writes special bytes of a name as a percent sign and two hex digits.
+fn attribute_key(mut key: &[u8]) -> String {
+    let mut name = Vec::with_capacity(key.len());
+    while let Some((&byte, rest)) = key.split_first() {
+        if let [b'%', a, b, tail @ ..] = key {
+            let digit = |byte: u8| char::from(byte).to_digit(16);
+            if let (Some(high), Some(low)) = (digit(*a), digit(*b)) {
+                name.push((high * 16 + low) as u8);
+                key = tail;
+                continue;
+            }
+        }
+        name.push(byte);
+        key = rest;
+    }
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+/// Libarchive omits the padding. Never accept just the part before a stray '='.
+fn attribute_value(value: &[u8]) -> Option<Vec<u8>> {
+    let digits = value
+        .strip_suffix(b"==")
+        .or_else(|| value.strip_suffix(b"="))
+        .unwrap_or(value);
+    if digits.len() != value.len() && digits.len().next_multiple_of(4) != value.len() {
+        return None;
+    }
+    if !digits
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    {
+        return None;
+    }
+    crate::crypto::base64(digits)
 }
 
 /// The largest libraries have some ten.

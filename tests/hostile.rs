@@ -3330,6 +3330,60 @@ fn what_a_tar_says_of_the_next_entry_holds_until_then() {
 }
 
 #[test]
+fn a_tar_shows_extended_attributes_of_files_and_folders() {
+    let certificate = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let encoded: String = certificate
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    for header in [
+        line("SCHILY.xattr.user.cert", &certificate),
+        line(
+            "LIBARCHIVE.xattr.user%2Ecert",
+            encoded.trim_end_matches('='),
+        ),
+    ] {
+        let path = line("path", "in/a");
+        let bytes = tar(&[
+            ("x", b'x', &header),
+            ("x", b'x', &path),
+            ("file", b'0', b""),
+        ]);
+        let answer = scan("a.tar", &bytes, Limits::default());
+        let findings = answer["findings"].to_string();
+        assert!(findings.contains(r#""kind":"certificate""#), "{answer}");
+        assert!(findings.contains("in/a (attribute user.cert)"), "{answer}");
+    }
+    let header = [
+        line("SCHILY.xattr.security.ima", "\x03\0\n="),
+        line("LIBARCHIVE.xattr.security.evm", "BQ=="),
+        line("LIBARCHIVE.xattr.user.bad", "a=bad"),
+    ]
+    .concat();
+    let bytes = tar(&[
+        ("x", b'x', &header),
+        ("dir/", b'5', b""),
+        ("A.class", b'0', &md5()),
+    ]);
+    is_found("a.tar", &bytes);
+    for key in ["security.ima", "security.evm"] {
+        is_reported(
+            "a.tar",
+            &bytes,
+            &format!("dir (attribute {key}): is a signature"),
+        );
+    }
+    is_reported("a.tar", &bytes, "dir (attribute user.bad):");
+    let global = line("LIBARCHIVE.xattr.security.ima", "Aw");
+    let bytes = tar(&[("global", b'g', &global), ("file", b'0', b"")]);
+    is_reported(
+        "a.tar",
+        &bytes,
+        "(global) (attribute security.ima): is a signature",
+    );
+}
+
+#[test]
 fn a_zip_that_names_two_files_the_same_says_so() {
     let bytes = zip(&[("a/A.class", &md5()), ("a/B.class", b"")]);
     let bytes = made::renamed(bytes, "a/B.class", "a/A.class");
