@@ -1,6 +1,32 @@
 //! Artifacts that are broken, or made to break what reads them.
 
 #[test]
+fn scan_json_bounds_escaped_paths_and_preserves_unread_reasons() {
+    let root = folder("json-pages");
+    let nested = root.join("雪".repeat(70)).join("山".repeat(70));
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        nested.join("ignore\u{202e} me.sh"),
+        "sha256sum x\n".repeat(80),
+    )
+    .unwrap();
+    fs::write(root.join("bad\u{202e}.jar"), b"PK\x03\x04").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.len() <= 16384);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains('\u{202e}'));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value["next"].is_number());
+    let rows = value["records"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["shortened"] == true));
+    assert!(rows.iter().any(|r| r["unread"].is_string()));
+}
+
+#[test]
 fn validate_cyclonedx_bounds_work_and_diagnostics() {
     let folder = folder("validate-limits");
     let path = folder.join("bill.json");

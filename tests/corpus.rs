@@ -2170,6 +2170,9 @@ the lists under the table say what is known to go wrong.
          \x20 reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of\n\
          \x20 nesting or 128 bytes per field name. Depth-weighted work is bounded and\n\
          \x20 at most 100 errors and a truncation notice are printed. See [validation](docs/output.md).\n\
+         - Plain scan JSON pages list coverage, unread reasons and recorded places.\n\
+         \x20 Each page is at most 16 KiB. Fields longer than 384 bytes are shortened\n\
+         \x20 and marked. Use CycloneDX for full details.\n\
          - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
          \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
          \x20 in properties. See [the output formats](docs/output.md).\n\
