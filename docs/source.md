@@ -326,6 +326,11 @@ For an attributed call, the same component records the call location and
 `named-and-used`. The diff pairs unique versions of the same package in the
 same lock file. It leaves multiple simultaneous versions unpaired.
 
+An exact declaration must agree with its lock entry. The reader also checks
+simple Cargo requirements and npm caret or tilde ranges with three numbers.
+If the version conflicts or a range cannot be checked, the declaration and
+pin remain separate and the pin alone cannot identify a call.
+
 The readers follow these package manager records.
 
 * npm CLI 10 package-lock formats 1–3, Yarn Classic 1 and Berry 4 version

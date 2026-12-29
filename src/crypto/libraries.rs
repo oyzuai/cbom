@@ -47,18 +47,20 @@ pub(super) enum Origin {
     Assembly,
     Banner,
     Locked(u32),
+    /// A declaration retained because a pin could not be reconciled with it.
+    Unresolved,
 }
 
 impl Origin {
     fn declared(self) -> bool {
         matches!(
             self,
-            Self::Declared | Self::Development | Self::Alias | Self::Locked(_)
+            Self::Declared | Self::Development | Self::Alias | Self::Locked(_) | Self::Unresolved
         )
     }
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 struct Claim {
     kind: Kind,
     package: String,
@@ -721,7 +723,7 @@ impl Inventory {
     fn cargo_version(&self, claim: &Claim) -> Option<&LockedPackage> {
         if claim.kind != Kind::Cargo
             || !claim.origin.declared()
-            || matches!(claim.origin, Origin::Locked(_))
+            || matches!(claim.origin, Origin::Locked(_) | Origin::Unresolved)
         {
             return None;
         }
@@ -890,7 +892,7 @@ impl Inventory {
                 unread.get_or_insert_with(|| claim.path.clone());
                 break;
             };
-            if imported && !matches!(claim.origin, Origin::Locked(_)) {
+            if imported && !matches!(claim.origin, Origin::Locked(_) | Origin::Unresolved) {
                 continue;
             }
             if !imported
@@ -1035,6 +1037,9 @@ impl Inventory {
                 }
                 if claim.origin.declared() && is_apart {
                     continue;
+                }
+                if claim.origin == Origin::Unresolved && calls_it(claim) {
+                    return Some(Attribution::Uncertain);
                 }
                 if claim.origin.declared()
                     && claim.kind == Kind::Cargo

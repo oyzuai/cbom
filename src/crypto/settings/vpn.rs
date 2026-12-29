@@ -177,7 +177,10 @@ pub(super) fn kerberos(reader: &mut Reader, text: &str) {
             section = row;
             return;
         }
-        if row.starts_with("include ") || row.starts_with("includedir ") {
+        if matches!(
+            row.split_ascii_whitespace().next(),
+            Some("include" | "includedir")
+        ) {
             return reader.missed("", line, "refers to other Kerberos settings");
         }
         let (key, value) = row.split_once('=').unwrap_or((row, ""));

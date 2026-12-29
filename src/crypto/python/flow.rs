@@ -1111,7 +1111,7 @@ impl<'p> Program<'p> {
         let objects = self.terms(module, of);
         let is_text = matches!(name, "lower" | "upper" | "strip");
         let fits = |term: &Term| match term {
-            Term::Text(_) => is_text,
+            Term::Text(_) | Term::EnumText(_, true) => is_text,
             Term::Many(..) => !is_text,
             _ => false,
         };
@@ -1124,7 +1124,7 @@ impl<'p> Program<'p> {
         let args = &self.modules[module as usize].calls[call as usize].args;
         for term in objects.iter() {
             match (*term, name) {
-                (Term::Text(text), _) => {
+                (Term::Text(text) | Term::EnumText(text, true), _) => {
                     let text = self.names.text(text);
                     let text = match name {
                         "lower" => text.to_lowercase(),
@@ -1428,7 +1428,9 @@ impl<'p> Program<'p> {
             let mut next = Vec::new();
             for term in terms.iter() {
                 let text = match term {
-                    Term::Text(text) => self.names.text(*text).to_owned(),
+                    Term::Text(text) | Term::EnumText(text, true) => {
+                        self.names.text(*text).to_owned()
+                    }
                     Term::Int(number) => number.to_string(),
                     // Lists that are added are one list.
                     Term::Many(..) => {
