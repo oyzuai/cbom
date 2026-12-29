@@ -1,5 +1,4 @@
-//! Parameter selectors in liboqs 0.14.0, wolfSSL 5.8.2 and OpenSSL 3.5.
-//! See docs/native-parameters.md for the header inventory.
+//! Parameter selectors from the library headers listed in docs/native-parameters.md.
 use super::{named, Algorithm, By, Known, Meaning};
 use std::{collections::HashMap, sync::LazyLock};
 
