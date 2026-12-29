@@ -1768,7 +1768,17 @@ impl<'a> Follower<'a> {
                         if member == "getSignatureValue"
                             && self.unit(file).list(about.arguments).is_empty()
                         {
-                            self.signature_value(program, owner)
+                            let receiver = if path.is_empty()
+                                && about.on.is_none()
+                                && about.receiver.is_none()
+                            {
+                                let unit = self.unit(file);
+                                unit.classes[unit.methods[about.method as usize].class as usize]
+                                    .path
+                            } else {
+                                owner
+                            };
+                            self.signature_value(program, receiver)
                         } else {
                             None
                         }
