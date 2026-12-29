@@ -43,6 +43,17 @@ fn markdown_cell(out: &mut String, word: &str) {
     }
 }
 
+fn line(place: &Value) -> Option<u64> {
+    place["line"].as_u64().filter(|n| *n > 0).or_else(|| {
+        // Compiled calls retain the binary location and map to file:line separately.
+        let (file, number) = place["source"].as_str()?.rsplit_once(':')?;
+        if file.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        number.parse().ok().filter(|n| *n > 0)
+    })
+}
+
 pub fn report(artifacts: &[Artifact<'_>], markdown: bool) -> Result<String, String> {
     let mut out = String::new();
     let mut omitted = [0usize; 3];
@@ -114,10 +125,7 @@ pub fn report(artifacts: &[Artifact<'_>], markdown: bool) -> Result<String, Stri
                     combined = format!("{location} ({})", text("source"));
                     &combined
                 };
-                let line = place["line"]
-                    .as_u64()
-                    .map(|n| n.to_string())
-                    .unwrap_or_default();
+                let line = line(place).map(|n| n.to_string()).unwrap_or_default();
                 row(
                     [
                         artifact.name,
@@ -143,6 +151,16 @@ pub fn report(artifacts: &[Artifact<'_>], markdown: bool) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_lines_precede_mapped_source_lines() {
+        use serde_json::json;
+        assert_eq!(line(&json!({"line":7, "source":"A.cs:42"})), Some(7));
+        assert_eq!(line(&json!({"line":0, "source":"a:b.cs:42"})), Some(42));
+        for source in ["A.cs", "A.cs:0", "A.cs:unknown", ":42", "A.cs:+2"] {
+            assert_eq!(line(&json!({"source":source})), None);
+        }
+    }
+
     #[test]
     fn formula_prefixes_are_quoted_as_text() {
         for prefix in ["=", "+", "-", "@", "\t", "\r", "\n", "   ="] {

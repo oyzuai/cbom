@@ -103,7 +103,10 @@ fn portable_pdb_cli_uses_only_supplied_symbols_in_either_order() {
                 "{csv}"
             );
             for line in [42, 45] {
-                assert!(csv.contains(&format!("app.dll (Here.cs:{line})")), "{csv}");
+                assert!(
+                    csv.contains(&format!(r#""app.dll (Here.cs:{line})","{line}""#)),
+                    "{csv}"
+                );
             }
         }
     }
@@ -296,7 +299,10 @@ fn embedded_portable_pdb_reports_keep_file_and_assembly() {
     let markdown = table::report(&artifacts, true).unwrap();
     for line in [42, 45] {
         assert!(html.contains(&format!("<small>Here.cs:{line}</small>")));
-        assert!(csv.contains(&format!("app.dll (Here.cs:{line})")), "{csv}");
+        assert!(
+            csv.contains(&format!(r#""app.dll (Here.cs:{line})","{line}""#)),
+            "{csv}"
+        );
         assert!(
             markdown.contains(&format!("Here.cs&#58;{line}")),
             "{markdown}"
