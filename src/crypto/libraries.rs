@@ -912,7 +912,7 @@ impl Inventory {
             unread.get_or_insert(path);
         }
         let Matches {
-            used,
+            mut used,
             calls,
             inferred,
         } = matches;
