@@ -832,35 +832,40 @@ fn tls_names_in_exclusions_and_other_expressions_do_not_break_rules() {
 }
 
 #[test]
-fn a_shared_tls_place_keeps_unread_settings_open() {
+fn unread_tls_settings_remain_open() {
     let files = Files::new("tls-shared-places");
-    for (name, source) in [
+    for (name, source, kept) in [
         (
             "Shared.java",
             "import javax.net.ssl.SSLSocket;\nclass Shared { void configure(SSLSocket s, String[] defaults) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(defaults); } }\n",
+            0,
         ),
         (
             "shared.py",
             "import ssl\ndef configure(use_default, version):\n    return ssl.SSLContext(version) if use_default else ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)\n",
+            0,
         ),
         (
             "shared.c",
             "#include <openssl/ssl.h>\nvoid configure(SSL_CTX *c, int fallback) { SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION); SSL_CTX_set_min_proto_version(c, fallback); }\n",
+            1,
         ),
         (
             "haproxy.cfg",
             "frontend f\n    bind :443 ssl ssl-min-ver TLSv1.2 ssl-min-ver \"${VERSION}\"\n",
+            0,
         ),
         (
             "Shared.cs",
             "using System.Net.Security;\nusing System.Security.Authentication;\nclass Shared { void Configure(SslClientAuthenticationOptions o, SslProtocols p) { o.EnabledSslProtocols = SslProtocols.Tls12; o.EnabledSslProtocols = p; } }\n",
+            0,
         ),
     ] {
         let input = files.write(name, source);
         let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
         assert_eq!(saved, live, "{name}");
         let row = rule(&live, "tls10");
-        assert_eq!(row["kept"], 0, "{name}: {row}");
+        assert_eq!(row["kept"], kept, "{name}: {row}");
         assert!(row["unknown"].as_u64().unwrap() > 0, "{name}: {row}");
     }
 }
