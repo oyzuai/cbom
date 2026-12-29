@@ -428,6 +428,8 @@ const ALGORITHMS: &[Row] = &[
     ("ML-KEM-512", "kem", Some("ML-KEM"), Some("512")),
     ("ML-KEM-768", "kem", Some("ML-KEM"), Some("768")),
     ("MTL-ML-DSA-44", "signature", None, None),
+    // Opportunistic Wireless Encryption, RFC 8110 section 4.
+    ("OWE", "key-agree", None, None),
     ("PBES1", "other", Some("PBES1"), None),
     ("PBES2", "other", Some("PBES2"), None),
     ("PBKDF1", "kdf", Some("PBKDF1"), None),
@@ -446,6 +448,8 @@ const ALGORITHMS: &[Row] = &[
     ("RSAES-PKCS1", "pke", Some("RSAES-PKCS1"), None),
     ("RSASSA-PKCS1", "signature", Some("RSASSA-PKCS1"), None),
     ("RSASSA-PSS", "signature", Some("RSASSA-PSS"), None),
+    // Simultaneous Authentication of Equals, IEEE 802.11-2020 section 12.4.
+    ("SAE", "key-agree", None, None),
     ("SEED", "block-cipher", Some("SEED"), None),
     ("SHA-1", "hash", Some("SHA-1"), None),
     ("SHA-224", "hash", Some("SHA-2"), Some("224")),

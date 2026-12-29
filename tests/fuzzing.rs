@@ -21,6 +21,8 @@ fn every_reader_is_in_a_target() {
         "crypto",
         "cyclonedx",
         "sarif",
+        "html",
+        "table",
         "server/address",
         "server/hello",
         "server/hello_tests",

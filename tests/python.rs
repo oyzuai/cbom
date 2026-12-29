@@ -352,10 +352,11 @@ fn what_cannot_be_told_is_said() {
     );
     is_open("import hashlib\nhashlib.new('sha9')", "not known: sha9");
     is_open("import hashlib\nhashlib.sha9()", "not known yet: sha9");
-    is_open(
+    is(
         "import oqs\noqs.KeyEncapsulation('ML-KEM-768')",
-        "asks oqs for things",
+        &["ML-KEM-768"],
     );
+    is_open("import oqs\noqs.KeyEncapsulation('ML-KEM-999')", chosen);
     is_open(
         "from mycompany_crypto import seal",
         "about cryptography by its name",

@@ -39,6 +39,56 @@ fn check(name: &str, before: &str, programs: &[(&str, [bool; 3])]) {
 }
 
 #[test]
+fn cpp_client_addresses() {
+    let headers = "#include <cpr/cpr.h>\n#include <QNetworkAccessManager>\n";
+    for call in [
+        "cpr::Get(cpr::Url{URL})",
+        "cpr::PostAsync(cpr::Body{body}, cpr::Url(URL))",
+        "manager.get(QNetworkRequest(QUrl(URL)))",
+        "manager.post(QNetworkRequest{QUrl{URL}}, body)",
+    ] {
+        for (address, expected) in [
+            (r#""https://example.org""#, TLS),
+            (r#""http://example.org""#, NOTHING),
+            ("endpoint", OPEN),
+        ] {
+            let program = format!(
+                "void f() {{ QNetworkAccessManager manager;\n{}; }}",
+                call.replace("URL", address)
+            );
+            check("a.cpp", headers, &[(&program, expected)]);
+            if expected == TLS {
+                let result = walk::bytes(
+                    format!("{headers}{program}").as_bytes(),
+                    "a.cpp",
+                    &mut [&mut Cryptography::new([])],
+                    Limits::default(),
+                );
+                let places = &result["findings"]["cryptography"][0]["occurrences"];
+                assert_eq!(places[0]["line"], 4, "{result}");
+            }
+        }
+    }
+    check(
+        "a.cpp",
+        headers,
+        &[
+            (
+                "void f() { QNetworkAccessManager *m; m->get(request); }",
+                OPEN,
+            ),
+            ("void f() { cache.get(key); }", NOTHING),
+            (
+                "void f() { QNetworkAccessManager client; } void g() { client.get(key); }",
+                NOTHING,
+            ),
+            ("void f(QNetworkAccessManager &m) { m.get(request); }", OPEN),
+            (r#"void f() { QUrl url("https://example.org"); }"#, NOTHING),
+        ],
+    );
+}
+
+#[test]
 fn javascript() {
     let programs = [
         ("fetch('https://a.b/c')", TLS),
@@ -487,5 +537,89 @@ fn many_connections_take_no_long_time() {
         let took = started.elapsed();
         eprintln!("{name}: {took:?}");
         assert!(took < limit::seconds(30), "{name}: {took:?}");
+    }
+}
+
+#[test]
+fn native_client_headers_and_connections() {
+    for (header, yes, no) in [
+        (
+            "QSslSocket",
+            "QSslSocket sock; sock.connectToHostEncrypted(host,443)",
+            "QSslSocket sock; sock.connectToHost(host,80)",
+        ),
+        (
+            "QWebSocket",
+            r#"QWebSocket socket; socket.open(QUrl("wss://example.org"))"#,
+            r#"QWebSocket socket; socket.open(QUrl("ws://example.org"))"#,
+        ),
+        (
+            "httplib.h",
+            r#"httplib::Client client("https://example.org")"#,
+            r#"httplib::Client client("http://example.org")"#,
+        ),
+        (
+            "Poco/Net/HTTPSClientSession.h",
+            "Poco::Net::HTTPSClientSession session(host)",
+            "Poco::Net::HTTPClientSession session(host)",
+        ),
+        (
+            "boost/beast/ssl.hpp",
+            "ssl::context ctx(ssl::context::tls_client)",
+            "beast::tcp_stream stream(ioc)",
+        ),
+        (
+            "cpprest/http_client.h",
+            r#"web::http::client::http_client client(U("https://example.org"))"#,
+            r#"web::http::client::http_client client(U("http://example.org"))"#,
+        ),
+        (
+            "libwebsockets.h",
+            "lws_client_connect_info info; info.ssl_connection=LCCSCF_USE_SSL; lws_client_connect_via_info(&info)",
+            "lws_client_connect_info info; info.ssl_connection=0; lws_client_connect_via_info(&info)",
+        ),
+        (
+            "mongoose.h",
+            r#"mg_http_connect(mgr,"https://example.org",cb,0)"#,
+            r#"mg_http_connect(mgr,"http://example.org",cb,0)"#,
+        ),
+        (
+            "grpcpp/grpcpp.h",
+            "grpc::SslCredentials(opts)",
+            "grpc::InsecureChannelCredentials()",
+        ),
+        (
+            "libpq-fe.h",
+            r#"PQconnectdb("host=db sslmode=require")"#,
+            r#"PQconnectdb("host=db sslmode=disable")"#,
+        ),
+        (
+            "mysql/mysql.h",
+            "mysql_ssl_set(conn,key,cert,ca,path,cipher)",
+            "mysql_real_connect(conn,host,user,pass,db,port,sock,0)",
+        ),
+        (
+            "hiredis/hiredis_ssl.h",
+            "redisInitiateSSLWithContext(conn,ctx)",
+            "redisConnect(host,port)",
+        ),
+    ] {
+        let include=format!("#include <{header}>\n");
+        for (body,expected) in [(yes,TLS),(no,NOTHING)] {
+            let program=format!("void f() {{ {body}; }}");
+            check("client.cpp",&include,&[(&program,expected)]);
+        }
+    }
+    for (header, call) in [
+        ("httplib.h", "httplib::Client client(endpoint)"),
+        ("mongoose.h", "mg_ws_connect(mgr, endpoint, cb, 0, nullptr)"),
+        ("libpq-fe.h", "PQconnectdb(config)"),
+        ("QWebSocket", "QWebSocket socket; socket.open(endpoint)"),
+    ] {
+        check(
+            "client.cpp",
+            &format!("#include <{header}>\n"),
+            &[(&format!("void f() {{ {call}; }}"), OPEN)],
+        );
     }
 }

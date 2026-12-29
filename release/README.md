@@ -18,11 +18,17 @@ them into a draft. Nothing is published until an owner publishes the draft.
    ```
    release/build.sh /tmp/release
    release/bills.py /tmp/release
-   { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1; cat /tmp/release/SHA256SUMS; } > action/release.txt
+   version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+   if [ "$version" != "$(head -n 1 action/release.txt)" ]; then
+     cp action/release.txt action/previous.txt
+   fi
+   { echo "$version"; cat /tmp/release/SHA256SUMS; } > action/release.txt
    ```
 
-   This list is what the action checks its download against. It is the last change before
-   the release, by itself in a pull request. It doesn't change what is built.
+   Check that `previous.txt` names the last published release. Keep it unchanged if
+   you repeat a draft build. Commit both lists together in the last pull request
+   before publication. They do not change what is built. While GitHub returns 404
+   for the new download, the action tries only the previous list and checks its digest.
 4. Once that is merged, start Release again with *draft*. It builds everything anew, stops
    if a single byte differs from the list, signs it, and checks its own signatures.
 5. An owner reads the [draft](https://github.com/oyzuai/cbom/releases) and publishes it,
