@@ -3993,9 +3993,9 @@ pub(super) fn finish(into: &mut Cryptography) {
                 caller: at.caller.as_deref().unwrap_or_default(),
                 installed: at.evidence != Evidence::OwnCall && at.evidence != Evidence::Source,
                 is_fed: false,
-                settings: &[],
+                settings: [],
             };
-            settings::started(into, &budget, &place, Some(start));
+            settings::started(into, &budget, place, Some(start));
         }
     }
     let mut open = later.open;

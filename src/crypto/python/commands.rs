@@ -6,6 +6,7 @@ use super::{
     flow::{Program, Term},
     module::{At, Node},
     parser::Pass,
+    Names, Sym,
 };
 use crate::crypto::settings::{is_crypto, Start, Words, OPEN, OPEN_NAMED};
 
@@ -98,16 +99,37 @@ pub(super) fn is_environment(path: &str) -> bool {
 /// Settings by their names, and whether these are all.
 #[derive(Default)]
 pub(super) struct Settings {
-    pub all: Vec<(String, String)>,
+    all: Vec<(SettingWord, SettingWord)>,
     pub is_open: bool,
 }
 
-#[cfg(test)]
+#[derive(Clone)]
+enum SettingWord {
+    Text(Sym),
+    Formatted(String),
+}
+
+impl SettingWord {
+    fn as_str<'a>(&'a self, names: &'a Names) -> &'a str {
+        match self {
+            Self::Text(text) => names.text(*text),
+            Self::Formatted(text) => text,
+        }
+    }
+}
+
 impl Settings {
-    fn words<'a>(&'a self, _names: &'a super::Names) -> impl Iterator<Item = (&'a str, &'a str)> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    pub(super) fn words<'a>(
+        &'a self,
+        names: &'a Names,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.all
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .map(move |(name, value)| (name.as_str(names), value.as_str(names)))
     }
 }
 
@@ -254,8 +276,7 @@ impl Program<'_> {
                     for (pass, at) in args {
                         match *pass {
                             Pass::Name(name) => {
-                                let name = self.names.text(name).to_owned();
-                                self.setting(name, module, *at, out);
+                                self.setting(SettingWord::Text(name), module, *at, out)
                             }
                             _ => self.settings(module, *at, deep + 1, out),
                         }
@@ -284,12 +305,7 @@ impl Program<'_> {
                 self.settings(module, others, deep + 1, out);
                 continue;
             }
-            for name in self.word(module, pair[0]) {
-                match name.contains([OPEN, OPEN_NAMED]) {
-                    true => out.is_open = true,
-                    false => self.setting(name, module, pair[1], out),
-                }
-            }
+            self.setting_pair(module, pair[0], pair[1], out);
         }
     }
 
@@ -301,17 +317,33 @@ impl Program<'_> {
             out.is_open = true;
             return;
         };
-        for name in self.word(module, name) {
-            match name.contains([OPEN, OPEN_NAMED]) {
-                true => out.is_open = true,
-                false => self.setting(name, module, value, out),
-            }
-        }
+        self.setting_pair(module, name, value, out);
     }
 
-    fn setting(&mut self, name: String, module: u32, at: At, out: &mut Settings) {
-        for value in self.word(module, at) {
+    fn setting_pair(&mut self, module: u32, name: At, value: At, out: &mut Settings) {
+        self.setting_words(module, name, |program, name| {
+            if name.as_str(program.names).contains([OPEN, OPEN_NAMED]) {
+                out.is_open = true;
+            } else {
+                program.setting(name, module, value, out);
+            }
+        });
+    }
+
+    fn setting(&mut self, name: SettingWord, module: u32, at: At, out: &mut Settings) {
+        self.setting_words(module, at, |_, value| {
             out.all.push((name.clone(), value));
+        });
+    }
+
+    fn setting_words(&mut self, module: u32, at: At, mut emit: impl FnMut(&mut Self, SettingWord)) {
+        let terms = self.terms(module, at);
+        if let [Term::Text(text)] = terms.as_slice() {
+            emit(self, SettingWord::Text(*text));
+        } else {
+            for word in self.words_from(module, at, &terms) {
+                emit(self, SettingWord::Formatted(word));
+            }
         }
     }
 
@@ -509,6 +541,10 @@ impl Program<'_> {
     /// Everything that a word can be, with a mark for what can't be told.
     pub(super) fn word(&mut self, module: u32, at: At) -> Vec<String> {
         let terms = self.terms(module, at);
+        self.words_from(module, at, &terms)
+    }
+
+    fn words_from(&mut self, module: u32, at: At, terms: &[Term]) -> Vec<String> {
         let texts = terms.iter().map_while(|term| match term {
             Term::Text(text) => Some(self.names.text(*text).to_owned()),
             Term::Int(number) => Some(number.to_string()),

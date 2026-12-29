@@ -1172,10 +1172,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             caller: &method.caller(),
             installed: evidence != Evidence::OwnCall,
             is_fed: false,
-            settings: &[],
+            settings: [],
         };
         match start {
-            Some(start) => settings::started(into, &budget, &place, Some((*start).clone())),
+            Some(start) => settings::started(into, &budget, place, Some((*start).clone())),
             None => into.missed(file.path, RUNS),
         }
     }
