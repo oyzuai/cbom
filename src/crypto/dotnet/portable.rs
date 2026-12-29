@@ -1,5 +1,5 @@
 //! dotnet/runtime v10.0.0 docs/design/specs/{PE-COFF,PortablePdb-Metadata}.md.
-//! Only in-image bytes. Never open CodeView paths, Source Link or embedded source.
+//! Only supplied bytes. Never open CodeView paths, Source Link or embedded source.
 use super::{compressed, u16_at, u32_at, Budget, Image, METHOD};
 use std::io::Read;
 
@@ -13,13 +13,13 @@ struct Point {
 }
 
 #[derive(Default)]
-pub(super) struct Lines {
+pub(crate) struct Lines {
     names: Vec<Option<String>>,
     methods: Vec<Vec<Point>>,
 }
 
 impl Lines {
-    pub(super) fn at(&self, token: u32, offset: usize, budget: &Budget) -> Option<String> {
+    pub(crate) fn at(&self, token: u32, offset: usize, budget: &Budget) -> Option<String> {
         let row = token.checked_sub(METHOD + 1)? as usize;
         let points = self.methods.get(row)?;
         let at = points.partition_point(|p| p.offset <= offset);
@@ -33,7 +33,12 @@ impl Lines {
     }
 }
 
-pub(super) fn embedded(image: &Image, budget: &Budget) -> Option<Lines> {
+struct Directory<'a> {
+    id: [u8; 20],
+    embedded: Option<&'a [u8]>,
+}
+
+fn directory<'a>(image: &Image<'a>) -> Option<Directory<'a>> {
     let bytes = image.bytes;
     let optional = u32_at(bytes, 0x3c)? + 24;
     let at = optional
@@ -75,7 +80,17 @@ pub(super) fn embedded(image: &Image, budget: &Budget) -> Option<Lines> {
             return None;
         }
     }
-    let id = id?;
+    Some(Directory { id: id?, embedded })
+}
+
+/// A separate symbol file can only supplement an assembly with no embedded PDB.
+pub(super) fn identifier(image: &Image<'_>) -> Option<[u8; 20]> {
+    let directory = directory(image)?;
+    directory.embedded.is_none().then_some(directory.id)
+}
+
+pub(super) fn embedded(image: &Image, budget: &Budget) -> Option<Lines> {
+    let Directory { id, embedded } = directory(image)?;
     let payload = embedded?.strip_prefix(b"MPDB")?;
     let size = u32_at(payload, 0)?;
     if size > MAX || payload.len() > MAX {
@@ -93,7 +108,17 @@ pub(super) fn embedded(image: &Image, budget: &Budget) -> Option<Lines> {
     tables(&pdb, &id, budget)
 }
 
-fn tables(pdb: &[u8], id: &[u8; 20], budget: &Budget) -> Option<Lines> {
+struct Streams<'a> {
+    id: [u8; 20],
+    tables: &'a [u8],
+    blobs: &'a [u8],
+}
+
+/// At most 32 directory entries with bounded names. Never decode points during lookup.
+fn streams(pdb: &[u8]) -> Option<Streams<'_>> {
+    if pdb.len() > MAX {
+        return None;
+    }
     pdb.strip_prefix(b"BSJB")?;
     let mut pos = 20 + u32_at(pdb, 12).filter(|n| *n <= MAX)?;
     let count = u16_at(pdb, pos - 2)?;
@@ -116,11 +141,36 @@ fn tables(pdb: &[u8], id: &[u8; 20], budget: &Budget) -> Option<Lines> {
             return None;
         }
     }
-    if !identity?.starts_with(id) {
+    let id = *identity?.first_chunk::<20>()?;
+    if id[..16] == [0; 16] {
         return None;
     }
-    let t = tables?;
-    let blobs = blobs?;
+    Some(Streams {
+        id,
+        tables: tables?,
+        blobs: blobs?,
+    })
+}
+
+pub(crate) fn external_id(pdb: &[u8]) -> Option<[u8; 20]> {
+    Some(streams(pdb)?.id)
+}
+
+pub(crate) fn external(pdb: &[u8], id: &[u8; 20], budget: &Budget) -> Option<Lines> {
+    if pdb.len() > MAX {
+        return None;
+    }
+    budget.spend(pdb.len() * 2)?;
+    tables(pdb, id, budget)
+}
+
+fn tables(pdb: &[u8], id: &[u8; 20], budget: &Budget) -> Option<Lines> {
+    let streams = streams(pdb)?;
+    if &streams.id != id {
+        return None;
+    }
+    let t = streams.tables;
+    let blobs = streams.blobs;
     let flags = *t.get(6)?;
     let valid = u64::from_le_bytes(t.get(8..16)?.try_into().ok()?);
     if valid & ((1 << 50) - 1) != 3 << 48 {
