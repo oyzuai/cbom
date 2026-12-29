@@ -164,3 +164,74 @@ fn scala_qualified_tls_setters_remain_unresolved() {
         assert!(!report.to_string().contains("privateMarker"));
     }
 }
+
+#[test]
+fn clojure_sources_match_their_jars() {
+    for fixture in ["cget", "cclean"] {
+        let file = format!("{fixture}.clj");
+        let code = std::fs::read_to_string(format!("tests/corpus/src/jvm/clojure/{file}")).unwrap();
+        let archive = format!("clojure112-{fixture}.jar");
+        compare_jar(
+            &file,
+            &code,
+            &archive,
+            &std::fs::read(format!("tests/corpus/built/{archive}")).unwrap(),
+        );
+    }
+    let code = include_str!("corpus/src/jvm/samples/clojure_call.clj");
+    compare_jar(
+        "clojure_call.clj",
+        code,
+        "clojure12-source.jar",
+        include_bytes!("corpus/built/clojure12-source.jar"),
+    );
+    assert_eq!(names(&source("clojure_call.clj", code)), ["SHA-512"]);
+}
+
+#[test]
+fn clojure_runs_are_distinct_from_version_data() {
+    for (file, code) in [
+        (
+            "deps.edn",
+            r#"{:aliases {:do {:main-opts ["-e" "(java.security.MessageDigest/getInstance \"SHA-256\")"]}}}"#,
+        ),
+        (
+            "project.clj",
+            r#"(defproject demo "SHA1") (java.security.MessageDigest/getInstance "SHA-256")"#,
+        ),
+        (
+            "demo.cljc",
+            r#"(ns demo (:import java.security.MessageDigest)) (MessageDigest/getInstance "SHA-256")"#,
+        ),
+    ] {
+        let answer = source(file, code);
+        assert_eq!(names(&answer), ["SHA-256"], "{answer}")
+    }
+    for (file, code) in [
+        (
+            "deps.edn",
+            r#"{:deps {org.example/SHA1 {:mvn/version "2"}} :notes "(java.security.MessageDigest/getInstance \"MD5\")"}"#,
+        ),
+        (
+            "project.clj",
+            r#"(defproject example "SHA1" :dependencies [[example/MD5 "2"]])"#,
+        ),
+        (
+            "demo.clj",
+            r#"; (java.security.MessageDigest/getInstance "SHA1")
+        (comment (java.security.MessageDigest/getInstance "SHA1"))
+        #_(java.security.MessageDigest/getInstance "MD5")
+        '(javax.crypto.Cipher/getInstance "DES")"#,
+        ),
+    ] {
+        let answer = source(file, code);
+        assert!(names(&answer).is_empty(), "{answer}")
+    }
+    for fixture in ["cbean", "cfld", "cgetd", "cnewd", "csetp"] {
+        let code =
+            std::fs::read_to_string(format!("tests/corpus/src/jvm/clojure/{fixture}.clj")).unwrap();
+        let report = source("A.clj", &code);
+        assert!(names(&report).is_empty(), "{report}");
+        assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
+    }
+}

@@ -1529,6 +1529,21 @@ fn jvm_fixture(
 }
 
 #[test]
+fn clojure_source_bounds_and_dynamic_calls() {
+    assert!(
+        is_cheap_source("demo.clj", "(".repeat(20000).as_bytes()).contains("more Clojure source")
+    );
+    for code in [
+        "(defmacro demo [] privateMarker)",
+        "(javax.crypto.Cipher/getInstance (str privateMarker))",
+        "#=(privateMarker)",
+    ] {
+        let why = is_cheap_source("project.clj", code.as_bytes());
+        assert!(!why.is_empty() && !why.contains("privateMarker"), "{why}");
+    }
+}
+
+#[test]
 fn scala_source_rejects_deep_inputs_and_dynamic_choices() {
     let nested = "(".repeat(20000);
     assert!(is_cheap_source("build.sbt", nested.as_bytes()).contains("more Scala source"));
