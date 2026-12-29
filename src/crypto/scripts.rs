@@ -1962,7 +1962,15 @@ impl Reader<'_, '_> {
                         ("lanes", WorkValue::Default),
                     ]);
                 }
-                let option = |key| self.work_number(self.ruby_option(found, options, key));
+                let profile = self.ruby_option(found, options, "profile");
+                let option = |key| {
+                    if profile == (None, false) {
+                        let (range, open) = self.ruby_option(found, options, key);
+                        self.work_number(if open { None } else { range })
+                    } else {
+                        WorkValue::AtRuntime
+                    }
+                };
                 let memory = match option("m_cost") {
                     WorkValue::Number(exponent @ 3..=31) => WorkValue::Number(1 << exponent),
                     _ => WorkValue::AtRuntime,
@@ -1981,13 +1989,11 @@ impl Reader<'_, '_> {
                 let count = found.arguments.len().saturating_sub(skip);
                 if !self.has_spread(found) {
                     let cost = match (symbol, count) {
-                        ("SCrypt::Password.create", 1) => {
-                            factors = [WorkValue::Default; 3];
-                            None
+                        ("SCrypt::Password.create", _) => {
+                            self.ruby_option(found, skip + 1, "cost").0
                         }
-                        ("SCrypt::Password.create", _) => self.ruby_option(found, skip + 1, "cost"),
                         ("SCrypt::Engine.generate_salt", _) => {
-                            self.ruby_option(found, skip, "cost")
+                            self.ruby_option(found, skip, "cost").0
                         }
                         ("SCrypt::Engine.scrypt", 4) => found.arguments.get(skip + 2).copied(),
                         ("SCrypt::Engine.scrypt", 6) => {
@@ -2031,27 +2037,27 @@ impl Reader<'_, '_> {
             .collect()
     }
 
-    fn ruby_option(&self, found: &Use, first: usize, key: &str) -> Option<(u32, u32)> {
+    fn ruby_option(&self, found: &Use, first: usize, key: &str) -> (Option<(u32, u32)>, bool) {
         if self.has_spread(found) {
-            return None;
+            return (None, true);
         }
-        let &(from, first_end) = found.arguments.get(first)?;
-        let &(_, end) = found.arguments.last()?;
+        let Some(&(from, first_end)) = found.arguments.get(first) else {
+            return (None, false);
+        };
+        let &(_, end) = found.arguments.last().expect("the first option exists");
         match self.program.option(from, end, key) {
-            (range, false) => range,
+            (range, false) => (range, false),
             (_, true) if first_end == end => {
                 let values = self.program.value_of(from, end);
                 if !values.open && !values.usual && values.known.len() == 1 {
                     if let Some(Value::List(from, to)) = values.known.first() {
                         let (range, open) = self.program.option(*from, *to, key);
-                        if !open {
-                            return range;
-                        }
+                        return (if open { None } else { range }, open);
                     }
                 }
-                None
+                (None, true)
             }
-            _ => None,
+            _ => (None, true),
         }
     }
 

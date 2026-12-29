@@ -2008,10 +2008,14 @@ impl Reader<'_> {
             }
         }
         if from_hashes && matches!(algorithm, "PBKDF2" | "scrypt" | "Argon2") {
-            let maximum = if algorithm == "PBKDF2" { 4 } else { 3 };
-            let minimum = if algorithm == "Argon2" { 2 } else { maximum };
+            let count = if algorithm == "PBKDF2" { 4 } else { 3 };
             let is_open = match asked.arguments {
-                Some(arguments) => !(minimum..=maximum).contains(&arguments.len()),
+                Some(arguments) => {
+                    arguments.len() != count
+                        || algorithm == "Argon2"
+                            && !has_spread(&self.program, arguments, 2)
+                            && self.noble_argon2_options_missing(asked)
+                }
                 None => !asked.is_open && !self.program.is_followed(asked.token, asked.last),
             };
             if is_open {
@@ -2028,6 +2032,29 @@ impl Reader<'_> {
             if let Some(algorithm) = named(algorithm) {
                 self.hit(algorithm.with(on), asked);
             }
+        }
+    }
+
+    fn noble_argon2_options_missing(&self, asked: &Asked) -> bool {
+        let Some(options) = self.argument(asked, 2) else {
+            return true;
+        };
+        if options.open || options.known.len() != 1 {
+            return false;
+        }
+        let here = asked.place(2);
+        match options.known.first() {
+            Some(Value::Object(open)) => ["t", "m", "p"].into_iter().any(|key| {
+                let key = key.as_bytes();
+                self.program.property(*open, key) == (None, false)
+                    && self
+                        .program
+                        .option(*open, key, here, Program::DEPTH)
+                        .is_none()
+                    && !self.program.is_changed(*open, key, here)
+            }),
+            Some(Value::Null | Value::Number(_) | Value::Text(_) | Value::Array(_)) => true,
+            _ => false,
         }
     }
 
@@ -2090,7 +2117,7 @@ impl Reader<'_> {
                     ("memory-kib", "m", None),
                     ("lanes", "p", None),
                 ],
-                true,
+                false,
             ),
             _ => match asked.symbol.as_str() {
                 "crypto.scrypt" | "crypto.scryptSync" => (

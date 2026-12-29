@@ -340,16 +340,15 @@ The JavaScript reader looks for PBKDF2, scrypt and Argon2 work options on
 resolved `@noble/hashes` calls, including renamed imports and their async
 forms. It reads the PBKDF2 digest when the hash argument resolves to a known
 hash from that package. Unresolved options, including spreads, leave affected
-values open. Literal powers of two are read within the safe integer range, and
-literal left shifts use a bounded shift count. Unknown arities and references
-whose calls cannot be followed give an unread reason.
+values open. Literal powers of two are read within the safe integer range.
+Left shifts follow JavaScript number semantics. Unsupported argument forms and
+references whose calls cannot be followed give an unread reason.
 
 Ruby's Argon2 gem supplies passes and lanes directly and expresses its memory
 option as a base-two exponent. The reader converts that exponent to KiB.
 The scrypt gem can take explicit `n`, `r` and `p` values or a cost string
-containing those three numbers. A calibrated cost is chosen at runtime.
-The Argon2 and scrypt gem calls without cost options report that the library
-default applies.
+containing those three numbers. Its configured costs are chosen at runtime.
+An Argon2 call without cost options uses the library defaults.
 
 #### Newer Java and Kotlin algorithms
 

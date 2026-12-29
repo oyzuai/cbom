@@ -181,7 +181,7 @@ export function derive(word, salt, n) {
             json!(32768),
             json!("chosen when it runs"),
             json!("chosen when it runs"),
-            json!("chosen when it runs")
+            json!(65536)
         ],
         "{answer}"
     );
@@ -208,7 +208,7 @@ end";
     assert_eq!(
         work(&answer, "scrypt", "n"),
         [
-            ("scrypt".into(), json!("default applies")),
+            ("scrypt".into(), json!("chosen when it runs")),
             ("scrypt".into(), json!("chosen when it runs"))
         ],
         "{answer}"

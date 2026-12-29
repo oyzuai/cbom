@@ -27,13 +27,14 @@ pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget)
                         });
                     }
                     (2, "PropertyGroup") => group = attributes.is_empty(),
-                    (3, "ImplicitUsings") => {
-                        if !group || !attributes.is_empty() {
+                    (_, name) if name.eq_ignore_ascii_case("ImplicitUsings") => {
+                        if depth != 3 || !group || !attributes.is_empty() {
                             return None;
                         }
                         property = true;
                         enabled = false;
                     }
+                    (_, "Import" | "ImportGroup") => return None,
                     _ if property => return None,
                     _ => {}
                 }

@@ -183,8 +183,9 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
                 let iterations = match raw {
                     Some((text, at)) => {
                         let text = filled(text);
-                        if let Ok(count) = text.trim().parse::<u64>() {
-                            WorkValue::Number(count)
+                        let count = text.trim().parse::<i32>().ok().filter(|&count| count > 0);
+                        if let Some(count) = count {
+                            WorkValue::Number(count as u64)
                         } else {
                             if !is_open(&text) {
                                 reader.missed("CredentialHandler.iterations", at, UNKNOWN);

@@ -1817,8 +1817,10 @@ impl<'a> Program<'a> {
             let numbers = self.number(start).zip(self.number(start + 2));
             let result = match (self.text(start + 1), numbers) {
                 (b"**", Some((2, exponent @ 0..=52))) => Some(1_i64 << exponent),
-                (b"<<", Some((left, exponent @ 0..=31))) if left.unsigned_abs() <= (1 << 53) => {
-                    Some(i64::from((left as i32) << exponent))
+                (b"<<", Some((left, right)))
+                    if left.unsigned_abs() <= (1 << 53) && right.unsigned_abs() <= (1 << 53) =>
+                {
+                    Some(i64::from((left as i32).wrapping_shl(right as u32)))
                 }
                 _ => None,
             };
