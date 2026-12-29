@@ -327,10 +327,9 @@ nor mutable field contents at runtime.
 C# source and IL report the number assigned to Identity's `IterationCount`
 and the work factor passed to BCrypt.Net's `HashPassword`. The Identity
 setting is separate evidence from the hasher call. The hasher's compatibility
-mode and configurable options determine which settings are used. The
-`Microsoft.Extensions.Identity.Core` 9.0.0 assembly identifies its V2 SHA-1
-and V3 SHA-512 implementations. V3's iteration count is chosen when it runs.
-An Identity type reference alone gives no fixed hash or iteration count.
+mode and configurable options determine which settings are used. The IL
+reader reports work parameters from supported derivation calls. An Identity
+type reference alone gives no fixed hash or iteration count.
 In C# source, Identity configuration through a service collection can use
 explicit imports or the imports supplied by a Web SDK project that enables
 `ImplicitUsings`. Without those imports, an unresolved Identity configuration

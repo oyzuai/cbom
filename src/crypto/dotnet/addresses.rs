@@ -678,11 +678,16 @@ fn of_text(text: &str) -> u8 {
     }
 }
 
+pub(super) struct PasswordArguments {
+    pub iterations: Option<i32>,
+    pub prf: Option<i32>,
+}
+
 /// What an assembly connects to.
 #[derive(Default)]
 pub(super) struct Openings {
     pub calls: Vec<Opening>,
-    pub iterations: BTreeMap<(usize, usize), i64>,
+    pub password: BTreeMap<(usize, usize), PasswordArguments>,
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
     /// The programs that it starts, with the index of the method.
@@ -701,7 +706,10 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let is_started = assembly.members.values().any(starts);
     if !is_started
         && !members.any(|member| {
-            opens(member).is_some() || is_client(member) || super::is_password_call(member)
+            opens(member).is_some()
+                || is_client(member)
+                || super::is_password_call(member)
+                || super::key_derivation(member)
         })
     {
         return Some(Openings::default());
@@ -711,7 +719,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let mut found = Vec::new();
     let mut reached = Vec::new();
     let mut handed = Vec::new();
-    let mut iterations = BTreeMap::new();
+    let mut password = BTreeMap::new();
     for (index, method) in assembly.methods.iter().enumerate() {
         budget.spend(8 * method.code.len())?;
         let mut run = Run {
@@ -727,7 +735,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             found: &mut found,
             reached: &mut reached,
             handed: &mut handed,
-            iterations: &mut iterations,
+            password: &mut password,
         };
         run.follow(method.code, method.token)?;
     }
@@ -785,7 +793,7 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     });
     Some(Openings {
         calls: known.collect(),
-        iterations,
+        password,
         is_handed: handed.iter().any(|value| program.is_tls(value)),
         commands,
     })
@@ -811,7 +819,7 @@ struct Run<'a, 'b> {
     reached: &'b mut Vec<u32>,
     /// What is given to something that may connect to it.
     handed: &'b mut Vec<Value>,
-    iterations: &'b mut BTreeMap<(usize, usize), i64>,
+    password: &'b mut BTreeMap<(usize, usize), PasswordArguments>,
 }
 
 impl Run<'_, '_> {
@@ -1142,7 +1150,21 @@ impl Run<'_, '_> {
         given.reverse();
         let value = match self.assembly.members.get(&token) {
             Some(member) => {
-                if super::is_password_call(member) {
+                if super::key_derivation(member) {
+                    if !is_new
+                        && !shape.has_object
+                        && shape.arguments == [TEXT, 0x1d, 0x11, 0x08, 0x08]
+                        && shape.returns_first == 0x1d
+                    {
+                        let prf = given[2].number;
+                        let iterations = given[3].number;
+                        if prf.is_some() || iterations.is_some() {
+                            self.budget.spend(64)?;
+                            self.password
+                                .insert((self.method, at), PasswordArguments { iterations, prf });
+                        }
+                    }
+                } else if super::is_password_call(member) {
                     let index = if super::bcrypt_password(member) {
                         1
                     } else if member.name == "set_IterationCount" {
@@ -1157,7 +1179,13 @@ impl Run<'_, '_> {
                         if let Some(number) = given.get(own + index).and_then(|value| value.number)
                         {
                             self.budget.spend(64)?;
-                            self.iterations.insert((self.method, at), i64::from(number));
+                            self.password.insert(
+                                (self.method, at),
+                                PasswordArguments {
+                                    iterations: Some(number),
+                                    prf: None,
+                                },
+                            );
                         }
                     }
                 }

@@ -3553,7 +3553,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             };
             let of = self.all.resolve(self.file, ROOT, written);
             let has = match of.is {
-                Is::Known(known) => self.has(known, name),
+                Is::Known(known) => {
+                    let ty = &API.types[known];
+                    self.has(known, name)
+                        || super::bcrypt_type(ty.space, ty.name)
+                            && Self::has_method(known, self.all.words.text(name))
+                            && self.all.methods(self.node, name).is_none()
+                }
                 Is::Own(node) => self.all.field(node, name).is_some(),
                 _ => false,
             };
@@ -3963,6 +3969,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 ..Value::of(of)
             };
         };
+        let ty = &API.types[known];
+        if super::bcrypt_type(ty.space, ty.name) {
+            if let Some(reader) = &mut self.reader {
+                reader.into.missed(
+                    &reader.place.location,
+                    ".NET has a BCrypt member reference whose use is not known",
+                );
+            }
+            return Value::unknown();
+        }
         let line_of = || API.line(known).map(|at| &API.types[at]);
         if let Some(constant) = line_of().find_map(|of| of.constants.get(text)) {
             return match constant {

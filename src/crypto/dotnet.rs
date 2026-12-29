@@ -919,6 +919,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     }
     // The calls that stretch a password, and what each was told as.
     let mut derived = Vec::new();
+    let mut key_derivations = Vec::new();
     for (index, method) in assembly.methods.iter().enumerate() {
         let kind = &method.kind;
         // It contains every algorithm it offers, which says nothing about use.
@@ -946,13 +947,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             cipher: None,
             derived: None,
         };
-        if let Some((algorithm, work)) = identity_method(&assembly, method) {
-            let mut place = reader.place.clone();
-            place.symbol = format!("PasswordHasher.{}", method.name);
-            reader
-                .into
-                .found_with_work(algorithm, None, place, Box::new([("iterations", work)]));
-        }
+        let before = key_derivations.len();
         if evidence == Evidence::OwnCall {
             for found in checks::found(&assembly, method, file.budget).ok_or(SPENT)? {
                 reader.unchecked(&found);
@@ -971,6 +966,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     reader.cipher = Some(*cipher);
                 }
                 match assembly.members.get(&token) {
+                    Some(member) if key_derivation(member) => {
+                        if method.code[offset] == 0x28 {
+                            let mut place = reader.place.clone();
+                            place.symbol = "KeyDerivation.Pbkdf2".to_owned();
+                            key_derivations.push(((index, offset), place));
+                        } else {
+                            reader.unsure(member, "is not followed as a direct call");
+                        }
+                    }
                     Some(member) => {
                         reader.member(member, number, bits, text.as_deref(), None);
                         if let Some(found) = reader.derived.take() {
@@ -1015,11 +1019,46 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 _ => None,
             };
         }
+        if key_derivations.len() == before && identity_password_method(&assembly, method) {
+            let mut place = reader.place.clone();
+            place.symbol = format!("PasswordHasher.{}", method.name);
+            reader.into.found_with_work(
+                named("PBKDF2").expect("known password derivation"),
+                None,
+                place,
+                Box::new([("iterations", WorkValue::AtRuntime)]),
+            );
+        }
     }
     // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    for (at, place) in key_derivations {
+        let work = openings.password.get(&at);
+        let digest = match work.and_then(|work| work.prf) {
+            Some(0) => Some("SHA-1"),
+            Some(1) => Some("SHA-256"),
+            Some(2) => Some("SHA-512"),
+            _ => None,
+        };
+        let iterations = work
+            .and_then(|work| work.iterations)
+            .filter(|&count| count > 0)
+            .map(i64::from);
+        into.found_with_work(
+            named("PBKDF2")
+                .expect("known password derivation")
+                .with(digest),
+            None,
+            place,
+            Box::new([("iterations", WorkValue::number(iterations))]),
+        );
+    }
     for (at, member, (algorithm, place)) in derived {
-        let iterations = openings.iterations.get(&at).copied();
+        let iterations = openings
+            .password
+            .get(&at)
+            .and_then(|work| work.iterations)
+            .map(i64::from);
         if let Some(work) = password_work(member, iterations, assembly.made_for) {
             into.give_work(algorithm, place, Box::new([work]));
         }
@@ -1185,21 +1224,22 @@ fn bcrypt_password(member: &Member) -> bool {
         )
 }
 
-fn identity_method(assembly: &Assembly<'_>, method: &Method<'_>) -> Option<(Algorithm, WorkValue)> {
-    let (name, version) = assembly.identity?;
-    if name != "Microsoft.Extensions.Identity.Core"
-        || method.kind.symbol != "Microsoft.AspNetCore.Identity.PasswordHasher`1"
-        || assembly.shapes.get(&method.token)?.arguments.len() != 2
-    {
-        return None;
-    }
-    let (digest, work) = match (version, method.name.as_str()) {
-        ([9, 0, 0, 0], "HashPasswordV2") => (Some("SHA-1"), WorkValue::Number(1000)),
-        ([9, 0, 0, 0], "HashPasswordV3") => (Some("SHA-512"), WorkValue::AtRuntime),
-        (_, "HashPasswordV2" | "HashPasswordV3") => (None, WorkValue::Default),
-        _ => return None,
-    };
-    Some((named("PBKDF2")?.with(digest), work))
+fn identity_password_method(assembly: &Assembly<'_>, method: &Method<'_>) -> bool {
+    assembly
+        .identity
+        .is_some_and(|(name, _)| name == "Microsoft.Extensions.Identity.Core")
+        && method.kind.symbol == "Microsoft.AspNetCore.Identity.PasswordHasher`1"
+        && matches!(method.name.as_str(), "HashPasswordV2" | "HashPasswordV3")
+        && assembly
+            .shapes
+            .get(&method.token)
+            .is_some_and(|shape| shape.arguments.len() == 2)
+}
+
+fn key_derivation(member: &Member) -> bool {
+    member.namespace == "Microsoft.AspNetCore.Cryptography.KeyDerivation"
+        && member.kind == "KeyDerivation"
+        && member.name == "Pbkdf2"
 }
 
 fn framework_password(member: &Member) -> Option<Algorithm> {

@@ -2360,9 +2360,19 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
-    fn sets_password_prf(&self, call: &Call<'_>) -> bool {
-        call.name == "setAlgorithm"
-            && password::encoder(&self.original(call.owner)) == Some(password::Encoder::Pbkdf2)
+    fn sets_password_prf(&self, owner: &str, name: &str) -> bool {
+        if name != "setAlgorithm" {
+            return false;
+        }
+        let is_pbkdf2 =
+            |class| password::encoder(&self.original(class)) == Some(password::Encoder::Pbkdf2);
+        is_pbkdf2(owner)
+            || owner == self.class.name
+                && self
+                    .class
+                    .above
+                    .first()
+                    .is_some_and(|class| is_pbkdf2(class))
     }
 
     fn password_receiver(of: &Member<'a>, flow: &Flow<'a>, call: &Call<'a>) -> Option<Source<'a>> {
@@ -2381,10 +2391,11 @@ impl<'a, 'b> Reading<'a, 'b> {
             if budget.spend(self.class.constants.len()).is_none() {
                 return true;
             }
-            if !self.class.called().any(|(class, name)| {
-                name == "setAlgorithm"
-                    && password::encoder(class) == Some(password::Encoder::Pbkdf2)
-            }) {
+            if !self
+                .class
+                .called()
+                .any(|(owner, name)| self.sets_password_prf(owner, name))
+            {
                 return false;
             }
             for method in &self.class.methods {
@@ -2395,7 +2406,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 };
                 if budget.spend(flow.calls.len()).is_none()
                     || flow.calls.values().any(|call| {
-                        self.sets_password_prf(call)
+                        self.sets_password_prf(call.owner, call.name)
                             && Self::password_receiver(method, &flow, call).is_none()
                     })
                 {
@@ -2467,7 +2478,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                         .or_insert(rounds);
                 }
             }
-            if self.sets_password_prf(call) {
+            if self.sets_password_prf(call.owner, call.name) {
                 if let Some(receiver) = Self::password_receiver(of, flow, call) {
                     prf_receivers.insert(receiver);
                 } else {
