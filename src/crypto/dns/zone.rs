@@ -765,6 +765,7 @@ impl Action<'_> {
         match self {
             Self::Key(code, body, _) if rsa(code) => {
                 let bits = rsa_bits(body);
+                let minimum = if code == 10 { 1024 } else { 512 };
                 if bits.is_none() {
                     missed(
                         into,
@@ -772,6 +773,8 @@ impl Action<'_> {
                         line,
                         "has a DNS RSA key size that could not be read",
                     );
+                } else if bits.is_some_and(|bits| !(minimum..=4096).contains(&bits)) {
+                    missed(into, file, line, "has a DNS RSA key with an invalid size");
                 }
                 if let Some(algorithm) = named("RSASSA-PKCS1") {
                     let parameter = bits.and_then(size);
