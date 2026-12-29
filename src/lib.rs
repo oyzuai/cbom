@@ -35,7 +35,7 @@ use serde_json::Value;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// What this tool calls itself in everything it writes.
@@ -64,6 +64,7 @@ pub struct Budget {
     file: Cell<u64>,
     scan: Remaining,
     pub(crate) xpi_manifest: RefCell<Option<String>>,
+    pub(crate) disk_file: RefCell<Option<PathBuf>>,
 }
 
 use std::sync::{
@@ -207,6 +208,7 @@ impl Budget {
             file: Cell::new(0),
             scan: Remaining::new(scan, None),
             xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
         }
     }
 
@@ -215,6 +217,7 @@ impl Budget {
             file: Cell::new(0),
             scan: Remaining::new(scan, Some(limits)),
             xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
         }
     }
 
@@ -223,6 +226,7 @@ impl Budget {
             file: Cell::new(0),
             scan: self.scan.fork(),
             xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
         }
     }
 
@@ -232,6 +236,7 @@ impl Budget {
             file: Cell::new(work as u64),
             scan: Remaining::new(work as u64, None),
             xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
         }
     }
 

@@ -521,25 +521,34 @@ impl Reader<'_, '_> {
     }
 
     fn missed_in(&mut self, name: &str, line: u32, reason: Cow<'static, str>, distinct: bool) {
-        self.said += 1;
-        if let Some((limit, count)) = &mut self.reason_limit {
-            *count += 1;
-            if *count > *limit {
-                return;
-            }
+        if !self.reserve_reason() {
+            return;
         }
-        let line = self.at(line);
-        let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
-        let place = match &*name {
-            "" if line == 0 => self.file.path.to_owned(),
-            name if line == 0 => format!("{} ({name})", self.file.path),
-            "" => format!("{}:{line}", self.file.path),
-            name => format!("{}:{line} ({name})", self.file.path),
-        };
+        let place = self.reason_place(name, line);
         if distinct || self.reason_limit.is_some() {
             self.into.missed_at(&place, reason);
         } else {
             self.into.missed(&place, reason);
+        }
+    }
+
+    pub(super) fn reserve_reason(&mut self) -> bool {
+        self.said += 1;
+        if let Some((limit, count)) = &mut self.reason_limit {
+            *count += 1;
+            return *count <= *limit;
+        }
+        true
+    }
+
+    pub(super) fn reason_place(&self, name: &str, line: u32) -> String {
+        let line = self.at(line);
+        let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
+        match &*name {
+            "" if line == 0 => self.file.path.to_owned(),
+            name if line == 0 => format!("{} ({name})", self.file.path),
+            "" => format!("{}:{line}", self.file.path),
+            name => format!("{}:{line} ({name})", self.file.path),
         }
     }
 

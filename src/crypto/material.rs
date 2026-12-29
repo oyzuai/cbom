@@ -1224,6 +1224,52 @@ pub(super) struct Marks {
     pub ssh: bool,
 }
 
+pub(super) enum PemIdentity {
+    Certificate(Fingerprint),
+    PrivateKey(Fingerprint),
+}
+
+/// The first certificate or the private key in a PEM file with a known path.
+pub(super) fn pem_identity(file: &File) -> Option<PemIdentity> {
+    let rest = file.bytes.strip_prefix(b"-----BEGIN ")?;
+    if rest.len() > MAX_BLOCK {
+        return None;
+    }
+    file.budget.spend(rest.len())?;
+    let (header, rest) = std::str::from_utf8(rest).ok()?.split_once('\n')?;
+    let label = header.trim_end_matches('\r').strip_suffix("-----")?;
+    let (body, end) = rest.split_once("\n-----END ")?;
+    let end = end.strip_prefix(label)?.strip_prefix("-----")?;
+    let end = if end.is_empty() {
+        end
+    } else {
+        end.strip_prefix("\r\n")
+            .or_else(|| end.strip_prefix('\n'))?
+    };
+    let der = base64(body.as_bytes())?;
+    let fields = Der(&der).only(SEQUENCE)?;
+    match label {
+        "CERTIFICATE" => {
+            let cert = Certificate::read(&der, file.budget)?.ok()?;
+            cert.key.fingerprint.map(PemIdentity::Certificate)
+        }
+        "PRIVATE KEY" | "RSA PRIVATE KEY" if end.trim_ascii().is_empty() => {
+            let mut fields = Der(fields);
+            let version = fields.of(INTEGER)?;
+            match (label, fields.item()?.tag) {
+                ("PRIVATE KEY", SEQUENCE) if version == [0] => {}
+                ("RSA PRIVATE KEY", INTEGER) => {}
+                _ => return None,
+            }
+            let key = private_key(file, &der)?;
+            (!key.unread && key.algorithm.ok()?.name == "RSA")
+                .then_some(key.fingerprint?)
+                .map(PemIdentity::PrivateKey)
+        }
+        _ => None,
+    }
+}
+
 /// Certificates and keys in PEM, wherever they are written. Programs that read
 /// PEM contain its first line without anything after it, which is no key.
 pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) -> Marks {

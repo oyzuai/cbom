@@ -4,8 +4,8 @@ use super::{
     lines,
     meaning::{names_any, Reader, BROKEN, CHOSEN, TOO_MUCH, UNKNOWN},
 };
-use crate::crypto::{checks::Checks, Evidence};
-use std::borrow::Cow;
+use crate::crypto::{checks::Checks, material, Cryptography, Evidence, File};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 const KEYS: &[&str] = &["ed25519", "p256", "p384", "rsa2048", "rsa4096"];
 const CURVES: &[&str] = &[
@@ -35,6 +35,107 @@ const MAX_DEPTH: usize = 200;
 const MAX_WORDS: usize = 4096;
 const MAX_REASONS: usize = 16;
 const UNRESOLVED: &str = "names certificate files that were not resolved";
+
+#[derive(Default)]
+pub(in crate::crypto) struct CertificateFiles {
+    read: BTreeMap<String, Option<material::PemIdentity>>,
+    pending: Vec<(String, [String; 2])>,
+}
+
+fn disk_path(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    if !path.is_absolute() {
+        return None;
+    }
+    // The ordinary and verbatim Windows paths agree for ordinary file names.
+    if cfg!(windows)
+        && path.components().any(|part| {
+            let std::path::Component::Normal(part) = part else {
+                return false;
+            };
+            let part = part.to_str().unwrap_or_default();
+            let stem = part.split('.').next().unwrap_or_default().trim_end();
+            let stem = stem.to_ascii_uppercase();
+            part.ends_with([' ', '.'])
+                || part.contains(':')
+                || matches!(
+                    stem.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                )
+                || stem
+                    .strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT"))
+                    .is_some_and(|n| {
+                        matches!(
+                            n,
+                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                        )
+                    })
+        })
+    {
+        return None;
+    }
+    Some(if cfg!(windows) {
+        crate::windows_path_text(text)
+    } else {
+        text.to_owned()
+    })
+}
+
+impl CertificateFiles {
+    pub(in crate::crypto) fn remember(into: &mut Cryptography, file: &File) {
+        let path = file.budget.disk_file.borrow();
+        let Some(path) = path.as_deref() else {
+            return;
+        };
+        let Some(identity) = material::pem_identity(file) else {
+            return;
+        };
+        let Some(path) = disk_path(path) else {
+            return;
+        };
+        let size = path.len() + size_of::<material::PemIdentity>() + 64;
+        if into.caddy_files.read.len() < material::MAX_KEYS && into.has_room(size) {
+            into.keep(size);
+            into.caddy_files
+                .read
+                .entry(path)
+                .and_modify(|saved| *saved = None)
+                .or_insert(Some(identity));
+        }
+    }
+
+    pub(in crate::crypto) fn finish(into: &mut Cryptography) {
+        use material::PemIdentity::{Certificate, PrivateKey};
+        let files = std::mem::take(&mut into.caddy_files);
+        for (place, [cert, key]) in files.pending {
+            let found = |path: &str| files.read.get(path).and_then(Option::as_ref);
+            if !matches!((found(&cert), found(&key)), (Some(Certificate(cert)), Some(PrivateKey(key))) if cert == key)
+            {
+                into.missed_at(&place, UNRESOLVED.into());
+            }
+        }
+    }
+
+    fn check(reader: &mut Reader, [cert, key]: [&str; 2], line: u32) {
+        if reader.depth != 0 || reader.file.budget.disk_file.borrow().is_none() {
+            return reader.missed_at("tls", line, UNRESOLVED);
+        }
+        let (Some(cert), Some(key)) = (disk_path(Path::new(cert)), disk_path(Path::new(key)))
+        else {
+            return reader.missed_at("tls", line, UNRESOLVED);
+        };
+        let place = reader.reason_place("tls", line);
+        let size = place.len() + cert.len() + key.len() + size_of::<[String; 3]>();
+        if !reader.into.has_room(size) {
+            return reader.missed_at("tls", line, UNRESOLVED);
+        }
+        if reader.reserve_reason() {
+            reader.into.keep(size);
+            reader.into.caddy_files.pending.push((place, [cert, key]));
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -580,7 +681,7 @@ fn directive(
                 }
                 2 if args.iter().all(|word| !word.text.is_empty()) => {
                     reader.tls(name, line);
-                    reader.missed_at(name, line, UNRESOLVED);
+                    CertificateFiles::check(reader, [arg, &args[1].text], line);
                 }
                 _ => {
                     reader.missed_at(name, line, BROKEN);

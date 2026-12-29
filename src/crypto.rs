@@ -721,6 +721,8 @@ pub struct Cryptography {
         deserialize_with = "absorb::keys"
     )]
     keys: BTreeMap<(&'static str, material::KeyId), material::Key>,
+    #[serde(skip)]
+    caddy_files: settings::CertificateFiles,
     /// The names of the artifact's dependencies, in lower case, to tell their
     /// code from the project's own.
     packages: BTreeSet<String>,
@@ -1632,6 +1634,9 @@ impl Detector for Cryptography {
 
     fn file(&mut self, file: &File) -> Look {
         let look = self.look(file);
+        if look.is_ok() {
+            settings::CertificateFiles::remember(self, file);
+        }
         if self.is_full {
             self.missed(file.path, NO_ROOM);
         }
@@ -1647,6 +1652,7 @@ impl Detector for Cryptography {
     }
 
     fn finish(&mut self) -> Outcome {
+        settings::CertificateFiles::finish(self);
         java::finish(self);
         native::finish(self);
         go::finish(self);

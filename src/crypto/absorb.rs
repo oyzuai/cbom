@@ -158,6 +158,7 @@ impl Cryptography {
             library_report: _,
             certificates,
             keys,
+            caddy_files: _,
             packages,
             java,
             runtimes,
