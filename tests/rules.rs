@@ -68,8 +68,11 @@ fn bill(asset: Value) -> Value {
 fn complete_bill(mut asset: Value) -> Value {
     asset["bom-ref"] = json!("sample-algorithm");
     let mut document = bill(asset);
-    document["metadata"]["component"] =
-        json!({"type":"application","name":"sample","bom-ref":"sample"});
+    document["metadata"]["tools"]["components"] = json!([{"name":"oyzu-cbom"}]);
+    document["metadata"]["component"] = json!({
+        "type":"file", "name":"sample", "bom-ref":"sample",
+        "properties":[{"name":"oyzu-cbom:coverage","value":"covered"}]
+    });
     document["compositions"][0]["assemblies"] = json!(["sample"]);
     document
 }
