@@ -6906,6 +6906,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "(signtool): requests a signature whose algorithm depends on the signing key or provider",
         "a variable or template chooses"
       ]
     },
@@ -6942,6 +6943,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "(openssl dgst): requests a signature whose algorithm depends on the signing key or provider",
         "a variable or template chooses"
       ]
     },
