@@ -2375,6 +2375,13 @@ pub(super) fn is_tls(name: &str) -> bool {
     has_any(&tls_part(&low), &["tls", "ssl", "https"]) || low == "viewercertificate"
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SshChoice {
+    Selected,
+    Shadowed,
+    Unresolved,
+}
+
 /// The words of a list for SSH. `+` adds to the program's own, `^` puts first.
 pub(super) fn ssh_list(
     reader: &mut Reader,
@@ -2382,6 +2389,7 @@ pub(super) fn ssh_list(
     value: &str,
     line: u32,
     how: Evidence,
+    choice: SshChoice,
 ) -> bool {
     let exchange = name.eq_ignore_ascii_case("KexAlgorithms");
     let mut records_exchange = false;
@@ -2415,13 +2423,13 @@ pub(super) fn ssh_list(
                             .any(|algorithm| algorithm.primitive == Some("key-agree")) =>
                 {
                     for algorithm in algorithms {
-                        let kex = (algorithm.primitive == Some("key-agree")).then_some(
-                            if names::ssh_hybrid(word) {
-                                "hybrid-component"
-                            } else {
-                                "standalone-key-exchange"
-                            },
-                        );
+                        let kex =
+                            (algorithm.primitive == Some("key-agree")).then_some(match choice {
+                                SshChoice::Shadowed if exchange => "ssh-kex-shadowed",
+                                SshChoice::Unresolved if exchange => "ssh-kex-unresolved",
+                                _ if names::ssh_hybrid(word) => "hybrid-component",
+                                _ => "standalone-key-exchange",
+                            });
                         records_exchange |= kex.is_some();
                         reader.found(algorithm, kex, name, line, how);
                     }

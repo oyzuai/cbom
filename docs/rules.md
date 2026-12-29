@@ -196,12 +196,13 @@ those findings cannot be joined to the setting by occurrence, the
 answer explains that the association is unknown. An independent
 program call still gets its own answer.
 A recorded complete list applies only at its own setting. When
-completeness is unknown, the gate uses coverage notes that could refer
-to that setting. A list read only in part leaves the answer unknown.
+completeness is unknown, the gate needs coverage for the setting and
+considers notes that could refer to it. A list read only in part leaves the answer unknown.
 A single located note applies at its own place. A note with several
 occurrences may have a wider scope than its example.
-A custom ECDH or FFDH family rule can match an offered classical group
-when no TLS list rule in force already matches the same setting.
+An ECDH or FFDH rule with `at_least_level` evaluates standalone
+exchanges. A TLS list rule in force can answer for the same setting.
+Other family filters match the recorded algorithm family.
 
 A kept result for a hybrid-only or ML-KEM-only offer and a mixed-offer
 explanation require a CBOM with the explicit offered groups and their
@@ -221,6 +222,9 @@ answers for the other settings in that file. A list inside a `Host` or
 `ssh -o KexAlgorithms=…` list answers for that call, including its cipher
 and MAC options. A list that changes the defaults or contains an
 unresolved name leaves the key-exchange choice open.
+
+For standalone exchange rules, SSH uses the first applicable list.
+Includes or conditional settings can leave precedence open.
 
 A generic HPKE finding leaves the ECDH choice open. A recorded
 post-quantum or hybrid choice is outside the standalone ECDH rule.

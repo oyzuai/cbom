@@ -211,6 +211,8 @@ pub(crate) const USES: &[&str] = &[
     "tls-classical-groups",
     "tls-other-groups",
     "tls-groups-complete",
+    "ssh-kex-shadowed",
+    "ssh-kex-unresolved",
     "tls-offer",
 ];
 
@@ -231,6 +233,8 @@ pub(crate) fn use_bit(word: &str) -> u32 {
         "tls-other-groups" => 1 << 12,
         "tls-offer" => 1 << 13,
         "tls-groups-complete" => 1 << 14,
+        "ssh-kex-shadowed" => 1 << 15,
+        "ssh-kex-unresolved" => 1 << 16,
         _ => 0,
     }
 }
@@ -1241,6 +1245,8 @@ impl Cryptography {
                     | "tls-classical-groups"
                     | "tls-other-groups"
                     | "tls-groups-complete"
+                    | "ssh-kex-shadowed"
+                    | "ssh-kex-unresolved"
                     | "tls-offer"
             )
         }));

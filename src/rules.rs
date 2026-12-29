@@ -1025,15 +1025,15 @@ fn equal(wanted: &str, value: &str) -> bool {
 }
 
 impl Rule {
-    fn exchange_family(&self) -> bool {
-        matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
+    fn standalone_exchange(&self) -> bool {
+        self.at_least_level.is_some() && matches!(self.family.as_deref(), Some("ECDH" | "FFDH"))
     }
 
     fn public_key_transition(&self) -> bool {
-        self.at_least_level.is_some()
-            && (matches!(self.algorithm.as_deref(), Some("RSA" | "EC"))
-                || self.exchange_family()
-                || matches!(self.family.as_deref(), Some("ECDSA" | "EdDSA")))
+        self.standalone_exchange()
+            || self.at_least_level.is_some()
+                && (matches!(self.algorithm.as_deref(), Some("RSA" | "EC"))
+                    || matches!(self.family.as_deref(), Some("ECDSA" | "EdDSA")))
     }
 
     fn ask(&self, asset: &Asset<'_>, place: &Place<'_>, library_unknown: bool) -> Answer {
@@ -1050,7 +1050,21 @@ impl Rule {
         let uses = place.uses.unwrap_or(0);
         let hybrid_only = uses & crypto::use_bit("hybrid-component") != 0
             && uses & crypto::use_bit("standalone-key-exchange") == 0;
-        if (asset.hybrid || hybrid_only) && self.exchange_family() {
+        let ssh_scope = if self.standalone_exchange()
+            && asset.family == self.family.as_deref()
+            && uses & crypto::use_bit("standalone-key-exchange") == 0
+        {
+            if uses & crypto::use_bit("ssh-kex-unresolved") != 0 {
+                Answer::Unknown
+            } else if uses & crypto::use_bit("ssh-kex-shadowed") != 0 && !hybrid_only {
+                Answer::Kept
+            } else {
+                Answer::Broken
+            }
+        } else {
+            Answer::Broken
+        };
+        if (asset.hybrid || hybrid_only) && self.standalone_exchange() {
             return Answer::Kept;
         }
         if place.offer.is_some() && asset.name == Some("TLS") && self.family.is_some() {
@@ -1058,7 +1072,7 @@ impl Rule {
         }
         let offer = place
             .offer
-            .filter(|_| self.exchange_family() && asset.family == self.family.as_deref());
+            .filter(|_| self.standalone_exchange() && asset.family == self.family.as_deref());
         if offer.is_none()
             && self.at_least_level.is_some()
             && self.family.as_deref() == Some("FFDH")
@@ -1106,10 +1120,10 @@ impl Rule {
                 })
                 .and(self.family.as_deref().map_or(Answer::Broken, |family| {
                     let belongs = match (asset.name, family) {
-                        (Some("SSH"), "ECDH" | "FFDH") => {
+                        (Some("SSH"), _) if self.standalone_exchange() => {
                             (uses & crypto::use_bit("key-exchange") != 0).then_some(false)
                         }
-                        (Some("HPKE"), "ECDH") => asset.hpke_ecdh,
+                        (Some("HPKE"), "ECDH") if self.standalone_exchange() => asset.hpke_ecdh,
                         _ => asset.family_known.then_some(asset.family == Some(family)),
                     };
                     Answer::known(belongs)
@@ -1215,6 +1229,7 @@ impl Rule {
         });
         let answer = scope
             .and(offer_scope)
+            .and(ssh_scope)
             .and(test(self.min_bits, asset.bits, |limit, bits| bits < limit))
             .and(test(
                 self.min_level.map(u64::from),
@@ -1515,7 +1530,7 @@ impl<'a> Evaluation<'a> {
                     let _ = write!(path, ":{line}");
                 }
                 if answer == Answer::Unknown
-                    && (rule.tls_classical_groups.is_some() || rule.exchange_family())
+                    && (rule.tls_classical_groups.is_some() || rule.standalone_exchange())
                 {
                     match place.offer {
                         Some(TlsOffer::Mixed) => path.push_str(
@@ -1654,7 +1669,7 @@ impl Rules {
         let mut offers = if self
             .rules
             .iter()
-            .any(|rule| rule.tls_classical_groups.is_some() || rule.exchange_family())
+            .any(|rule| rule.tls_classical_groups.is_some() || rule.standalone_exchange())
         {
             OfferIndex::read(
                 components.iter().chain(metadata),
@@ -1899,8 +1914,11 @@ struct OfferIndex<'a> {
     unread_examples: BTreeSet<String>,
     unread_files: BTreeSet<String>,
     cited_by_unread: BTreeSet<&'a str>,
-    roots: BTreeMap<&'a str, bool>,
+    roots: BTreeMap<&'a str, (bool, bool)>,
     nested_sites: BTreeSet<OfferKey<'a>>,
+    covered_sites: BTreeSet<OfferKey<'a>>,
+    covered_refs: BTreeSet<&'a str>,
+    document_covered: bool,
     direct_unread: BTreeSet<&'a str>,
     unscoped_unread: bool,
     unplaced_unread: bool,
@@ -1921,12 +1939,12 @@ fn visit_components<'a>(
 
 fn visit_coverage<'a>(
     components: impl IntoIterator<Item = &'a Value>,
-    parent_gap: Option<bool>,
-    visit: &mut impl FnMut(&'a Value, Option<bool>) -> Result<bool, String>,
+    parent: Option<(bool, bool)>,
+    visit: &mut impl FnMut(&'a Value, Option<(bool, bool)>) -> Result<(bool, bool), String>,
 ) -> Result<(), String> {
     for component in components {
-        let gap = visit(component, parent_gap)?;
-        visit_coverage(list(component, "components")?, Some(gap), visit)?;
+        let coverage = visit(component, parent)?;
+        visit_coverage(list(component, "components")?, Some(coverage), visit)?;
     }
     Ok(())
 }
@@ -2089,13 +2107,32 @@ impl<'a> OfferIndex<'a> {
         spend: &impl Fn(usize) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut compositions = BTreeSet::new();
+        let subject = &document["metadata"]["component"];
+        let subject_ref = subject["bom-ref"]
+            .as_str()
+            .filter(|id| !id.is_empty() && subject["type"] != "cryptographic-asset");
+        let supports_crypto = matches!(document["specVersion"].as_str(), Some("1.6" | "1.7"));
         for composition in list(document, "compositions")? {
             spend(16)?;
-            if composition["aggregate"] == "complete" {
-                continue;
-            }
             let assemblies = list(composition, "assemblies")?;
             let dependencies = list(composition, "dependencies")?;
+            if composition["aggregate"] == "complete" {
+                if supports_crypto {
+                    self.document_covered |= assemblies.is_empty()
+                        && dependencies.is_empty()
+                        && composition.get("vulnerabilities").is_none()
+                        || subject_ref.is_some_and(|id| assemblies.iter().any(|item| item == id));
+                    for id in assemblies
+                        .iter()
+                        .chain(dependencies)
+                        .filter_map(Value::as_str)
+                    {
+                        spend(16 + id.len())?;
+                        self.covered_refs.insert(id);
+                    }
+                }
+                continue;
+            }
             for item in assemblies.iter().chain(dependencies) {
                 let reference = item
                     .as_str()
@@ -2111,16 +2148,18 @@ impl<'a> OfferIndex<'a> {
             }
         }
         let mut owners = BTreeSet::new();
-        let subject = &document["metadata"]["component"];
         let mut locators = None;
-        visit_coverage(components, None, &mut |component, parent_gap| {
+        visit_coverage(components, None, &mut |component, parent| {
             spend(16)?;
             let reference = component["bom-ref"]
                 .as_str()
                 .filter(|reference| !reference.is_empty());
             let composition_gap = reference.is_some_and(|reference| compositions.remove(reference));
-            let coverage_gap =
-                properties(component, "oyzu-cbom:coverage").any(|word| word != "covered");
+            let mut statuses = property_values(component, "oyzu-cbom:coverage");
+            let status = statuses.next();
+            let single_status = statuses.next().is_none();
+            let covered_here = single_status && status.is_some_and(|word| word == "covered");
+            let coverage_gap = status.is_some() && !covered_here;
             let mut localized = BTreeMap::new();
             for value in property_values(component, "oyzu-cbom:not-read-detail") {
                 let Some(text) = value.as_str().filter(|text| text.len() <= 16 * 1024) else {
@@ -2159,7 +2198,12 @@ impl<'a> OfferIndex<'a> {
             }
             let mut notes = property_values(component, "oyzu-cbom:not-read").peekable();
             // Our writer's aggregate status summarizes its coverage notes.
-            let mut gap = (coverage_gap || composition_gap) && !(own && notes.peek().is_some());
+            let noted = own && notes.peek().is_some();
+            let mut gap = (coverage_gap || composition_gap) && !noted;
+            let covered = covered_here
+                || noted && single_status && status.is_some_and(|word| word == "partial")
+                || reference.is_some_and(|id| self.covered_refs.contains(id))
+                || parent.is_some_and(|(_, covered)| covered);
             for value in notes {
                 let note = value.as_str().unwrap_or_default();
                 spend(16 + note.len())?;
@@ -2176,13 +2220,17 @@ impl<'a> OfferIndex<'a> {
                     gap = true;
                 }
             }
-            let affected = gap || parent_gap == Some(true);
+            let affected = gap || parent.is_some_and(|(gap, _)| gap);
             let root = if own { artifact_root(component) } else { None };
             if let Some(root) = root {
                 spend(16 + root.len())?;
-                *self.roots.entry(root).or_default() |= affected;
+                let facts = self.roots.entry(root).or_default();
+                facts.0 |= affected;
+                facts.1 |= covered;
             }
-            if (affected || parent_gap.is_some()) && component["type"] == "cryptographic-asset" {
+            if (affected || covered || parent.is_some())
+                && component["type"] == "cryptographic-asset"
+            {
                 let tls = tls_component(component);
                 if let Some(reference) = reference.filter(|_| affected && tls) {
                     spend(reference.len())?;
@@ -2195,7 +2243,12 @@ impl<'a> OfferIndex<'a> {
                         if affected {
                             self.unread_examples.insert(setting_example(key));
                         } else if tls && self.sites.contains_key(&key) {
-                            self.nested_sites.insert(key);
+                            if parent.is_some() {
+                                self.nested_sites.insert(key);
+                            }
+                            if covered {
+                                self.covered_sites.insert(key);
+                            }
                         }
                     }
                 }
@@ -2210,7 +2263,7 @@ impl<'a> OfferIndex<'a> {
                     self.unplaced_unread = true;
                 }
             }
-            Ok(affected)
+            Ok((affected, covered))
         })?;
         owners.extend(compositions);
         self.scoped_unread = !owners.is_empty();
@@ -2257,7 +2310,12 @@ impl<'a> OfferIndex<'a> {
         {
             return true;
         }
-        if self.nested_sites.contains(&key) {
+        let covered = self.document_covered
+            || self.covered_sites.contains(&key)
+            || set
+                .reference
+                .is_some_and(|id| self.covered_refs.contains(id));
+        if self.nested_sites.contains(&key) && covered {
             return false;
         }
         let (root, nested) = key
@@ -2271,9 +2329,11 @@ impl<'a> OfferIndex<'a> {
             archive.and_then(|name| self.roots.get(name)),
         ];
         if candidates.iter().any(Option::is_some) {
-            return candidates.into_iter().flatten().any(|gap| *gap);
+            return candidates.into_iter().flatten().any(|facts| facts.0)
+                || !covered && !candidates.into_iter().flatten().any(|facts| facts.1);
         }
-        self.unplaced_unread
+        !covered
+            || self.unplaced_unread
             || self.scoped_unread
                 && set
                     .reference

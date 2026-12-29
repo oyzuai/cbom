@@ -4,8 +4,8 @@ use super::{
     super::{algorithms::ssh, Evidence},
     meaning::{
         alone, begins_kept, has_kept, is_crypto, lists_packages, low, may_be_kept, names_any,
-        ssh_list, Reader, Setting, SettingPath, OPEN, OPEN_NAMED, OTHER_SETTINGS, TOO_MUCH,
-        UNKNOWN,
+        ssh_list, Reader, Setting, SettingPath, SshChoice, OPEN, OPEN_NAMED, OTHER_SETTINGS,
+        TOO_MUCH, UNKNOWN,
     },
     Format,
 };
@@ -695,7 +695,17 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
             })
             .find(|(_, name, _)| name.eq_ignore_ascii_case("KexAlgorithms"))
             .map(|(line, name, value)| {
-                (line, ssh_list(reader, name, value, line, Evidence::Config))
+                (
+                    line,
+                    ssh_list(
+                        reader,
+                        name,
+                        value,
+                        line,
+                        Evidence::Config,
+                        SshChoice::Selected,
+                    ),
+                )
             })
     } else {
         reader.missed("", 0, TOO_MUCH);
@@ -716,18 +726,20 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
             | "pubkeyacceptedkeytypes"
             | "casignaturealgorithms"
             | "gssapikexalgorithms" => {
-                let listed = match global {
-                    Some((at, complete)) if at == line => complete,
-                    _ => ssh_list(reader, name, value, line, Evidence::Config),
-                };
-                let known = if name.eq_ignore_ascii_case("KexAlgorithms") {
-                    listed
-                } else {
-                    covered
-                };
+                match global {
+                    Some((at, _)) if at == line => {}
+                    _ => {
+                        let choice = if global.is_some() {
+                            SshChoice::Shadowed
+                        } else {
+                            SshChoice::Unresolved
+                        };
+                        ssh_list(reader, name, value, line, Evidence::Config, choice);
+                    }
+                }
                 reader.found(
                     ssh(),
-                    known.then_some("key-exchange"),
+                    covered.then_some("key-exchange"),
                     name,
                     line,
                     Evidence::Config,

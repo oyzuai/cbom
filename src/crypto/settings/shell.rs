@@ -12,8 +12,8 @@ use super::{
     },
     java,
     meaning::{
-        alone, is_crypto, is_open, is_place, low, names_any, CipherList, Reader, Setting, BROKEN,
-        CHOSEN, KEYED, LEFT, OPEN, OPEN_NAMED, RUNS, TOO_MUCH, UNKNOWN,
+        alone, is_crypto, is_open, is_place, low, names_any, CipherList, Reader, Setting,
+        SshChoice, BROKEN, CHOSEN, KEYED, LEFT, OPEN, OPEN_NAMED, RUNS, TOO_MUCH, UNKNOWN,
     },
     names::{self, Algorithms},
     powershell::{shell_of_windows, windows},
@@ -937,19 +937,54 @@ fn find(reader: &mut Reader, call: &Call) {
     }
 }
 
-/// The command that `ssh` runs on the other machine.
-fn remote(words: &[String]) -> &[String] {
-    let mut at = 0;
-    while let Some(word) = words.get(at) {
-        let Some(option) = word.strip_prefix('-') else {
-            return &words[at + 1..];
-        };
-        // The last letter can have its value in the next word.
-        let takes = |c: char| "BbcDEeFIiJLlmOopQRSWw".contains(c);
-        let is_alone = option.find(takes).is_some_and(|at| at + 1 == option.len());
-        at += 1 + usize::from(is_alone);
+type SshOption<'a> = (char, &'a str);
+
+/// Read the client options and separate the command sent to the destination.
+fn ssh_arguments(
+    mut words: &[String],
+    autossh: bool,
+) -> (Vec<SshOption<'_>>, Result<&[String], &'static str>) {
+    let mut options = Vec::new();
+    let mut destination = false;
+    let mut terminated = false;
+    while let Some((word, rest)) = words.split_first() {
+        if !terminated && word == "--" {
+            terminated = true;
+        } else if let Some(flags) = word
+            .strip_prefix('-')
+            .filter(|flags| !terminated && !flags.is_empty())
+        {
+            words = rest;
+            for (at, flag) in flags.char_indices() {
+                if "BDEFIJLOPQRSWbceilmopw".contains(flag) || autossh && flag == 'M' {
+                    let attached = &flags[at + flag.len_utf8()..];
+                    let value = if attached.is_empty() {
+                        let Some((value, tail)) = words.split_first() else {
+                            return (options, Err(BROKEN));
+                        };
+                        words = tail;
+                        value.as_str()
+                    } else {
+                        attached
+                    };
+                    if matches!(flag, 'c' | 'm' | 'o') {
+                        options.push((flag, value));
+                    }
+                    break;
+                }
+                if !"1246ACGKMNTVXYZafgknqstvxy".contains(flag) {
+                    return (options, Err(UNKNOWN));
+                }
+            }
+            continue;
+        } else if destination {
+            break;
+        } else {
+            destination = true;
+        }
+        words = rest;
     }
-    &[]
+    (options, Ok(words))
 }
 
 fn run(reader: &mut Reader, command: &Command) {
@@ -1025,7 +1060,7 @@ fn run(reader: &mut Reader, command: &Command) {
     }
     connects(reader, &call, is_fed);
     // Texts that are run have a depth, and this one is put together again.
-    let mut all = |words: &[String]| {
+    let all = |reader: &mut Reader, words: &[String]| {
         let text = words.join(" ");
         if !text.trim().is_empty() {
             super::embedded(reader, name, &text, line, false, Some(Format::Shell));
@@ -1036,9 +1071,9 @@ fn run(reader: &mut Reader, command: &Command) {
             call.missed(reader, RUNS);
             other(reader, &call);
         }
-        "eval" => all(words),
+        "eval" => all(reader, words),
         "trap" if !call.first().is_some_and(|word| word.starts_with('-')) => {
-            all(&words[..1.min(words.len())]);
+            all(reader, &words[..1.min(words.len())]);
         }
         "trap" => {}
         "find" => find(reader, &call),
@@ -1048,8 +1083,8 @@ fn run(reader: &mut Reader, command: &Command) {
             }
         }
         "ssh" | "autossh" => {
-            all(remote(words));
-            connect(reader, &call);
+            let command = connect(reader, &call);
+            all(reader, command);
         }
         "openssl" => openssl(reader, &call),
         "ssh-keygen" => ssh_keygen(reader, &call),
@@ -1749,39 +1784,36 @@ fn ssh_keygen(reader: &mut Reader, call: &Call) {
 }
 
 /// `ssh -c aes256-ctr -o KexAlgorithms=...`
-fn connect(reader: &mut Reader, call: &Call) {
-    let call = Call {
-        words: if matches!(call.name, "ssh" | "autossh") {
-            &call.words[..call.words.len() - remote(call.words).len()]
-        } else {
-            call.words
-        },
-        shown: call.shown.clone(),
-        ..*call
+fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
+    let client = matches!(call.name, "ssh" | "autossh");
+    let (options, remote) = if client {
+        ssh_arguments(call.words, call.name == "autossh")
+    } else {
+        (Vec::new(), Ok(&[][..]))
     };
-    let mut exchange = None;
-    let mut list = |name: &str, value: &str| {
-        let named = super::meaning::ssh_list(reader, name, value, call.line, Evidence::OwnCall);
-        if low(name) == "kexalgorithms" {
-            exchange = Some(exchange.unwrap_or(true) && named);
-        }
-    };
-    for (option, name) in [("-c", "Ciphers"), ("-m", "MACs")] {
-        if let Some(value) = call.after(&[option]).filter(|_| call.name != "ssh-keyscan") {
-            list(name, value);
-        }
+    if let Err(reason) = remote {
+        call.missed(reader, reason);
     }
-    for (at, word) in call.words.iter().enumerate() {
-        let option = match word.strip_prefix("-o") {
-            Some("") => call.words.get(at + 1).map(String::as_str),
-            option => option,
+    let mut precedence_open = remote.is_err();
+    let mut exchange = None;
+    let mut option = |flag: char, value: &str| {
+        let (name, value) = match flag {
+            'c' => ("Ciphers", value),
+            'm' => ("MACs", value),
+            _ => match value.trim().split_once(['=', ' ', '\t']) {
+                Some((name, value)) if !is_open(name) => {
+                    (name, value.trim_start_matches(['=', ' ', '\t']))
+                }
+                _ => {
+                    precedence_open = true;
+                    call.missed(reader, if is_open(value) { CHOSEN } else { UNKNOWN });
+                    return;
+                }
+            },
         };
-        let Some((name, value)) = option.and_then(|option| option.trim().split_once(['=', ' ']))
-        else {
-            continue;
-        };
-        if matches!(
-            &*low(name),
+        let name_lower = low(name);
+        if !matches!(
+            &*name_lower,
             "ciphers"
                 | "macs"
                 | "kexalgorithms"
@@ -1789,7 +1821,40 @@ fn connect(reader: &mut Reader, call: &Call) {
                 | "pubkeyacceptedalgorithms"
                 | "pubkeyacceptedkeytypes"
         ) {
-            list(name, value);
+            return;
+        }
+        let kex = &*name_lower == "kexalgorithms";
+        let choice = if kex && exchange.is_some() {
+            SshChoice::Shadowed
+        } else if kex && precedence_open {
+            SshChoice::Unresolved
+        } else {
+            SshChoice::Selected
+        };
+        let named =
+            super::meaning::ssh_list(reader, name, value, call.line, Evidence::OwnCall, choice);
+        if kex && exchange.is_none() {
+            exchange = Some(named && choice == SshChoice::Selected);
+        }
+    };
+    if client {
+        for (flag, value) in options {
+            option(flag, value);
+        }
+    } else {
+        for (flag, name) in [('c', "-c"), ('m', "-m")] {
+            if let Some(value) = call.after(&[name]).filter(|_| call.name != "ssh-keyscan") {
+                option(flag, value);
+            }
+        }
+        for (at, word) in call.words.iter().enumerate() {
+            let value = match word.strip_prefix("-o") {
+                Some("") => call.words.get(at + 1).map(String::as_str),
+                value => value,
+            };
+            if let Some(value) = value {
+                option('o', value);
+            }
         }
     }
     reader.found(
@@ -1799,6 +1864,7 @@ fn connect(reader: &mut Reader, call: &Call) {
         call.line,
         Evidence::OwnCall,
     );
+    remote.unwrap_or_default()
 }
 
 fn gpg(reader: &mut Reader, call: &Call) {
