@@ -236,6 +236,67 @@ fn nist_ssh_hybrid_and_standalone_at_the_same_place() {
 }
 
 #[test]
+fn nist_ssh_knows_a_complete_exchange_list_at_its_scope() {
+    let files = Files::new("ssh-exchange-scope");
+    for (name, contents) in [
+        (
+            "sshd_config",
+            "Ciphers aes256-ctr\nKexAlgorithms mlkem768x25519-sha256\nMACs hmac-sha2-256\n",
+        ),
+        (
+            "connect.sh",
+            "#!/bin/sh\nssh -o KexAlgorithms=mlkem768x25519-sha256 -c aes256-ctr h\n",
+        ),
+    ] {
+        let path = files.write(name, contents);
+        let report = nist_source(&files, &[&path], "2036-01-01");
+        for id in ["ecdh-transition", "ffdh-transition"] {
+            assert_eq!(rule(&report, id)["unknown"], 0, "{report}");
+        }
+        let strict = program()
+            .arg("scan")
+            .arg(&path)
+            .args([
+                "--rules",
+                "nist-ir-8547",
+                "--as-of",
+                "2036-01-01",
+                "--strict",
+            ])
+            .output()
+            .unwrap();
+        assert!(strict.status.success(), "{strict:?}");
+    }
+}
+
+#[test]
+fn nist_ssh_leaves_unresolved_exchange_lists_open() {
+    let files = Files::new("ssh-exchange-open");
+    let path = files.write("ssh_config", "");
+    for exchange in [
+        "Host internal\n    KexAlgorithms mlkem768x25519-sha256",
+        "Match host internal\n    KexAlgorithms mlkem768x25519-sha256",
+        "KexAlgorithms +mlkem768x25519-sha256",
+        "KexAlgorithms ^mlkem768x25519-sha256",
+        "KexAlgorithms -curve25519-sha256",
+        "KexAlgorithms mlkem*",
+        "KexAlgorithms mlkem768x25519-sha256,unknown-group",
+    ] {
+        fs::write(&path, format!("Ciphers aes256-ctr\n{exchange}\n")).unwrap();
+        let report = nist_source(&files, &[&path], "2036-01-01");
+        for id in ["ecdh-transition", "ffdh-transition"] {
+            assert_eq!(rule(&report, id)["broken"], 0, "{report}");
+            assert!(
+                rule(&report, id)["unknown_at"]
+                    .to_string()
+                    .contains("ssh_config:1"),
+                "{report}"
+            );
+        }
+    }
+}
+
+#[test]
 fn nist_digest_direction_at_separate_go_and_openssl_calls() {
     let files = Files::new("nist-direction");
     let go = files.write(
@@ -394,6 +455,53 @@ fn nist_all_classical_tls_groups_and_a_mixed_list() {
         1,
         "{report}"
     );
+}
+
+#[test]
+fn nist_tls_uses_a_complete_nginx_list_beside_a_program() {
+    let files = Files::new("nginx-and-program");
+    let nginx = files.write("nginx.conf", "ssl_ecdh_curve X25519:prime256v1;\n");
+    let program = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/clean.jar");
+    let report = nist_source(&files, &[&nginx, &program], "2036-01-01");
+    let row = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(row["broken"], 1, "{report}");
+    assert_eq!(row["unknown"], 0, "{report}");
+    assert_eq!(report["status"], 3, "{report}");
+}
+
+#[test]
+fn nist_tls_requires_a_complete_offer_to_keep_a_setting() {
+    let files = Files::new("nginx-offer-coverage");
+    let nginx = files.write("nginx.conf", "");
+    let unrelated = files.write("another.conf", "ssl_ecdh_curve future-group;\n");
+    for groups in [
+        "X25519MLKEM768",
+        "X25519MLKEM768:future9",
+        "X25519MLKEM768:$x",
+        "X25519MLKEM768:auto",
+        "DEFAULT:X25519MLKEM768",
+    ] {
+        fs::write(&nginx, format!("ssl_ecdh_curve {groups};\n")).unwrap();
+        let report = nist_source(&files, &[&nginx], "2036-01-01");
+        let row = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(row["broken"], 0, "{report}");
+        assert_eq!(
+            row["unknown"],
+            u64::from(groups != "X25519MLKEM768"),
+            "{groups}: {report}"
+        );
+    }
+    for (groups, broken) in [("X25519MLKEM768", 0), ("X25519:prime256v1", 1)] {
+        fs::write(&nginx, format!("ssl_ecdh_curve {groups};\n")).unwrap();
+        let report = nist_source(&files, &[&nginx, &unrelated], "2036-01-01");
+        let row = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(row["broken"], broken, "{report}");
+        assert_eq!(row["unknown"], 1, "{report}");
+        assert!(
+            row["unknown_at"].to_string().contains("another.conf:1"),
+            "{report}"
+        );
+    }
 }
 
 fn offered_group_place(line: u64) -> Value {
@@ -597,6 +705,29 @@ fn unlinked_or_omitted_tls_group_places_stay_unknown() {
         tls["unknown_at"].to_string().contains("nginx.conf:3"),
         "{tls}"
     );
+}
+
+#[test]
+fn saved_other_tls_groups_still_need_read_coverage() {
+    let files = Files::new("tls-offer-evidence");
+    let mut tls = offered_tls(&[3], &["X25519MLKEM768"]);
+    tls["properties"].as_array_mut().unwrap().push(json!({
+        "name":"oyzu-cbom:occurrence-use",
+        "value":json!({"occurrence":0,"uses":["tls-other-groups"]}).to_string(),
+    }));
+    let note = "nginx.conf:3 (ssl_ecdh_curve): some groups were not read";
+    let coverage = json!({"name":"server","type":"application","properties":[
+        {"name":"oyzu-cbom:not-read","value":note},
+        {"name":"oyzu-cbom:not-read-detail",
+            "value":json!({"count":1,"example":"nginx.conf:3 (ssl_ecdh_curve)","note":note}).to_string()}
+    ]});
+    let report = check_offered_tls(
+        &files,
+        &[coverage, tls, offered_modern("X25519 + ML-KEM-768", 3)],
+    );
+    let row = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(row["broken"], 0, "{report}");
+    assert_eq!(row["unknown"], 1, "{report}");
 }
 
 #[test]
