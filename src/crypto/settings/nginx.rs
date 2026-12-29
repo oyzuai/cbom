@@ -106,34 +106,13 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     stopped = true;
                     break;
                 }
-                if let Some(&kind) = PROTOCOLS
-                    .iter()
-                    .find(|&&kind| kind == name)
-                    .filter(|_| letter == ';')
-                {
-                    let (_, seen, open) = scopes
-                        .last_mut()
-                        .unwrap()
-                        .1
-                        .entry(kind)
-                        .or_insert_with(|| (start.0, BTreeSet::new(), false));
-                    if words.len() == 1 {
-                        reader.missed(kind, start.0, BROKEN);
-                        *open = true;
-                    }
-                    for word in &words[1..] {
-                        if let Some(version) = ssl_protocol_version(word, false) {
-                            seen.insert(version);
-                        } else {
-                            reader.missed(
-                                kind,
-                                start.0,
-                                if is_open(word) { CHOSEN } else { UNKNOWN },
-                            );
-                            *open = true;
-                        }
-                    }
-                } else {
+                if !protocols(
+                    reader,
+                    &mut scopes.last_mut().unwrap().1,
+                    &words,
+                    start.0,
+                    letter != ';',
+                ) {
                     directive(reader, &words, start, &mut last_version_line);
                 }
                 words.clear();
@@ -204,8 +183,16 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     if !stopped && (!words.is_empty() || scopes.len() > 1) {
-        directive(reader, &words, start, &mut last_version_line);
-        reader.missed("", line, BROKEN);
+        if !protocols(
+            reader,
+            &mut scopes.last_mut().unwrap().1,
+            &words,
+            start.0,
+            true,
+        ) {
+            directive(reader, &words, start, &mut last_version_line);
+            reader.missed("", line, BROKEN);
+        }
         stopped = true;
     }
     for (block, protocols) in scopes {
@@ -214,6 +201,37 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
 }
 
 type Protocols = BTreeMap<&'static str, (u32, BTreeSet<&'static str>, bool)>;
+
+fn protocols(
+    reader: &mut Reader,
+    scope: &mut Protocols,
+    words: &[String],
+    line: u32,
+    incomplete: bool,
+) -> bool {
+    let Some((name, values)) = words.split_first() else {
+        return false;
+    };
+    let Some(&kind) = PROTOCOLS.iter().find(|&&kind| kind == name.as_str()) else {
+        return false;
+    };
+    let (_, seen, open) = scope
+        .entry(kind)
+        .or_insert_with(|| (line, BTreeSet::new(), false));
+    if incomplete || values.is_empty() {
+        reader.missed(kind, line, BROKEN);
+        *open = true;
+    }
+    for word in values {
+        if let Some(version) = ssl_protocol_version(word, false) {
+            seen.insert(version);
+        } else {
+            reader.missed(kind, line, if is_open(word) { CHOSEN } else { UNKNOWN });
+            *open = true;
+        }
+    }
+    true
+}
 
 fn tell(reader: &mut Reader, block: usize, protocols: Protocols, incomplete: bool) {
     if !protocols.is_empty() {

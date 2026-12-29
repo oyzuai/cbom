@@ -375,7 +375,7 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
 fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
     let (mut min, mut max, mut forced) = (None, None, None);
     let (mut min_open, mut max_open, mut open) = (false, false, split);
-    let mut named = 0_u16;
+    let mut versions = std::collections::BTreeSet::new();
     let (mut excluded, mut tls) = (0, None);
     let mut symbol = None;
     let option_version = |word| match word {
@@ -386,24 +386,22 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
         "tlsv13" => Some("1.3"),
         _ => None,
     };
-    let last_split = words.iter().rposition(|word| word.contains(OPEN_NAMED));
-    let mut words = words.iter().map(String::as_str).enumerate();
-    while let Some((at, word)) = words.next() {
-        let after_split = last_split.is_none_or(|split| split < at);
+    let mut words = words.iter().map(String::as_str);
+    while let Some(word) = words.next() {
         match word {
             "ssl" | "check-ssl" => {
                 tls = Some(word);
             }
             "ciphers" | "ciphersuites" | "curves" | "sigalgs" | "client-sigalgs" => {
-                let value = words.next().map_or("", |(_, value)| value);
+                let value = words.next().unwrap_or_default();
                 setting(reader, word, word, value, line);
             }
             "ecdhe" => {
-                let value = words.next().map_or("", |(_, value)| value);
+                let value = words.next().unwrap_or_default();
                 setting(reader, "curves", word, value, line);
             }
             "ssl-min-ver" | "ssl-max-ver" => {
-                let value = words.next().map_or("", |(_, value)| value);
+                let value = words.next().unwrap_or_default();
                 let version = match value {
                     "SSLv3" => Some("SSL 3.0"),
                     "TLSv1.0" => Some("1.0"),
@@ -412,9 +410,7 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
                     "TLSv1.3" => Some("1.3"),
                     _ => None,
                 };
-                if let Some(version) = version.and_then(tls_version).filter(|_| after_split) {
-                    named |= 1 << version;
-                }
+                versions.extend(version);
                 if word == "ssl-min-ver" {
                     (min, min_open) = (version.or(min), version.is_none());
                 } else {
@@ -429,9 +425,7 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
             _ if is_open(word) => open = true,
             _ => {
                 if let Some(version) = word.strip_prefix("force-").and_then(option_version) {
-                    if let Some(index) = tls_version(version).filter(|_| after_split) {
-                        named |= 1 << index;
-                    }
+                    versions.insert(version);
                     (min, max, forced) = (Some(version), Some(version), Some(version));
                     (min_open, max_open) = (false, false);
                     symbol.get_or_insert(word);
@@ -447,25 +441,23 @@ fn options(reader: &mut Reader, words: &[String], line: u32, split: bool) {
         }
     }
     let Some(symbol) = symbol.or(tls) else { return };
-    if min_open || max_open || open {
+    let facts = if min_open || max_open || open {
         reader.missed(symbol, line, CHOSEN);
-        reader
-            .tls_versions(symbol, line, TlsVersions::Open(named))
-            .versions
-            .extend(min.into_iter().chain(max));
+        TlsVersions::Open(0)
     } else if min.is_some() || max.is_some() || excluded != 0 {
         let limits = if let Some(version) = forced {
             TlsVersions::list([version])
         } else {
             TlsVersions::bounds(min.and_then(tls_version), max.and_then(tls_version))
         };
-        reader
-            .tls_versions(symbol, line, limits.with_exclusions(excluded))
-            .versions
-            .extend(min.into_iter().chain(max));
+        limits.with_exclusions(excluded)
     } else {
-        reader.tls(symbol, line);
-    }
+        TlsVersions::Unseen
+    };
+    reader
+        .tls_versions(symbol, line, facts)
+        .versions
+        .extend(versions);
 }
 
 /// Functions that a value goes through: `req.hdr(x),sha2(256),hex`.

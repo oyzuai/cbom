@@ -144,9 +144,14 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     incomplete = true;
                     break;
                 }
+                let proxy = ["proxy", "proxymatch"]
+                    .iter()
+                    .any(|known| name.eq_ignore_ascii_case(known));
                 scopes.push(
-                    name.eq_ignore_ascii_case("virtualhost")
-                        .then(ProtocolScope::default),
+                    (proxy || name.eq_ignore_ascii_case("virtualhost")).then(|| ProtocolScope {
+                        proxy_only: proxy,
+                        ..ProtocolScope::default()
+                    }),
                 );
             }
             continue;
@@ -159,8 +164,17 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         if matches!(&*known, "sslprotocol" | "sslproxyprotocol") {
             let (mut fact, versions, mut missed) = protocols(values);
             let conditional = templated || scopes.last().is_some_and(Option::is_none);
-            let scope = scopes.iter_mut().rev().find_map(Option::as_mut).unwrap();
-            let pending = &mut scope.0[usize::from(known == "sslproxyprotocol")];
+            let proxy = known == "sslproxyprotocol";
+            let index = scopes
+                .iter()
+                .rposition(|scope| {
+                    scope
+                        .as_ref()
+                        .is_some_and(|scope| proxy || !scope.proxy_only)
+                })
+                .unwrap();
+            let conditional = templated || index + 1 != scopes.len();
+            let pending = &mut scopes[index].as_mut().unwrap().directives[usize::from(proxy)];
             if conditional {
                 fact = pending
                     .as_ref()
@@ -228,11 +242,14 @@ type ProtocolDirective = (
 );
 
 #[derive(Default)]
-struct ProtocolScope([Option<ProtocolDirective>; 2]);
+struct ProtocolScope {
+    directives: [Option<ProtocolDirective>; 2],
+    proxy_only: bool,
+}
 
 impl ProtocolScope {
     fn tell(self, reader: &mut Reader, incomplete: bool) {
-        for (name, line, fact, versions, missed) in self.0.into_iter().flatten() {
+        for (name, line, fact, versions, missed) in self.directives.into_iter().flatten() {
             if let Some(reason) = missed {
                 reader.missed(&name, line, reason);
             }

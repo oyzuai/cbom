@@ -953,7 +953,7 @@ fn shared_tls_lists_keep_each_named_version() {
 }
 
 #[test]
-fn a_templated_haproxy_option_leaves_other_tls_versions_open() {
+fn templated_haproxy_options_leave_tls_versions_open() {
     let files = Files::new("haproxy-protocol-template");
     let input = files.write(
         "haproxy.cfg",
@@ -979,9 +979,11 @@ fn a_templated_haproxy_option_leaves_other_tls_versions_open() {
         "{live}"
     );
     let tls12 = rule(&live, "tls12");
-    assert_eq!(tls12["broken"], 1, "{live}");
+    assert_eq!(tls12["broken"], 0, "{live}");
+    assert_eq!(tls12["kept"], 0, "{live}");
+    assert_eq!(tls12["unknown"], 1, "{live}");
     assert!(
-        tls12["broken_at"][0]
+        tls12["unknown_at"][0]
             .as_str()
             .unwrap()
             .ends_with("haproxy.cfg:2"),
