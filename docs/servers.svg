@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="510" viewBox="0 0 1100 510" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
   <title id="title">TLS server check and offline scan</title>
-  <desc id="desc">The server command takes explicit targets and resolves each name once. Failed lookups produce not reached entries. A forbidden address stops the run before any target connection. Each usable target has one pinned address. The command opens one bounded socket at a time, within the IP and run limits. Byte readers produce findings and gaps in a separate server bill and text report. An offline rules check for server bills is planned. Scan reads files offline.</desc>
+  <desc id="desc">The server command takes explicit targets and resolves each name once. Failed lookups produce not reached entries. A forbidden address stops the run before any target connection. Each usable target has one pinned address. The command opens one bounded socket at a time, within the IP and probing limits. Byte readers produce findings and gaps. The command writes the server bill and text report outside the preflight and probing deadline. An offline rules check for server bills is planned. Scan reads files offline.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M1 1L7 4 1 7" fill="none" stroke="#475569" stroke-width="1.4"/>

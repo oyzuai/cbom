@@ -309,6 +309,44 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_hello_can_use_the_budget_after_a_longer_one_does_not_fit() {
+        use std::net::TcpListener;
+        let long_peer = TcpListener::bind("127.0.0.1:0").unwrap();
+        let short_peer = TcpListener::bind("127.0.0.1:0").unwrap();
+        let long = long_peer.local_addr().unwrap();
+        let short = short_peer.local_addr().unwrap();
+        let limits = Limits {
+            offers: 1,
+            run_bytes: super::super::hello::Offer::new(1)
+                .hello(None, [0; 32])
+                .len(),
+            ..Limits::default()
+        };
+        let end = Instant::now() + Duration::from_secs(5);
+        let prepared = preflight(
+            names(&[
+                &format!("loopback.test:{}", long.port()),
+                &short.to_string(),
+            ]),
+            &AddressPolicy::new(true),
+            limits,
+            end,
+            Arc::new(move |_, _| Ok(vec![long])),
+        )
+        .unwrap();
+        let results = execute(prepared, limits, end, true, super::super::ask);
+        assert_eq!(results[0].not_reached, Some(Stop::RunBytes));
+        assert!(!results[0].offers[0].sent);
+        assert!(results[1].not_reached.is_none());
+        assert!(results[1].offers[0].sent);
+        long_peer.set_nonblocking(true).unwrap();
+        assert_eq!(
+            long_peer.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn one_lookup_for_multiple_ports_and_no_lookup_before_literal_validation() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);

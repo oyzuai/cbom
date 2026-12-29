@@ -251,6 +251,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn site_local_ipv6_requires_private_permission() {
+        for endpoint in ["[fec0::1]:443", "[feff::1]:443"] {
+            let address: SocketAddr = endpoint.parse().unwrap();
+            assert!(AddressPolicy::new(false).pin([address], 443).is_err());
+            let (pin, _) = AddressPolicy::new(true)
+                .pin([address], 443)
+                .unwrap()
+                .unwrap();
+            assert_eq!(pin.socket(), address);
+        }
+    }
+
+    #[test]
     fn normalized_targets_and_port_bounds() {
         for (input, output) in [
             ("WwW.example.:65535", "www.example:65535"),

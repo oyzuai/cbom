@@ -69,7 +69,6 @@ fn always_refused_even_with_permission_for_private_addresses() {
         "fd20:ce::254",
         "fd00:c1::a9fe:a9fe",
         "4000::1",
-        "fec0::1",
         "::ffff:169.254.169.254",
         "::ffff:a9fe:a9fe",
     ] {
