@@ -43,10 +43,9 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-If you have [oyzu](https://oyzu.ai), it builds the project too, and puts the
-program under `dist/`. This is up to you: plain cargo does everything. oyzu runs on x86-64
-only, so use cargo on ARM machines such as a Mac with Apple silicon. `oyzu.lock` needs an
-oyzu newer than 0.4.0, so use cargo until that is released.
+[oyzu](https://oyzu.ai) can also build the program under `dist/`. The lock pins Rust
+plugin 0.1.3, which was tested with an Oyzu 0.5.0 development build on x86-64 Linux.
+Use Cargo with other Oyzu builds, on macOS (including Intel Macs), and on ARM.
 
 ```sh
 oyzu build         # the program

@@ -7,9 +7,9 @@ cargo build --release
 cargo test
 ```
 
-[oyzu](https://oyzu.ai) builds it too, and brings its own Rust. It runs on
-x86-64 only, so on ARM use cargo. `oyzu.lock` needs an oyzu newer than 0.4.0, so use
-cargo until that is released.
+[oyzu](https://oyzu.ai) can also build the program with its own Rust. The lock pins Rust
+plugin 0.1.3, which was tested with an Oyzu 0.5.0 development build on x86-64 Linux.
+Use Cargo with other Oyzu builds, on macOS (including Intel Macs), and on ARM.
 
 ```sh
 oyzu build         # the program, under dist/
