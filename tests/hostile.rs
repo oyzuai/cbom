@@ -2314,7 +2314,9 @@ fn an_aot_image_never_attributes_a_heap_name_to_a_call() {
     assert_eq!(findings[0]["name"], "SHA-256");
     let places = findings[0]["occurrences"].as_array().unwrap();
     assert!(!places.is_empty(), "{answer}");
-    assert!(places.iter().all(|place| place["evidence"] == "linked"));
+    assert!(places
+        .iter()
+        .all(|place| place["evidence"] == "library-name"));
 }
 
 #[test]
