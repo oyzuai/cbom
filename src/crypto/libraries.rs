@@ -1,5 +1,6 @@
 //! Package claims and library attribution for CycloneDX.
 
+mod locks;
 mod manifests;
 mod toml;
 mod workspace;
@@ -27,6 +28,7 @@ pub(super) enum Kind {
     Gem,
     Pub,
     Native,
+    Hex,
 }
 
 #[derive(
@@ -43,11 +45,15 @@ pub(super) enum Origin {
     Auditable,
     Assembly,
     Banner,
+    Locked(u32),
 }
 
 impl Origin {
     fn declared(self) -> bool {
-        matches!(self, Self::Declared | Self::Development | Self::Alias)
+        matches!(
+            self,
+            Self::Declared | Self::Development | Self::Alias | Self::Locked(_)
+        )
     }
 }
 
@@ -70,7 +76,9 @@ impl Claim {
         };
         let mut properties = vec![];
         let exact = concrete(&self.version, self.kind)
-            && !(self.kind == Kind::Cargo && self.origin.declared());
+            && !(self.kind == Kind::Cargo
+                && self.origin.declared()
+                && !matches!(self.origin, Origin::Locked(_)));
         if self.origin == Origin::Assembly {
             properties.push(json!({"name": "oyzu-cbom:assembly-version", "value": self.version}));
         } else if self.origin.declared() && !self.version.is_empty() {
@@ -99,7 +107,7 @@ impl Claim {
         // Assembly versions and native banners do not identify registry releases.
         if !matches!(
             self.origin,
-            Origin::Package | Origin::GoBuild | Origin::Auditable
+            Origin::Package | Origin::GoBuild | Origin::Auditable | Origin::Locked(_)
         ) {
             return None;
         }
@@ -120,6 +128,7 @@ impl Claim {
             Kind::Composer => ("composer", self.package.to_ascii_lowercase()),
             Kind::Gem => ("gem", self.package.clone()),
             Kind::Pub => ("pub", self.package.clone()),
+            Kind::Hex => ("hex", self.package.clone()),
             Kind::Native => return None,
         };
         let name = package.split('/').map(encode).collect::<Vec<_>>().join("/");
@@ -391,6 +400,7 @@ fn known(kind: Kind, package: &str) -> bool {
         // These are only taken from the marks of `native`. Written out here, this
         // program would find them in itself.
         Kind::Native => true,
+        Kind::Hex => matches!(package, "jose" | "bcrypt_elixir" | "bcrypt"),
     }
 }
 
@@ -428,7 +438,7 @@ struct LockedPackage {
 }
 
 pub(super) fn cargo_lock(into: &mut Cryptography, file: &File, text: &str) -> bool {
-    toml::locked(text, |name, version, source| {
+    toml::locked(text, |name, version, source, line| {
         if !known(Kind::Cargo, name)
             || !matches!(
                 source,
@@ -451,6 +461,17 @@ pub(super) fn cargo_lock(into: &mut Cryptography, file: &File, text: &str) -> bo
         if file.budget.spend(cost).is_none() || !into.keep(cost) {
             into.missed(file.path, SPENT);
             return;
+        }
+        if into.is_source {
+            add(
+                into,
+                file,
+                Kind::Cargo,
+                name,
+                version,
+                scope,
+                Origin::Locked(line),
+            );
         }
         into.libraries.lock_packages += 1;
         into.libraries
@@ -638,6 +659,15 @@ fn add_named(
         .insert(claim);
 }
 
+type Locations<'a> = BTreeSet<(&'a str, Option<u32>)>;
+
+#[derive(Default)]
+struct Matches<'a> {
+    used: BTreeMap<&'a Claim, BTreeSet<String>>,
+    inferred: BTreeMap<Claim, BTreeSet<String>>,
+    calls: BTreeMap<&'a Claim, Locations<'a>>,
+}
+
 impl Inventory {
     /// Takes what a layer has. `None` if the artifact would be past a limit, which
     /// is then reported by the walk that reads one file after the other.
@@ -688,7 +718,10 @@ impl Inventory {
     }
 
     fn cargo_version(&self, claim: &Claim) -> Option<&LockedPackage> {
-        if claim.kind != Kind::Cargo || !claim.origin.declared() {
+        if claim.kind != Kind::Cargo
+            || !claim.origin.declared()
+            || matches!(claim.origin, Origin::Locked(_))
+        {
             return None;
         }
         let scope = parent(&claim.path);
@@ -737,12 +770,11 @@ impl Inventory {
 
     fn attribute<'a>(
         &'a self,
-        findings: &BTreeMap<Algorithm, Finding>,
+        findings: &'a BTreeMap<Algorithm, Finding>,
         projects: &BTreeSet<&str>,
         work: &Budget,
         aot: bool,
-        used: &mut BTreeMap<&'a Claim, BTreeSet<String>>,
-        inferred: &mut BTreeMap<Claim, BTreeSet<String>>,
+        matches: &mut Matches<'a>,
     ) -> Option<String> {
         for (algorithm, finding) in findings {
             let places = if aot {
@@ -771,11 +803,27 @@ impl Inventory {
                 };
                 match claims {
                     Attribution::Package(claim) => {
-                        used.entry(claim).or_default().insert(reference.clone());
+                        if matches!(claim.origin, Origin::Locked(_)) {
+                            let seen = matches.calls.entry(claim).or_default();
+                            if seen.len() < 128 && work.spend(place.location.len() + 32).is_some() {
+                                seen.insert((&place.location, place.line));
+                            } else {
+                                return Some(shown(&place.location));
+                            }
+                        }
+                        matches
+                            .used
+                            .entry(claim)
+                            .or_default()
+                            .insert(reference.clone());
                     }
                     Attribution::NoMetadata => {
                         if let Some(claim) = observed(place) {
-                            inferred.entry(claim).or_default().insert(reference.clone());
+                            matches
+                                .inferred
+                                .entry(claim)
+                                .or_default()
+                                .insert(reference.clone());
                         }
                     }
                     Attribution::Uncertain => {}
@@ -786,11 +834,13 @@ impl Inventory {
     }
 
     pub(super) fn report(
-        &self,
+        &mut self,
         findings: &BTreeMap<Algorithm, Finding>,
     ) -> (Vec<Value>, Option<String>) {
-        let mut used = BTreeMap::<&Claim, BTreeSet<String>>::new();
-        let mut inferred = BTreeMap::<Claim, BTreeSet<String>>::new();
+        for claims in self.by_scope.values_mut() {
+            locks::reconcile(claims);
+        }
+        let mut matches = Matches::default();
         let work = Budget::of(32 << 20);
         let mut unread = None;
         let mut projects = BTreeSet::new();
@@ -813,13 +863,12 @@ impl Inventory {
                 }
             }
         }
-        if let Some(path) =
-            self.attribute(findings, &projects, &work, false, &mut used, &mut inferred)
-        {
+        if let Some(path) = self.attribute(findings, &projects, &work, false, &mut matches) {
             unread = Some(path);
         }
         let mut unused = BTreeSet::new();
-        let used_packages: BTreeSet<_> = used
+        let used_packages: BTreeSet<_> = matches
+            .used
             .keys()
             .filter(|claim| !claim.origin.declared())
             .map(|&claim| (claim.kind, claim.package.as_str()))
@@ -831,7 +880,7 @@ impl Inventory {
             .flatten()
             .filter(|claim| claim.origin.declared() && claim.origin != Origin::Alias)
         {
-            if used.contains_key(claim)
+            if matches.used.contains_key(claim)
                 || used_packages.contains(&(claim.kind, claim.package.as_str()))
             {
                 continue;
@@ -840,7 +889,7 @@ impl Inventory {
                 unread.get_or_insert_with(|| claim.path.clone());
                 break;
             };
-            if imported {
+            if imported && !matches!(claim.origin, Origin::Locked(_)) {
                 continue;
             }
             if !claim.version.starts_with("npm:")
@@ -849,18 +898,22 @@ impl Inventory {
             {
                 unused.insert(claim);
             }
-            used.entry(claim).or_default();
+            matches.used.entry(claim).or_default();
         }
         if let Some(path) = self.attribute(
             findings,
             &projects,
             &Budget::of(8 << 20),
             true,
-            &mut used,
-            &mut inferred,
+            &mut matches,
         ) {
             unread.get_or_insert(path);
         }
+        let Matches {
+            used,
+            calls,
+            inferred,
+        } = matches;
         unused.retain(|claim| used.get(claim).is_some_and(BTreeSet::is_empty));
         let report = used
             .iter()
@@ -868,6 +921,26 @@ impl Inventory {
             .chain(inferred.iter())
             .map(|(claim, assets)| {
                 let mut component = claim.component(unused.contains(claim));
+                if let Origin::Locked(line) = claim.origin {
+                    let mut places = vec![json!({"location":claim.path,"line":line})];
+                    for &(path, line) in calls.get(claim).into_iter().flatten() {
+                        let mut place = json!({"location":path});
+                        if let Some(line) = line {
+                            place["line"] = json!(line);
+                        }
+                        places.push(place);
+                    }
+                    component["evidence"] = json!({"occurrences":places});
+                    let status = if assets.is_empty() {
+                        "named-only"
+                    } else {
+                        "named-and-used"
+                    };
+                    component["properties"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":"oyzu-cbom:lock-status","value":status}));
+                }
                 if let Some(package) = self.cargo_version(claim) {
                     component["version"] = json!(package.version);
                     component["purl"] = json!(format!(
@@ -948,6 +1021,7 @@ impl Inventory {
                 }
                 if claim.origin.declared()
                     && claim.kind == Kind::Cargo
+                    && !matches!(claim.origin, Origin::Locked(_))
                     && self.cargo_version(claim).is_none()
                 {
                     continue;

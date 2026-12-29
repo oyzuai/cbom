@@ -14505,6 +14505,31 @@ fn web_pages_report_what_other_files_and_controls_bring() {
 }
 
 #[test]
+fn lockfile_records_have_a_limit_and_secrets_stay_out() {
+    let many = format!("packages:\n{}", "  unrelated@1.0: {}\n".repeat(500_001));
+    for (file, text) in [
+        ("app/pnpm-lock.yaml", many.as_str()),
+        ("app/poetry.lock", many.as_str()),
+        ("app/yarn.lock", "crypto-js@^4:\n"),
+        ("app/pnpm-lock.yaml", "packages:\n  crypto-js:\n"),
+        (
+            "app/package-lock.json",
+            r#"{"packages":{"node_modules/crypto-js":{"version":"https://SECRET@host"}}, "bad":"#,
+        ),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            text.as_bytes(),
+            file,
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert!(answer.to_string().contains("lock file"), "{answer}");
+        assert!(!answer.to_string().contains("SECRET"));
+    }
+}
+
+#[test]
 fn basic_texts_end_at_every_quote_the_compiler_knows() {
     let source = "Imports System.Security.Cryptography\nModule M\nSub F(d As Byte())\nDim a = \"x\u{ff02} : MD5.HashData(d) : Dim b = \u{ff02}y\"\nDim c = 1 \u{ff07} \"\nSHA1.HashData(d)\nEnd Sub\nEnd Module";
     let mut detector = Cryptography::of_source([]);

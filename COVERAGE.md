@@ -595,6 +595,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   management frame protection and a passphrase alone do not select a cipher.
   802.1X is recorded as TLS without identifying the negotiated EAP method.
   Defaults, negotiated suites and credentials are outside this inventory.
+- In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,
+  Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven
+  dependencies identify known cryptography libraries. Go sums must match go.mod.
+  A lock record alone names a library without proving a call. Aliases, calculated
+  versions and alternate layouts may be missed.
 - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
   arrays. An unknown receiver or an argument chosen at run time can leave the call open.
 - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
