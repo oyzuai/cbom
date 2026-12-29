@@ -520,7 +520,7 @@ pub(super) struct Unit {
     /// Arguments that say which parameter they are for.
     pub named: HashMap<Id, Name>,
     /// Bare names with a receiver in scope.
-    pub receivers: HashMap<Id, Id>,
+    pub receivers: HashMap<Id, Ids>,
     /// Algorithms by the numbers that they need, and the class and line they are in.
     pub marks: Vec<(&'static str, u32, u32)>,
     /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
@@ -2285,17 +2285,21 @@ impl<'a> Parser<'a, '_> {
         if is_primitive {
             return Ok(Some(value));
         }
+        Ok(Some(self.typed_value(kind, Some(value))))
+    }
+
+    fn typed_value(&mut self, kind: Type, value: Option<Id>) -> Id {
         // As if it was put into a variable of that type.
         let class = self.class.unwrap_or_default();
         self.unit.variables.push(Variable {
             name: kind.name,
             class,
             kind,
-            values: vec![value],
+            values: value.into_iter().collect(),
             parameter: None,
         });
         let number = self.unit.variables.len() as u32 - 1;
-        Ok(Some(self.node(Node::Local(number))))
+        self.node(Node::Local(number))
     }
 
     fn primary(&mut self) -> Result<Id> {
@@ -2428,24 +2432,26 @@ impl<'a> Parser<'a, '_> {
     /// Behind `new`.
     fn creation(&mut self, line: u32) -> Result<Id> {
         let name = self.type_name()?.ok_or(NOT_JAVA)?;
-        let kind = Type {
+        let mut kind = Type {
             name: self.number_of(&name),
             arrays: 0,
         };
         self.annotations()?;
         if self.is(b'[') {
             while self.is(b'[') {
+                kind.arrays = kind.arrays.saturating_add(1);
                 self.next()?;
                 if !self.is(b']') {
                     self.expression()?;
                 }
                 self.wants(b']')?;
             }
-            if self.is(b'{') {
-                return self.value();
-            }
-            // Nothing is in it yet.
-            return Ok(self.node(Node::Nothing));
+            let value = if self.is(b'{') {
+                Some(self.value()?)
+            } else {
+                None
+            };
+            return Ok(self.typed_value(kind, value));
         }
         let arguments = self.arguments()?;
         let made = self.call(None, Some(kind), "<init>", arguments, line);

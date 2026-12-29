@@ -135,7 +135,8 @@ type At = (usize, u32);
 
 /// What a call can reach.
 enum Target {
-    Methods(Vec<At>),
+    /// Source candidates and a possible inherited platform owner.
+    Methods(Vec<At>, Option<Name>),
     /// A method of this type, which isn't in the checkout. The type is empty
     /// when not even that is known.
     Outside(Name),
@@ -447,6 +448,18 @@ fn is_other_call(path: &str, name: &str) -> bool {
     OTHER_CALLS
         .iter()
         .any(|(class, names)| *class == path && names.contains(&name))
+}
+
+fn sasl_parameters(owner: &str, name: &str) -> Option<&'static [(&'static str, u8)]> {
+    match (owner, name) {
+        ("javax/security/sasl/SaslClient", "evaluateChallenge")
+        | ("javax/security/sasl/SaslServer", "evaluateResponse") => Some(&[("byte", 1)]),
+        (
+            "javax/security/sasl/SaslClient" | "javax/security/sasl/SaslServer",
+            "wrap" | "unwrap",
+        ) => Some(&[("byte", 1), ("int", 0), ("int", 0)]),
+        _ => None,
+    }
 }
 
 fn other_platform_module(path: &str) -> bool {
@@ -1498,6 +1511,11 @@ impl<'a> Follower<'a> {
     fn kind(&self, program: &mut Program, at: At, kind: Type) -> Kind {
         match self.resolve(program, at, kind.name) {
             Some(path) => Kind::Of(path, kind.arrays),
+            None if self.unit(at.0).is_kotlin
+                && matches!(program.name(kind.name), "ByteArray" | "kotlin.ByteArray") =>
+            {
+                Kind::Of(program.number("byte"), kind.arrays.saturating_add(1))
+            }
             None => Kind::Unknown,
         }
     }
@@ -1666,14 +1684,25 @@ impl<'a> Follower<'a> {
                 }
             }
             Node::Name(name) => {
-                let receiver = unit.receivers.get(&id).filter(|&&on| {
-                    program.name(name) == "signatureValue"
-                        && matches!(known.kinds[on as usize], Kind::Of(_, 0))
-                });
-                if let Some(&on) = receiver {
-                    let property = self.know_one(program, known, at, id, Node::Field(on, name));
-                    if property.0 != Kind::Unknown || property.1.is_some() {
-                        return property;
+                if let Some(&receivers) = unit.receivers.get(&id) {
+                    for &on in unit.list(receivers).iter().rev() {
+                        if self.budget.spend(4).is_none() {
+                            break;
+                        }
+                        let receiver = known.kinds[on as usize];
+                        let class = match receiver {
+                            Kind::Of(class, 0) | Kind::Class(class) => class,
+                            _ => continue,
+                        };
+                        if let Some(field) = self.field(class, name) {
+                            return of_field(program, field);
+                        }
+                        let is_instance = matches!(receiver, Kind::Of(_, 0));
+                        if let Some(kind) =
+                            self.property_kind(program, at.0, class, name, is_instance)
+                        {
+                            return (kind, None);
+                        }
                     }
                 }
                 if let Some(field) = self.named(program, at, name) {
@@ -1710,16 +1739,10 @@ impl<'a> Follower<'a> {
                     let path = path.filter(|path| self.all.classes.contains_key(path));
                     if let Some(path) = path {
                         Kind::Class(path)
-                    } else if let Some(getter) = self.getter(program, at.0, Some(class), name) {
-                        self.kind_of_method(program, getter)
-                    } else if unit.is_kotlin
-                        && matches!(known.kinds[on as usize], Kind::Of(_, 0))
-                        && program.name(name) == "signatureValue"
-                    {
-                        self.signature_value(program, class)
-                            .map_or(Kind::Unknown, |kind| Kind::Of(program.number(kind), 0))
                     } else {
-                        Kind::Unknown
+                        let is_instance = matches!(known.kinds[on as usize], Kind::Of(_, 0));
+                        self.property_kind(program, at.0, class, name, is_instance)
+                            .unwrap_or(Kind::Unknown)
                     }
                 }
                 Kind::Package(package) => {
@@ -1752,7 +1775,7 @@ impl<'a> Follower<'a> {
             return self.kind(program, (file, class), made);
         }
         match self.target(program, known, file, call) {
-            Target::Methods(methods) => {
+            Target::Methods(methods, _) => {
                 let Some(first) = methods.first() else {
                     return Kind::Unknown;
                 };
@@ -1799,6 +1822,8 @@ impl<'a> Follower<'a> {
                     Kind::Of(program.number(&class), 0)
                 } else if let Some(class) = platform_return() {
                     Kind::Of(program.number(class), 0)
+                } else if sasl_parameters(path, member).is_some() {
+                    Kind::Of(program.number("byte"), 1)
                 } else if is_own {
                     Kind::Of(owner, 0)
                 } else if program.name(name) == "toString" {
@@ -1838,6 +1863,24 @@ impl<'a> Follower<'a> {
             more.retain(|method| self.all.method(*method).parameters.len() == 1);
             more.first().copied()
         })
+    }
+
+    fn property_kind(
+        &self,
+        program: &mut Program,
+        file: usize,
+        class: Name,
+        name: Name,
+        is_instance: bool,
+    ) -> Option<Kind> {
+        if let Some(getter) = self.getter(program, file, Some(class), name) {
+            return Some(self.kind_of_method(program, getter));
+        }
+        if is_instance && self.unit(file).is_kotlin && program.name(name) == "signatureValue" {
+            let kind = self.signature_value(program, class)?;
+            return Some(Kind::Of(program.number(kind), 0));
+        }
+        None
     }
 
     fn signature_value(&self, program: &Program, class: Name) -> Option<&'static str> {
@@ -2016,7 +2059,7 @@ impl<'a> Follower<'a> {
                 self.unit(at.0).classes[about.class as usize].is_file
             };
             let found = match target {
-                Target::Methods(all) => all.iter().any(is_file),
+                Target::Methods(all, _) => all.iter().any(is_file),
                 _ => true,
             };
             let outside = found.then(|| self.outside_by_import(program, file, about.name));
@@ -2170,7 +2213,7 @@ impl<'a> Follower<'a> {
             }
         };
         let arguments = unit.list(about.arguments);
-        let fits: Vec<_> = methods
+        let mut fits: Vec<_> = methods
             .into_iter()
             .filter(|method| {
                 let given = arguments.len() + usize::from(self.is_extended(unit, *method));
@@ -2179,6 +2222,13 @@ impl<'a> Follower<'a> {
                     && self.arguments_fit(program, known, (file, call), *method)
             })
             .collect();
+        let mut possible = None;
+        if !fits.is_empty() {
+            possible = self.sasl_overload(program, known, (file, call), &mut fits);
+            if let Some(owner) = possible.filter(|_| fits.is_empty()) {
+                return Target::Outside(owner);
+            }
+        }
         if fits.is_empty() {
             let inherited = if about.made.is_none()
                 && !matches!(program.name(about.name), "<this>" | "<super>")
@@ -2219,7 +2269,102 @@ impl<'a> Follower<'a> {
             })
         };
         let suiting: Vec<_> = fits.iter().filter(suits).copied().collect();
-        Target::Methods(if suiting.is_empty() { fits } else { suiting })
+        Target::Methods(if suiting.is_empty() { fits } else { suiting }, possible)
+    }
+
+    fn sasl_overload(
+        &self,
+        program: &mut Program,
+        known: &Known,
+        (file, call): At,
+        methods: &mut Vec<At>,
+    ) -> Option<Name> {
+        let unit = self.unit(file);
+        let about = &unit.calls[call as usize];
+        if about.made.is_some()
+            || !matches!(
+                program.name(about.name),
+                "evaluateChallenge" | "evaluateResponse" | "wrap" | "unwrap"
+            )
+        {
+            return None;
+        }
+        let class = match about
+            .on
+            .or(about.receiver)
+            .map(|id| known.kinds[id as usize])
+        {
+            Some(Kind::Of(class, 0)) => class,
+            None => unit.classes[unit.methods[about.method as usize].class as usize].path,
+            _ => return None,
+        };
+        let owner = self.outside_method(program, class, about.name)?;
+        let parameters = sasl_parameters(program.name(owner), program.name(about.name))?;
+        let arguments = unit.list(about.arguments);
+        if arguments.len() != parameters.len()
+            || arguments.iter().any(|id| unit.named.contains_key(id))
+        {
+            return None;
+        }
+        let mut exact = true;
+        for (&id, &(name, arrays)) in arguments.iter().zip(parameters) {
+            if let Kind::Of(path, rank) = known.kinds[id as usize] {
+                let actual = program.name(path);
+                if (actual, rank) == (name, arrays) {
+                    continue;
+                }
+                if name != "int"
+                    || rank != 0
+                    || !matches!(
+                        actual,
+                        "byte"
+                            | "short"
+                            | "char"
+                            | "java/lang/Byte"
+                            | "java/lang/Short"
+                            | "java/lang/Character"
+                            | "java/lang/Integer"
+                    )
+                {
+                    return None;
+                }
+            } else if matches!(unit.node(id), Node::Truth(_) | Node::Function)
+                || arrays != 0 && matches!(unit.node(id), Node::Number(_))
+            {
+                return None;
+            }
+            exact = false;
+        }
+        if exact {
+            methods.retain(|method| self.matches_signature(program, *method, parameters));
+        }
+        let implemented = methods.iter().any(|method| {
+            self.all.method(*method).has_code
+                && self.matches_signature(program, *method, parameters)
+        });
+        (!implemented).then_some(owner)
+    }
+
+    fn matches_signature(
+        &self,
+        program: &mut Program,
+        method: At,
+        parameters: &[(&str, u8)],
+    ) -> bool {
+        let about = self.all.method(method);
+        !about.is_extension
+            && !about.is_static
+            && about.parameters.len() == parameters.len()
+            && about
+                .parameters
+                .iter()
+                .zip(parameters)
+                .all(|(parameter, &(name, rank))| {
+                    matches!(
+                        self.kind(program, (method.0, about.class), *parameter),
+                        Kind::Of(path, arrays) if arrays == rank && program.name(path) == name
+                    )
+                })
     }
 
     /// Known arrays cannot be given where a primitive or String is required,
@@ -2576,7 +2721,7 @@ impl<'a> Follower<'a> {
                     let count = unit.list(about.arguments).len();
                     let target = self.target(program, &self.known[file], file, call);
                     match target {
-                        Target::Methods(methods) => {
+                        Target::Methods(methods, _) => {
                             self.budget.spend(methods.len())?;
                             for method in methods {
                                 if self.signatures[method.0][method.1 as usize].gives_text {
@@ -3030,10 +3175,19 @@ impl<'a> Follower<'a> {
         for (number, class, name) in self.handled(&mut into.java.program, file) {
             let handle = &unit.handles[number];
             let methods = self.methods(class, name);
-            if !self.has_implementation(&methods) {
+            let program = &mut into.java.program;
+            let outside = self.outside_method(program, class, name);
+            let mut source_body = self.has_implementation(&methods);
+            if let Some(parameters) =
+                outside.and_then(|owner| sasl_parameters(program.name(owner), program.name(name)))
+            {
+                source_body = methods.iter().any(|method| {
+                    self.all.method(*method).has_code
+                        && self.matches_signature(program, *method, parameters)
+                });
+            }
+            if !source_body {
                 let spot = spot(handle.method, Some(handle.line), None);
-                let program = &into.java.program;
-                let outside = self.outside_method(program, class, name);
                 let unread =
                     outside.filter(|owner| is_other_call(program.name(*owner), program.name(name)));
                 if unread.is_some() || methods.is_empty() {
@@ -3476,7 +3630,7 @@ impl<'a> Follower<'a> {
         // None that has the name takes what is given, so it is another one.
         let is_nowhere = matches!(target, Target::Outside(owner)
             if into.java.program.name(owner).is_empty());
-        if is_nowhere || matches!(target, Target::Methods(_)) {
+        if is_nowhere || matches!(target, Target::Methods(..)) {
             if let Some(owner) = self.hidden(&mut into.java.program, (file, call), &target) {
                 self.reaches(into, (file, call), Target::Outside(owner), libraries);
                 if is_nowhere {
@@ -3505,7 +3659,7 @@ impl<'a> Follower<'a> {
             is_class: false,
         };
         self.turns_off(into, call, &target, spot);
-        if !matches!(target, Target::Methods(_)) {
+        if !matches!(target, Target::Methods(..)) {
             self.reflects(into, file, call);
         }
         if let Some(symbol) = self.ktor(&into.java.program, file, call, &target) {
@@ -3600,8 +3754,10 @@ impl<'a> Follower<'a> {
                     }
                 }
             }
-            Target::Methods(methods) => {
-                if !self.has_implementation(&methods) {
+            Target::Methods(methods, possible) => {
+                if let Some(owner) = possible {
+                    self.not_told(into, owner, Some(about.name), file);
+                } else if !self.has_implementation(&methods) {
                     let on = about.on.or(about.receiver);
                     let class = match on.map(|on| self.known[file].kinds[on as usize]) {
                         Some(Kind::Of(class, 0) | Kind::Class(class)) => Some(class),
@@ -3614,7 +3770,9 @@ impl<'a> Follower<'a> {
                     let unread = class
                         .and_then(|class| self.outside_method(program, class, about.name))
                         .filter(|owner| {
-                            is_other_call(program.name(*owner), program.name(about.name))
+                            let owner = program.name(*owner);
+                            let name = program.name(about.name);
+                            is_other_call(owner, name) && sasl_parameters(owner, name).is_none()
                         });
                     if let Some(owner) = unread {
                         self.not_told(into, owner, Some(about.name), file);
@@ -4194,7 +4352,7 @@ impl<'a> Follower<'a> {
         }
         let program = &mut into.java.program;
         let (owner, name) = match target {
-            Target::Methods(_) => return,
+            Target::Methods(..) => return,
             Target::Outside(owner) => {
                 let name = self.own_name(program, spot.file, call, *owner);
                 (Some(program.name(*owner)), name)
@@ -4367,7 +4525,7 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
         let is_open = match target {
-            Target::Methods(_) => false,
+            Target::Methods(..) => false,
             Target::Outside(owner) => {
                 let owner = program.name(*owner);
                 owner.is_empty() || owner.starts_with("io/ktor/client/")

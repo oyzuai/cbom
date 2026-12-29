@@ -2439,8 +2439,12 @@ impl<'a> Parser<'a, '_> {
             None => {
                 let node = Node::Name(self.number_of(name));
                 let id = self.reference(node, line);
-                if let Some(&on) = self.receivers.last() {
-                    self.unit.receivers.insert(id, on);
+                if name == "signatureValue" && !self.receivers.is_empty() {
+                    self.budget.spend(self.receivers.len()).ok_or(SPENT)?;
+                    let from = self.unit.lists.len() as u32;
+                    self.unit.lists.extend(&self.receivers);
+                    let to = self.unit.lists.len() as u32;
+                    self.unit.receivers.insert(id, (from, to));
                 }
                 return Ok(id);
             }

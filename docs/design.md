@@ -263,7 +263,7 @@ The source reader resolves a call's owner before looking up the method or consta
 It follows qualified calls, static imports, Kotlin import and type aliases, explicit
 and inferred receiver types, constructors and `super`, and callable references.
 It also follows fluent calls with known return types and Kotlin properties backed
-by recognized Java getters.
+by recognized Java getters, including through implicit receivers.
 The class and DEX readers use the same owner and member rules for calls and references.
 
 A name in a package of the Java platform is the platform's type. This applies
