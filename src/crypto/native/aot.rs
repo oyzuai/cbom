@@ -197,6 +197,14 @@ pub(super) fn read(
     names: &Names,
 ) -> Look {
     let runtimes = identify(object, file)?;
+    if runtimes.dotnet.is_none() && !runtimes.graal {
+        return Ok(());
+    }
+    let budget = Budget::of(file.bytes.len().saturating_mul(8).saturating_add(8 << 20));
+    let file = &File {
+        budget: &budget,
+        ..*file
+    };
     let mut found = BTreeSet::new();
     if let Some(dotnet) = runtimes.dotnet {
         into.missed(
@@ -462,16 +470,7 @@ fn shim(suffix: &str) -> Option<Algorithm> {
 /// Exports that handle data, diagnostics or resource lifetime.
 fn support_shim(suffix: &str) -> bool {
     const FAMILIES: &[&str] = &[
-        "Asn1",
-        "BigNum",
-        "Bio",
-        "Err",
-        "EvpDigest",
-        "EvpCipher",
-        "GetX509",
-        "Ocsp",
-        "Pkcs7",
-        "X509",
+        "Asn1", "BigNum", "Bio", "Err", "GetX509", "Ocsp", "Pkcs7", "X509",
     ];
     if FAMILIES.iter().any(|family| suffix.starts_with(family)) {
         static EXPORTS: LazyLock<BTreeSet<&str>> = LazyLock::new(|| {
@@ -516,13 +515,22 @@ fn support_shim(suffix: &str) -> bool {
             | "EncodeX509SubjectPublicKeyInfo"
             | "EnsureLibSslInitialized"
             | "EnsureOpenSslInitialized"
+            | "EvpCipherCtxSetPadding"
+            | "EvpCipherDestroy"
+            | "EvpCipherGetAeadTag"
+            | "EvpCipherGetCcmTag"
+            | "EvpCipherGetGcmTag"
+            | "EvpCipherSetAeadTag"
+            | "EvpCipherSetCcmNonceLength"
+            | "EvpCipherSetCcmTag"
+            | "EvpCipherSetGcmNonceLength"
+            | "EvpCipherSetGcmTag"
             | "EvpKdfFree"
             | "EvpMacCtxDup"
             | "EvpMacCtxFree"
             | "EvpMacCtxNew"
             | "EvpMacFree"
             | "EvpMdCtxCopyEx"
-            | "EvpMdCtxCreate"
             | "EvpMdCtxDestroy"
             | "EvpMdSize"
             | "EvpPKeyBits"

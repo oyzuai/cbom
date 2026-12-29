@@ -665,9 +665,9 @@ refer to the named evidence in the table, rather than to application calls.
   or length-prefixed metadata names. These include digest and cipher selectors,
   RSA, DSA, EC, ECDSA, ECDH, HMAC, HKDF, SP800-108 counter-mode HMAC,
   ML-DSA, SLH-DSA, TLS and the SHA-1 X.509 thumbprint. The reader reports generic
-  EVP MAC and KEM shims as unread because it cannot recover their algorithm
-  selector, key or managed binding. Other shims are reported as unread unless
-  they only handle data, diagnostics or resource lifetime.
+  EVP digest, cipher, MAC and KEM operations as unread when their algorithm
+  depends on an argument, context, key or managed binding. Known support shims
+  for data, diagnostics and resource lifetime do not add an unread report.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
   On Windows, a CNG import can name an algorithm
   when the native reader recovers the argument, or when the image also retains

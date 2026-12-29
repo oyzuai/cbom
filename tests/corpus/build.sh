@@ -17,6 +17,10 @@ set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/built
+if [[ -L "$out" ]]; then
+  printf 'Invalid corpus output directory: %s\n' "$out" >&2
+  exit 1
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # build-aot.py builds these images with its own pinned toolchains.
