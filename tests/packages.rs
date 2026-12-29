@@ -713,8 +713,13 @@ fn all_of_an_rpm_package_is_shown() {
         is_reported("a.rpm", &rpm(&none, &signed, &plain), "(signature)/");
     }
     // Sums and sizes are no signatures.
-    let sums = header(&[(269, 6, 1, b"da39a3ee\0"), (1000, 4, 1, &[0; 4])]);
+    let sums = header(&[
+        (269, 6, 1, b"da39a3ee5e6b4b0d3255bfef95601890afd80709\0"),
+        (1000, 4, 1, &[0; 4]),
+    ]);
     is_covered("a.rpm", &rpm(&sums, &none, &plain));
+    let short = header(&[(269, 6, 1, b"da39a3ee\0")]);
+    is_reported("a.rpm", &rpm(&short, &none, &plain), "malformed checksum");
     // Values that aren't there, or not all of them, and two for one tag.
     for broken in [
         placed(&[[1024, 6, 0, 1]], b"true"),
