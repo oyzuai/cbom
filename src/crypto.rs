@@ -795,6 +795,8 @@ pub struct Cryptography {
     keys: BTreeMap<(&'static str, material::KeyId), material::Key>,
     #[serde(skip)]
     caddy_files: settings::CertificateFiles,
+    #[serde(skip)]
+    policies: Vec<settings::policy::Pending>,
     /// The names of the artifact's dependencies, in lower case, to tell their
     /// code from the project's own.
     packages: BTreeSet<String>,
@@ -1580,6 +1582,10 @@ impl Cryptography {
             file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
         }
         let marks = material::embedded(self, file, is_text);
+        if extension.is_none() && settings::policy::remember(self, file) {
+            self.read += 1;
+            return Ok(());
+        }
         if let Some(read) = extension {
             read?;
             self.read += 1;
@@ -1784,6 +1790,7 @@ impl Detector for Cryptography {
 
     fn finish(&mut self) -> Outcome {
         settings::CertificateFiles::finish(self);
+        settings::policy::finish(self);
         java::finish(self);
         native::finish(self);
         go::finish(self);

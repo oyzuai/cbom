@@ -147,6 +147,7 @@ impl Cryptography {
 
     pub(crate) fn cacheable(&self) -> bool {
         !self.is_source
+            && self.policies.is_empty()
             && !self.is_full
             && !self.unread.has(MORE_AOT_PLACES)
             && self.dotnet.cacheable()
@@ -163,6 +164,7 @@ impl Cryptography {
             certificates,
             keys,
             caddy_files: _,
+            policies,
             packages,
             java,
             runtimes,
@@ -193,6 +195,7 @@ impl Cryptography {
             is_full,
         } = other;
         if is_source
+            || !policies.is_empty()
             || self.is_full
             || is_full
             || self.is_source

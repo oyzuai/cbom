@@ -21,6 +21,7 @@ mod lines;
 mod meaning;
 pub(super) mod names;
 mod nginx;
+pub(super) mod policy;
 mod powershell;
 mod puppet;
 mod recipe;
