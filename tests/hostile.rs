@@ -237,6 +237,67 @@ fn state(answer: &Value) -> &str {
 }
 
 #[test]
+fn linux_kernel_module_requires_first_argument() {
+    let mut bytes = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    // Preserve the instruction boundary with two NOPs and mov $literal,%edi.
+    let pos = bytes
+        .windows(8)
+        .position(|b| b == [0x48, 0xc7, 0xc7, 0, 0, 0, 0, 0xe9])
+        .unwrap();
+    bytes[pos..pos + 3].copy_from_slice(&[0x90, 0x90, 0xbf]);
+    let at = bytes
+        .windows(16)
+        .position(|r| r[..8] == 7u64.to_le_bytes() && r[8..12] == 11u32.to_le_bytes())
+        .unwrap();
+    bytes[at + 8..at + 12].copy_from_slice(&10u32.to_le_bytes()); // R_X86_64_32
+    let answer = scan("kernel-module.ko", &bytes, Limits::default());
+    assert!(answer.to_string().contains("AES-CBC"), "{answer}");
+
+    // REX.B selects r15d. REX.W and operand size overrides change the width.
+    for prefix in [0x41, 0x48, 0x66] {
+        bytes[pos + 1] = prefix;
+        let answer = scan("kernel-module.ko", &bytes, Limits::default());
+        assert!(
+            unread(&answer).contains("Linux kernel algorithm"),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("AES-CBC"), "{answer}");
+        assert!(answer.to_string().contains("HMAC-SHA-256"), "{answer}");
+    }
+}
+
+#[test]
+fn linux_kernel_module_requires_supported_architecture() {
+    let mut bytes = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    bytes[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    let answer = scan("kernel-module.ko", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("Linux kernel algorithm"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("AES-CBC"));
+    assert!(!answer.to_string().contains("HMAC-SHA-256"));
+}
+
+#[test]
+fn linux_kernel_module_invalid_argument_relocation() {
+    let mut object = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    // ELF64 RELA addend for the first literal. Its section has no such byte.
+    let at = object
+        .windows(16)
+        .position(|r| r[..8] == 7u64.to_le_bytes() && r[8..12] == 11u32.to_le_bytes())
+        .unwrap();
+    object[at + 16..at + 24].copy_from_slice(&i64::MAX.to_le_bytes());
+    let answer = scan("kernel-module.ko", &object, Limits::default());
+    assert!(
+        unread(&answer).contains("Linux kernel algorithm"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("AES-CBC"));
+    assert!(answer.to_string().contains("HMAC-SHA-256"));
+}
+
+#[test]
 fn linux_kernel_algorithm_names_have_a_limit() {
     let name = "a".repeat(64 * 1024);
     let source = format!(
@@ -1284,6 +1345,16 @@ fn jvm_fixture(
         "{name}: {answer}"
     );
     answer
+}
+
+#[test]
+fn groovy_source_limits_and_computed_methods() {
+    let nested = "(".repeat(20000);
+    assert!(is_cheap_source("build.gradle", nested.as_bytes()).contains("more Groovy source"));
+    for kind in ["dyn", "ref", "with", "propuntyped"] {
+        let code = fs::read(format!("tests/corpus/src/jvm/groovy/{kind}.groovy")).unwrap();
+        assert!(is_cheap_source("step.groovy", &code).contains("could not be read"));
+    }
 }
 
 #[test]
@@ -2779,6 +2850,147 @@ fn damaged_rust_programs() {
     survives("rust-linux-amd64.zst", 60);
     survives("rust-darwin-arm64.zst", 60);
     survives("rust-windows-amd64.exe.zst", 60);
+}
+
+#[test]
+fn beam_source_literals_attributes_and_imports() {
+    let a=scan("calls.exs",br#"
+defmodule Sample do
+ alias Bcrypt, as: Password
+ import :crypto, only: [hash: 2]
+ @kind :sha384
+ def choices(data, key) do
+   @kind |> hash(data)
+   Password.hash_pwd_salt(data)
+   :crypto.mac(:hmac, :sha256, key, data)
+   :crypto.crypto_one_time(:aes_128_cbc, key, key, data, true)
+   :crypto.pbkdf2_hmac(:sha512, key, data, 1000, 32)
+   :ssl.connect(data, verify: :verify_none, versions: [:"tlsv1.3"], ciphers: ["TLS_AES_128_GCM_SHA256"])
+ end
+end
+"#,Limits::default());
+    for name in [
+        "SHA-384",
+        "bcrypt",
+        "HMAC-SHA-256",
+        "AES-CBC-128",
+        "PBKDF2",
+        "HMAC-SHA-512",
+        "TLS",
+        "AES-GCM-128",
+    ] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert_eq!(state(&a), "covered", "{a}");
+    let tls = a["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["versions"], json!(["1.3"]));
+    assert_eq!(tls["certificate_check"], "off");
+    let a = scan(
+        "calls.erl",
+        br#"-module(calls).
+-define(HASH, sha256).
+-import(crypto, [hash/2]).
+f(Data) -> hash(?HASH,Data).
+"#,
+        Limits::default(),
+    );
+    assert!(finds(&a, "SHA-256"), "{a}");
+}
+
+#[test]
+fn beam_source_uses_only_known_calls() {
+    let a = scan(
+        "a.ex",
+        br#"
+ alias Plug.Crypto.KeyGenerator
+ KeyGenerator.generate(secret,salt)
+ Argon2.hash_pwd_salt(pass)
+ Mint.HTTP.connect(:https,host,443)
+ Finch.build(:get,"https://example.invalid/PRIVATE_MARKER")
+ Req.get!("https://example.invalid")
+ :hackney.request(:get, "https://example.invalid", [], "", [])
+ Joken.Signer.create("HS256",secret)
+ "#,
+        Limits::default(),
+    );
+    for name in ["TLS", "PBKDF2", "Argon2", "HMAC-SHA-256"] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert!(!a.to_string().contains("PRIVATE_MARKER"));
+    let a = scan(
+        "a.ex",
+        br#"use SomeFramework
+ # :crypto.hash(:md5, data)
+ msg = ":crypto.hash(:md5, data)"
+ Other.hash(:md5, data)
+ "#,
+        Limits::default(),
+    );
+    assert_eq!(state(&a), "covered", "{a}");
+    assert!(!finds(&a, "MD5"));
+    let a = scan(
+        "a.ex",
+        br#"use CustomCrypto, digest: :sha256"#,
+        Limits::default(),
+    );
+    assert_ne!(state(&a), "covered", "{a}");
+    let a = scan("a.ex", b":crypto.hash(chosen(),data)", Limits::default());
+    assert_ne!(state(&a), "covered");
+    let a = scan(
+        "calls.ex",
+        br#"defmodule One do
+ alias Bcrypt, as: Old
+ h = &:crypto.hash/2
+ h = other
+ h.(:md5, data)
+end
+Old.hash_pwd_salt(data)
+"#,
+        Limits::default(),
+    );
+    assert!(!finds(&a, "MD5") && !finds(&a, "bcrypt"), "{a}");
+    let many = format!(":crypto.hash({}:md5, data)", "arg: ".repeat(25_000));
+    let a = scan("wide.ex", many.as_bytes(), Limits::default());
+    assert_ne!(state(&a), "covered");
+    let deep = format!(":crypto.hash({}:md5, data)", "[".repeat(100_000));
+    let a = scan("deep.ex", deep.as_bytes(), Limits::default());
+    assert_ne!(state(&a), "covered");
+}
+
+#[test]
+fn beam_source_joins_the_compiled_module() {
+    let mut source = scan(
+        "cbom_planted.erl",
+        include_bytes!("corpus/src/beam/cbom_planted.erl"),
+        Limits::default(),
+    );
+    let mut compiled = scan(
+        "cbom_planted.beam",
+        &built("cbom_planted.beam"),
+        Limits::default(),
+    );
+    oyzu_cbom::join::join(
+        &mut source,
+        &mut [("cbom_planted.beam".to_owned(), &mut compiled)],
+    );
+    for name in ["AES-GCM-128", "SHA-256", "TLS"] {
+        for a in [&source, &compiled] {
+            let f = a["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == name)
+                .unwrap();
+            let count = f["occurrences"].as_array().unwrap().len();
+            assert!(count > 0);
+            assert_eq!(f["ships"], json!({"yes":count}), "{a}");
+        }
+    }
 }
 
 #[test]
@@ -15435,4 +15647,64 @@ fn system_crypto_policy_reads_only_selected_lists() {
         repeated.as_bytes(),
     )]);
     assert!(is_cheap("root.zip", &files).contains("system crypto policy"));
+}
+
+#[test]
+fn beam_source_import_except_filters_by_function_and_arity() {
+    let answer = scan(
+        "digest.exs",
+        br#"
+        import :crypto, except: [mac: 4]
+        hash(:sha256, data)
+        mac(:hmac, :sha384, key, data)
+    "#,
+        Limits::default(),
+    );
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert!(!finds(&answer, "HMAC-SHA-384"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn beam_source_interpolation_reports_only_relevant_unknowns() {
+    let answer = scan(
+        "digest.exs",
+        br##"msg = "#{:crypto.hash(:sha256, data)}""##,
+        Limits::default(),
+    );
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let other = scan(
+        "strings.exs",
+        br##"
+        title = "hello #{user} :crypto is literal text"
+        _ = value=~pattern
+        text = "\#{:crypto.hash(:md5, data)}"
+    "##,
+        Limits::default(),
+    );
+    assert_eq!(state(&other), "covered", "{other}");
+    assert!(!finds(&other, "MD5"), "{other}");
+}
+
+#[test]
+fn beam_source_literal_sigils_are_not_calls() {
+    let answer = scan(
+        "literal.exs",
+        br##"
+        plain = ~S|:crypto.hash(:md5, data)|
+        paired = ~S{:crypto.hash(:md5, data)}
+        quoted = ~S"#{:crypto.hash(:md5, data)}"
+        :crypto.hash(:sha256, data)
+    "##,
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "MD5"), "{answer}");
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let dynamic = scan(
+        "dynamic.exs",
+        br##"msg = ~s|#{:crypto.hash(:sha256, data)}|"##,
+        Limits::default(),
+    );
+    assert_ne!(state(&dynamic), "covered", "{dynamic}");
 }

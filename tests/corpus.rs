@@ -2190,6 +2190,9 @@ the lists under the table say what is known to go wrong.
          \x20\x20dependencies identify known cryptography libraries. Go sums must match go.mod.\n\
          \x20\x20A lock record alone names a library without proving a call. Aliases, calculated\n\
          \x20\x20versions and alternate layouts may be missed.\n\
+         - Elixir and Erlang source uses the BEAM call tables for literal calls and TLS\n\
+         \x20 options. Simple aliases, imports, pipes, module attributes and Erlang defines\n\
+         \x20 are followed. Generated code, computed arguments and other macros can be missed.\n\
          - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and\n\
          \x20 literal addresses of std.http.Client are read. Computed selectors and calls through\n\
          \x20 wrappers may be missed. Optimized builds can lose their function names.\n\
@@ -2297,6 +2300,10 @@ the lists under the table say what is known to go wrong.
          \x20 row or empty field means unknown. Availability alone never creates a finding.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,\n\
+         \x20 named constructors and selected string, URL and TLS operations. Dynamic\n\
+         \x20 calls, slashy strings and unresolved interpolations can leave a choice open.\n\
+         \x20 Gradle and Jenkins plugins are not executed.\n\
          - Java that opens an address is known by a list of what does that in Java\n\
          \x20 itself and in well known libraries. A library that isn't in it can connect\n\
          \x20 with TLS without being listed.\n\
@@ -2306,6 +2313,11 @@ the lists under the table say what is known to go wrong.
          \x20 argument unpacking and dynamically selected members can leave the choice open.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - Linux ELF reports distinguish a filled AF_ALG socket address from a socket call\n\
+         \x20 with separate algorithm strings. On x86-64 an ELF .ko module can also name\n\
+         \x20 an algorithm through a read-only literal loaded immediately before a direct\n\
+         \x20 crypto_alloc_* call or tail jump. Other module call sequences and architectures\n\
+         \x20 leave the choice unread.\n\
          - The source of C is read as C99 or later, where `//` starts a comment.\n\
          - The source of C and C++ is read without the headers of others and without\n\
          \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\

@@ -956,7 +956,7 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
 pub(super) const UNREAD_TEXT: &str = NOT_READ;
 
 pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
-    if is_wireguard(file.bytes) {
+    if is_wireguard(file.bytes, 1000) {
         return known(into, file, Format::Plain, marks);
     }
     let mut named = None;
@@ -988,9 +988,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
 }
 
 /// Settings of WireGuard never name what it uses, because there is no choice.
-fn is_wireguard(bytes: &[u8]) -> bool {
+fn is_wireguard(bytes: &[u8], max_rows: usize) -> bool {
     let has = |start: &[u8]| {
-        let mut lines = bytes.split(|byte| *byte == b'\n').take(1000);
+        let mut lines = bytes.split(|byte| *byte == b'\n').take(max_rows);
         lines.any(|line| line.trim_ascii().starts_with(start))
     };
     has(b"[Interface]") && (has(b"PrivateKey") || has(b"[Peer]"))

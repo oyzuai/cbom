@@ -41,6 +41,8 @@ def main():
     with zipfile.ZipFile(built / "cbom_planted.ez", "w") as archive:
         archive.writestr(zipfile.ZipInfo("cbom_planted-1.0/ebin/cbom_planted.beam"), beam)
     source = (here / "src/beam/cbom_planted.erl").read_bytes()
+    (built / "cbom_planted.erl").write_bytes(source)
+    (built / "cbom_indirect.ex").write_bytes((here / "src/beam/cbom_indirect.ex").read_bytes())
     version = b"3"
     metadata = b'{<<"name">>,<<"cbom_planted">>}.\n{<<"version">>,<<"1.0.0">>}.\n'
     output = io.BytesIO()

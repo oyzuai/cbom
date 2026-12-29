@@ -360,4 +360,5 @@ python3 -I "$here/image.py" "$work/root" "$work/image.tar"
 pack "$work/image.tar" image.tar
 bash "$here/packages.sh" "$out"
 python3 -I "$here/linux-kernel.py"
+gcc -O2 -fno-pic -mcmodel=kernel -fno-asynchronous-unwind-tables -c "$here/../made/kernel-module.c" -o "$out/kernel-module.ko"
 du -sh "$out"; ls -la "$out"

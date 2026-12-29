@@ -203,8 +203,13 @@ it is, and has a reader for each:
   work parameters in its KDF module, plus the cost of a bcrypt creation
   call. A spread that can supply a work parameter leaves it open.
 - *Elixir and Erlang* (`crypto/beam.rs`): BEAM modules are read in releases,
-  `.ez` archives and the `contents.tar.gz` in Hex packages. Source-only Hex
-  packages, `.ex`, `.exs`, `.erl` and `.hrl` files are reported as unread.
+  `.ez` archives and the `contents.tar.gz` in Hex packages. The source reader
+  (`crypto/beam/source.rs`) follows literal calls in `.ex`, `.exs`, `.erl` and
+  `.hrl` files using the same operation and TLS tables as the bytecode reader.
+  It reads simple aliases, imports, module attributes, pipes and Erlang defines
+  in the same file. It does not evaluate code or expand macros. A cryptography
+  name next to an unresolved macro can leave an unread reason. Files are bounded
+  by 200,000 tokens, 48 nested groups, 48 block scopes and the scan work budget.
 - *Apps for iPhones and Macs* (`crypto/native/apple.rs`, `swift.rs`): their programs
   are native ones, with calls and a signature that only Apple's systems have (see
   below).

@@ -33,6 +33,7 @@
     "name": "beam",
     "runs": 2000,
     "reads": ["crypto/beam"],
+    "source": ["a.ex","a.exs","a.erl","a.hrl"],
     "names": ["a.beam", "a.ez", "a.tar", "a.app", "a.rel", "a.boot", "a"],
     "seeds": ["tests/corpus/built/*.beam", "tests/corpus/built/cbom_planted.ez",
       "tests/corpus/built/cbom_planted-hex.tar"],
@@ -164,7 +165,7 @@
     "runs": 12000,
     "reads": ["crypto/java", "crypto/library_meanings", "crypto/checks", "crypto/derivations"],
     "names": ["A.class", "a.jar", "release", "META-INF/MANIFEST.MF"],
-    "source": ["A.java", "A.kt", "A.kts", "pom.xml"],
+    "source": ["A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "pom.xml"],
     "seeds": ["tests/corpus/built/*.jar", "tests/corpus/built/*.war"],
     "starts": ["\u00ca\u00fe\u00ba\u00be"],
     "words": ["\u00ca\u00fe\u00ba\u00be\u0000\u0000\u0000A", "Code", "BootstrapMethods",
@@ -385,7 +386,7 @@
       "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys", "a.gpg", "unknown.bin",
       "a.pub", "a.ppk"],
     "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.zig", "main.go", "go.mod",
-      "go.sum", "A.java", "A.kt", "A.kts", "pom.xml", "A.cs", "A.csproj", "A.vb", "src/a.rs"],
+      "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "pom.xml", "A.cs", "A.csproj", "A.vb", "src/a.rs"],
     "seeds": ["tests/corpus/built/*"],
     "words": []
   }

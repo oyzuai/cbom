@@ -9,6 +9,7 @@ mod commands;
 pub(super) mod dex;
 mod dispatch;
 mod flow;
+pub(super) mod groovy;
 mod kotlin;
 mod libraries;
 mod mapping;
