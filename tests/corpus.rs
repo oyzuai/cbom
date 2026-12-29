@@ -2211,6 +2211,10 @@ the lists under the table say what is known to go wrong.
          - Java that opens an address is known by a list of what does that in Java\n\
          \x20 itself and in well known libraries. A library that isn't in it can connect\n\
          \x20 with TLS without being listed.\n\
+         - Python follows digest choices across calls, including text values of Enum and\n\
+         \x20 StrEnum members and plain data classes with up to 64 required fields annotated\n\
+         \x20 str, bytes, bool or int. Generated constructors with defaults or inheritance,\n\
+         \x20 argument unpacking and dynamically selected members can leave the choice open.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - The source of C is read as C99 or later, where `//` starts a comment.\n\

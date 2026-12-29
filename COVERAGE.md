@@ -642,6 +642,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Java that opens an address is known by a list of what does that in Java
   itself and in well known libraries. A library that isn't in it can connect
   with TLS without being listed.
+- Python follows digest choices across calls, including text values of Enum and
+  StrEnum members and plain data classes with up to 64 required fields annotated
+  str, bytes, bool or int. Generated constructors with defaults or inheritance,
+  argument unpacking and dynamically selected members can leave the choice open.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - The source of C is read as C99 or later, where `//` starts a comment.

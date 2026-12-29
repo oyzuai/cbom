@@ -3301,6 +3301,18 @@ fn python_files_that_take_everything_from_each_other_end_somewhere() {
 }
 
 #[test]
+fn python_wrapper_arguments_stop_at_unknown_values() {
+    let mut program = String::from("import hashlib\nfrom dataclasses import dataclass\n@dataclass\nclass Box:\n kind: str\ndef recur(x):\n if flag: return recur(x)\n return hashlib.new(x.kind)\nrecur(Box('sha256'))\n");
+    for n in 0..512 {
+        program += &format!("recur(Box('private-marker-{n}'))\n");
+    }
+    let answer = scan("wrappers.py", program.as_bytes(), Limits::default());
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+    assert!(!answer.to_string().contains("private-marker"));
+}
+
+#[test]
 fn python_functions_that_all_call_each_other_are_cheap() {
     // Each is named after a key derivation, and calls helpers that call all others.
     let calls: String = (0..700).map(|n| format!(" a{n}()\n")).collect();

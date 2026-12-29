@@ -432,7 +432,7 @@ impl Asker<'_, '_> {
         let modules = self.program.modules;
         for (number, module) in modules.iter().enumerate() {
             for (scope, one) in module.scopes.iter().enumerate() {
-                let ScopeKind::Class { bases } = &one.kind else {
+                let ScopeKind::Class { bases, .. } = &one.kind else {
                     continue;
                 };
                 let class = (number as u32, scope as u32);
@@ -1442,7 +1442,7 @@ impl Asker<'_, '_> {
         let mut out = Vec::new();
         for term in terms.iter() {
             let known = match term {
-                Term::Text(text) => {
+                Term::Text(text) | Term::EnumText(text, true) => {
                     let text = self.program.names.text(*text).to_owned();
                     // Stands for none in Python's own, which then refuses it.
                     if text.is_empty() {
