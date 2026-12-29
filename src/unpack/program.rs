@@ -56,11 +56,110 @@ fn ends_of_elf(bytes: &[u8]) -> Option<[usize; 2]> {
     Some([end, last])
 }
 
+/// A program can end after its last section. Count its tables and all the
+/// segments it loads, even when it has no section table.
+fn native_end(bytes: &[u8]) -> Option<usize> {
+    use object::{elf, macho, Endianness, FileKind};
+    let end = match FileKind::parse(bytes).ok()? {
+        FileKind::Elf32 => elf_end::<elf::FileHeader32<Endianness>>(bytes),
+        FileKind::Elf64 => elf_end::<elf::FileHeader64<Endianness>>(bytes),
+        FileKind::MachO32 => mac_end::<macho::MachHeader32<Endianness>>(bytes),
+        FileKind::MachO64 => mac_end::<macho::MachHeader64<Endianness>>(bytes),
+        _ => None,
+    }?;
+    usize::try_from(end).ok()
+}
+
+fn extent((at, size): (u64, u64)) -> u64 {
+    if size == 0 {
+        0
+    } else {
+        at.saturating_add(size)
+    }
+}
+
+fn elf_end<H: object::read::elf::FileHeader>(bytes: &[u8]) -> Option<u64> {
+    use object::read::elf::{ProgramHeader, SectionHeader};
+    let header = H::parse(bytes).ok()?;
+    let order = header.endian().ok()?;
+    if !matches!(
+        header.e_type(order),
+        object::elf::ET_EXEC | object::elf::ET_DYN
+    ) {
+        return None;
+    }
+    let segments = header.program_headers(order, bytes).ok()?;
+    let sections = header.section_headers(order, bytes).ok()?;
+    let mut end = size_of::<H>() as u64;
+    end = end.max(extent((
+        header.e_phoff(order).into(),
+        size_of_val(segments) as u64,
+    )));
+    end = end.max(extent((
+        header.e_shoff(order).into(),
+        size_of_val(sections) as u64,
+    )));
+    for segment in segments {
+        end = end.max(extent(segment.file_range(order)));
+    }
+    for section in sections {
+        if let Some(place) = section.file_range(order) {
+            end = end.max(extent(place));
+        }
+    }
+    Some(end)
+}
+
+fn mac_end<H: object::read::macho::MachHeader>(bytes: &[u8]) -> Option<u64> {
+    use object::{
+        macho,
+        read::macho::{LoadCommandVariant, Segment},
+    };
+    let header = H::parse(bytes, 0).ok()?;
+    let order = header.endian().ok()?;
+    if !matches!(
+        header.filetype(order),
+        macho::MH_EXECUTE | macho::MH_DYLIB | macho::MH_BUNDLE
+    ) {
+        return None;
+    }
+    let mut end = size_of::<H>() as u64 + u64::from(header.sizeofcmds(order));
+    for command in header.load_commands(order, bytes, 0).ok()? {
+        let place = match command.ok()?.variant().ok()? {
+            LoadCommandVariant::Segment32(part, _) => part.file_range(order),
+            LoadCommandVariant::Segment64(part, _) => part.file_range(order),
+            LoadCommandVariant::LinkeditData(data) => (
+                data.dataoff.get(order).into(),
+                data.datasize.get(order).into(),
+            ),
+            LoadCommandVariant::Symtab(names) => {
+                let each = if header.is_type_64() { 16 } else { 12 };
+                end = end.max(extent((
+                    names.symoff.get(order).into(),
+                    u64::from(names.nsyms.get(order)) * each,
+                )));
+                (
+                    names.stroff.get(order).into(),
+                    names.strsize.get(order).into(),
+                )
+            }
+            _ => continue,
+        };
+        end = end.max(extent(place));
+    }
+    Some(end)
+}
+
 /// Opens what is packed and attached to a program for Windows, or anywhere in it. That
 /// is how an installer in one file is made. What is behind the program and isn't opened
 /// is a file by itself, unless others know that and took files from there.
 pub fn attached(bytes: &[u8], has_files: bool, out: &mut dyn Out) {
     if !bytes.starts_with(b"MZ") {
+        if !has_files {
+            if let Some(end) = native_end(bytes) {
+                behind(bytes, end, Vec::new(), out);
+            }
+        }
         return;
     }
     let Some(program) = Program::new(bytes) else {

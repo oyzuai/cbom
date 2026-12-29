@@ -1258,3 +1258,32 @@ fn a_program_cannot_hide_what_is_attached() {
     let other = [&program[..], b"\x01\x02\x03 something else"].concat();
     is_reported("a.exe", &other, "a.exe!/(behind the end)");
 }
+
+#[test]
+fn unknown_bytes_behind_a_program_are_reported() {
+    let mut pe = vec![0; 512];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[60] = 64;
+    pe[64..72].copy_from_slice(b"PE\0\0\x64\x86\x01\0");
+    pe[84] = 240;
+    pe[86] = 2;
+    pe[88..90].copy_from_slice(&0x20b_u16.to_le_bytes());
+    pe[148..152].copy_from_slice(&512_u32.to_le_bytes());
+    pe[328..333].copy_from_slice(b".data");
+    let mac = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 0, 0, 0, 0].map(u32::to_le_bytes);
+    let elf = made::elf(&[0x1000], b"contents");
+    let reason = "unknown attachment behind the program";
+    for (name, mut program) in [
+        ("a.exe", pe),
+        ("linux", elf),
+        ("mac", mac.as_flattened().to_vec()),
+    ] {
+        program.extend([0; 16]);
+        assert!(!unread(&scan(name, &program)).contains(reason));
+        let gzip = [&program[..], &made::gzip(CERTIFICATE)].concat();
+        is_shown(name, &gzip, "(behind the end)");
+        assert!(!unread(&scan(name, &gzip)).contains(reason));
+        program.extend(b"EVP_aes_128_ecb");
+        is_reported(name, &program, reason);
+    }
+}

@@ -423,7 +423,14 @@ impl<'w, 'a, 'b> Files<'w, 'a, 'b> {
             walk.budget.unpack(DISK).ok_or_else(over)?;
             match walk.image(&path, disk, depth)? {
                 true => Ok(()),
-                false => walk.stream(&path, &mut Pieces::whole(disk), fallback),
+                false => {
+                    // Keep scanning the bytes as a file, but a string or a
+                    // second program alone does not explain the attachment.
+                    if fallback > depth && !name.is_empty() {
+                        walk.unread(&path, "has an unknown attachment behind the program");
+                    }
+                    walk.stream(&path, &mut Pieces::whole(disk), fallback)
+                }
             }
         });
     }
@@ -1047,7 +1054,11 @@ impl Walk<'_, '_> {
             let mut files = Files::new(self, path, depth);
             unpack::Out::attached(&mut files, "", &bytes[end..]);
         }
-        program::attached(bytes, has_files, &mut Files::new(self, path, depth));
+        program::attached(
+            bytes,
+            has_files || end < bytes.len(),
+            &mut Files::new(self, path, depth),
+        );
     }
 
     /// Returns whether more files may follow.
