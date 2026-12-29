@@ -3366,13 +3366,12 @@ fn a_tar_shows_extended_attributes_of_files_and_folders() {
         ("A.class", b'0', &md5()),
     ]);
     is_found("a.tar", &bytes);
-    for key in ["security.ima", "security.evm"] {
-        is_reported(
-            "a.tar",
-            &bytes,
-            &format!("dir (attribute {key}): is a signature"),
-        );
-    }
+    // The two signatures share a reason and are reported together.
+    is_reported(
+        "a.tar",
+        &bytes,
+        "2 times, such as in a.tar!/dir (attribute security.evm): is a signature",
+    );
     is_reported("a.tar", &bytes, "dir (attribute user.bad):");
     let global = line("LIBARCHIVE.xattr.security.ima", "Aw");
     let bytes = tar(&[("global", b'g', &global), ("file", b'0', b"")]);
