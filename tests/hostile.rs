@@ -15903,6 +15903,35 @@ fn native_parameter_calls() {
 }
 
 #[test]
+fn native_parameter_lms_triples_need_an_exact_header_choice() {
+    let read = |file, body: &str| {
+        let source = format!("#include <wolfssl/wolfcrypt/lms.h>\nvoid demo(void) {{ {body} }}");
+        scan(file, source.as_bytes(), Limits::default())
+    };
+    for file in ["demo.c", "demo.cpp"] {
+        let a = read(file, "wc_LmsKey_SetParameters(k, 2, 10, 8);");
+        assert!(finds(&a, "L2_H10_W8"), "{a}");
+        for args in [
+            "k, 2, 10, runtime",
+            "k, 2, 10, 8 == x",
+            "k, 2, 10, 8, 1",
+            "k, 1, 10, 1",
+            "k, 2, 10",
+        ] {
+            let a = read(file, &format!("wc_LmsKey_SetParameters({args});"));
+            assert!(!finds(&a, "L2_H10_W8") && !finds(&a, "L1_H10_W1"), "{a}");
+            assert!(!unread(&a).is_empty(), "{a}");
+        }
+        let a = scan(
+            file,
+            b"void demo(void) { wc_LmsKey_SetParameters(k, 2, 10, 8); }",
+            Limits::default(),
+        );
+        assert!(!finds(&a, "L2_H10_W8"), "{a}");
+    }
+}
+
+#[test]
 fn native_parameter_context() {
     let source = b"#include <oqs/oqs.h>\n#include <wolfssl/wolfcrypt/lms.h>\n\
         void demo(void) { OQS_SIG_new(OQS_SIG_alg_ml_dsa_44);\
