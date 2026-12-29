@@ -1008,6 +1008,21 @@ fn dotenv_export_is_an_assignment_and_words_cannot_wrap_assignments() {
 }
 
 #[test]
+fn cloud_tls_policy_lookups_are_bounded() {
+    let text = "sslPolicy: ELBSecurityPolicy-2016-08\n".repeat(256);
+    let answer = scan(
+        "a.yaml",
+        text.as_bytes(),
+        Limits {
+            work: 4 << 20,
+            ..Limits::default()
+        },
+    );
+    assert!(finds(&answer, "TLS"));
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+}
+
+#[test]
 fn generic_settings_report_limits_before_emitting_any_settings() {
     for tail in [
         format!("deep = {}0{}\n", "[".repeat(80), "]".repeat(80)),

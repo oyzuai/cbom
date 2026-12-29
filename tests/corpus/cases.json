@@ -6496,7 +6496,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "a policy of a cloud"
+        "CloudFront lists groups for the service only"
       ]
     },
     {
@@ -6509,7 +6509,7 @@
       ],
       "coverage": "partial",
       "unread": [
-        "a policy of a cloud",
+        "CloudFront lists groups for the service only",
         "a variable or template chooses which"
       ]
     },
