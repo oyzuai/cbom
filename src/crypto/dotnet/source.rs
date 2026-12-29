@@ -57,10 +57,15 @@ pub(in crate::crypto) struct Files {
     deferred_bytes: usize,
     /// The folders that have a project in them.
     projects: BTreeSet<String>,
-    /// What holds for all files below a folder.
-    globals: Vec<(String, Using)>,
+    globals: Vec<ProjectUsing>,
     basic_names: basic::Names,
     basic_projects: BTreeMap<String, BasicProject>,
+}
+
+struct ProjectUsing {
+    folder: String,
+    from_project: bool,
+    using: Using,
 }
 
 impl Files {
@@ -557,19 +562,20 @@ fn read_basic_project(
 /// A project says which files belong together, and can have usings for all.
 /// Whether nothing else in it has to do with cryptography.
 pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
+    let folder = folder(file.path);
+    let from_project = file.name().ends_with(".csproj");
+    if from_project && into.keep(folder.len()) {
+        into.dotnet.projects.insert(folder.to_owned());
+    }
     let Ok(text) = std::str::from_utf8(file.bytes) else {
         return false;
     };
-    let folder = folder(file.path);
-    if file.name().ends_with(".csproj") && into.keep(folder.len()) {
-        into.dotnet.projects.insert(folder.to_owned());
-    }
     if text
         .as_bytes()
         .windows(6)
         .any(|part| part.eq_ignore_ascii_case(b"<Using"))
     {
-        if let Err(reason) = project_usings(into, file, folder, text) {
+        if let Err(reason) = project_usings(into, file, folder, from_project, text) {
             into.missed(file.path, reason);
         }
     }
@@ -591,6 +597,7 @@ fn project_usings(
     into: &mut Cryptography,
     file: &File,
     folder: &str,
+    from_project: bool,
     text: &str,
 ) -> Result<(), &'static str> {
     use settings::xml::{Event, Xml};
@@ -720,6 +727,7 @@ fn project_usings(
                 .split('.')
                 .map(|part| words.number(part.trim()))
                 .collect(),
+            root: Root::Global,
             ..Written::default()
         };
         let using = if !import.alias.is_empty() {
@@ -729,7 +737,11 @@ fn project_usings(
         } else {
             Using::Space(written)
         };
-        into.dotnet.globals.push((folder.to_owned(), using));
+        into.dotnet.globals.push(ProjectUsing {
+            folder: folder.to_owned(),
+            from_project,
+            using,
+        });
     }
     Ok(())
 }
@@ -1067,13 +1079,19 @@ impl Files {
             matches!(written.root, Root::External(_))
                 || written.path.iter().any(|&word| self.words.is_telling(word))
         };
-        let folders: BTreeSet<&str> = self
+        let mut folders = BTreeSet::new();
+        let mut declared_projects = BTreeSet::new();
+        for import in self
             .globals
             .iter()
-            .filter(|(_, using)| interesting(using))
-            .map(|(folder, _)| folder.as_str())
-            .collect();
-        let mut declared_projects = BTreeSet::new();
+            .filter(|import| interesting(&import.using))
+        {
+            if import.from_project {
+                declared_projects.insert(import.folder.clone());
+            } else {
+                folders.insert(import.folder.as_str());
+            }
+        }
         for source in &self.sources {
             if matches!(source.format, DotnetSource::Csharp)
                 && source.unit.globals.iter().any(interesting)
@@ -1338,12 +1356,12 @@ impl<'a> Follower<'a> {
         &mut self,
         into: &mut Cryptography,
         projects: &BTreeSet<String>,
-        globals: &'a [(String, Using)],
+        globals: &'a [ProjectUsing],
         basic_projects: &'a BTreeMap<String, BasicProject>,
     ) {
-        let mut shared: BTreeMap<String, Vec<&'a Using>> = BTreeMap::new();
-        for (folder, using) in globals {
-            shared.entry(folder.clone()).or_default().push(using);
+        let mut shared: BTreeMap<&str, Vec<&ProjectUsing>> = BTreeMap::new();
+        for import in globals {
+            shared.entry(&import.folder).or_default().push(import);
         }
         let mut declared: BTreeMap<&str, Vec<&Using>> = BTreeMap::new();
         for source in self.files {
@@ -1374,12 +1392,11 @@ impl<'a> Follower<'a> {
                     }
                 }
             }
+            let owner = project_folder(projects, &source.path);
             let globals = if matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
                 && !source.basic
             {
-                declared
-                    .get(project_folder(projects, &source.path))
-                    .map_or(&[][..], Vec::as_slice)
+                declared.get(owner).map_or(&[][..], Vec::as_slice)
             } else {
                 &[]
             };
@@ -1397,13 +1414,17 @@ impl<'a> Follower<'a> {
                     .razor
                     .and_then(|razor| razor_imports[razor.index()].get(at))
                     .map_or(&[][..], |imports| imports.as_slice());
-                read_bodies |= !all.is_empty() || !razor.is_empty();
                 if self.budget.spend(8 + all.len() + razor.len()).is_none() {
                     into.missed(&source.path, SPENT);
                     break;
                 }
-                usings.extend(all);
+                let before = usings.len();
+                let includes_project = at == owner && !source.basic;
+                usings.extend(all.iter().filter_map(|import| {
+                    (!import.from_project || includes_project).then_some(&import.using)
+                }));
                 usings.extend(razor);
+                read_bodies |= usings.len() != before;
                 if at == root {
                     break;
                 }
