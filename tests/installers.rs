@@ -1340,3 +1340,14 @@ fn unknown_bytes_behind_a_program_are_reported() {
         is_reported(name, &program, reason);
     }
 }
+
+#[test]
+fn installation_settings_end_before_the_archive() {
+    let mut bytes = built("planted-7z.exe");
+    let at = bytes
+        .windows(6)
+        .position(|w| w == b"7z\xbc\xaf\x27\x1c")
+        .unwrap();
+    bytes.splice(at..at, b"something else".iter().copied());
+    is_reported("a.exe", &bytes, "unknown attachment behind the program");
+}

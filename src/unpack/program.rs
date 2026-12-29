@@ -243,6 +243,25 @@ fn packed(bytes: &[u8], program: Range<usize>, known: Vec<Place>, out: &mut dyn 
     all
 }
 
+/// A 7-Zip self-extractor can put UTF-8 installation instructions immediately
+/// before its archive. Only line endings can follow the first closing marker.
+fn install_settings(bytes: &[u8]) -> bool {
+    const END: &str = ";!@InstallEnd@!";
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let Some(body) = text.strip_prefix(";!@Install@!UTF-8!") else {
+        return false;
+    };
+    let Some((settings, rest)) = body.split_once(END) else {
+        return false;
+    };
+    settings.starts_with(['\n', '\r'])
+        && settings.ends_with(['\n', '\r'])
+        && !settings.contains('\0')
+        && rest.trim_matches(['\n', '\r']).is_empty()
+}
+
 /// What is behind the end of the program, in none of the known places.
 fn behind(bytes: &[u8], mut at: usize, mut known: Vec<Place>, out: &mut dyn Out) {
     known.sort_unstable();
@@ -254,6 +273,10 @@ fn behind(bytes: &[u8], mut at: usize, mut known: Vec<Place>, out: &mut dyn Out)
         let Some(zeros) = gap.iter().position(|byte| *byte != 0) else {
             continue;
         };
+        if bytes[from..].starts_with(b"7z\xbc\xaf\x27\x1c\0") && install_settings(&gap[zeros..]) {
+            out.file("(7z settings)", &mut &gap[zeros..]);
+            continue;
+        }
         count += 1;
         let name = match count {
             1 => BEHIND.to_owned(),
