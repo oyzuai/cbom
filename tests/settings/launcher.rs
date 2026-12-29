@@ -4,7 +4,7 @@ use serde_json::json;
 #[test]
 fn go_curve_names_in_settings() {
     for (file, text) in [
-        ("settings.ini", "curves = CurveP256,24\n"),
+        ("settings.ini", "tls_curves = CurveP256,24\n"),
         ("unknown.conf", "selection = CurveP256,CurveP384\n"),
         ("settings.toml", "selection = ['CurveP256', 'CurveP384']\n"),
         ("settings.yaml", "selection: [CurveP256, CurveP384]\n"),
@@ -18,15 +18,15 @@ fn go_curve_names_in_settings() {
         ("main.cf", "selection = CurveP256:CurveP384\n"),
         (
             "nginx.conf",
-            "http {\n ssl_ecdh_curve CurveP256:CurveP384;\n}\n",
+            "http {\n ssl_ecdh_curve prime256v1:secp384r1;\n}\n",
         ),
         (
             "httpd.conf",
-            "SSLOpenSSLConfCmd Groups CurveP256:CurveP384\n",
+            "SSLOpenSSLConfCmd Groups prime256v1:secp384r1\n",
         ),
         (
             "haproxy.cfg",
-            "global\n ssl-default-bind-curves CurveP256:CurveP384\n",
+            "global\n ssl-default-bind-curves prime256v1:secp384r1\n",
         ),
         (
             "Caddyfile",
@@ -48,7 +48,7 @@ fn go_curve_names_in_settings() {
     }
     let answer = scan(
         "settings.ini",
-        "some_list = CurveP521,X25519,X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024,MLKEM1024\n",
+        "tls_curve_preferences = CurveP521,X25519,X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024,MLKEM1024\n",
     );
     assert_eq!(state(&answer), "covered", "{answer}");
     assert_eq!(
@@ -94,14 +94,7 @@ fn java_launcher_argument_files() {
                 \"-Djdk.tls.namedGroups=CurveP256,\\\n\
                 \x20 CurveP384\" -Djdk.tls.client.protocols=TLSv1.3\n\
                 MainClass -Djdk.tls.namedGroups=CurveP521\n";
-    for file in [
-        "startup.args",
-        "launcher.argfile",
-        "startup.txt",
-        "app.vmoptions",
-        "jvm.options",
-        "jvm.options.d/local.options",
-    ] {
+    for file in ["startup.args", "launcher.argfile", "startup.txt"] {
         let answer = scan(file, text);
         assert!(names(&answer).contains(&"ECDH-P-256"), "{file}: {answer}");
         assert!(names(&answer).contains(&"ECDH-P-384"), "{file}: {answer}");

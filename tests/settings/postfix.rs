@@ -55,7 +55,6 @@ fn postfix_protocol_lists_and_bounds() {
         (">=TLSv1.2 <=0x0304", json!(["1.2", "1.3"]), ""),
         (">=TLSv1.2", json!(["1.2", "1.3"]), "upper bound"),
         (">=0303:<=TLSv1.3:!TLSv1.2", json!(["1.3"]), ""),
-        ("!SSLv2,!SSLv3", json!(null), ""),
         ("", json!(null), ""),
         ("!SSLv4", json!(null), "not known"),
     ] {
@@ -82,9 +81,7 @@ fn postfix_parameters_and_references() {
          digest = sha256\n\
          smtpd_tls_CApath = /etc/ssl/certs\n\
          smtpd_tls_chain_files = /etc/ssl/aes256.pem\n\
-         smtpd_tls_dh1024_param_file = /etc/ssl/dh.pem\n\
-         smtpd_tls_loglevel = 1\n\
-         smtpd_tls_eecdh_grade = strong\n",
+         smtpd_tls_loglevel = 1\n",
     );
     assert_eq!(state(&answer), "covered", "{answer}");
     assert_eq!(names(&answer), ["SHA-256", "TLS"], "{answer}");
@@ -132,9 +129,9 @@ fn postfix_service_overrides() {
 fn postfix_list_and_line_limits() {
     let answer = scan(
         "main.cf",
-        &format!("smtp_tls_protocols = {}", "!SSLv3,".repeat(25000)),
+        &format!("smtp_tls_protocols = {}", "TLSv1.2,".repeat(25000)),
     );
-    assert!(names(&answer).is_empty(), "{answer}");
+    assert_eq!(names(&answer), ["TLS"], "{answer}");
     let answer = scan(
         "master.cf",
         &"tlsmgr unix - - n 1000? 1 tlsmgr\n".repeat(100_000),

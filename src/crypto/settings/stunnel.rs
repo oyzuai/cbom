@@ -1,7 +1,7 @@
 //! stunnel service options inherit from the rows before the first section.
 
 use super::{
-    lines::{tls_setting, COMMANDS},
+    lines::{tls_setting, variables, COMMANDS},
     meaning::{is_open, low, names_any, Reader, CHOSEN, OTHER_SETTINGS, TOO_MUCH, UNKNOWN},
     names,
 };
@@ -42,7 +42,13 @@ impl Default for Service<'_> {
 }
 
 impl Service<'_> {
-    fn write(&self, reader: &mut Reader, header: Option<u32>, seen: &mut BTreeSet<u32>) {
+    fn write(
+        &self,
+        reader: &mut Reader,
+        header: Option<u32>,
+        seen: &mut BTreeSet<u32>,
+        included: bool,
+    ) {
         let line = header.unwrap_or(self.client_line);
         let work: usize = self
             .choices
@@ -53,7 +59,11 @@ impl Service<'_> {
         if reader.file.budget.spend(work).is_none() {
             return reader.missed("", line, TOO_MUCH);
         }
-        if self.client == Some(true) && self.chain == Some(false) && self.peer == Some(false) {
+        if !included
+            && self.client == Some(true)
+            && self.chain == Some(false)
+            && self.peer == Some(false)
+        {
             match self.psk {
                 Some(false) => {
                     reader.checked(Checks::Off, "stunnel client", line, Evidence::Config)
@@ -89,6 +99,12 @@ impl Service<'_> {
                     line,
                     "sets an empty stunnel curve list whose behavior depends on OpenSSL",
                 ),
+                "curves" if included => {
+                    super::tls_groups::openssl_inventory(reader, &variables(value), name, line);
+                }
+                "curves" => {
+                    super::tls_groups::offers(reader, &variables(value), name, line, true);
+                }
                 "ciphers"
                     if self.openssl.contains_key("cipherstring")
                         || self.openssl.contains_key("ciphers") => {}
@@ -98,7 +114,11 @@ impl Service<'_> {
         }
         for (&command, &(_, value, line)) in &self.openssl {
             if !matches!(command, "minprotocol" | "maxprotocol") && seen.insert(line) {
-                tls_setting(reader, command, "config", value, line);
+                if super::tls_groups::is_openssl_command(command) {
+                    super::tls_groups::openssl_inventory(reader, &variables(value), "config", line);
+                } else {
+                    tls_setting(reader, command, "config", value, line);
+                }
             }
         }
         self.versions(reader);
@@ -121,7 +141,7 @@ impl Service<'_> {
                     reader.missed(
                         name,
                         line,
-                        &format!("sets a {bound} TLS version bound of {version}"),
+                        format!("sets a {bound} TLS version bound of {version}"),
                     );
                 } else if !value.eq_ignore_ascii_case("all") {
                     reader.missed(name, line, option_reason(value));
@@ -183,10 +203,14 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             continue;
         }
         if row.starts_with('[') && row.ends_with(']') {
-            if header.is_some() && !included {
-                service.write(reader, header, &mut seen);
+            if header.is_some() || included {
+                service.write(reader, header, &mut seen, included);
             }
-            service = defaults.get_or_insert(service).clone();
+            service = if included {
+                Service::default()
+            } else {
+                defaults.get_or_insert(service).clone()
+            };
             header = Some(line);
             own_config = false;
             continue;
@@ -303,9 +327,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             _ => {}
         }
     }
-    if !included {
-        service.write(reader, header, &mut seen);
-    }
+    service.write(reader, header, &mut seen, included);
 }
 
 fn option_reason(value: &str) -> &'static str {

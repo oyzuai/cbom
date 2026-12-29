@@ -116,8 +116,15 @@ fn argument<'t>(rest: &mut &'t str) -> Result<Option<&'t str>, ()> {
 fn service(reader: &mut Reader, row: &Row) {
     let mut rest = row.text.as_str();
     // Service name, transport, five process fields, and command.
-    if (0..8).any(|_| !matches!(argument(&mut rest), Ok(Some(_)))) {
+    if (0..7).any(|_| !matches!(argument(&mut rest), Ok(Some(_)))) {
         return reader.missed("", row.at(0), BROKEN);
+    }
+    let command_line = row.at(row.text.len() - rest.trim_start().len());
+    let Ok(Some(command)) = argument(&mut rest) else {
+        return reader.missed("", command_line, BROKEN);
+    };
+    if !matches!(command, "tlsmgr" | "tlsproxy") && names_any(command) {
+        reader.missed("", command_line, OTHER_SETTINGS);
     }
     let mut settings = Settings::new();
     loop {
@@ -128,10 +135,14 @@ fn service(reader: &mut Reader, row: &Row) {
             Err(()) => return reader.missed("", line, BROKEN),
         };
         if arg == "--" || arg.starts_with("argv=") {
+            let first = arg.strip_prefix("argv=").unwrap_or_default();
+            if names_any(first) || names_any(rest) {
+                reader.missed("service command", line, OTHER_SETTINGS);
+            }
             break;
         }
         let Some(flags) = arg.strip_prefix('-') else {
-            if !settings.is_empty() && names_any(arg) {
+            if names_any(arg) {
                 reader.missed("", line, OTHER_SETTINGS);
             }
             continue;
@@ -250,7 +261,10 @@ fn read_settings(reader: &mut Reader, settings: &Settings<'_>, service: bool) {
             | "fingerprint_digest"
             | "ciphers"
             | "mandatory_ciphers"
-            | "cipherlist" => !family.is_empty(),
+            | "cipherlist"
+            | "eecdh_grade"
+            | "dh1024_param_file"
+            | "dh512_param_file" => !family.is_empty(),
             "tls_high_cipherlist"
             | "tls_medium_cipherlist"
             | "tls_low_cipherlist"
@@ -269,13 +283,10 @@ fn read_settings(reader: &mut Reader, settings: &Settings<'_>, service: bool) {
             | "dkey_file"
             | "eccert_file"
             | "eckey_file"
-            | "dh1024_param_file"
-            | "dh512_param_file"
             | "session_cache_database"
             | "session_cache_timeout"
             | "loglevel"
             | "loglevel_parameter"
-            | "eecdh_grade"
             | "tls_random_source"
             | "tls_random_exchange_name"
             | "cyrus_sasl_config_path" => continue,
@@ -355,7 +366,38 @@ fn parameter(name: &str) -> (&str, &str) {
 }
 
 fn setting(reader: &mut Reader, name: &str, parameter: &str, value: &str, line: u32) {
+    if value.split_ascii_whitespace().any(|word| {
+        word.starts_with('/')
+            || word.split_once(':').is_some_and(|(kind, _)| {
+                matches!(
+                    kind,
+                    "file"
+                        | "inline"
+                        | "pcre"
+                        | "regexp"
+                        | "hash"
+                        | "lmdb"
+                        | "texthash"
+                        | "static"
+                        | "proxy"
+                        | "cidr"
+                )
+            })
+    }) && !matches!(parameter, "dh512_param_file" | "dh1024_param_file")
+    {
+        return reader.missed(name, line, "reads a Postfix value from an external source");
+    }
     match parameter {
+        "eecdh_grade" => match value {
+            "" | "none" => {}
+            "strong" | "ultra" => reader.missed(name, line, "selects a Postfix ECDH curve policy"),
+            _ => reader.missed(name, line, UNKNOWN),
+        },
+        "dh512_param_file" | "dh1024_param_file" => {
+            if !value.is_empty() {
+                reader.missed(name, line, "uses DH parameters from a file");
+            }
+        }
         "security_level" | "level" => match value.to_ascii_lowercase().as_str() {
             "none" | "" => {}
             "may" | "encrypt" | "dane" | "dane-only" | "fingerprint" | "verify" | "secure" => {
@@ -445,7 +487,7 @@ fn protocols(reader: &mut Reader, name: &str, value: &str, line: u32) {
         }
     }
     let explicit = on.contains(&true);
-    if !explicit && min.is_none() && max.is_none() {
+    if !explicit && min.is_none() && max.is_none() && !off.contains(&true) {
         return;
     }
     let floor = min.unwrap_or(0);

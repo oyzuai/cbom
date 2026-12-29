@@ -42,6 +42,7 @@ mod yaml;
 use super::{algorithms::size, material, Cryptography, File};
 use crate::Budget;
 use aho_corasick::AhoCorasick;
+pub(super) use caddy::CertificateFiles;
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
 use meaning::{Reader, BROKEN, NOT_READ, OTHER_SETTINGS, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
@@ -83,6 +84,7 @@ pub(super) enum Format {
     /// `name=value` in lines, as Java has them.
     Properties,
     JvmOptions,
+    JavaArguments,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
     /// XML of other servers for Java.
@@ -586,7 +588,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             reader.missed("", 1, HIDDEN);
         }
         Format::Properties => java::properties(reader, &text),
-        Format::JvmOptions => java::arguments::read(reader, &text),
+        Format::JvmOptions => java::vm_options(reader, &text),
+        Format::JavaArguments => java::arguments::read(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),

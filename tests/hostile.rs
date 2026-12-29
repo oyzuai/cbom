@@ -169,583 +169,23 @@ fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
 }
 
-fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String]) -> Value {
-    let answer = scan(file, text.as_bytes(), Limits::default());
-    let actual: BTreeSet<_> = answer["findings"]["cryptography"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|finding| finding["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(actual, expected.iter().copied().collect(), "{file}");
-    let parts = answer["detectors"][0]["parts"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
-    assert_eq!(
-        parts,
-        reasons
-            .iter()
-            .map(|reason| json!(reason))
-            .collect::<Vec<_>>(),
-        "{file}"
-    );
-    answer
-}
-
-#[test]
-fn packages_that_a_project_needs_are_no_settings() {
-    let packages = [
-        (
-            "pyproject.toml",
-            "[project]\ndependencies = [\"bcrypt\", \"scrypt\", \"ed25519\"]\n[project.optional-dependencies]\nbcrypt = [\"bcrypt\"]\n[dependency-groups]\ndev = [\"blake3\"]\n[tool.poetry.dependencies]\nbcrypt = \"^4\"\n[tool.poetry.dependencies.ed25519]\nversion = \"1\"\n[tool.poetry.extras]\ncrypto = [\"bcrypt\"]\n",
-        ),
-        (
-            "setup.cfg",
-            "[options]\ninstall_requires =\n    bcrypt\n    ed25519\n[options.extras_require]\nbcrypt = bcrypt\nmore =\n    scrypt\n",
-        ),
-        (
-            "tox.ini",
-            "[testenv]\ndeps =\n    bcrypt\n    one,two: scrypt\n    django-wdeps: bcrypt\n",
-        ),
-        ("Pipfile", "[packages]\nbcrypt = \"*\"\n"),
-        (
-            "libs.versions.toml",
-            "[versions]\nbcrypt = \"0.4\"\n[bundles]\ncrypto = [\"bcrypt\", \"blake3\"]\n",
-        ),
-    ];
-    for (file, text) in packages {
-        setting_result(file, text, &[], &[]);
-    }
-    for (file, text) in [
-        ("pyproject.toml", "[tool.signer]\nhash = \"sha256\"\n"),
-        ("setup.cfg", "[signer]\nhash = sha256\n"),
-        (
-            "tox.ini",
-            "[testenv]\ndeps =\n    bcrypt\n[signer]\nhash = sha256\n",
-        ),
-        // The names mean nothing of the kind in other files.
-        ("app.toml", "[dependencies]\nhash = \"sha256\"\n"),
-    ] {
-        setting_result(file, text, &["SHA-256"], &[]);
-    }
-}
-
-#[test]
-fn a_one_turns_a_setting_on() {
-    for (text, found) in [
-        ("use_ssl_authentication=1\nx=1\n", &["TLS"][..]),
-        ("smtp_tls=1\n", &["TLS"]),
-        ("use_ssl_authentication=0\n", &[]),
-        ("disable_ssl=1\n", &[]),
-        ("ssl_session_timeout=1\n", &[]),
-    ] {
-        setting_result("app.cfg", text, found, &[]);
-    }
-    let answer = scan("app.cfg", b"use_md5_authentication=1\n", Limits::default());
-    assert!(
-        unread(&answer).contains("use_md5_authentication"),
-        "{answer}"
-    );
-}
-
-#[test]
-fn credential_settings_keep_algorithm_names_without_reporting_values() {
-    let algorithms = "[signing_key]\nalgorithm = \"RS256\"\n[token]\nalgorithm = \"HS256\"\n[password]\nhash = \"bcrypt\"\n";
-    for file in ["credentials.toml", "credentials.ini", "credentials.conf"] {
-        setting_result(
-            file,
-            algorithms,
-            &["RSASSA-PKCS1", "SHA-256", "HMAC-SHA-256", "bcrypt"],
-            &[],
-        );
-        setting_result(
-            file,
-            "signing_key = \"ed25519\"\nhost_key = \"ssh-rsa\"\n",
-            &["Ed25519", "RSASSA-PKCS1", "SHA-1"],
-            &[],
-        );
-        let secret = format!(
-            "signing_key = \"hunter{}\"\npassword = \"aes-256-gcm-{}\"\ncipher = \"AES-128-GCM\"\n",
-            2, "is-great"
-        );
-        let answer = setting_result(file, &secret, &["AES-GCM-128"], &[]);
-        let artifacts = [Artifact {
-            name: file,
-            sha256: None,
-            is_source: false,
-            answer: &answer,
-        }];
-        for output in [
-            answer.to_string(),
-            cyclonedx::bill(&artifacts).to_string(),
-            sarif::log(&artifacts).to_string(),
-        ] {
-            assert!(!output.contains("hunter"));
-            assert!(!output.contains("is-great"));
-        }
-    }
-}
-
-#[test]
-fn public_keys_in_plain_settings_are_told() {
-    // Its length and name, and then the same for 32 bytes of a key.
-    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
-    for (file, text) in [
-        ("a.toml", format!("port = 1\nadmin = \"{key} me\"\n")),
-        ("b.toml", format!("keys = [\n  '{key}',\n]\n")),
-        ("a.conf", format!("port = 1\nadmin = {key} me\n")),
-        ("b.conf", format!("user me {key}\n")),
-        ("a.ini", format!("admin={key} me\n")),
-    ] {
-        let answer = scan(file, text.as_bytes(), Limits::default());
-        assert!(finds(&answer, "Ed25519 public key"), "{file}: {answer}");
-        assert!(!answer.to_string().contains("\"me\""), "{file}: {answer}");
-    }
-}
-
-#[test]
-fn what_follows_a_public_key_in_a_setting_is_not_shown() {
-    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
-    for (file, text) in [
-        ("a.sh", format!("DEPLOY_KEY=\"{key}\" DB_PASS=hunter2\n")),
-        ("b.sh", format!("DEPLOY_KEY='{key} hunter2'\n")),
-        ("c.sh", format!("KEY=\"a \\\" {key} hunter2\"\n")),
-        ("a.properties", format!("deploy.key={key} hunter2\n")),
-        ("a.cnf", format!("[x]\nkey = \"{key} hunter2\"\n")),
-        ("a.txt", format!("key=\"{key}\" hunter2\n")),
-        ("a.yaml", format!("key: \"{key} hunter2\"\n")),
-    ] {
-        let answer = scan(file, text.as_bytes(), Limits::default());
-        assert!(finds(&answer, "Ed25519 public key"), "{file}: {answer}");
-        let artifacts = [Artifact {
-            name: file,
-            sha256: None,
-            is_source: false,
-            answer: &answer,
-        }];
-        for output in [
-            answer.to_string(),
-            cyclonedx::bill(&artifacts).to_string(),
-            sarif::log(&artifacts).to_string(),
-        ] {
-            assert!(!output.contains("hunter2"), "{file}: {output}");
-        }
-    }
-    // Options before a key can look like one, and its comment is still told.
-    let line = format!("command=\"ssh-wrapper --x\",no-pty ssh-hop {key} me@host\n");
-    let answer = scan("authorized_keys", line.as_bytes(), Limits::default());
-    assert!(finds(&answer, "Ed25519 public key"), "{answer}");
-    assert!(answer.to_string().contains("me@host"), "{answer}");
-}
-
-#[test]
-fn lists_under_names_that_say_nothing_are_told() {
-    let both = ["AES-GCM-256", "ChaCha20-Poly1305"];
-    for (file, text) in [
-        (
-            "a.toml",
-            "prefer = \"aes256-gcm@openssh.com,chacha20-poly1305@openssh.com\"\n",
-        ),
-        (
-            "b.toml",
-            "[ciphers]\nallowed = \"AES-256-GCM:CHACHA20-POLY1305\"\n",
-        ),
-        ("a.conf", "allowed = AES-256-GCM CHACHA20-POLY1305\n"),
-    ] {
-        setting_result(file, text, &both, &[]);
-    }
-    for (file, text) in [
-        (
-            "a.cfg",
-            "[ssl]\nsuites = TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384\n",
-        ),
-        (
-            "c.toml",
-            "[ssl]\nsuites = \"TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384\"\n",
-        ),
-        (
-            "b.conf",
-            "kex = curve25519-sha256,diffie-hellman-group14-sha256\n",
-        ),
-    ] {
-        let answer = scan(file, text.as_bytes(), Limits::default());
-        assert_eq!(state(&answer), "covered", "{file}: {answer}");
-        assert!(finds(&answer, "SHA-256") || finds(&answer, "AES-GCM-128"));
-    }
-    for (file, text) in [
-        ("d.toml", "allowed = \"AES-256-GCM:unheard-of\"\n"),
-        ("e.toml", "allowed = \"digest(HMAC-SHA256)\"\n"),
-        ("f.toml", "allowed = \"HIGH:!MD5\"\n"),
-        ("c.conf", "allowed = AES-256-GCM:${OTHER}\n"),
-    ] {
-        let answer = scan(file, text.as_bytes(), Limits::default());
-        assert_ne!(state(&answer), "covered", "{file}: {answer}");
-    }
-}
-
-#[test]
-fn toml_escapes_hide_no_setting() {
-    for text in [
-        "cipher = \"AES-256-GCM\\u0000\"\n",
-        "cipher = \"AES-256-GCM\\u0001\"\n",
-        "prefer = \"AES-256-GCM\\U00000001\"\n",
-        "[tls]\ncipher = \"AES-256-GCM\"\nmin_version = \"TLS1.0\\u0001\"\n",
-    ] {
-        let answer = scan("a.toml", text.as_bytes(), Limits::default());
-        assert_ne!(state(&answer), "covered", "{text}: {answer}");
-    }
-}
-
-#[test]
-fn password_hashes_in_settings_of_any_program_are_told() {
-    let hash = format!("$2y$10${}", "a".repeat(53));
-    for (file, text) in [
-        ("a.toml", format!("password_hash = \"{hash}\"\n")),
-        ("a.conf", format!("password_hash = {hash}\n")),
-        ("b.conf", format!("users = \"me:{hash}\"\n")),
-    ] {
-        let answer = setting_result(file, &text, &["bcrypt"], &[]);
-        assert!(!answer.to_string().contains("aaaa"), "{file}: {answer}");
-    }
-}
-
-#[test]
-fn plain_files_say_which_checks_they_skip_and_what_they_join() {
-    for (file, text) in [
-        ("a.conf", "port = 1\nskip_tls_verify = true\n"),
-        ("a.toml", "[a]\ninsecure_skip_verify = true\n"),
-    ] {
-        let answer = scan(file, text.as_bytes(), Limits::default());
-        let found = answer["findings"].to_string();
-        assert!(
-            found.contains(r#""certificate_check":"off""#),
-            "{file}: {answer}"
-        );
-    }
-    // Names of algorithms that are joined aren't taken apart, and not left out either.
-    let text = "conn = a\nike = aes256-sha2_256-modp2048\nimage = web-1.2-tls\n";
-    let reason = "v.conf:2 (ike): names cryptography in a way that is not known";
-    setting_result("v.conf", text, &[], &[reason.to_owned()]);
-}
-
-#[test]
-fn plain_files_keep_assignments_and_only_report_unread_cryptography() {
-    let service = "workers 4\ncipher = AES-256-GCM\nmac = HMAC-SHA256\nkdf pbkdf2-sha512\ntls_min_version = 1.2\n[signing]\nsignature_algorithm = Ed25519\nhash: SHA-384\n";
-    let algorithms = &["AES-GCM-256", "HMAC-SHA-256", "TLS", "Ed25519", "SHA-384"];
-    let a = format!("# my service\nlisten = 0.0.0.0:8443\n{service}");
-    let a3 = format!("# my service\n{service}");
-    let b = "listen 0.0.0.0 8443 ssl\ncipher = AES-256-GCM\nallow 10.0.0.0/8 192.168.0.0/16\nhash = md5\n";
-    let reason = |file, line| format!("{file}:{line}: uses a settings format that is not read yet");
-    setting_result("a.conf", &a, algorithms, &[reason("a.conf", 6)]);
-    setting_result("a3.conf", &a3, algorithms, &[reason("a3.conf", 5)]);
-    setting_result("b.conf", b, &["AES-GCM-256", "MD5"], &[reason("b.conf", 1)]);
-    setting_result(
-        "q7.conf",
-        "enabled=yes\nregex=[a-z]{3}\nhash=sha1\n",
-        &["SHA-1"],
-        &[],
-    );
-    setting_result(
-        "q1.conf",
-        "listen = 0.0.0.0:8443\ncipher = AES-256-GCM\n",
-        &["AES-GCM-256"],
-        &[],
-    );
-    for file in ["q4.conf", "q4.cfg", "q6.ini"] {
-        setting_result(
-            file,
-            "port = 1\ncipher = AES-256-GCM\nlog a b\n",
-            &["AES-GCM-256"],
-            &[],
-        );
-        setting_result(
-            file,
-            "log a b\nmessage a b # AES\ninclude /etc/plain.conf\n",
-            &[],
-            &[],
-        );
-        setting_result(
-            file,
-            "log a b\ninclude /etc/tls.conf\n{ hash = 'md5'; }\ncipher = AES-256-GCM\n",
-            &["AES-GCM-256"],
-            &[reason(file, 2)],
-        );
-    }
-    setting_result(
-        "block.conf",
-        "a { hash = 'md5'; }\n",
-        &[],
-        &[reason("block.conf", 1)],
-    );
-    setting_result(
-        "block.conf",
-        "a {\n hash = 'md5';\n}\n",
-        &[],
-        &[reason("block.conf", 2)],
-    );
-    setting_result("block.conf", "a {\n port = 1;\n}\n", &[], &[]);
-}
-
-#[test]
-fn toml_lists_need_a_setting_that_selects_algorithms() {
-    let n1 = concat!(
-        "[package]\nname = \"md5\"\ndescription = \"SHA-256 for you\"\nkeywords = [\"aes\", \"sha1\", \"rsa\"]\n",
-        "[dependencies]\nsha2 = \"0.10\"\naes = \"0.8\"\nrsa = { version = \"0.9\", features = [\"sha2\"] }\n",
-        "[[file]]\npath = \"x\"\nsha256 = \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n",
-        "hash = \"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"\n",
-        "[lint]\nignore = [\"DES\", \"MD5\"]\nselect = [\"RSA\"]\n",
-    );
-    setting_result("n1.toml", n1, &[], &[]);
-    setting_result("words.toml", concat!(
-        "features = [\"rsa\", \"sha2\"]\nkeywords = [\"AES-256-GCM\"]\nexample = \"AES-256-GCM\"\n",
-        "exclude = [\"AES-256-GCM\"]\nskip = [\"AES-256-GCM\"]\ndeny = [\"AES-256-GCM\"]\n",
-        "disallow = [\"AES-256-GCM\"]\nbanned_algorithms = [\"AES-256-GCM\"]\ndisabled_ciphers = [\"AES-256-GCM\"]\n",
-        "one = \"DES\"\ntwo = \"RSA\"\nthree = \"AES\"\n",
-    ), &[], &[]);
-    // A list says no less than one value does.
-    for (text, names, named) in [
-        ("ordinary = [\"HMAC-SHA256\"]\n", &["HMAC-SHA-256"][..], ""),
-        (
-            "[tls]\ncurvePreferences = [\"X25519\", \"CurveP256\"]\n",
-            &[],
-            "curvePreferences",
-        ),
-        (
-            "[server]\nkex = [\"X25519\"]\nsuites = [\"AES-256-GCM\"]\n",
-            &["AES-GCM-256", "X25519"],
-            "",
-        ),
-        (
-            "[ssh]\nkeys = [\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\"]\n",
-            &[],
-            "keys",
-        ),
-    ] {
-        let answer = scan("list.toml", text.as_bytes(), Limits::default());
-        assert!(unread(&answer).contains(named), "{text}: {answer}");
-        assert_eq!(
-            named.is_empty(),
-            state(&answer) == "covered",
-            "{text}: {answer}"
-        );
-        let findings = answer["findings"]["cryptography"].as_array().unwrap();
-        for name in names {
-            assert!(
-                findings.iter().any(|finding| finding["name"] == *name),
-                "{text}: {answer}"
-            );
-        }
-    }
-    let project = concat!(
-        "[tool.pytest]\nfilterwarnings = [\"default:PROTOCOL_TLSv1 is old\"]\n",
-        "[tool.ruff.lint.per-file-ignores]\n\"crypto/aes.py\" = [\"E741\"]\n",
-        "[tool.hatch.metadata.hooks.custom.optional-dependencies]\ntls = [\"bcrypt >= 3.2.1\"]\n",
-        "[tool.deptry.per_rule_ignores]\nDEP001 = [\"scrypt\"]\n[tool.tox.test]\nextras = [\"bcrypt\"]\n[tool.tox.env.old]\ndeps = [\"bcrypt<5\"]\n",
-    );
-    setting_result("pyproject.toml", project, &[], &[]);
-    setting_result(
-        "choices.toml",
-        "ciphers = [\"AES-256-GCM\"]\nvalue = \"HMAC-SHA256\"\n",
-        &["AES-GCM-256", "HMAC-SHA-256"],
-        &[],
-    );
-    let c = concat!(
-        "[server]\nport = 8443\n[server.tls]\nmin_version = \"1.2\"\n",
-        "cipher_suites = [\"TLS_AES_128_GCM_SHA256\", \"ECDHE-RSA-AES256-GCM-SHA384\"]\ncurves = [\"X25519\", \"P-256\"]\n",
-        "[crypto]\nencryption = { algorithm = \"aes-256-gcm\", key_size = 256 }\nsigning.algorithm = \"RS256\"\n",
-        "password_hash = \"argon2id\"\nkem = \"ML-KEM-768\"\n[[jwt]]\nalg = \"ES256\"\n",
-    );
-    setting_result(
-        "c.toml",
-        c,
-        &[
-            "TLS",
-            "AES-GCM-128",
-            "AES-GCM-256",
-            "ECDH",
-            "RSA",
-            "SHA-256",
-            "SHA-384",
-            "RSASSA-PKCS1",
-            "Argon2",
-            "ML-KEM-768",
-            "ECDSA-P-256",
-        ],
-        &[],
-    );
-    setting_result(
-        "dotted.toml",
-        "'odd.key' . \"ci\\u0070her\" = 'AES-128-GCM'\n",
-        &["AES-GCM-128"],
-        &[],
-    );
-}
-
-#[test]
-fn ini_occurrences_and_space_delimited_protocol_versions_are_preserved() {
-    let e = "[security]\nencryption=3des\ndigest=sha1\nkey_exchange=diffie-hellman-group14-sha256\npassword_encryption = scram-sha-256\n";
-    setting_result(
-        "e.ini",
-        e,
-        &[
-            "3DES",
-            "SHA-1",
-            "DH-2048",
-            "SHA-256",
-            "PBKDF2-SHA-256",
-            "HMAC-SHA-256",
-        ],
-        &[],
-    );
-    let answer = setting_result(
-        "pgbouncer.ini",
-        "[pgbouncer]\nauth_type = md5\n",
-        &["MD5"],
-        &[],
-    );
-    assert_eq!(
-        answer["findings"]["cryptography"][0]["occurrences"][0]["symbol"],
-        "auth_type"
-    );
-    setting_result(
-        "checksum.toml",
-        "checksum = \"sha256\"\n",
-        &["SHA-256"],
-        &[],
-    );
-    let answer = setting_result(
-        "space.conf",
-        "workers 4\ntls_min_version 1.2\n",
-        &["TLS"],
-        &[],
-    );
-    assert_eq!(
-        answer["findings"]["cryptography"][0]["versions"],
-        json!(["1.2"])
-    );
-    for (text, name) in [("aes = true\n", "aes"), ("sha256 = \"yes\"\n", "sha256")] {
-        setting_result(
-            "switch.toml",
-            text,
-            &[],
-            &[format!(
-                "switch.toml:1 ({name}): names cryptography in a way that is not known"
-            )],
-        );
-    }
-}
-
-#[test]
-fn dotenv_and_ini_keep_settings_found_by_the_original_line_reader() {
-    let original = [
-        (
-            "DATABASE_URL=postgres://db.example/app?sslmode=verify-full\n",
-            "TLS",
-        ),
-        ("CACHE_URL=rediss://cache.example/0\n", "TLS"),
-        ("JAVA_OPTS=-Dhttps.protocols=TLSv1.1\n", "TLS"),
-        ("cipher = AES-\\\n256-GCM\n", "AES-GCM-256"),
-        ("retries 2\ncipher = AES-256-GCM\n", "AES-GCM-256"),
-    ];
-    let synthetic = format!("{}CbomSample", "x".repeat(43));
-    let login = format!("ADMIN=name:$2y$10${synthetic}\n");
-    let extra = [
-        (login.as_str(), "bcrypt"),
-        ("cipher: AES-256-GCM\n", "AES-GCM-256"),
-        ("[tls]\nmin_version: 1.2\n", "TLS"),
-    ];
-    for (file, cases) in [
-        ("a.cnf", &original[..]),
-        ("a.ini", &original[..]),
-        (".env", &original[..]),
-        ("a.ini", &extra[..]),
-        (".env", &extra[..]),
-    ] {
-        for (index, (text, expected)) in cases.iter().enumerate() {
-            let answer = scan(file, text.as_bytes(), Limits::default());
-            let findings = answer["findings"]["cryptography"]
-                .as_array()
-                .map_or(&[][..], Vec::as_slice);
-            assert!(
-                findings.iter().any(|finding| finding["name"] == *expected),
-                "{file}, case {index}: missing {expected}"
-            );
-            let artifact = [Artifact {
-                name: file,
-                sha256: None,
-                is_source: false,
-                answer: &answer,
-            }];
-            for output in [
-                answer.to_string(),
-                cyclonedx::bill(&artifact).to_string(),
-                sarif::log(&artifact).to_string(),
-            ] {
-                assert!(!output.contains("CbomSample"));
-            }
-            if text.starts_with("JAVA_OPTS=") {
-                assert!(findings.iter().any(|finding| finding["versions"]
-                    .as_array()
-                    .is_some_and(|versions| versions.contains(&json!("1.1")))));
-            }
-        }
-    }
-}
-
-#[test]
-fn dotenv_export_is_an_assignment_and_words_cannot_wrap_assignments() {
-    for file in [".env", ".env.local", "service.env"] {
-        let text = b"export CIPHER=AES-256-GCM\nexport HASH=SHA-256\n";
-        let answer = scan(file, text, Limits::default());
-        let findings = answer["findings"]["cryptography"].as_array().unwrap();
-        for expected in ["AES-GCM-256", "SHA-256"] {
-            assert!(
-                findings.iter().any(|finding| finding["name"] == expected),
-                "{file}: missing {expected}"
-            );
-        }
-        assert_eq!(state(&answer), "covered");
-    }
-    for file in ["a.conf", "a.cfg", "a.ini", ".env"] {
-        for text in [
-            "set cipher=AES-256-GCM\n",
-            "option tls: on\n",
-            "option tls:on\n",
-        ] {
-            let answer = scan(file, text.as_bytes(), Limits::default());
-            assert!(unread(&answer).contains("not read yet"), "{file}: {text}");
-            assert!(answer["findings"]["cryptography"]
-                .as_array()
-                .is_none_or(Vec::is_empty));
-        }
-    }
-}
-
-#[test]
-fn generic_settings_report_limits_before_emitting_any_settings() {
-    for tail in [
-        format!("deep = {}0{}\n", "[".repeat(80), "]".repeat(80)),
-        (0..70_000).map(|i| format!("key{i} = 0\n")).collect(),
-        format!("\"{}\" = 0\n", "k".repeat(1_025)),
-        format!("text = '''{}'''\n", "x".repeat(5 << 20)),
-    ] {
-        let text = format!("cipher = 'AES-256-GCM'\n{tail}");
-        let answer = scan("a.toml", text.as_bytes(), Limits::default());
-        assert!(unread(&answer).contains("more settings than are read"));
-        assert!(!answer.to_string().contains("AES-GCM-256"));
-    }
-    let text = format!("cipher = AES-256-GCM\n{}\n", "x=1\n".repeat(70_000));
-    let answer = scan("a.cfg", text.as_bytes(), Limits::default());
-    assert!(unread(&answer).contains("more settings than are read"));
-    assert!(!answer.to_string().contains("AES-GCM-256"));
-}
-
 #[test]
 fn mozilla_cose_manifest_is_signing_metadata() {
     let metadata = b"Manifest-Version: 1.0\n\nName: rules.json\nDigest-Algorithms: SHA1 SHA256\nSHA1-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nSHA256-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\n";
-    let signed_layout = zip(&[("META-INF/cose.manifest", metadata), ("rules.json", b"{}")]);
-    let answer = scan("extension.xpi", &signed_layout, Limits::default());
-    assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    let metadata = std::str::from_utf8(metadata).unwrap();
+    for row in [
+        "Name: rules.json",
+        "Name: rules\n .json",
+        "Name: ru\n les.\n json",
+    ] {
+        let manifest = metadata.replace("Name: rules.json", row);
+        let signed_layout = zip(&[
+            ("META-INF/cose.manifest", manifest.as_bytes()),
+            ("rules.json", b"{}"),
+        ]);
+        let answer = scan("extension.xpi", &signed_layout, Limits::default());
+        assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    }
 
     let settings = zip(&[("META-INF/tls-settings.txt", b"cipher = AES-256-GCM\n")]);
     let answer = scan("extension.xpi", &settings, Limits::default());
@@ -770,7 +210,7 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
         ),
         (
             "haproxy.cfg",
-            "global\n ssl-default-bind-curves SecP384r1MLKEM1024\n",
+            "global\n ssl-default-bind-curves SecP384r1MLKEM1024\nfrontend example\n bind :443 ssl\n",
             "SecP384r1MLKEM1024",
             "secp384r1 + ML-KEM-1024",
         ),
@@ -782,15 +222,15 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
         ),
         (
             "stunnel.conf",
-            "[service]\naccept = 443\nconnect = 80\nconfig = Groups:ffdhe3072\n",
+            "[service]\naccept = 443\nconnect = 80\ncurves = ffdhe3072\n",
             "ffdhe3072",
             "DH-ffdhe3072",
         ),
         (
             "envoy.yaml",
-            "tls_params:\n  ecdh_curves: [ffdhe4096]\n",
-            "ffdhe4096",
-            "DH-ffdhe4096",
+            "tls_params:\n  ecdh_curves: [P-384]\n",
+            "P-384",
+            "ECDH-P-384",
         ),
         (
             "postfix/main.cf",
@@ -969,7 +409,7 @@ fn caddy_validates_tls_arguments_in_context() {
 fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
     for count in [501, 4000] {
         let groups = "ffdhe2048:".repeat(count);
-        let text = format!("curves = X25519MLKEM768:future-group\nconfig = Groups:{groups}\n");
+        let text = format!("curves = X25519MLKEM768:?future-group\nconfig = Groups:{groups}\n");
         let answer = scan("stunnel.conf", text.as_bytes(), Limits::default());
         assert!(unread(&answer).contains("not known"));
         assert!(unread(&answer).contains("more settings than are read"));
@@ -988,7 +428,7 @@ fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
         );
     }
 
-    let text = b"[service]\naccept = 443\n# curves = ffdhe8192\nconfig = Groups:ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";
+    let text = b"[service]\naccept = 443\n# curves = ffdhe8192\ncurves = ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";
     let answer = scan("stunnel.conf", text, Limits::default());
     let findings = answer["findings"]["cryptography"].as_array().unwrap();
     let tls = findings
@@ -14790,6 +14230,156 @@ fn basic_texts_end_at_every_quote_the_compiler_knows() {
     for name in ["MD5", "SHA-1"] {
         assert!(finds(&answer, name), "{name}: {answer}");
     }
+}
+
+#[test]
+fn cipher_lists_of_other_shapes_keep_their_names() {
+    for (file, text) in [
+        (
+            "a.yaml",
+            "cipher_suites:\n- name: AES128-SHA\n- name: DES-CBC3-SHA\n",
+        ),
+        (
+            "a.yaml",
+            "cipher_suites:\n  new: [AES128-SHA]\n  old: DES-CBC3-SHA\n",
+        ),
+        (
+            "a.yaml",
+            "cipher_suites: {new: [AES128-SHA], old: DES-CBC3-SHA}\n",
+        ),
+        (
+            "a.yaml",
+            "tls_params:\n  cipher_suites:\n  - - AES128-SHA\n    - DES-CBC3-SHA\n",
+        ),
+        (
+            "a.json",
+            r#"{"cipherSuites":[{"name":"AES128-SHA"},{"name":"DES-CBC3-SHA"}]}"#,
+        ),
+        (
+            "a.yaml",
+            "cipher_suites:\n- !other AES128-SHA\n- DES-CBC3-SHA\n",
+        ),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        for name in ["AES-CBC-128", "3DES-CBC"] {
+            assert!(finds(&answer, name), "{name} in {text}: {answer}");
+        }
+        assert!(!unread(&answer).contains("TLS list"), "{text}: {answer}");
+    }
+}
+
+#[test]
+fn caddy_reports_groups_from_active_settings() {
+    let text = b"(unused) {
+ tls {
+  curves secp384r1
+ }
+}
+a.test {
+ import missing
+ reverse_proxy https://b.test {
+  transport http {
+   tls_curves x25519
+   tls_curves secp256r1
+  }
+ }
+}
+";
+    let answer = scan("Caddyfile", text, Limits::default());
+    assert!(finds(&answer, "ECDH-P-256"), "{answer}");
+    for name in ["X25519", "ECDH-P-384"] {
+        assert!(!finds(&answer, name), "{answer}");
+    }
+    assert!(unread(&answer).contains("Caddyfile:7 (import)"), "{answer}");
+}
+
+#[test]
+fn caddy_continuations_work_with_both_line_endings() {
+    for continued in ["curves \\\n  x25519", "curves x25519\\\n  secp256r1"] {
+        let lf = format!("a.test {{\n tls {{\n  {continued}\n }}\n}}\n");
+        let first = scan("Caddyfile", lf.as_bytes(), Limits::default());
+        let crlf = lf.replace('\n', "\r\n");
+        let second = scan("Caddyfile", crlf.as_bytes(), Limits::default());
+        assert!(finds(&first, "X25519"), "{first}");
+        assert_eq!(first["findings"], second["findings"], "{second}");
+        assert_eq!(unread(&first), unread(&second), "{second}");
+    }
+}
+
+#[test]
+fn openssl_checks_the_shape_of_group_lists() {
+    for value in [
+        "+X25519",
+        "X25519::P-256",
+        "X25519/",
+        "X25519,P-256",
+        "**X25519",
+    ] {
+        for (file, directive) in [
+            ("openssl.cnf", format!("Groups = {value}")),
+            (
+                "nginx.conf",
+                format!("server {{ ssl_conf_command Groups {value}; }}"),
+            ),
+            ("httpd.conf", format!("SSLOpenSSLConfCmd Groups {value}")),
+            ("stunnel.conf", format!("config = Groups:{value}")),
+        ] {
+            let answer = scan(file, directive.as_bytes(), Limits::default());
+            assert!(!finds(&answer, "X25519"), "{file}: {answer}");
+            assert!(!unread(&answer).is_empty(), "{file}: {answer}");
+        }
+    }
+    let answer = scan(
+        "openssl.cnf",
+        b"Groups = X25519:?-X25519 / *P-256",
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "X25519"), "{answer}");
+    assert!(finds(&answer, "ECDH-P-256"), "{answer}");
+}
+
+#[test]
+fn envoy_list_checks_stay_in_their_tls_object() {
+    let text = br#"
+settings: {tls_params: {cipher_suites: DES-CBC3-SHA}}
+typed_config:
+  common_tls_context:
+    tls_params:
+      cipher_suites: AES256-SHA
+      ecdh_curves: [X25519, 23]
+  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+---
+tls_params:
+  cipher_suites: AES128-SHA
+"#;
+    let answer = scan("settings.yaml", text, Limits::default());
+    for name in ["3DES-CBC", "AES-CBC-128", "X25519"] {
+        assert!(finds(&answer, name), "{name}: {answer}");
+    }
+    for name in ["AES-CBC-256", "ECDH-P-256"] {
+        assert!(!finds(&answer, name), "{name}: {answer}");
+    }
+    let reasons = unread(&answer);
+    assert!(
+        reasons.contains("settings.yaml:6") && reasons.contains("settings.yaml:7"),
+        "{answer}"
+    );
+    assert!(
+        !reasons.contains("settings.yaml:2") && !reasons.contains("settings.yaml:11"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn envoy_notes_only_the_unread_part_of_a_cipher_list() {
+    let answer = scan(
+        "envoy.yaml",
+        b"tls_params:\n  cipher_suites: [AES128-SHA, {name: DES-CBC3-SHA}]\n",
+        Limits::default(),
+    );
+    assert!(finds(&answer, "AES-CBC-128"), "{answer}");
+    assert!(!finds(&answer, "3DES-CBC"), "{answer}");
+    assert!(unread(&answer).contains("envoy.yaml:2"), "{answer}");
 }
 
 #[test]

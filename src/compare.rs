@@ -419,6 +419,11 @@ impl<'a> Scan<'a> {
                 let matched = root.and_then(|(id, caller)| {
                     let root = scan.roots.get(&id)?;
                     let caller = short(caller)?;
+                    let caller = if context.starts_with("config from column ") {
+                        without_column(caller)
+                    } else {
+                        caller
+                    };
                     let path = short(path).filter(|path| inside(path, root.raw))?;
                     let symbol = short(symbol)?;
                     let nested = path.rsplit_once("!/").map_or(root.raw, |(outer, _)| outer);
@@ -520,6 +525,18 @@ fn legacy_caller(context: &str) -> Option<&str> {
         .min()
         .unwrap_or(caller.len());
     Some(&caller[..end])
+}
+
+fn without_column(caller: &str) -> &str {
+    let Some(position) = caller.strip_prefix("column ") else {
+        return caller;
+    };
+    let (column, outer) = position.split_once(" in ").unwrap_or((position, ""));
+    if !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_digit()) {
+        outer
+    } else {
+        caller
+    }
 }
 
 fn unmatched(algorithm: &str, location: Option<&str>, reason: &str) -> Value {

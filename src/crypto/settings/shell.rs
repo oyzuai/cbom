@@ -1060,7 +1060,10 @@ fn run(reader: &mut Reader, command: &Command) {
         }
         "gpg" | "gpg2" => gpg(reader, &call),
         "keytool" => keytool(reader, &call),
-        "java" | "java.exe" => java::arguments::references(reader, words, line),
+        "java" | "java.exe" => {
+            java::arguments::references(reader, words, line);
+            other(reader, &call);
+        }
         "cryptsetup" => cryptsetup(reader, &call),
         "htpasswd" => htpasswd(reader, &call),
         "shasum" => {

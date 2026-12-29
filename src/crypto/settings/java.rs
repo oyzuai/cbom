@@ -181,6 +181,40 @@ pub(super) fn option(word: &str) -> Option<(&str, &str)> {
     is_java.then(|| (name, value.trim_end_matches(['"', '\''])))
 }
 
+/// One VM argument per line. Elasticsearch can prefix it with a Java version range.
+pub(super) fn vm_options(reader: &mut Reader, text: &str) {
+    if reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, super::meaning::TOO_MUCH);
+    }
+    let mut options = std::collections::BTreeMap::new();
+    let mut unqualified = std::collections::BTreeMap::new();
+    for (line, row) in (1..).zip(text.lines()) {
+        let row = row.trim();
+        if row.is_empty() || row.starts_with('#') {
+            continue;
+        }
+        let (range, argument) = arguments::version_prefix(row);
+        if let Some((name, value)) = option(argument) {
+            if range.is_empty() {
+                unqualified.insert(name, line);
+            }
+            options.insert((name, range), (value, line));
+        } else if names_any(row) {
+            reader.missed("", line, UNKNOWN);
+        }
+    }
+    for ((name, range), (value, line)) in options {
+        if !range.is_empty() && unqualified.get(name).is_some_and(|&later| later > line) {
+            continue;
+        }
+        if low(name) == "jdktlsnamedgroups" && value.trim_matches(['\'', '"']).is_empty() {
+            reader.missed(name, line, LEFT);
+        } else {
+            property(reader, name, value, line);
+        }
+    }
+}
+
 /// What a setting has that is only written in this way for Java. `path` is its
 /// name with those it is in, in small letters and digits.
 pub(super) fn setting(reader: &mut Reader, of: &Setting, path: &str, value: &str) -> bool {

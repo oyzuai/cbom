@@ -25,12 +25,12 @@ fn caddy_site_addresses() {
         tls_lines("{\n auto_https disable_certs disable_redirects\n}\nexample.test\n"),
         [4]
     );
+    assert_eq!(tls_lines("{\n auto_https off\n}\nlocalhost\n"), [4]);
     for text in [
         "http://example.test\n",
         "example.test:80\n",
         ":8080\n",
         "{\n http_port 8080\n}\nexample.test:8080\n",
-        "{\n auto_https off\n}\nexample.test\n",
         "{$SITE}\n",
     ] {
         assert!(tls_lines(text).is_empty(), "{text}");

@@ -61,7 +61,7 @@ pub(in crate::crypto) fn is_cose_manifest(file: &File) -> bool {
     let Ok(text) = std::str::from_utf8(file.bytes) else {
         return false;
     };
-    let mut lines = text.lines();
+    let mut lines = text.lines().peekable();
     if lines.next() != Some("Manifest-Version: 1.0") || lines.next() != Some("") {
         return false;
     }
@@ -77,9 +77,21 @@ pub(in crate::crypto) fn is_cose_manifest(file: &File) -> bool {
     };
     let mut entries = 0;
     while let Some(name) = lines.next() {
-        if !name
-            .strip_prefix("Name: ")
-            .is_some_and(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
+        let Some(name) = name.strip_prefix("Name: ") else {
+            return false;
+        };
+        let mut has_name = !name.trim().is_empty();
+        if name.chars().any(char::is_control) {
+            return false;
+        }
+        while let Some(part) = lines.peek().and_then(|line| line.strip_prefix(' ')) {
+            if part.chars().any(char::is_control) {
+                return false;
+            }
+            has_name |= !part.trim().is_empty();
+            lines.next();
+        }
+        if !has_name
             || lines.next() != Some("Digest-Algorithms: SHA1 SHA256")
             || !digest(lines.next(), "SHA1-Digest: ", 27)
             || !digest(lines.next(), "SHA256-Digest: ", 43)
@@ -451,7 +463,12 @@ mod tests {
             };
             let mut into = Cryptography::new([]);
             let result = super::read(&mut into, &file, Format::Pkcs7);
-            let said: Vec<_> = into.unread.entries.keys().cloned().collect();
+            let said: Vec<_> = into
+                .unread
+                .entries
+                .into_keys()
+                .map(|(text, _)| text)
+                .collect();
             (result, said)
         };
         let enough = (0..100 * bytes.len()).find(|work| read(*work).0.is_ok());

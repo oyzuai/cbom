@@ -114,17 +114,14 @@ See the [IANA TLS Supported Groups registry](https://www.iana.org/assignments/tl
 - nginx `ssl_ecdh_curve` and `ssl_conf_command`, Apache `SSLOpenSSLConfCmd`,
   OpenSSL `Groups` and `Curves`, and HAProxy `curves` and `ssl-default-*`
   settings use the same group and cipher-suite interpretation.
-- Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists.
-- Go's exported TLS curve names are read in group settings and as literal
-  choices in other settings. [Go 1.27.5 crypto/tls](https://pkg.go.dev/crypto/tls@go1.27.5#CurveID)
+- Envoy's `ecdh_curves` and `cipher_suites` in TLS parameters take lists of strings.
+  Unread entries get a reason, and the reader retains the entries it understood.
+  Other YAML settings use their ordinary interpretation.
 - Java reads `jdk.tls.namedGroups`, `jdk.tls.client.protocols` and TLS cipher-suite
   properties in supported command lines, `JAVA_TOOL_OPTIONS`, `jvm.options`,
   `jvm.options.d/*.options` and `*.vmoptions`. Version prefixes in options files
   identify conditional options. The result includes their choices without deciding
-  which Java version runs. Java launcher argument files use the same property
-  reader. The scan recognizes launcher options in text files, including quoted
-  arguments and continuations. A `java @file` command looks for that file in the
-  scan. [Java 25 launcher argument files](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html#java-command-line-argument-files)
+  which Java version runs.
 
 Unknown names get a reason at the directive. A removed group does not count as an
 offer. A default group list is left to the software that supplies it.
@@ -138,14 +135,12 @@ The reader recognizes `main.cf`, `main.cf.proto`, `main.cf.tls`, `master.cf`,
 and `master.cf.proto`. It reads TLS security levels, legacy enable and enforce
 switches, wrapper mode, fingerprint digests, and explicit groups and OpenSSL
 cipher lists. A cipher grade gives the reader only a group of ciphers.
-Certificate and key file parameters name inputs. Session caches, logging and
-the obsolete ECDH grade add no algorithms.
+Certificate and key file parameters name inputs. Session caches and logging add no algorithms. ECDH grades and DH parameter files leave the selected parameters open.
 
 Protocol settings accept named versions, exclusions and inclusive bounds.
 Bounds can use hexadecimal versions. A lower bound without an upper bound
 reports the known versions in range and leaves later versions open. An
-empty protocol list allows all available versions. An exclusion-only list
-names disabled versions. Neither list adds explicitly allowed versions.
+empty protocol list allows all available versions. An exclusion-only list reports the remaining known versions and leaves later versions open.
 
 The last assignment wins in `main.cf` and in each `master.cf` service. Both
 forms of `-o` use the same settings table. Leading whitespace continues
@@ -179,30 +174,24 @@ The HTTP Caddyfile reader tokenizes words, quotes, backticks, heredocs, escapes,
 comments and continued lines. It tracks a leading global block, site blocks
 that open on the address line, and a single unbraced site. It follows
 `handle`, `handle_path`, `handle_errors`, `route` and `handle_response`
-blocks under proxies and `intercept`.
+blocks under proxies and `intercept`. It reports password hash schemes from
+`basic_auth` accounts.
 
-Named site addresses can supply TLS, including local names and IP addresses.
-An HTTP scheme or an explicit HTTP port leaves automatic HTTPS out. A bare
-port supplies no hostname. `auto_https off` leaves automatic HTTPS out,
-while `disable_certs` and `disable_redirects` still allow it. A site's
-explicit `tls` directive supplies the finding when present.
+It reads `curves`, `ciphers` and `protocols` in site `tls` blocks, and
+`key_type` there and in the global options. It recognizes HTTPS upstreams
+and the HTTP transport's `tls`, final `tls_curves` list and
+`tls_insecure_skip_verify`. Caddy supplies its runtime defaults. Named HTTPS listeners still use TLS with
+`auto_https off`, which disables automated certificate management and redirects.
+[Caddy 2.11.4 adapter test](https://github.com/caddyserver/caddy/blob/v2.11.4/caddytest/integration/caddyfile_adapt/auto_https_off.caddyfiletest)
 
-The reader reads `curves`, `ciphers` and `protocols` in site `tls` blocks.
-`key_type` is read there and in global options. It recognizes HTTPS
-upstreams, including `to` entries, and the HTTP transport's TLS and
-proxy URL settings. The global `ech` option reports Encrypted ClientHello,
-and `pki ca` reports a configured certificate authority.
-`basic_auth` accounts report their password hash schemes.
+The reader leaves coverage reasons for imports and named route invocations,
+unresolved directive and TLS choices, client certificate policies, unmodeled
+TLS options and custom directives. Settings in snippets and named routes
+remain deferred until their use can be resolved. Invalid TLS arguments, unsupported block layouts and
+unclosed blocks also get coverage reasons.
 
-Imports leave an unread reason at each site of use, including file and glob
-imports, snippet arguments and import blocks. Snippet definitions supply
-settings only through an import. Named route invocations, environment
-substitutions in directive positions or TLS settings, client certificate
-policies, unmodeled TLS options and custom directives also get a reason.
-Invalid TLS arguments, unsupported block layouts and unclosed blocks have
-line-specific reasons.
-The key type stays open when Caddy chooses it.
-[Automatic HTTPS](https://caddyserver.com/docs/automatic-https) · [Caddy 2.11.4 HTTPS source](https://github.com/caddyserver/caddy/blob/v2.11.4/modules/caddyhttp/autohttps.go) · [Caddy 2.11.4 adapter source](https://github.com/caddyserver/caddy/tree/v2.11.4/caddyconfig/httpcaddyfile)
+The reported real-file sample counts and resource measurements were taken at
+`8dbcfeef`. The settings branch underneath this change was at `4053911c`.
 
 ## What isn't known
 
@@ -452,8 +441,8 @@ are no such numbers for the others, so their place is a judgement.
 | 4 | Make (23%), Maven (16%), Gradle (14%), CMake, Jenkins | `Makefile`, `pom.xml`, `build.gradle`, `CMakeLists.txt`, `Jenkinsfile` | Commands in them, checksums, signing. The reader for shell can be used again |
 | 5 | systemd | `*.service` | The command and variables of each program |
 | 6 | Oracle (11%) | `sqlnet.ora` | Encryption and checksums of its connections |
-| 7 | Mail: Exim, Postfix, Dovecot | `exim.conf`, `main.cf`, `master.cf`, `dovecot.conf` | TLS, how passwords are kept |
-| 8 | Proxies: Traefik, Caddy, Squid, stunnel | `traefik.toml`, `Caddyfile`, `squid.conf`, `stunnel.conf` | Settings that need the proxy's own syntax or meanings |
+| 7 | Mail: Exim and Dovecot | `exim.conf`, `dovecot.conf` | TLS, how passwords are kept |
+| 8 | Proxies: Traefik and Squid | `traefik.toml`, `squid.conf` | Settings that need the proxy's own syntax or meanings |
 | 9 | VPN: OpenVPN, WireGuard, strongSwan | `*.ovpn`, `server.conf`, `wg0.conf`, `ipsec.conf`, `swanctl.conf` | Ciphers, digests and groups |
 | 10 | Names and accounts: Samba, Kerberos, OpenLDAP, BIND | `smb.conf`, `krb5.conf`, `slapd.conf`, `named.conf` | Kinds of tickets, signing, TLS, DNSSEC |
 | 11 | More servers for Java: Spring's XML, WebLogic, traditional WebSphere, ActiveMQ | `applicationContext.xml`, `config.xml`, `security.xml`, `broker.xml` | TLS, how passwords are kept |

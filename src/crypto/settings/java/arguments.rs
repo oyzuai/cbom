@@ -177,7 +177,7 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
     }
 }
 
-fn version_prefix(word: &str) -> (&str, &str) {
+pub(super) fn version_prefix(word: &str) -> (&str, &str) {
     match word.split_once(':') {
         Some((range, argument))
             if range.starts_with(|c: char| c.is_ascii_digit())
