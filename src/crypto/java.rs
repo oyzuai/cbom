@@ -12,7 +12,7 @@ mod flow;
 mod kotlin;
 mod libraries;
 mod mapping;
-mod names;
+pub(super) mod names;
 mod numbers;
 mod parse;
 mod password;
@@ -50,7 +50,7 @@ use std::{
 };
 
 /// These contain every algorithm they offer, which says nothing about use.
-const LIBRARIES: &[&str] = &[
+pub(super) const LIBRARIES: &[&str] = &[
     "org/bouncycastle/",
     "org/spongycastle/",
     "com/google/crypto/tink/",
@@ -460,7 +460,8 @@ pub(super) fn read_dex(into: &mut Cryptography, file: &File) -> Result<(), &'sta
     let ids: Vec<String> = tables.ids().into_iter().map(str::to_owned).collect();
     let mut size = file.path.len() + ids.iter().map(String::len).sum::<usize>();
     // What is found needs room too.
-    let has_room = into.kept.saturating_add(file.bytes.len()) <= MAX_KEPT / 2;
+    let kept = into.kept - into.dotnet.deferred_bytes();
+    let has_room = kept.saturating_add(file.bytes.len()) <= MAX_KEPT / 2;
     let waits = !is_plain && has_room;
     if waits {
         size += file.bytes.len();

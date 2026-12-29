@@ -3,7 +3,7 @@
 use super::{
     api::API,
     declare::{Using, Written},
-    source::LIBRARIES,
+    libraries,
     tokens::*,
 };
 use crate::{Budget, SPENT};
@@ -39,7 +39,7 @@ static PLATFORM: LazyLock<BTreeMap<String, &'static str>> = LazyLock::new(|| {
                 .unwrap_or(member));
         }
     }
-    for path in LIBRARIES {
+    for path in libraries::spaces() {
         for part in path.split('.') {
             add(part);
         }

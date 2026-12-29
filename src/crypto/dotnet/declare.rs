@@ -13,6 +13,7 @@ use crate::{
     crypto::{marks::Table, settings},
     Budget, SPENT,
 };
+use std::{collections::BTreeMap, ops::Range};
 
 /// How deep the types in others may go, as in `List<List<string>>`.
 pub(super) const MAX_TYPES: usize = 32;
@@ -22,18 +23,37 @@ const MAX_OUTER: usize = 64;
 const MAX_PARAMETERS: usize = 255;
 
 /// A type as it was written.
-#[derive(Clone, Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug)]
 pub(super) struct Written {
     /// Nothing for a type that is of no interest.
     pub path: Vec<Word>,
     pub arguments: Vec<Written>,
     pub arrays: u8,
+    pub root: Root,
+    pub at: u32,
+}
+
+impl PartialEq for Written {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.arguments == other.arguments
+            && self.arrays == other.arrays
+            && self.root == other.root
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Root {
+    #[default]
+    Relative,
+    Global,
+    External(Word),
 }
 
 /// `using System.Security.Cryptography;` and its kind.
 #[derive(Clone, Debug)]
 pub(super) enum Using {
-    Space(Vec<Word>),
+    Space(Written),
     /// The members of a type can be named without it.
     Static(Written),
     /// Visual Basic imports the contents of a type or of a namespace.
@@ -45,10 +65,18 @@ impl Using {
     /// What it names, from the first part on.
     pub(super) fn path(&self) -> &[Word] {
         match self {
-            Self::Space(path) => path,
-            Self::Basic(written) | Self::Static(written) | Self::Alias(_, written) => &written.path,
+            Self::Space(written)
+            | Self::Basic(written)
+            | Self::Static(written)
+            | Self::Alias(_, written) => &written.path,
         }
     }
+}
+
+pub(super) struct ScopedUsing {
+    pub scope: Range<u32>,
+    pub namespace: Vec<Word>,
+    pub using: Using,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -73,6 +101,8 @@ pub(super) struct Kind {
     pub bases: Vec<Written>,
     /// It says itself how it is made.
     pub has_constructor: bool,
+    /// The token of its name.
+    pub at: usize,
 }
 
 pub(super) struct Field {
@@ -138,6 +168,7 @@ pub(super) enum Made {
 #[derive(Default)]
 pub(super) struct Unit {
     pub usings: Vec<Using>,
+    pub scoped_usings: Vec<ScopedUsing>,
     /// Those that hold for the whole project.
     pub globals: Vec<Using>,
     pub kinds: Vec<Kind>,
@@ -148,6 +179,7 @@ pub(super) struct Unit {
     /// Libraries of other languages that it calls.
     pub native: Vec<Word>,
     pub left_out: Option<&'static str>,
+    pub read_bodies: bool,
     /// Algorithms by the numbers that they need, and the type and line they are in.
     /// Code can stand outside of all types.
     pub marks: Vec<(&'static str, Option<u32>, u32)>,
@@ -158,6 +190,8 @@ pub(super) struct Unit {
 pub(super) struct Code {
     pub tokens: Vec<Token>,
     closes: Vec<u32>,
+    extern_roots: BTreeMap<Word, Vec<Range<usize>>>,
+    kept: Vec<(Span, usize)>,
 }
 
 impl Code {
@@ -178,13 +212,30 @@ impl Code {
             }
         }
         match open.is_empty() {
-            true => Ok(Self { tokens, closes }),
+            true => Ok(Self {
+                tokens,
+                closes,
+                ..Self::default()
+            }),
             false => Err(NOT_WHOLE),
         }
     }
 
+    fn index(&self, at: usize) -> Option<usize> {
+        if self.kept.is_empty() {
+            return Some(at);
+        }
+        let after = self
+            .kept
+            .partition_point(|&((start, _), _)| start as usize <= at);
+        let &((start, end), index) = self.kept.get(after.checked_sub(1)?)?;
+        (at < end as usize).then_some(index + (at - start as usize))
+    }
+
     pub fn what(&self, at: usize) -> What {
-        self.tokens.get(at).map_or(What::End, |token| token.what)
+        self.index(at)
+            .and_then(|at| self.tokens.get(at))
+            .map_or(What::End, |token| token.what)
     }
 
     pub fn is(&self, at: usize, sign: u8) -> bool {
@@ -195,16 +246,38 @@ impl Code {
         self.what(at) == What::Name(word)
     }
 
+    pub fn root(&self, at: usize) -> Root {
+        let What::Name(word) = self.what(at) else {
+            return Root::Relative;
+        };
+        if word == GLOBAL && self.is(at + 1, SCOPE) {
+            return Root::Global;
+        }
+        if matches!(self.what(at + 1), What::Sign(SCOPE | b'.'))
+            && self.extern_roots.get(&word).is_some_and(|scopes| {
+                let after = scopes.partition_point(|scope| scope.start <= at);
+                after > 0 && scopes[after - 1].contains(&at)
+            })
+        {
+            return Root::External(word);
+        }
+        Root::Relative
+    }
+
     pub fn line(&self, at: usize) -> u32 {
-        self.tokens.get(at).map_or(0, |token| token.line)
+        self.index(at)
+            .and_then(|at| self.tokens.get(at))
+            .map_or(0, |token| token.line)
     }
 
     /// Where the bracket that is here ends.
     pub fn close(&self, at: usize) -> usize {
+        let Some(index) = self.index(at) else {
+            return at;
+        };
         self.closes
-            .get(at)
-            .map_or(at, |close| *close as usize)
-            .max(at)
+            .get(index)
+            .map_or(at, |&close| at + (close as usize).saturating_sub(index))
     }
 
     /// A name that isn't a word of the language.
@@ -231,12 +304,16 @@ impl Code {
         if depth > MAX_TYPES {
             return None;
         }
-        let mut written = Written::default();
+        let mut written = Written {
+            at: at as u32,
+            ..Written::default()
+        };
         let mut is_built_in = false;
         if self.is(at, b'(') && is_whole {
             at = self.close(at) + 1;
         } else {
-            if self.is_word(at, GLOBAL) && self.is(at + 1, SCOPE) {
+            written.root = self.root(at);
+            if written.root != Root::Relative {
                 at += 2;
             }
             loop {
@@ -357,6 +434,7 @@ pub(super) fn from_tokens(
         What::Text(word) => {
             let text = words.text(word);
             text.starts_with("http://www.w3.org/")
+                || text.starts_with(super::CRYPTOGRAPHY)
                 || is_tls(text.as_bytes())
                 || checks::trusts(text)
                 // It can be for a method that starts a program with it.
@@ -371,6 +449,7 @@ pub(super) fn from_tokens(
         at: 0,
         unit: Unit {
             left_out,
+            read_bodies: is_telling || basic,
             ..Unit::default()
         },
         words,
@@ -378,7 +457,7 @@ pub(super) fn from_tokens(
         space: Vec::new(),
         marks: table.marks(),
     };
-    parser.spaces(0)?;
+    parser.spaces(0, parser.end())?;
     if parser.at < parser.code.tokens.len() {
         return Err(NOT_WHOLE);
     }
@@ -386,9 +465,6 @@ pub(super) fn from_tokens(
     parser.marked(left, None);
     let Parser { code, mut unit, .. } = parser;
     unit.code = code;
-    if !is_telling && !basic {
-        unit.shorten()?;
-    }
     Ok(unit)
 }
 
@@ -425,29 +501,51 @@ fn numbers(tokens: &[Token], words: &Words, budget: &Budget) -> Option<Table> {
 }
 
 impl Unit {
+    /// Keep constants available at their original token positions.
+    pub fn compact(&mut self) -> Result<()> {
+        let mut spans: Vec<_> = self
+            .fields
+            .iter()
+            .filter_map(|field| field.constant)
+            .collect();
+        spans.sort_unstable();
+        spans.dedup();
+        let mut kept = Vec::with_capacity(spans.len());
+        let mut tokens = Vec::new();
+        for (start, end) in spans {
+            kept.push(((start, end), tokens.len()));
+            tokens.extend_from_slice(&self.code.tokens[start as usize..end as usize]);
+        }
+        let mut compact = Code::new(tokens)?;
+        compact.kept = kept;
+        compact.extern_roots = std::mem::take(&mut self.code.extern_roots);
+        self.code = compact;
+        self.bodies = Vec::new();
+        Ok(())
+    }
+
     /// What it takes in memory.
     pub fn size(&self) -> usize {
         self.code.tokens.len() * (size_of::<Token>() + 4)
+            + size_of_val(self.code.kept.as_slice())
+            + self
+                .code
+                .extern_roots
+                .values()
+                .map(|ranges| 64 + size_of_val(ranges.as_slice()))
+                .sum::<usize>()
             + self.kinds.len() * 160
             + self.fields.len() * (size_of::<Field>() + 32)
             + self.methods.len() * (size_of::<Method>() + 128)
             + self.bodies.len() * (size_of::<Body>() + 64)
+            + self
+                .scoped_usings
+                .iter()
+                .map(|using| {
+                    size_of::<ScopedUsing>() + size_of_val(using.namespace.as_slice()) + 64
+                })
+                .sum::<usize>()
             + size_of_val(self.marks.as_slice())
-    }
-
-    /// Only keeps what other files can ask for. It has no code of interest.
-    fn shorten(&mut self) -> std::result::Result<(), &'static str> {
-        self.bodies.clear();
-        let mut kept = Vec::new();
-        for field in &mut self.fields {
-            if let Some((from, to)) = &mut field.constant {
-                let start = kept.len() as u32;
-                kept.extend(&self.code.tokens[*from as usize..*to as usize]);
-                (*from, *to) = (start, kept.len() as u32);
-            }
-        }
-        self.code = Code::new(kept)?;
-        Ok(())
     }
 }
 
@@ -547,10 +645,11 @@ impl Parser<'_> {
     }
 
     /// Namespaces, and what is in them.
-    fn spaces(&mut self, depth: usize) -> Result<()> {
+    fn spaces(&mut self, depth: usize, end: usize) -> Result<()> {
         if depth > MAX_OUTER {
             return Err(NOT_WHOLE);
         }
+        let mut scope = (depth > 0).then_some(self.at as u32..end as u32);
         while self.at < self.end() && !self.is(b'}') {
             self.budget.spend(1).ok_or(SPENT)?;
             let start = self.at;
@@ -560,10 +659,20 @@ impl Parser<'_> {
                 continue;
             }
             if self.is_word(EXTERN) && self.code.is_word(self.at + 1, ALIAS) {
+                if let Some(alias) = self
+                    .code
+                    .name(self.at + 2)
+                    .filter(|_| self.code.is(self.at + 3, b';'))
+                {
+                    let ranges = self.code.extern_roots.entry(alias).or_default();
+                    if ranges.last().is_none_or(|last| last.end <= self.at) {
+                        ranges.push(self.at + 4..end);
+                    }
+                }
                 self.finish();
                 continue;
             }
-            if self.using() {
+            if self.using(scope.as_ref()) {
                 continue;
             }
             if self.is_word(NAMESPACE) {
@@ -572,10 +681,13 @@ impl Parser<'_> {
                 let before = self.space.len();
                 self.space.extend(written.path);
                 if self.is(b'{') {
+                    let end = self.code.close(self.at);
                     self.at += 1;
-                    self.spaces(depth + 1)?;
+                    self.spaces(depth + 1, end)?;
                     self.at += 1;
                     self.space.truncate(before);
+                } else if self.is(b';') {
+                    scope = Some(self.at as u32 + 1..end as u32);
                 }
                 continue;
             }
@@ -630,7 +742,7 @@ impl Parser<'_> {
         }
         let program = self.words.number("Program");
         let main = self.words.number("<Main>$");
-        let kind = self.push_kind(None, program, Form::Class, Vec::new());
+        let kind = self.push_kind(None, program, Form::Class, Vec::new(), self.at);
         self.unit.kinds[kind as usize].path = vec![program];
         self.unit.kinds[kind as usize].space = 0;
         self.unit.bodies.push(Body {
@@ -645,7 +757,7 @@ impl Parser<'_> {
         });
     }
 
-    fn using(&mut self) -> bool {
+    fn using(&mut self, scope: Option<&Range<u32>>) -> bool {
         let start = self.at;
         let is_global = self.is_word(GLOBAL) && self.code.is_word(self.at + 1, USING);
         self.at += usize::from(is_global);
@@ -672,11 +784,19 @@ impl Parser<'_> {
         let using = match alias {
             Some(alias) => Using::Alias(alias, written),
             None if is_static => Using::Static(written),
-            None => Using::Space(written.path),
+            None => Using::Space(written),
         };
-        match is_global {
-            true => self.unit.globals.push(using),
-            false => self.unit.usings.push(using),
+        if is_global {
+            self.unit.globals.push(using);
+        } else if let Some(scope) = scope {
+            self.budget.spend(self.space.len() * size_of::<Word>());
+            self.unit.scoped_usings.push(ScopedUsing {
+                scope: scope.clone(),
+                namespace: self.space.clone(),
+                using,
+            });
+        } else {
+            self.unit.usings.push(using);
         }
         true
     }
@@ -712,6 +832,7 @@ impl Parser<'_> {
         name: Word,
         form: Form,
         bases: Vec<Written>,
+        at: usize,
     ) -> u32 {
         let (mut path, space) = match outer {
             Some(outer) => {
@@ -727,6 +848,7 @@ impl Parser<'_> {
             form,
             bases,
             has_constructor: false,
+            at,
         });
         self.unit.kinds.len() as u32 - 1
     }
@@ -768,10 +890,11 @@ impl Parser<'_> {
             }
             _ => Written::default(),
         };
+        let name_at = self.at;
         let own = self.code.name(self.at).ok_or(NOT_WHOLE)?;
         self.at += 1;
         let name = self.parameters_of_type(own)?;
-        let kind = self.push_kind(outer, name, form, Vec::new());
+        let kind = self.push_kind(outer, name, form, Vec::new(), name_at);
         let mut takes = Vec::new();
         if self.is(b'(') {
             let (parameters, least, is_open, _) = self.parameters();
