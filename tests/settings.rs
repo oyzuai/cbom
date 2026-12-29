@@ -2733,6 +2733,35 @@ fn wifi_sections_and_unknown_values_are_local_to_the_format() {
 }
 
 #[test]
+fn wifi_enterprise_choices_in_hostapd_and_supplicant_keep_their_lines() {
+    for choice in ["FT-EAP-SHA384", "WPA-EAP-SUITE-B"] {
+        for (file, text) in [
+            ("hostapd.conf", format!("wpa=2\nwpa_key_mgmt={choice}\n")),
+            (
+                "wpa_supplicant.conf",
+                format!("network={{\nkey_mgmt={choice}\n}}\n"),
+            ),
+        ] {
+            let answer = scan(file, &text);
+            assert_eq!(names(&answer), ["TLS"], "{file} {choice}: {answer}");
+            assert!(places(&answer, "TLS").iter().any(|(_, line)| *line == 2));
+            assert_eq!(state(&answer), "covered", "{answer}");
+        }
+        for (file, text) in [
+            ("hostapd.conf", format!("wpa_key_mgmt={choice}-UNKNOWN\n")),
+            (
+                "lab.nmconnection",
+                format!("[wifi-security]\nkey-mgmt={choice}\n"),
+            ),
+        ] {
+            let answer = scan(file, &text);
+            assert!(names(&answer).is_empty(), "{answer}");
+            assert_ne!(state(&answer), "covered", "{answer}");
+        }
+    }
+}
+
+#[test]
 fn wifi_windows_profile_uses_the_explicit_encryption() {
     let profile = |cipher: &str| {
         format!(
