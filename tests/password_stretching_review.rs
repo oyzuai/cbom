@@ -62,8 +62,8 @@ fn overflowing_spring_work_is_left_open_in_java_and_kotlin() {
                 .map(|(_, value)| value)
                 .collect();
             assert_eq!(
-                iterations,
-                [expected.clone()],
+                iterations.as_slice(),
+                std::slice::from_ref(&expected),
                 "{file}: {expression}: {answer}"
             );
         }

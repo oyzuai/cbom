@@ -2109,7 +2109,7 @@ impl<'a> Parser<'a, '_> {
                     let last = all.last_mut().ok_or(NOT_JAVA)?;
                     let node = match (self.unit.node(*last), self.unit.node(by)) {
                         (Node::Number(one), Node::Number(other)) if sign == b'*' => {
-                            Node::Number(one.saturating_mul(other))
+                            one.checked_mul(other).map_or(Node::Unknown, Node::Number)
                         }
                         _ => Node::Unknown,
                     };
@@ -2167,8 +2167,8 @@ impl<'a> Parser<'a, '_> {
             _ => None,
         });
         if let Some(numbers) = numbers.collect::<Option<Vec<_>>>() {
-            let sum = numbers.into_iter().fold(0_i32, i32::saturating_add);
-            return Ok(self.node(Node::Number(sum)));
+            let sum = numbers.into_iter().try_fold(0_i32, i32::checked_add);
+            return Ok(self.node(sum.map_or(Node::Unknown, Node::Number)));
         }
         let all = self.list(&all);
         Ok(self.node(Node::Join(all)))
@@ -2203,7 +2203,7 @@ impl<'a> Parser<'a, '_> {
                 let value = self.deeper(Self::unary)?;
                 Ok(match (sign, self.unit.node(value)) {
                     (b'-', Node::Number(number)) => {
-                        self.node(Node::Number(number.saturating_neg()))
+                        self.node(number.checked_neg().map_or(Node::Unknown, Node::Number))
                     }
                     (b'+', _) => value,
                     _ => self.node(Node::Unknown),
