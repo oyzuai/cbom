@@ -19,6 +19,30 @@ pub(super) fn parameter(text: &str) -> Option<(bool, &str)> {
     }
 }
 
+pub(super) fn missing_required(parameters: &[&str]) -> bool {
+    !parameters.iter().any(|text| {
+        let key = text.split_once('=').map_or(*text, |(key, _)| key);
+        word!(key, b"ech", b"key5")
+    }) && parameters.iter().any(|text| {
+        let Some((key, value)) = text.split_once('=') else {
+            return false;
+        };
+        if word!(key, b"mandatory") {
+            let value = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or(value);
+            value.split(',').any(|key| word!(key, b"ech", b"key5"))
+        } else if word!(key, b"key0") {
+            let mut bytes = Vec::new();
+            character_bytes(value, &mut bytes).is_some()
+                && bytes.as_chunks::<2>().0.contains(&[0, 5])
+        } else {
+            false
+        }
+    })
+}
+
 /// A key that RFC 9460 does not allow, such as one in quotes or with escapes.
 pub(super) fn malformed(text: &str) -> bool {
     let key = text.split_once('=').map_or(text, |(key, _)| key);

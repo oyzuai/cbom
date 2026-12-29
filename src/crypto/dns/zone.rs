@@ -256,11 +256,13 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         if parameters.iter().any(|value| ech::malformed(value)) {
             return Row::Gap(BAD);
         }
-        if parameters
-            .iter()
-            .any(|value| ech::parameter(value).is_some())
+        let missing_ech = ech::missing_required(parameters);
+        if missing_ech
+            || parameters
+                .iter()
+                .any(|value| ech::parameter(value).is_some())
         {
-            Some(Action::Ech(parameters))
+            Some(Action::Ech(parameters, missing_ech))
         } else {
             return Row::Plain(true);
         }
@@ -585,7 +587,7 @@ enum Action<'a> {
     Nsec(u8, bool),
     Tlsa(u8, u8, u8, usize),
     Sshfp(u8, u8, usize),
-    Ech(&'a [&'a str]),
+    Ech(&'a [&'a str], bool),
     Delete,
 }
 
@@ -926,7 +928,17 @@ impl Action<'_> {
                     );
                 }
             }
-            Self::Ech(parameters) => ech::read(into, file, line, &label, parameters),
+            Self::Ech(parameters, missing_required) => {
+                if missing_required {
+                    missed(
+                        into,
+                        file,
+                        line,
+                        "requires an ECH parameter that is not present",
+                    );
+                }
+                ech::read(into, file, line, &label, parameters);
+            }
             Self::Delete => {}
         }
     }
