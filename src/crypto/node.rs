@@ -2083,24 +2083,22 @@ impl Reader<'_> {
         let Some(options) = self.argument(asked, index) else {
             return true;
         };
-        if options.open || options.known.len() != 1 {
-            return false;
-        }
         let here = asked.place(index);
-        match options.known.first() {
-            Some(Value::Object(open)) => required.iter().any(|&key| {
-                let (known, open_keys) = self.program.property(*open, key);
-                known.is_none()
-                    && (open_keys
-                        || self
-                            .program
-                            .option(*open, key, here, Program::DEPTH)
-                            .is_none()
-                            && !self.program.is_changed(*open, key, here))
-            }),
-            Some(Value::Null | Value::Number(_) | Value::Text(_) | Value::Array(_)) => true,
-            _ => false,
-        }
+        options.open && !options.known.is_empty()
+            || options.known.iter().any(|option| match option {
+                Value::Object(open) => required.iter().any(|&key| {
+                    let (known, open_keys) = self.program.property(*open, key);
+                    known.is_none()
+                        && (open_keys
+                            || self
+                                .program
+                                .option(*open, key, here, Program::DEPTH)
+                                .is_none()
+                                && !self.program.is_changed(*open, key, here))
+                }),
+                Value::Null | Value::Number(_) | Value::Text(_) | Value::Array(_) => true,
+                _ => false,
+            })
     }
 
     fn hit(&mut self, algorithm: Algorithm, asked: &Asked) {

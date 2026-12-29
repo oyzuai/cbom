@@ -348,10 +348,10 @@ references whose calls cannot be followed give an unread reason.
 
 Ruby's Argon2 gem supplies passes and lanes directly and expresses its memory
 option as a base-two exponent. The reader converts that exponent to KiB.
-It reads literal options and leaves other work values open.
+It reads literal options and reports library defaults where they apply.
+Options it cannot resolve leave work values open.
 The scrypt gem can take explicit `n`, `r` and `p` values or a cost string
 containing those three numbers. Its configured costs are chosen at runtime.
-An Argon2 call without cost options uses the library defaults.
 
 #### Newer Java and Kotlin algorithms
 

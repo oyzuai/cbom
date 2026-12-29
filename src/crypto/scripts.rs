@@ -1959,24 +1959,23 @@ impl Reader<'_, '_> {
         match symbol {
             "Argon2::Password.create" | "Argon2::Password.new" => {
                 let options = skip + usize::from(symbol.ends_with(".create"));
-                if found.arguments.len() == options && !found.is_made && !self.has_spread(found) {
-                    return Box::new([
-                        ("passes", WorkValue::Default),
-                        ("memory-kib", WorkValue::Default),
-                        ("lanes", WorkValue::Default),
-                    ]);
-                }
                 let profile = self.ruby_option(found, options, "profile");
                 let option = |key| {
                     if profile == (None, false) {
-                        let (range, open) = self.ruby_option(found, options, key);
-                        self.work_number(if open { None } else { range })
+                        match self.ruby_option(found, options, key) {
+                            (Some(range), false) => self.work_number(Some(range)),
+                            (None, false) if !found.is_made && found.arguments.len() >= options => {
+                                WorkValue::Default
+                            }
+                            _ => WorkValue::AtRuntime,
+                        }
                     } else {
                         WorkValue::AtRuntime
                     }
                 };
                 let memory = match option("m_cost") {
                     WorkValue::Number(exponent @ 3..=31) => WorkValue::Number(1 << exponent),
+                    WorkValue::Default => WorkValue::Default,
                     _ => WorkValue::AtRuntime,
                 };
                 return Box::new([
