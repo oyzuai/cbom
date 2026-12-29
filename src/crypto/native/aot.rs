@@ -644,7 +644,11 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
     let object = object::File::parse(file.bytes).unwrap();
     let mut names = Names::read(&object, &file).unwrap();
     let mut into = Cryptography::new([]);
-    names.calls.insert("CryptoNative_ErrClearError".to_owned());
+    names.calls.extend([
+        "CryptoNative_ErrClearError".to_owned(),
+        "CryptoNative_EvpCipherDestroy".to_owned(),
+        "CryptoNative_EvpMdCtxDestroy".to_owned(),
+    ]);
     read(&mut into, &file, &object, &names).unwrap();
     assert!(!into
         .unread
@@ -652,15 +656,23 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
         .keys()
         .any(|reason| reason.contains("shims whose algorithms")));
 
-    names
-        .calls
-        .insert("CryptoNative_X509FutureExport".to_owned());
-    read(&mut into, &file, &object, &names).unwrap();
-    assert!(into
-        .unread
-        .entries
-        .keys()
-        .any(|reason| reason.contains("shims whose algorithms")));
+    for export in [
+        "CryptoNative_EvpDigestOneShot",
+        "CryptoNative_EvpCipherCreate2",
+        "CryptoNative_X509FutureExport",
+    ] {
+        let mut into = Cryptography::new([]);
+        names.calls.insert(export.to_owned());
+        read(&mut into, &file, &object, &names).unwrap();
+        assert!(
+            into.unread
+                .entries
+                .keys()
+                .any(|reason| reason.contains("shims whose algorithms")),
+            "{export}"
+        );
+        names.calls.remove(export);
+    }
 }
 
 fn cng(
@@ -709,8 +721,23 @@ fn newer_runtime_exports_name_algorithm_families() {
 #[cfg(test)]
 #[test]
 fn dotnet_10_exports_are_accounted_for() {
-    // The algorithm depends on the supplied key, provider or certificate.
+    // The algorithm depends on an argument, context, provider or certificate.
     const OPEN: &[&str] = &[
+        "EvpCipherCreate2",
+        "EvpCipherCreatePartial",
+        "EvpCipherFinalEx",
+        "EvpCipherReset",
+        "EvpCipherSetKeyAndIV",
+        "EvpCipherUpdate",
+        "EvpDigestCurrent",
+        "EvpDigestCurrentXOF",
+        "EvpDigestFinalEx",
+        "EvpDigestFinalXOF",
+        "EvpDigestOneShot",
+        "EvpDigestReset",
+        "EvpDigestSqueeze",
+        "EvpDigestUpdate",
+        "EvpDigestXOFOneShot",
         "EvpKdfFetch",
         "EvpKemAvailable",
         "EvpKemDecapsulate",
@@ -727,6 +754,7 @@ fn dotnet_10_exports_are_accounted_for() {
         "EvpMacOneShot",
         "EvpMacReset",
         "EvpMacUpdate",
+        "EvpMdCtxCreate",
         "EvpPKeySignPreEncoded",
         "EvpPKeySignPure",
         "EvpPKeyVerifyPreEncoded",
