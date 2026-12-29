@@ -8418,37 +8418,48 @@ fn an_app_without_the_list_of_what_its_names_were_says_so() {
 
 #[test]
 fn many_of_the_same_in_an_android_file_end_somewhere() {
+    repeated_android(false);
+}
+
+#[test]
+#[ignore = "full-size Android fixtures"]
+fn repeated_android_at_full_size() {
+    repeated_android(true);
+}
+
+fn repeated_android(full: bool) {
+    let count = |small, large| if full { large } else { small };
     let nothing = |count: usize| [vec![0; count], vec![0x0e]].concat();
     let cases = [
         (
             "code",
             Dex {
-                methods: 400_000,
-                code: nothing(1_000_000),
+                methods: count(16_000, 400_000),
+                code: nothing(count(65_536, 1_000_000)),
                 ..Dex::default()
             },
         ),
         (
             "classes",
             Dex {
-                classes: 100_000,
-                methods: 100_000,
+                classes: count(10_000, 100_000),
+                methods: count(10_000, 100_000),
                 ..Dex::default()
             },
         ),
         (
             "lines",
             Dex {
-                methods: 400_000,
-                lines: [vec![1, 0], vec![10; 4_000_000], vec![0]].concat(),
+                methods: count(16_000, 400_000),
+                lines: [vec![1, 0], vec![10; count(300_000, 4_000_000)], vec![0]].concat(),
                 ..Dex::default()
             },
         ),
         (
             "handlers",
             Dex {
-                methods: 100_000,
-                code: nothing(1_000_000),
+                methods: count(10_000, 100_000),
+                code: nothing(count(65_536, 1_000_000)),
                 handled: (0..60_000).map(|at| (at, 1)).collect(),
                 handlers: [
                     // The number of handlers, less than nothing for one more.
@@ -8465,7 +8476,7 @@ fn many_of_the_same_in_an_android_file_end_somewhere() {
                 methods: 1_000,
                 registers: u16::MAX,
                 // Go on, or go to the next one.
-                code: [[0x38, 2].repeat(100_000), vec![0x0e]].concat(),
+                code: [[0x38, 2].repeat(count(10_000, 100_000)), vec![0x0e]].concat(),
                 ..Dex::default()
             },
         ),
@@ -11581,22 +11592,41 @@ fn a_program_whose_scripts_are_not_taken_out_says_so() {
 
 #[test]
 fn lists_of_packed_files_that_ask_for_much_end_soon() {
+    packed_lists(false);
+}
+
+#[test]
+#[ignore = "full-size packed file lists"]
+fn packed_lists_at_full_size() {
+    packed_lists(true);
+}
+
+fn packed_lists(full: bool) {
+    let count = |small, large| if full { large } else { small };
+    let markers = count(1 << 14, 1 << 20);
     // Many files in the same place, and one name for all of them.
-    let zeros = vec![b' '; 64 << 10];
+    let zeros = vec![b' '; count(64 << 10, 4 << 20)];
     let entries = |count: usize, about: &str| {
         let entries = (0..count).map(|at| format!(r#""{at}.txt":{about}"#));
         entries.collect::<Vec<_>>().join(",")
     };
-    let same = entries(10_000, r#"{"size":65536,"offset":"0"}"#);
-    let long = "a".repeat(64 << 10);
-    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(1 << 14), "{");
+    let same = entries(
+        count(10_000, 100_000),
+        &format!(r#"{{"size":{},"offset":"0"}}"#, zeros.len()),
+    );
+    let long = "a".repeat(count(64 << 10, 8 << 20));
+    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(markers), "{");
     let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
-    let files = vec![file; 20_000].join(",");
+    let files = vec![file; count(20_000, 200_000)].join(",");
     let name = format!("/$bunfs/root/{}.js", "a".repeat(4000));
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
     let list = [0, u32::try_from(name.len()).unwrap(), 0, 0, 0].map(u32::to_le_bytes);
-    let data = [name.as_bytes(), &list.as_flattened().repeat(10_000)].concat();
+    let data = [
+        name.as_bytes(),
+        &list.as_flattened().repeat(count(10_000, 1_000_000)),
+    ]
+    .concat();
     shared.truncate(20);
     shared.extend(&data);
     shared.extend((data.len() as u64).to_le_bytes());
@@ -11605,8 +11635,12 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     }
     shared.extend(b"\n---- Bun! ----\n");
     let names = node(0, b"", "a", b"a()", b"");
-    let code = "a();".repeat(1 << 14);
-    let same_code = r#"{"File":{"n":"a.js","o":[0,65536]}}"#;
+    let code = if full {
+        "a();".repeat(markers)
+    } else {
+        format!("a();{}", " ".repeat(zeros.len() - 4))
+    };
+    let same_code = format!(r#"{{"File":{{"n":"a.js","o":[0,{}]}}}}"#, code.len());
     // Bytes that need to be turned into text first, again and again.
     let wide = |letters: u8| {
         let name = "/$bunfs/a.js";
@@ -11615,7 +11649,7 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         let list = program.len() - 48 - 52;
         let one = program[list..list + 52].to_vec();
         let end = program.split_off(list + 52);
-        program.extend(one.repeat(9_999));
+        program.extend(one.repeat(count(999, 99_999)));
         let length = program.len() - list;
         let size = (name.len() + text.len() + length) as u64;
         program.extend(size.to_le_bytes());
@@ -11631,16 +11665,20 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let answer = scan("app", &shared, Limits::default());
     assert!(unread(&answer).contains("same bytes"), "{answer}");
     // Values that are small as text and large once they are read.
-    let small = vec![r#"{"":0}"#; 2_000_000].join(",");
+    let small = vec![r#"{"":0}"#; count(250_000, 2_000_000)].join(",");
     let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
     let empty = [&empty[8..], &empty[..8]].concat();
-    let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
+    let copies = count(375_000, 3_000_000);
+    let many = [&(copies as u64).to_le_bytes()[..], &empty.repeat(copies)].concat();
     for program in [
         asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(
             &NO_MODULES,
-            &format!("[{}]", vec![same_code; 10_000].join(",")),
+            &format!(
+                "[{}]",
+                vec![same_code.as_str(); count(10_000, 100_000)].join(",")
+            ),
             code.as_bytes(),
         ),
         bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
@@ -11649,13 +11687,16 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         asar(
             &format!(
                 r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
-                entries(20_000, "{}")
+                entries(count(20_000, 200_000), "{}")
             ),
             b"",
         ),
         asar(&deep, b""),
         asar(
-            &format!(r#"{{"files":{{{}}}}}"#, entries(1_500_000, "{}")),
+            &format!(
+                r#"{{"files":{{{}}}}}"#,
+                entries(count(200_000, 1_500_000), "{}")
+            ),
             b"",
         ),
         deno(
@@ -11664,13 +11705,13 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
             b"",
         ),
         shared,
-        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(1 << 14)].concat(),
+        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(markers)].concat(),
         [
             &b"\x7fELF"[..],
-            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(1 << 14),
+            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(markers),
         ]
         .concat(),
-        [&names[..], &names[55..].repeat(1 << 14)].concat(),
+        [&names[..], &names[55..].repeat(markers)].concat(),
     ] {
         is_cheap("app", &program);
     }
