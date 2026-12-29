@@ -228,9 +228,10 @@ it is, and has a reader for each:
 ![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
 
 DNSKEY, CDNSKEY, KEY and BIND KEYDATA name the key algorithm, including the
-modulus bit length of RSA public keys. DS and CDS name the key algorithm and
-digest. RRSIG and SIG name the signature algorithm. DNS key, signer and
-delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
+modulus bit length of RSA public keys. BIND KEY records and private key files
+recognize HMAC algorithm numbers 157 and 161–165. DS and CDS name the key
+algorithm and digest. RRSIG and SIG name the signature algorithm. DNS key,
+signer and delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
 NSEC3PARAM name the hash. TLSA names TLS and the matching hash, when present.
 SSHFP names the public key algorithm and fingerprint hash. BIND `trust-anchors`,
 `managed-keys` and `trusted-keys` name the algorithms in their key and digest
