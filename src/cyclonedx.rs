@@ -12,6 +12,89 @@ use crate::{
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{self, Write};
+
+/// Limits for the document that the rules evaluator accepts.
+pub(crate) const DOCUMENT_BYTES: usize = 256 << 20;
+pub(crate) const DOCUMENT_TOKENS: usize = 2_000_000;
+const DOCUMENT_DEPTH: usize = 64;
+
+#[derive(Default)]
+pub(crate) struct DocumentLimit {
+    bytes: usize,
+    depth: usize,
+    tokens: usize,
+    quoted: bool,
+    escaped: bool,
+}
+
+impl DocumentLimit {
+    pub(crate) fn charge(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        if self.bytes > DOCUMENT_BYTES {
+            return Err(io::Error::other("CBOM is too large"));
+        }
+        for &byte in bytes {
+            if self.quoted {
+                if self.escaped {
+                    self.escaped = false;
+                } else if byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == b'"' {
+                    self.quoted = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => self.quoted = true,
+                b'{' | b'[' => {
+                    self.depth += 1;
+                    if self.depth > DOCUMENT_DEPTH {
+                        return Err(io::Error::other("CBOM exceeds JSON depth limit"));
+                    }
+                    self.tokens += 1;
+                }
+                b'}' | b']' => self.depth = self.depth.saturating_sub(1),
+                b',' | b':' => self.tokens += 1,
+                _ => {}
+            }
+            if self.tokens > DOCUMENT_TOKENS {
+                return Err(io::Error::other("CBOM asks for too much work"));
+            }
+        }
+        Ok(())
+    }
+}
+
+struct DocumentWriter<W>(W, DocumentLimit);
+
+impl<W: Write> Write for DocumentWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.1.charge(bytes)?;
+        self.0.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn write_document(document: &Value, output: impl Write) -> Result<(), String> {
+    let mut writer = DocumentWriter(output, DocumentLimit::default());
+    serde_json::to_writer_pretty(&mut writer, document).map_err(|error| error.to_string())?;
+    writer.write_all(b"\n").map_err(|error| error.to_string())
+}
+
+pub fn encode(document: &Value) -> Result<Vec<u8>, String> {
+    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(crate) fn validate_export(document: &Value) -> Result<(), String> {
+    write_document(document, io::sink())
+}
 
 /// One artifact with the answer of [`crate::walk::artifact`] for it.
 pub struct Artifact<'a> {
@@ -508,7 +591,45 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     let mut occurrences = Vec::new();
     for (root, artifact, layers, finding) in uses {
         let places = finding["occurrences"].as_array().into_iter().flatten();
-        for (index, place) in shown(places).enumerate() {
+        let listed: Vec<_> = shown(places.clone()).collect();
+        if matches!(finding["kind"].as_str(), Some("algorithm" | "protocol")) {
+            let mut retained = BTreeMap::<String, usize>::new();
+            let hidden = places
+                .filter(|place| !listed.iter().any(|visible| std::ptr::eq(*visible, *place)))
+                .chain(finding["retained"].as_array().into_iter().flatten());
+            let prefix = hidden
+                .clone()
+                .map(|place| place["location"].as_str().unwrap_or_default())
+                .reduce(common_prefix)
+                .unwrap_or_default();
+            for place in hidden {
+                let mut summary = Map::new();
+                for key in ["evidence", "ships", "certificate_check", "uses", "versions"] {
+                    if let Some(value) = place.get(key).filter(|value| !value.is_null()) {
+                        summary.insert(key.to_owned(), value.clone());
+                    }
+                }
+                if let Some(path) = place["location"].as_str() {
+                    summary.insert("location".to_owned(), json!(&path[prefix.len()..]));
+                }
+                if place["password"] == true || place["password_stretching"]["scheme"].is_string() {
+                    summary.insert("password".to_owned(), json!(true));
+                }
+                *retained
+                    .entry(Value::Object(summary).to_string())
+                    .or_default() += place["count"].as_u64().unwrap_or(1) as usize;
+            }
+            if !retained.is_empty() {
+                properties.push(property(
+                    "retained-evidence",
+                    &json!({
+                        "prefix":prefix, "places":retained,
+                    })
+                    .to_string(),
+                ));
+            }
+        }
+        for (index, place) in listed.into_iter().enumerate() {
             let mut context = place["evidence"].as_str().unwrap_or_default().to_owned();
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
@@ -533,6 +654,27 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
             if let Some(line) = place["line"].as_u64() {
                 occurrence["line"] = json!(line);
+            }
+            if place["versions"].is_object() {
+                let value = json!({"occurrence": occurrences.len(), "versions": place["versions"]});
+                properties.push(property("occurrence-versions", &value.to_string()));
+            }
+            if let Some(uses) = place["uses"].as_array() {
+                let value = json!({"occurrence": occurrences.len(), "uses": uses});
+                properties.push(property("occurrence-use", &value.to_string()));
+            } else if place.get("uses").is_some() {
+                // A layer saved without place use may still have group functions.
+                let value = json!({"occurrence": occurrences.len(), "uses": []});
+                properties.push(property("occurrence-use", &value.to_string()));
+            }
+            for (field, key) in [
+                ("occurrence-ships", "ships"),
+                ("occurrence-certificate-check", "certificate_check"),
+            ] {
+                if let Some(word) = place[key].as_str() {
+                    let value = json!({"occurrence": occurrences.len(), "value": word});
+                    properties.push(property(field, &value.to_string()));
+                }
             }
             if let Some(parameters) = place["password_stretching"].as_object() {
                 let value = json!({"occurrence": occurrences.len(), "parameters": parameters});
@@ -572,6 +714,18 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         out["scope"] = json!("excluded");
     }
     out
+}
+
+fn common_prefix<'a>(first: &'a str, second: &str) -> &'a str {
+    let mut end = first
+        .bytes()
+        .zip(second.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    &first[..end]
 }
 
 /// A single explicit set can describe the asset only when every place agrees.
@@ -619,7 +773,14 @@ pub(crate) fn shown<'a>(
         .clone()
         .filter(|place| {
             let words = ["ships", "certificate_check"].map(|key| place[key].as_str());
-            words.into_iter().flatten().any(|word| answers.insert(word))
+            let mut changed = false;
+            for word in words.into_iter().flatten() {
+                changed |= answers.insert(word);
+            }
+            let signature = place["uses"]
+                .as_array()
+                .is_some_and(|uses| uses.iter().any(|use_as| use_as == "signature"));
+            (signature && answers.insert("signature")) || changed
         })
         .collect();
     let is_first = move |place: &&Value| firsts.iter().any(|first| std::ptr::eq(*first, *place));
@@ -632,6 +793,7 @@ pub(crate) fn shown<'a>(
 /// What a place shows of its check of certificates, in words.
 pub(crate) fn checking(place: &Value) -> Option<&'static str> {
     Some(match place["certificate_check"].as_str()? {
+        "on" => "checks certificates",
         "off" => "turns the check of certificates off",
         _ => "turns the check of the host name off",
     })

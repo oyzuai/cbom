@@ -689,7 +689,7 @@ mod tests {
             .places
             .all
             .values()
-            .all(|checks| checks.word() == Some("off")));
+            .all(|facts| facts.checks.word() == Some("off")));
     }
 
     #[test]
