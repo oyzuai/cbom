@@ -680,6 +680,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   is not seen.
 - A Java method that is looked up by its name is reported if it can be one that
   gives an algorithm. That is said for each file, and not which algorithm it is.
+- Java reports calls even when no path from an entry point is known.
+  The [reachability experiment](docs/reachability.md) runs in tests only.
 - Java and Kotlin source report unexplained uses of known libraries. For
   unlisted libraries they look for whole words such as `crypto` or `jwt`
   in imports and resolved type names. Unlisted names without a word on
