@@ -61,6 +61,7 @@ const MAX_CERTIFICATES: usize = 5_000;
 const MAX_REASONS: usize = 1_000;
 /// All texts of the artifact that are kept, in bytes.
 const MAX_KEPT: usize = 256 << 20;
+const MAX_AOT_KEPT: usize = 8 << 20;
 /// The longest name of a function, class or certificate that is kept whole.
 const MAX_NAME: usize = 1 << 10;
 
@@ -358,6 +359,25 @@ impl PlaceFacts {
         self.uses |= other.uses;
         self.versions = self.versions.merge(other.versions);
     }
+
+    fn for_algorithm(
+        mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+    ) -> (Algorithm, Option<&'static str>, Self) {
+        if algorithm.in_signature {
+            self.uses |= use_bit("signature");
+        }
+        let algorithm = algorithm.without_use();
+        let function = function.or(algorithm.only_function());
+        if !(self.uses & use_bit("signature") != 0 && function == Some("digest")) {
+            self.uses |= function.map_or(0, use_bit);
+        }
+        if algorithm.primitive == Some("key-agree") && function == Some("keyderive") {
+            self.uses |= use_bit("key-exchange");
+        }
+        (algorithm, function, self)
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -429,7 +449,7 @@ impl Places {
                 ..PlaceFacts::default()
             },
             kept,
-            dotnet,
+            Some(dotnet),
         )
     }
 
@@ -443,7 +463,7 @@ impl Places {
         work: WorkParameters,
         facts: PlaceFacts,
         kept: &mut usize,
-        dotnet: &mut dotnet::Files,
+        dotnet: Option<&mut dotnet::Files>,
     ) -> bool {
         self.checks = self.checks.max(facts.checks);
         place.limit_text();
@@ -455,7 +475,9 @@ impl Places {
             return true;
         }
         let can_add = self.all.len() < MAX_SEEN;
-        if can_add {
+        // Only the general budget includes deferred C# bodies. Native AOT
+        // evidence has a separate allowance and cannot reclaim those bytes.
+        if let Some(dotnet) = dotnet.filter(|_| can_add) {
             dotnet.make_room(kept, size);
         }
         let fits = can_add && *kept + size <= MAX_KEPT || self.all.len() < 2;
@@ -598,6 +620,8 @@ struct Finding {
     protocols: BTreeSet<&'static str>,
     is_used_elsewhere: bool,
     places: Places,
+    #[serde(default)]
+    aot_places: Places,
 }
 
 impl Finding {
@@ -794,6 +818,8 @@ pub struct Cryptography {
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
+    #[serde(default)]
+    aot_kept: usize,
     /// Something had no room, also if some was given back since.
     #[serde(skip)]
     is_full: bool,
@@ -1006,6 +1032,26 @@ impl Cryptography {
         self.found_in(algorithm, function, place, &BTreeSet::new())
     }
 
+    fn found_aot(&mut self, algorithm: Algorithm, place: Occurrence) {
+        let path = place.location.clone();
+        if self.aot_kept + Places::size(&place, &[]) > MAX_AOT_KEPT {
+            self.missed(&path, MORE_AOT_PLACES);
+            return;
+        }
+        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
+        let finding = self.findings.entry(algorithm).or_default();
+        finding.is_used_elsewhere = true;
+        finding
+            .functions
+            .extend(function.filter(|function| *function != "signature"));
+        if !finding
+            .aot_places
+            .add_with_work(place, Box::default(), facts, &mut self.aot_kept, None)
+        {
+            self.missed(&path, MORE_AOT_PLACES);
+        }
+    }
+
     fn found_password_scheme(&mut self, algorithm: Algorithm, place: Occurrence) -> &mut Finding {
         self.add_place(
             algorithm,
@@ -1133,20 +1179,10 @@ impl Cryptography {
         function: Option<&'static str>,
         mut place: Occurrence,
         protocols: &BTreeSet<&'static str>,
-        mut facts: PlaceFacts,
+        facts: PlaceFacts,
         work: WorkParameters,
     ) -> &mut Finding {
-        if algorithm.in_signature {
-            facts.uses |= use_bit("signature");
-        }
-        let algorithm = algorithm.without_use();
-        let function = function.or(algorithm.only_function());
-        if !(facts.uses & use_bit("signature") != 0 && function == Some("digest")) {
-            facts.uses |= function.map_or(0, use_bit);
-        }
-        if algorithm.primitive == Some("key-agree") && function == Some("keyderive") {
-            facts.uses |= use_bit("key-exchange");
-        }
+        let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
@@ -1157,7 +1193,7 @@ impl Cryptography {
         let path = place.location.clone();
         if !finding
             .places
-            .add_with_work(place, work, facts, &mut self.kept, &mut self.dotnet)
+            .add_with_work(place, work, facts, &mut self.kept, Some(&mut self.dotnet))
         {
             self.missed(&path, MORE_PLACES);
         }
@@ -1408,6 +1444,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 /// Finding nothing in one of these must not look as if nothing was there.
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
+const MORE_AOT_PLACES: &str = "has more native runtime evidence than is listed";
 
 impl Cryptography {
     fn look(&mut self, file: &File) -> Look {
@@ -1710,6 +1747,9 @@ impl Detector for Cryptography {
             }
         }
         let (libraries, unread) = self.libraries.report(&self.findings);
+        for finding in self.findings.values_mut() {
+            finding.places.join(std::mem::take(&mut finding.aot_places));
+        }
         self.library_report = libraries;
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");

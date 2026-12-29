@@ -2,8 +2,8 @@
 
 use super::{
     material::{Key, KeyId, MAX_KEYS},
-    Cryptography, Finding, Places, Reason, Reasons, MAX_CERTIFICATES, MAX_KEPT, MAX_NAME,
-    MAX_REASONS, MAX_SEEN, OTHER_REASONS,
+    Cryptography, Finding, Places, Reason, Reasons, MAX_AOT_KEPT, MAX_CERTIFICATES, MAX_KEPT,
+    MAX_NAME, MAX_REASONS, MAX_SEEN, MORE_AOT_PLACES, OTHER_REASONS,
 };
 use crate::wire::{Label, Path, Relative};
 use serde::{de::Error, Deserialize, Deserializer, Serializer};
@@ -137,7 +137,7 @@ impl Cryptography {
     }
 
     pub(crate) fn restore_cache(&mut self) -> Option<()> {
-        if self.is_source || self.kept > MAX_KEPT {
+        if self.is_source || self.kept > MAX_KEPT || self.aot_kept > MAX_AOT_KEPT {
             return None;
         }
         self.node.restore_paths()?;
@@ -146,7 +146,11 @@ impl Cryptography {
     }
 
     pub(crate) fn cacheable(&self) -> bool {
-        !self.is_source && !self.is_full && self.dotnet.cacheable() && self.java.cacheable()
+        !self.is_source
+            && !self.is_full
+            && !self.unread.entries.contains_key(MORE_AOT_PLACES)
+            && self.dotnet.cacheable()
+            && self.java.cacheable()
     }
 
     /// The caller discards the attempt if the artifact would need its serial walk.
@@ -185,6 +189,7 @@ impl Cryptography {
             unread,
             notes,
             kept,
+            aot_kept,
             is_full,
         } = other;
         if is_source
@@ -195,6 +200,9 @@ impl Cryptography {
             || self.packages != packages
             || self.unread_paths.is_some() != unread_paths.is_some()
             || self.kept.checked_add(kept)? > MAX_KEPT
+            || self.aot_kept.checked_add(aot_kept)? > MAX_AOT_KEPT
+            || self.unread.entries.contains_key(MORE_AOT_PLACES)
+            || unread.entries.contains_key(MORE_AOT_PLACES)
             || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
             || self.keys.len() + keys.len() > MAX_KEYS
             || self.unread.free + unread.free >= MAX_REASONS
@@ -218,8 +226,11 @@ impl Cryptography {
         self.dotnet.absorb(dotnet)?;
         self.shared.absorb(shared);
         self.libraries.absorb(libraries)?;
+        let mut aot_duplicate = 0;
         for (algorithm, found) in findings {
-            duplicate += self.findings.entry(algorithm).or_default().absorb(found)?;
+            let (same, aot_same) = self.findings.entry(algorithm).or_default().absorb(found)?;
+            duplicate += same;
+            aot_duplicate += aot_same;
         }
         for (key, (certificate, places)) in certificates {
             let known = self
@@ -272,6 +283,7 @@ impl Cryptography {
         reasons(&mut self.notes, notes);
         self.read += read;
         self.kept += kept.checked_sub(duplicate)?;
+        self.aot_kept += aot_kept.checked_sub(aot_duplicate)?;
         Some(())
     }
 }
@@ -298,10 +310,14 @@ fn reasons(into: &mut Reasons, other: Reasons) {
 
 impl Places {
     pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
-        let Self { all, checks } = other;
-        if self.all.len() + all.len() >= MAX_SEEN {
+        if self.all.len() + other.all.len() >= MAX_SEEN {
             return None;
         }
+        Some(self.join(other))
+    }
+
+    pub(super) fn join(&mut self, other: Self) -> usize {
+        let Self { all, checks } = other;
         self.checks = self.checks.max(checks);
         let mut duplicate = 0;
         for (place, facts) in all {
@@ -312,12 +328,12 @@ impl Places {
                 self.all.insert(place, facts);
             }
         }
-        Some(duplicate)
+        duplicate
     }
 }
 
 impl Finding {
-    fn absorb(&mut self, other: Self) -> Option<usize> {
+    fn absorb(&mut self, other: Self) -> Option<(usize, usize)> {
         let Self {
             functions,
             paddings,
@@ -329,6 +345,7 @@ impl Finding {
             protocols,
             is_used_elsewhere,
             places,
+            aot_places,
         } = other;
         if self.key_exchange_defaults.len() + key_exchange_defaults.len()
             >= super::knowledge::key_exchange::MOST
@@ -337,6 +354,7 @@ impl Finding {
         }
         first(&mut self.key_exchange_defaults, key_exchange_defaults);
         let duplicate = self.places.absorb(places)?;
+        let aot_duplicate = self.aot_places.absorb(aot_places)?;
         self.functions.extend(functions);
         self.paddings.extend(paddings);
         self.groups.extend(groups);
@@ -345,7 +363,7 @@ impl Finding {
         self.versions.extend(versions);
         self.protocols.extend(protocols);
         self.is_used_elsewhere |= is_used_elsewhere;
-        Some(duplicate)
+        Some((duplicate, aot_duplicate))
     }
 }
 

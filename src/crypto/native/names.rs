@@ -1067,34 +1067,51 @@ fn cipher(text: &str) -> Vec<Known> {
 }
 
 /// What Windows calls them.
+pub(super) const WINDOWS_NAMES: &[(&str, &str)] = &[
+    ("3DES", "3DES"),
+    ("3DES_112", "3DES"),
+    ("AES", "AES"),
+    ("AES-CMAC", "CMAC"),
+    ("AES-GMAC", "AES-GCM"),
+    ("DES", "DES"),
+    ("DESX", "DES"),
+    ("DH", "DH"),
+    ("DSA", "DSA"),
+    ("ECDH", "ECDH"),
+    ("ECDH_P256", "ECDH-P-256"),
+    ("ECDH_P384", "ECDH-P-384"),
+    ("ECDH_P521", "ECDH-P-521"),
+    ("ECDSA", "ECDSA"),
+    ("ECDSA_P256", "ECDSA-P-256"),
+    ("ECDSA_P384", "ECDSA-P-384"),
+    ("ECDSA_P521", "ECDSA-P-521"),
+    ("ML-DSA", "ML-DSA"),
+    ("ML-KEM", "ML-KEM"),
+    ("PBKDF2", "PBKDF2"),
+    ("RC2", "RC2"),
+    ("RC4", "RC4"),
+    ("RSA", "RSA"),
+    ("RSA_SIGN", "RSA"),
+    ("MD2", "MD2"),
+    ("MD4", "MD4"),
+    ("MD5", "MD5"),
+    ("SHA1", "SHA-1"),
+    ("SHA256", "SHA-256"),
+    ("SHA384", "SHA-384"),
+    ("SHA512", "SHA-512"),
+    ("SHA3-256", "SHA3-256"),
+    ("SHA3-384", "SHA3-384"),
+    ("SHA3-512", "SHA3-512"),
+];
+
 pub(super) fn windows(text: &str) -> Vec<Known> {
-    let name = match text {
-        "3DES" | "3DES_112" => "3DES",
-        "AES" => "AES",
-        "AES-CMAC" => "CMAC",
-        "AES-GMAC" => "AES-GCM",
-        "DES" | "DESX" => "DES",
-        "DH" => "DH",
-        "DSA" => "DSA",
-        "ECDH" => "ECDH",
-        "ECDH_P256" => "ECDH-P-256",
-        "ECDH_P384" => "ECDH-P-384",
-        "ECDH_P521" => "ECDH-P-521",
-        "ECDSA" => "ECDSA",
-        "ECDSA_P256" => "ECDSA-P-256",
-        "ECDSA_P384" => "ECDSA-P-384",
-        "ECDSA_P521" => "ECDSA-P-521",
-        "ML-DSA" => "ML-DSA",
-        "ML-KEM" => "ML-KEM",
-        "PBKDF2" => "PBKDF2",
-        "RC2" => "RC2",
-        "RC4" => "RC4",
-        "RSA" | "RSA_SIGN" => "RSA",
-        "MD2" | "MD4" | "MD5" | "SHA1" | "SHA256" | "SHA384" | "SHA512" | "SHA3-256"
-        | "SHA3-384" | "SHA3-512" => return hash(text).map(|h| (h, None)).into_iter().collect(),
-        _ => return Vec::new(),
-    };
-    sized(name).map(|one| (one, None)).into_iter().collect()
+    WINDOWS_NAMES
+        .iter()
+        .find(|(name, _)| *name == text)
+        .and_then(|(_, algorithm)| sized(algorithm))
+        .map(|one| (one, None))
+        .into_iter()
+        .collect()
 }
 
 /// A function of C++ as its source has it: `app::Auth::login` instead of
