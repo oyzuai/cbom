@@ -661,6 +661,7 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
     read(&mut into, &file, &object, &names).unwrap();
     assert!(!into
         .unread
+        .entries
         .keys()
         .any(|reason| reason.contains("shims whose algorithms")));
 
@@ -670,6 +671,7 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
     read(&mut into, &file, &object, &names).unwrap();
     assert!(into
         .unread
+        .entries
         .keys()
         .any(|reason| reason.contains("shims whose algorithms")));
 }
