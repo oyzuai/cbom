@@ -2296,7 +2296,8 @@ impl Files {
             .iter_mut()
             .filter(|source| source.deferred.is_some())
         {
-            let mut projects = owners.membership(source).projects().peekable();
+            let membership = owners.membership(source);
+            let mut projects = membership.projects().peekable();
             let fallback = projects.peek().is_none().then_some(None);
             let imports = projects.map(Some).chain(fallback).any(|owner| {
                 owner.is_some_and(|owner| declared_projects.contains(owner))
