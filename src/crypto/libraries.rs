@@ -892,7 +892,8 @@ impl Inventory {
             if imported && !matches!(claim.origin, Origin::Locked(_)) {
                 continue;
             }
-            if !claim.version.starts_with("npm:")
+            if !imported
+                && !claim.version.starts_with("npm:")
                 && self.read_sources.contains(&claim.kind)
                 && !self.partial_sources.contains(&claim.kind)
             {
