@@ -2,6 +2,7 @@
 
 mod locks;
 mod manifests;
+mod pq;
 mod toml;
 mod workspace;
 
@@ -911,11 +912,25 @@ impl Inventory {
             unread.get_or_insert(path);
         }
         let Matches {
-            used,
+            mut used,
             calls,
             inferred,
         } = matches;
         unused.retain(|claim| used.get(claim).is_some_and(BTreeSet::is_empty));
+        // A reviewed native version can identify the library without a call.
+        // Keep the actual provided algorithms, if any, independent of that fact.
+        for claim in self.by_scope.values().flatten() {
+            if work.spend(32).is_none() {
+                unread.get_or_insert_with(|| claim.path.clone());
+                break;
+            }
+            if claim.kind == Kind::Native
+                && claim.origin == Origin::Banner
+                && pq::reviewed(&claim.package, &claim.version).is_some()
+            {
+                used.entry(claim).or_default();
+            }
+        }
         let report = used
             .iter()
             .map(|(claim, assets)| (*claim, assets))
@@ -954,6 +969,7 @@ impl Inventory {
                             .push(json!({"name": "oyzu-cbom:version-from", "value": package.from}));
                     }
                 }
+                pq::annotate(claim, &mut component);
                 json!({
                     "component": component,
                     "provides": assets,
@@ -1357,7 +1373,7 @@ pub(super) fn native(into: &mut Cryptography, file: &File) {
 mod tests {
     use super::*;
 
-    fn claim(kind: Kind, package: &str, version: &str, origin: Origin) -> Claim {
+    pub(super) fn claim(kind: Kind, package: &str, version: &str, origin: Origin) -> Claim {
         Claim {
             kind,
             package: package.to_owned(),

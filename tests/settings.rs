@@ -2735,3 +2735,36 @@ fn wifi_windows_profile_uses_the_explicit_encryption() {
     assert!(unread(&answer).contains("encryption"), "{answer}");
     assert!(!written("net.xml", &bad).contains("PRIVATE_MARKER"));
 }
+
+#[test]
+fn system_crypto_policy_names_alone_do_not_imply_algorithms() {
+    assert!(!written(
+        "etc/crypto-policies/back-ends/openssh.config",
+        "HIDDENTOKEN"
+    )
+    .contains("HIDDENTOKEN"));
+    for policy in ["DEFAULT", "LEGACY", "FUTURE", "FIPS", "DEFAULT:SHA1"] {
+        let answer = scan("etc/crypto-policies/config", policy);
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(
+            unread(&answer).contains(&format!("system crypto policy {policy}")),
+            "{answer}"
+        );
+    }
+    assert!(!written("etc/crypto-policies/config", "DEFAULT:HIDDENTOKEN").contains("HIDDENTOKEN"));
+}
+
+#[test]
+fn system_crypto_policy_does_not_use_disabled_algorithms() {
+    for (backend, text, expected) in [
+        ("java", "jdk.tls.disabledAlgorithms=MD5, RC4", "MD5"),
+        ("bind", "disable-algorithms \".\" {\nRSAMD5;\n};", "RSAMD5"),
+    ] {
+        let answer = scan(
+            &format!("etc/crypto-policies/back-ends/{backend}.config"),
+            text,
+        );
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(answer.to_string().contains(expected), "{answer}");
+    }
+}
