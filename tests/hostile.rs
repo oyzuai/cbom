@@ -1324,6 +1324,18 @@ fn jvm_fixture(
 }
 
 #[test]
+fn scala_source_rejects_deep_inputs_and_dynamic_choices() {
+    let nested = "(".repeat(20000);
+    assert!(is_cheap_source("build.sbt", nested.as_bytes()).contains("more Scala source"));
+    let code=br#"object T { def f(n:Int) = java.security.MessageDigest.getInstance(s"SHA-$privateMarker") }"#;
+    let reason = is_cheap_source("T.scala", code);
+    assert!(
+        reason.contains("chosen") && !reason.contains("privateMarker"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn groovy_source_limits_and_computed_methods() {
     let nested = "(".repeat(20000);
     assert!(is_cheap_source("build.gradle", nested.as_bytes()).contains("more Groovy source"));

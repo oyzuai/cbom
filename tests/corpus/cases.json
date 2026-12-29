@@ -7802,6 +7802,11 @@
   ],
   "joined": [
     {
+      "stack": "Scala",
+      "source": "scala",
+      "artifact": "scala213-sget.jar"
+    },
+    {
       "stack": "Groovy",
       "source": "groovy",
       "artifact": "groovy40-get.jar"

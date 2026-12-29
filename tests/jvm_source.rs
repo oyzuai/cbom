@@ -26,23 +26,13 @@ fn groovy_matches_the_compiled_calls() {
     ] {
         let file = format!("{fixture}.groovy");
         let code = std::fs::read_to_string(format!("tests/corpus/src/jvm/groovy/{file}")).unwrap();
-        let mut written = source(&file, &code);
         let archive = format!("groovy40-{fixture}.jar");
-        let mut reader = Cryptography::new([]).naming_all();
-        let mut built = walk::bytes(
-            &std::fs::read(format!("tests/corpus/built/{archive}")).unwrap(),
+        compare_jar(
+            &file,
+            &code,
             &archive,
-            &mut [&mut reader],
-            Limits::default(),
+            &std::fs::read(format!("tests/corpus/built/{archive}")).unwrap(),
         );
-        assert_eq!(names(&written), names(&built), "{fixture}: {written}");
-        oyzu_cbom::join::join(&mut written, &mut [(archive, &mut built)]);
-        for item in written["findings"]["cryptography"].as_array().unwrap() {
-            assert_eq!(
-                item["occurrences"][0]["ships"], "yes",
-                "{fixture}: {written}"
-            );
-        }
     }
 }
 
@@ -90,4 +80,65 @@ fn groovy_receiver_types_end_with_the_method() {
     );
     assert!(names(&report).is_empty(), "{report}");
     assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
+}
+
+fn compare_jar(file: &str, code: &str, archive: &str, bytes: &[u8]) {
+    let mut written = source(file, code);
+
+    let mut reader = Cryptography::new([]).naming_all();
+    let mut built = walk::bytes(bytes, archive, &mut [&mut reader], Limits::default());
+    assert_eq!(names(&written), names(&built), "{file}: {written}");
+    oyzu_cbom::join::join(&mut written, &mut [(archive.to_owned(), &mut built)]);
+    for item in written["findings"]["cryptography"].as_array().unwrap() {
+        assert_eq!(item["occurrences"][0]["ships"], "yes", "{file}: {written}");
+    }
+}
+
+#[test]
+fn scala_sources_match_their_jars() {
+    for fixture in ["sget", "slazy", "sclean"] {
+        let file = format!("{fixture}.scala");
+        let code = std::fs::read_to_string(format!("tests/corpus/src/jvm/scala/{file}")).unwrap();
+        let archive = format!("scala213-{fixture}.jar");
+        compare_jar(
+            &file,
+            &code,
+            &archive,
+            &std::fs::read(format!("tests/corpus/built/{archive}")).unwrap(),
+        );
+    }
+    compare_jar(
+        "ScalaThree.scala",
+        include_str!("corpus/src/jvm/ScalaThree.scala"),
+        "scala3-planted.jar",
+        include_bytes!("made/jvm/scala3-planted.jar"),
+    );
+}
+
+#[test]
+fn scala_imports_literals_and_unknowns() {
+    for (file, code) in [
+        (
+            "build.sbt",
+            "import java.security.MessageDigest\nMessageDigest.getInstance(\"SHA-256\")",
+        ),
+        (
+            "A.scala",
+            "import java.security.{MessageDigest => D}\nD.getInstance(\"SHA-256\")",
+        ),
+        (
+            "B.scala",
+            "import java.security.MessageDigest as D\nD.getInstance(\"SHA-256\")",
+        ),
+    ] {
+        let report = source(file, code);
+        assert_eq!(names(&report), ["SHA-256"], "{report}");
+    }
+    for fixture in ["sinterp", "smap", "sstruct"] {
+        let code =
+            std::fs::read_to_string(format!("tests/corpus/src/jvm/scala/{fixture}.scala")).unwrap();
+        let report = source("A.scala", &code);
+        assert!(names(&report).is_empty(), "{report}");
+        assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
+    }
 }
