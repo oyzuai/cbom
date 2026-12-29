@@ -716,9 +716,10 @@ refer to the named evidence in the table, rather than to application calls.
   Known support shims for data, diagnostics and resource lifetime do not add
   an unread report.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
-  On Windows, the native reader can name a CNG algorithm when it recovers the
-  provider argument. Names in a frozen object region remain candidates until
-  the reader can tie them to a provider call.
+  On Windows, the native reader can name a CNG algorithm at a call when it
+  recovers the provider argument. With a known CNG selector, matching names in
+  PE data, including UTF-16 text, give `library-name` evidence. An unresolved
+  provider argument is reported as unread.
 - GraalVM can be recognised by Substrate VM properties in the loaded image or
   by its heap section name. Provider class names in loaded segments can
   distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.

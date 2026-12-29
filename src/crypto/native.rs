@@ -142,7 +142,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
                 names.needs.iter().take(MAX_NEEDS).map(String::as_str),
             );
             into.needs_libraries(&object, file, &names);
-            found(into, file, &object, &names, rust.as_ref(), code);
+            found(into, file, &object, &names, rust.as_ref());
             Some(names)
         }
         // What is Rust was read.
@@ -564,7 +564,6 @@ fn found(
     object: &object::File,
     names: &Names,
     rust: Option<&rust::Callers>,
-    contents: Contents,
 ) {
     let code = Code::read(object, file.bytes.len(), file.budget);
     let used = match is_dependency(file.path, is_library(object, file)) {
@@ -756,7 +755,6 @@ fn found(
         .flat_map(|(_, calls)| calls.iter().map(|call| call.at))
         .collect();
     let lines = lines::of(object, &at, file.budget);
-    let include_wide = contents != Contents::None;
     let mut chooses = false;
     let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
@@ -854,7 +852,7 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses |= !by.is_system() && (*by != By::WideName || include_wide);
+                chooses |= !by.is_system();
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
                     let told = match by {
@@ -913,7 +911,7 @@ fn found(
                 any = true;
             }
             Some(Meaning::Chooses(_, by)) => {
-                chooses |= !by.is_system() && (by != By::WideName || include_wide);
+                chooses |= !by.is_system();
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
@@ -965,7 +963,7 @@ fn found(
 
     // Where a name decides, those in the file are what it can be.
     if chooses {
-        for (text, all) in candidates(object, file, include_wide) {
+        for (text, all) in candidates(object, file) {
             for (algorithm, _) in all {
                 into.found(
                     algorithm,
@@ -1366,15 +1364,11 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 }
 
 /// Texts of the file that are the name of an algorithm and nothing else.
-fn candidates(
-    object: &object::File,
-    file: &File,
-    include_wide: bool,
-) -> BTreeMap<String, Vec<Known>> {
+fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text, address| {
-        if (!include_wide && address.is_none()) || text.len() > 48 || found.contains_key(text) {
+    texts(object, file, |text, _| {
+        if text.len() > 48 || found.contains_key(text) {
             return;
         }
         let mut all = spelled(text);
