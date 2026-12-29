@@ -2052,6 +2052,7 @@ impl Reader<'_> {
     fn tls_bounds(&mut self, asked: &Asked) -> TlsVersions {
         let arguments = asked.arguments.unwrap_or_default();
         let symbol = asked.symbol.as_str();
+        let is_request = matches!(symbol, "https.request" | "https.get");
         let options = match symbol {
             "tls.connect" => &arguments[..arguments.len().min(3)],
             "https.get" | "https.request" => &arguments[..arguments.len().min(2)],
@@ -2089,7 +2090,7 @@ impl Reader<'_> {
                 .insert("uses TLS options that could not be read".to_owned());
             return TlsVersions::Conflict;
         }
-        if matches!(symbol, "https.request" | "https.get")
+        if is_request
             && [b"agent".as_slice(), b"createConnection"]
                 .into_iter()
                 .any(|key| {
@@ -2148,6 +2149,11 @@ impl Reader<'_> {
         };
         match (bound(b"minVersion"), bound(b"maxVersion")) {
             (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Conflict,
+            _ if is_request => {
+                self.missed
+                    .insert("uses TLS options that could not be read".to_owned());
+                TlsVersions::Conflict
+            }
             (Ok(min), Ok(max)) => TlsVersions::Bounds { min, max },
         }
     }

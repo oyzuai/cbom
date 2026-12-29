@@ -4,8 +4,8 @@
 use super::{
     algorithms::{hash, named, size, Algorithm},
     checks::Checks,
-    name, settings, Cryptography, Evidence, File, Occurrence, Places, MAX_CERTIFICATES, MAX_NAME,
-    MORE_PLACES,
+    name, settings, use_bit, Cryptography, Evidence, File, Occurrence, PlaceFacts, Places,
+    MAX_CERTIFICATES, MAX_NAME, MORE_PLACES,
 };
 use crate::{finder, Budget};
 use aho_corasick::AhoCorasick;
@@ -894,7 +894,21 @@ fn locked_key(
     scheme: [Option<Algorithm>; 3],
     position: Position,
 ) {
-    for algorithm in scheme.into_iter().flatten() {
+    let [scheme, hash, cipher] = scheme;
+    if let Some(algorithm) = scheme {
+        into.add_place(
+            algorithm,
+            None,
+            place(file, "private-key"),
+            &BTreeSet::new(),
+            PlaceFacts {
+                uses: use_bit("password"),
+                ..PlaceFacts::default()
+            },
+            Box::default(),
+        );
+    }
+    for algorithm in [hash, cipher].into_iter().flatten() {
         into.found(algorithm, None, place(file, "private-key"));
     }
     key(into, file, "Encrypted", "private-key", true, None, position);
