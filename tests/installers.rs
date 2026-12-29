@@ -103,7 +103,9 @@ fn a_program_and_its_archive_count_as_one_level() {
     };
     let mut nested = CERTIFICATE.to_vec();
     for _ in 0..4 {
-        let archive = one(&[1, 0], &nested, nested.len() as u64);
+        // A stored copy would let the certificate reader see the PEM in the
+        // executable itself before the archive is opened.
+        let archive = one(&[3, 4, 1, 8], &deflated(&nested), nested.len() as u64);
         nested = [program(), archive].concat();
     }
     let at_depth = |depth| {
