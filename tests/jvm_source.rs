@@ -245,3 +245,27 @@ fn clojure_runs_are_distinct_from_version_data() {
         assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
     }
 }
+
+#[test]
+fn clojure_direct_dot_forms_are_distinct_from_indirect_calls() {
+    for code in [
+        r#"(. java.security.MessageDigest getInstance "SHA-256")"#,
+        r#"(. java.security.MessageDigest (getInstance "SHA-256"))"#,
+        r#"(ns a (:import java.security.MessageDigest)) (. MessageDigest (getInstance "SHA-256"))"#,
+    ] {
+        let report = source("form.clj", code);
+        assert_eq!(names(&report), ["SHA-256"], "{report}");
+        assert_eq!(report["detectors"][0]["state"], "covered", "{report}");
+    }
+    for code in [
+        r#"(.setEnabledCipherSuites receiver suites)"#,
+        r#"(. receiver (setEnabledCipherSuites suites))"#,
+        r#"(clojure.core/defmacro choose [] (java.security.MessageDigest/getInstance "MD5"))"#,
+        r#"(. java.security.MessageDigest (getInstance privateMarker))"#,
+    ] {
+        let report = source("form.clj", code);
+        assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
+        assert!(names(&report).is_empty(), "{report}");
+        assert!(!report.to_string().contains("privateMarker"));
+    }
+}
