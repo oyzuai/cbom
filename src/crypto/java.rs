@@ -2402,6 +2402,13 @@ impl<'a, 'b> Reading<'a, 'b> {
             if budget.spend(self.class.constants.len()).is_none() {
                 return true;
             }
+            if self
+                .class
+                .handles()
+                .any(|(owner, name, _)| self.sets_password_prf(owner, name))
+            {
+                return true;
+            }
             if !self
                 .class
                 .called()
@@ -3522,8 +3529,8 @@ impl<'a, 'b> Reading<'a, 'b> {
                 self.runs(into, None);
             }
             let lightweight = libraries::lightweight(&owner, name, kind);
-            let password_reference =
-                password::bouncy(&owner).is_some_and(|generator| generator.parameters(name));
+            let password_reference = self.sets_password_prf(&owner, name)
+                || password::bouncy(&owner).is_some_and(|generator| generator.parameters(name));
             if !password_reference
                 && lightweight.is_none()
                 && (libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner))

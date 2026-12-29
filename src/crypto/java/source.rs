@@ -1977,12 +1977,8 @@ impl<'a> Follower<'a> {
                 } else {
                     owner
                 };
-                if let Some(parent) = self.line(receiver).iter().skip(1).find(|&&parent| {
-                    !self.all.classes.contains_key(&parent)
-                        && password::encoder(program.name(parent))
-                            == Some(password::Encoder::Pbkdf2)
-                }) {
-                    return Target::Outside(*parent);
+                if let Some(parent) = self.password_setter_owner(program, receiver, about.name) {
+                    return Target::Outside(parent);
                 }
             }
             return Target::Outside(owner);
@@ -2623,6 +2619,8 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let field_kind = into.java.program.number("");
         let mut libraries = HashSet::new();
+        let mut parent_calls = HashSet::new();
+        let mut constructor_calls = HashSet::new();
         let spot = |method: u32, line: Option<u32>, call: Option<u32>| Spot {
             file,
             method,
@@ -2633,6 +2631,17 @@ impl<'a> Follower<'a> {
         for call in 0..unit.calls.len() as u32 {
             if self.budget.spend(8).is_none() || into.java.program.is_full() {
                 break;
+            }
+            let about = &unit.calls[call as usize];
+            match into.java.program.name(about.name) {
+                "<super>" => {
+                    parent_calls.insert(unit.methods[about.method as usize].class);
+                    constructor_calls.insert(about.method);
+                }
+                "<this>" => {
+                    constructor_calls.insert(about.method);
+                }
+                _ => {}
             }
             self.call(into, file, call, &mut libraries);
         }
@@ -2765,6 +2774,9 @@ impl<'a> Follower<'a> {
             let methods = self.methods(class, name);
             if methods.is_empty() {
                 let spot = spot(handle.method, Some(handle.line), None);
+                let class = self
+                    .password_setter_owner(&into.java.program, class, name)
+                    .unwrap_or(class);
                 self.hands_on(into, class, name, spot);
                 let factory = self.factory(&into.java.program, class, name);
                 if factory.is_some() {
@@ -2775,15 +2787,38 @@ impl<'a> Follower<'a> {
                 self.opens(&mut into.java.program, method);
             }
         }
+        let constructor = into.java.program.number("<init>");
         for (at, class) in (0..).zip(&unit.classes) {
             for above in &class.above {
                 let program = &mut into.java.program;
-                let above = self.resolve(program, (file, at), above.name);
-                let known = above.filter(|above| libraries::has_methods(program.name(*above)));
-                if let Some(above) = known.filter(|above| {
-                    !self.all.classes.contains_key(above)
-                        && password::encoder(program.name(*above)).is_none()
-                }) {
+                let Some(above) = self.resolve(program, (file, at), above.name) else {
+                    continue;
+                };
+                if self.all.classes.contains_key(&above) {
+                    continue;
+                }
+                let path = program.name(above);
+                if let Some(encoder) = password::encoder(path) {
+                    let callers = self.all.methods.get(&(class.path, constructor));
+                    if !parent_calls.contains(&at)
+                        || callers.is_some_and(|callers| {
+                            callers
+                                .iter()
+                                .any(|(_, method)| !constructor_calls.contains(method))
+                        })
+                    {
+                        let place = Occurrence {
+                            evidence: Evidence::Source,
+                            location: self.all.files[file].path.clone(),
+                            line: None,
+                            symbol: libraries::symbol(path, "<init>"),
+                            caller: Some(program.name(class.path).replace('/', ".")),
+                            source: None,
+                        };
+                        into.found(encoder.algorithm(), None, place);
+                        self.not_told(into, above, None, file);
+                    }
+                } else if libraries::has_methods(path) {
                     self.not_told(into, above, None, file);
                 }
             }
@@ -2950,9 +2985,11 @@ impl<'a> Follower<'a> {
         let mut does = libraries::by_call(path, called).unwrap_or_default();
         does.extend(by_class(path).map(|(algorithm, _)| algorithm));
         let place = self.seen(program, &libraries::symbol(path, called), spot);
-        let is_password_reference = (called != "<init>"
-            && password::encoder(path).is_some_and(|encoder| encoder.configures(called)))
-            || password::bouncy(path).is_some_and(|generator| generator.parameters(called));
+        let is_password_reference = password::encoder(path).is_some_and(|encoder| {
+            called != "<init>" && encoder.configures(called)
+                || encoder == password::Encoder::Pbkdf2 && called == "setAlgorithm"
+        }) || password::bouncy(path)
+            .is_some_and(|generator| generator.parameters(called));
         for algorithm in does {
             into.found(algorithm, None, place.clone());
         }
@@ -4664,6 +4701,16 @@ impl<'a> Follower<'a> {
     fn password_prf_can_change(&mut self, program: &mut Program, file: usize, call: u32) -> bool {
         if !self.password_setters.contains_key(&file) {
             let setters = (|| {
+                if self
+                    .handled(program, file)
+                    .into_iter()
+                    .any(|(_, class, name)| {
+                        self.password_setter_owner(program, class, name).is_some()
+                            && self.methods(class, name).is_empty()
+                    })
+                {
+                    return None;
+                }
                 let unit = self.unit(file);
                 let mut setters = PasswordSetters::default();
                 for (number, setter) in (0..).zip(&unit.calls) {
@@ -4719,6 +4766,16 @@ impl<'a> Follower<'a> {
                     && setters
                         .instances
                         .contains(&unit.classes[class as usize].path)
+        })
+    }
+
+    fn password_setter_owner(&self, program: &Program, class: Name, name: Name) -> Option<Name> {
+        if program.name(name) != "setAlgorithm" {
+            return None;
+        }
+        self.line(class).iter().copied().find(|parent| {
+            !self.all.classes.contains_key(parent)
+                && password::encoder(program.name(*parent)) == Some(password::Encoder::Pbkdf2)
         })
     }
 

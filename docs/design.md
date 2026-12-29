@@ -305,7 +305,8 @@ constructor uses the library's iteration default. A hash-width argument sets
 the output size. The reader reports the hash when it can resolve the encoder's
 effective configuration. Unknown constructor forms, preset forms and encoder
 members are reported as unread. Constructor references and inherited encoders
-identify the algorithm without supplying work parameters. A project
+identify the algorithm without supplying work parameters. Unresolved inheritance
+and configuration references leave an unread reason. A project
 field or a constructor parameter whose value is open gives work parameters
 chosen when the program runs.
 
@@ -331,7 +332,9 @@ reader reports work parameters from supported derivation calls. Unresolved
 method references and implementations leave an unread reason.
 In C# source, Identity configuration through a service collection can use
 explicit imports or the imports supplied by the Web SDK project and its
-directory configuration. Unresolved configuration calls leave an unread reason.
+directory configuration. The reader follows inline configuration callbacks.
+Unresolved callbacks, configuration bindings, and project imports leave unread
+reasons where the reader needs them to interpret a call.
 
 The JavaScript reader looks for PBKDF2, scrypt and Argon2 work options on
 resolved `@noble/hashes` calls, including renamed imports and their async
