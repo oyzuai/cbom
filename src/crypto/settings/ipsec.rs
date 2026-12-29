@@ -132,7 +132,10 @@ pub(super) fn setting(reader: &mut Reader, name: &str, value: &str, line: u32) -
 
 fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
     let peer = !name.as_bytes().eq_ignore_ascii_case(&mark(&AUTH));
-    for method in value.split(',').map(str::trim) {
+    for method in value
+        .split(',')
+        .flat_map(|method| method.trim().split(move |ch| !peer && ch == ' '))
+    {
         if let Some((algorithm, digests)) = auth_constraint(method).filter(|_| peer) {
             reader.set(&[algorithm], name, line);
             for digest in digests
