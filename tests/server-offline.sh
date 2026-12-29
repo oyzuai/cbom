@@ -47,7 +47,7 @@ offline() {
 corpus=tests/corpus/built
 offline 0 scan "$corpus"
 cp "$scratch/out" "$scratch/baseline.json"
-sudo unshare --net -- "$binary" scan "$corpus" > "$scratch/isolated.json"
+bash tests/server-netns.sh offline "$binary" scan "$corpus" > "$scratch/isolated.json"
 cmp "$scratch/baseline.json" "$scratch/isolated.json"
 
 sample="$corpus/planted.jar"
@@ -72,7 +72,7 @@ grep -Fq '"offline-md5"' "$scratch/out"
 
 # Prove that the lookup detector catches a libc lookup, even in isolation.
 status=0
-sudo unshare --net -- env "LD_PRELOAD=$scratch/lookup.so" "$binary" \
+bash tests/server-netns.sh offline /usr/bin/env "LD_PRELOAD=$scratch/lookup.so" "$binary" \
     server --allow-private localhost:443 > "$scratch/control" 2> "$scratch/errors" || status=$?
 [[ "$status" == 73 ]]
 grep -Fx 'unexpected getaddrinfo' "$scratch/errors"

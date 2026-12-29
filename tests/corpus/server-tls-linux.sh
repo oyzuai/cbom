@@ -2,12 +2,17 @@
 # Linux, using OpenSSL 3.x, nginx 1.24+ and Go 1.26+ from the local toolchain.
 set -euo pipefail
 
+if (( EUID == 0 )); then
+    printf 'Run this script as your usual user.\n' >&2
+    exit 1
+fi
+
 if [[ ${1:-} != --inside ]]; then
     binary=$(realpath "${1:?pass the built oyzu-cbom binary}")
-    exec sudo env "PATH=$PATH" unshare --net -- bash "$(realpath "$0")" --inside "$binary"
+    exec bash "$(dirname "$0")/../server-netns.sh" loopback \
+        /bin/bash "$(realpath "$0")" --inside "$binary"
 fi
 binary=$2
-ip link set lo up
 [[ $(ip -o link show | wc -l) == 1 ]]
 openssl version
 nginx -v
