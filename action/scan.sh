@@ -82,6 +82,9 @@ program=${PROGRAM:-}
 if [ -n "${RULES:-}" ]; then
   help=$("$program" --help 2>/dev/null) || rules_version
   grep -qF -- '--format reports' <<<"$help" || rules_version
+  if [ -n "${AS_OF:-}" ] && ! grep -qF -- '--as-of' <<<"$help"; then
+    fail "as-of requires an oyzu-cbom build that supports --as-of. Set the program input to that build."
+  fi
 fi
 
 artifacts=()

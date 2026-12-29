@@ -82,6 +82,13 @@ echo 'Usage: oyzu-cbom scan'
 END
 chmod +x old-program
 run 1 'newer than v0.2.0' ARTIFACT=clean.jar RULES=broken-today PROGRAM=./old-program
+cat >reports-only <<'END'
+#!/usr/bin/env bash
+[ "$1" = --help ] || exit 88
+echo 'Usage: oyzu-cbom scan --format reports'
+END
+chmod +x reports-only
+run 1 'supports --as-of' ARTIFACT=clean.jar RULES=broken-today AS_OF=today PROGRAM=./reports-only
 # Rules change the status only after scan.sh has published both output paths.
 cat >weak.py <<'END'
 import hashlib

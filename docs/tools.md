@@ -32,6 +32,7 @@ its fixed baseline and the rows for 2036 never fail the build.
 It uploads the CBOM and SARIF as workflow artifacts, uploads SARIF to code scanning
 when requested, then returns the rules exit code. Use an action release that supports
 the `rules` input or supply a program built with this feature.
+A supplied program must also support `--as-of` when that input is set.
 
 What GitHub's code scanning wants of SARIF, and gets:
 
