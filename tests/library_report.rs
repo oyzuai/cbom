@@ -533,3 +533,53 @@ fn a_locked_version_changes_without_an_algorithm_and_a_call_has_both_locations()
         "{bill}"
     );
 }
+
+#[test]
+fn upstream_pq_reviewed_native_banner_does_not_assert_use() {
+    for (filename, project, version, expected) in [
+        ("libcrypto.so.3", "OpenSSL", "3.5.0", true),
+        ("libcrypto.so", "AWS-LC", "1.35.0", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.0-custom", false),
+        ("libcrypto.so", "AWS-LC", "1.35.1", false),
+        ("other.so", "OpenSSL", "3.5.0", false),
+    ] {
+        let banner = format!("\0{project} {version}\0");
+        let bytes = made::library(
+            62,
+            &[(1, 6, &[0xc3; 64], 0, 0), (1, 2, banner.as_bytes(), 0, 0)],
+        );
+        let mut detector = Cryptography::new([]);
+        let answer = walk::bytes(&bytes, filename, &mut [&mut detector], Limits::default());
+        let artifacts = [Artifact {
+            name: filename,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }];
+        let doc = bill(&artifacts);
+        let text = oyzu_cbom::text::report(&artifacts, false);
+        assert_eq!(
+            text.contains(&format!("Upstream {project} {version}")),
+            expected,
+            "{text}"
+        );
+        let mut annotated = libraries(&doc).filter(|lib| {
+            lib["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "oyzu-cbom:upstream-pq")
+        });
+        let library = annotated.next();
+        assert_eq!(library.is_some(), expected, "{doc}");
+        assert!(annotated.next().is_none());
+        if let Some(lib) = library {
+            assert_eq!(lib["name"], project);
+            assert_eq!(lib["version"], version);
+            assert!(
+                dependency(&doc, &lib["bom-ref"])["provides"].is_null(),
+                "{doc}"
+            );
+        }
+    }
+}
