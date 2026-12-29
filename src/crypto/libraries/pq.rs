@@ -63,7 +63,7 @@ mod tests {
         for (name, version, expected) in [
             ("OpenSSL", "3.5.0", true),
             ("OpenSSL", "99.0.0", false),
-            ("BoringSSL", "3.5.0", false),
+            ("OtherNativeLibrary", "3.5.0", false),
             ("GnuTLS", "3.8.8", true),
         ] {
             let claim = claim(Kind::Native, name, version, Origin::Banner);
