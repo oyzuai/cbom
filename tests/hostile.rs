@@ -12783,6 +12783,14 @@ fn a_dart_program_without_its_names_says_so() {
     program[56] = 1;
     let loaded = [1 | 4 << 32, 0, 0, 0, size, size, 1].map(u64::to_le_bytes);
     program[64..120].copy_from_slice(&loaded.concat());
+    let mut broken = program.clone();
+    broken[96..104].copy_from_slice(&(size + 1).to_le_bytes());
+    let answer = scan("libapp.so", &broken, Limits::default());
+    assert!(
+        unread(&answer).contains("Dart segment that could not be read"),
+        "{answer}"
+    );
+    assert!(!unread(&answer).contains(hidden), "{answer}");
     let behind = format!("{DART}package:pointycastle/digests/md5.dart\0");
     let program = [&program[..], behind.as_bytes()].concat();
     let answer = scan("libapp.so", &program, Limits::default());
@@ -12832,6 +12840,22 @@ fn a_mode_without_its_one_cipher_is_said_in_dart() {
         finds(&answer, "AES-ECB") && finds(&answer, "AES-CTR"),
         "{answer}"
     );
+}
+
+#[test]
+fn dart_pointycastle_modes_and_random_generators() {
+    for file in ["block_ctr_random", "auto_seed_block_ctr_random"] {
+        let answer = told_of_dart(&format!(
+            "package:pointycastle/random/{file}.dart\0package:pointycastle/block/aes.dart\0"
+        ));
+        assert!(
+            finds(&answer, "AES-CTR") && finds(&answer, "DRBG"),
+            "{answer}"
+        );
+    }
+    let answer = told_of_dart("package:pointycastle/block/desede_engine.dart\0package:pointycastle/block/modes/cbc.dart\0");
+    assert!(finds(&answer, "3DES-CBC"), "{answer}");
+    assert!(!finds(&answer, "AES-CBC"), "{answer}");
 }
 
 /// A library with OpenSSL inside can also offer a name that Dart looks for.
@@ -12902,6 +12926,13 @@ fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
         answer.to_string().contains("tool!/(Dart program)"),
         "{answer}"
     );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    // Older macOS runners used a trailer instead of a section.
+    let mut old = program(0);
+    old[104..120].fill(0);
+    old.extend(184_u64.to_le_bytes());
+    old.extend(0xf6f6_dcdc_u64.to_le_bytes());
+    let answer = scan("tool", &old, Limits::default());
     assert!(finds(&answer, "RC4"), "{answer}");
     let answer = scan("tool", &program(1 << 30), Limits::default());
     let said = "Dart program behind it that could not be read";

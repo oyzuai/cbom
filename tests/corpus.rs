@@ -2248,9 +2248,7 @@ the lists under the table say what is known to go wrong.
          \x20 a workspace path nor a package list identifies it.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
          - A 7z too large to hold in memory can be read in up to three passes when it\n\
-         \x20 occupies a 7z folder by itself. Other large nested archives may be skipped.\n\
-         - Dart programs for macOS that an older Dart made are read without the library behind\n\
-         \x20 them (#94).\n",
+         \x20 occupies a 7z folder by itself. Other large nested archives may be skipped.\n",
     );
     out
 }

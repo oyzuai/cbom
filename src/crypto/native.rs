@@ -177,12 +177,20 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     apple::signed(into, file);
     if is_dart {
         // Texts behind the program are none of its own.
-        let loaded: Vec<_> = object.segments().filter_map(|it| it.data().ok()).collect();
-        let loaded = match &loaded[..] {
-            [] => &[file.bytes],
-            loaded => loaded,
-        };
-        dart::read(into, file, loaded, apple::is_encrypted(&object))?;
+        let mut loaded = Vec::new();
+        let mut damaged = false;
+        for segment in object.segments() {
+            match segment.data() {
+                Ok(bytes) => loaded.push(bytes),
+                Err(_) => damaged = true,
+            }
+        }
+        if damaged {
+            into.missed(file.path, "has a Dart segment that could not be read");
+        } else if loaded.is_empty() {
+            loaded.push(file.bytes);
+        }
+        dart::read(into, file, &loaded, damaged || apple::is_encrypted(&object))?;
     }
     match code {
         _ if apple::is_encrypted(&object) => into.missed(file.path, apple::ENCRYPTED),
