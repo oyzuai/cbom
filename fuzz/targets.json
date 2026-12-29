@@ -190,7 +190,7 @@
   {
     "name": "dotnet",
     "runs": 5000,
-    "reads": ["crypto/dotnet"],
+    "reads": ["crypto/dotnet", "crypto/library_meanings"],
     "names": ["A.dll", "a.exe", "app.config", "A.deps.json", "A.runtimeconfig.json"],
     "source": ["A.cs", "A.csproj", "A.vb"],
     "seeds": ["tests/corpus/built/*.dll", "tests/corpus/built/*.exe",
@@ -263,6 +263,19 @@
       "::<", "rediss://", "ssl-mode", "Transport::tls_with_config"]
   },
   {
+    "name": "dns",
+    "runs": 10000,
+    "reads": ["crypto/dns"],
+    "names": ["db.example.org", "example.zone", "named.root.key", "named.conf", "Kexample.+008+00000.private", "anything"],
+    "seeds": ["tests/corpus/built/db.dnssec-example", "tests/corpus/built/clean-dns.zone",
+      "tests/corpus/built/planted-dnssec.conf", "tests/corpus/built/clean-dnssec.conf"],
+    "words": ["$ORIGIN example.\n", "$TTL 1h\n", "$INCLUDE ", "$GENERATE ", " IN DNSKEY ",
+      " CDNSKEY ", " IN DS ", " CDS ", " RRSIG ", " NSEC3 ", " NSEC3PARAM ", " TLSA ",
+      " SSHFP ", " TYPE48 \\# ", "(\n", ") ;", "key \"example\" {", "algorithm hmac-md5;",
+      "secret \"", "};", "view \"external\" {", "/*", "*/", " KEYDATA ", " IN TXT ",
+      "v=DKIM1; k=ed25519; p=", "Private-key-format: v1.3\nAlgorithm: ", "Modulus: "]
+  },
+  {
     "name": "settings",
     "runs": 10000,
     "reads": ["crypto/settings", "crypto/algorithms", "crypto/address", "crypto/knowledge",
@@ -272,7 +285,8 @@
       "a.reg", "a.sql", "a.properties", "java.security", "server.xml", "standalone.xml",
       "jetty.ini", "a.cli", "app.config", "applicationHost.config", "a.pp", "recipes/default.rb",
       "a.conf.j2", "a.conf.erb", "a.conf", "a.cfg", "a.ini", "templates/a.yaml", ".htpasswd", "shadow", "my.cnf", "a.txt",
-      "envoy.yaml", ".htaccess", "crypto-policies/java.config", "LICENSE"],
+      "envoy.yaml", "stunnel.conf", "postfix/main.cf", "Caddyfile", "jvm.options", "app.vmoptions",
+      ".htaccess", "crypto-policies/java.config", "LICENSE"],
     "seeds": ["tests/corpus/built/*.yaml", "tests/corpus/built/*.conf",
       "tests/corpus/built/*.cnf", "tests/corpus/built/*.cfg", "tests/corpus/built/*.sql",
       "tests/corpus/built/*.sh", "tests/corpus/built/*.json", "tests/corpus/built/*.config",
@@ -288,6 +302,7 @@
       "openssl enc -aes-256-cbc", "curl -k ", "<?xml version=\"1.0\"?>", "<!ENTITY ",
       "<![CDATA[", "]]>", "&#x41;", "Windows Registry Editor Version 5.00", "CREATE ",
       "PASSWORD(", "pgp_sym_encrypt(", "jdk.tls.disabledAlgorithms=", "HIGH:!aNULL:!MD5",
+      "-Djdk.tls.namedGroups=", "ssl-default-bind-curves ", "config = Groups:", "X25519MLKEM768", "ffdhe2048",
       "ECDHE-RSA-AES128-GCM-SHA256", "sha2 0.11.3: MIT OR Apache-2.0\n", "&a", "*a", "$ANSIBLE_VAULT;1.1;AES256", "\u00ff\u00fe"]
   },
   {
