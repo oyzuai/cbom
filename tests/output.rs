@@ -761,3 +761,73 @@ fn merge_rejects_ambiguous_identity_and_unresolved_local_refs() {
     other["components"] = json!([doc["components"][0], doc["components"][0]]);
     rejects(&[other]);
 }
+
+#[test]
+fn merge_round_trip_keeps_native_roots_and_callers() {
+    let demo = Demo::new("merge-native");
+    let command = |args: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .current_dir(&demo.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        serde_json::from_slice::<Value>(&run.stdout).unwrap()
+    };
+    for (file, digest) in [("a.py", "md5"), ("b.py", "sha256")] {
+        fs::write(
+            demo.0.join(file),
+            format!("import hashlib\ndef checksum(data):\n    return hashlib.{digest}(data)\n"),
+        )
+        .unwrap();
+        let scan = command(&["scan", file]);
+        fs::write(demo.0.join(format!("{file}.json")), scan.to_string()).unwrap();
+    }
+    let joined = command(&["merge", "a.py.json", "b.py.json"]);
+    fs::write(demo.0.join("joined.json"), joined.to_string()).unwrap();
+    let diff = command(&["diff", "joined.json", "joined.json", "--format", "json"]);
+    assert_eq!(diff["comparable"], true, "{diff}");
+    assert_eq!(diff["warnings"], json!([]), "{diff}");
+    let changes = diff["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{diff}");
+    for (name, file, caller) in [
+        ("MD5", "a.py", "a.checksum"),
+        ("SHA-256", "b.py", "b.checksum"),
+    ] {
+        assert!(
+            changes.iter().any(|v| v["state"] == "stayed"
+                && v["algorithm"] == name
+                && v["caller"] == caller
+                && v["location"] == file),
+            "{diff}"
+        );
+        let asset = joined["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap();
+        let id = asset["evidence"]["occurrences"][0]["bom-ref"]
+            .as_str()
+            .unwrap();
+        assert!(
+            id.contains("checksum") && id.ends_with(asset["bom-ref"].as_str().unwrap()),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn merge_rejects_conflicting_algorithms_even_when_the_package_matches() {
+    let doc = |name: &str, primitive: &str| {
+        json!({
+        "bomFormat":"CycloneDX","specVersion":"1.7","version":1,
+        "components":[{"type":"cryptographic-asset","name":name,"purl":"pkg:cargo/example@1",
+        "cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":primitive}}}]
+    }).to_string()
+    };
+    for other in [doc("SHA-224", "hash"), doc("SHA-256", "mac")] {
+        let answer = oyzu_cbom::merge::pair(doc("SHA-256", "hash").as_bytes(), other.as_bytes());
+        assert!(answer.is_err(), "{answer:?}");
+    }
+}

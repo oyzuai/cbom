@@ -64,11 +64,12 @@ fn collect(
         let mut copy = document.clone();
         let mut names = BTreeMap::new();
         Inventory::default().identify(&mut copy, &mut names, &budget, false, 0)?;
-        rewrite(&mut copy, "", &names, &budget)?;
+        rewrite(&mut copy, "", &names, &budget, false)?;
         cyclonedx::validate_export(&document)?;
         return Ok(document);
     }
     let mut state = Inventory::default();
+    let mut native = BTreeMap::new();
     let mut output = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,
         "$schema":"http://cyclonedx.org/schema/bom-1.7.schema.json"});
     for (i, mut doc) in documents.into_values().enumerate() {
@@ -81,7 +82,10 @@ fn collect(
         }
         let mut names = BTreeMap::new();
         state.identify(&mut doc, &mut names, &budget, false, 0)?;
-        rewrite(&mut doc, "", &names, &budget)?;
+        if compare::is_native(&doc) {
+            native_ids(&doc, &names, &mut native, &budget)?;
+        }
+        rewrite(&mut doc, "", &names, &budget, false)?;
         if let Some(metadata) = doc.get_mut("metadata") {
             if let Some(tools) = metadata.get_mut("tools").filter(|v| v.is_array()) {
                 let mut components = tools.take();
@@ -124,6 +128,11 @@ fn collect(
     }
     output["components"] = Value::Array(roots);
     output["dependencies"] = Value::Array(state.edges.into_values().collect());
+    if !native.is_empty() {
+        // A later native scan can share an identity with a prior SBOM.
+        // Rename the merged components and all their incoming edges together.
+        rewrite(&mut output, "", &native, &budget, true)?;
+    }
     cyclonedx::validate_export(&output)?;
     output["serialNumber"] = json!(cyclonedx::serial(&output));
     Ok(output)
@@ -255,7 +264,13 @@ impl Inventory {
             item["components"] = Value::Array(children);
         }
         if let Some(old) = self.parts.get_mut(&id) {
-            if old["type"] != item["type"] {
+            if old["type"] != item["type"]
+                || (item["type"] == "cryptographic-asset"
+                    && (old["cryptoProperties"]["assetType"] == "algorithm"
+                        || item["cryptoProperties"]["assetType"] == "algorithm")
+                    && (old["name"] != item["name"]
+                        || old["cryptoProperties"] != item["cryptoProperties"]))
+            {
                 return Err(CONFLICT);
             }
             let mut hashes = BTreeMap::new();
@@ -311,70 +326,129 @@ impl Inventory {
     }
 }
 
+// The diff reader decodes native artifact and caller information from the
+// identifiers. Assign globally unique numbers without guessing from paths.
+fn native_ids(
+    doc: &Value,
+    names: &BTreeMap<String, String>,
+    mapped: &mut BTreeMap<String, String>,
+    budget: &Budget,
+) -> Result<()> {
+    let files: BTreeSet<_> = doc["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "file")
+        .filter_map(|item| item["bom-ref"].as_str())
+        .collect();
+    let mut roots = BTreeMap::new();
+    for (old, id) in names {
+        if !files.contains(id.as_str()) {
+            continue;
+        }
+        let Some((index, _)) = old
+            .strip_prefix("artifact:")
+            .and_then(|r| r.split_once(':'))
+        else {
+            continue;
+        };
+        let number = id.strip_prefix("merged:").ok_or(INVALID)?;
+        if roots
+            .insert(index.parse::<usize>().map_err(|_| INVALID)?, number)
+            .is_some()
+        {
+            return Err(CONFLICT);
+        }
+        mapped.insert(id.clone(), format!("artifact:{number}:file"));
+    }
+    for (old, id) in names {
+        let Some((root, caller, asset)) = cyclonedx::occurrence_parts(old) else {
+            continue;
+        };
+        let root = roots.get(&root).ok_or(INVALID)?;
+        let asset = names.get(asset).ok_or(INVALID)?;
+        let index = id.strip_prefix("merged:").ok_or(INVALID)?;
+        budget.spend(caller.len() + asset.len() + 64).ok_or(LIMIT)?;
+        mapped.insert(
+            id.clone(),
+            format!(
+                "occurrence:{root}:{index}:{}:{caller}:{asset}",
+                caller.len()
+            ),
+        );
+    }
+    Ok(())
+}
+
 // Change only reference fields. A name or description can equal a local identifier.
 fn rewrite(
     node: &mut Value,
     key: &str,
     names: &BTreeMap<String, String>,
     budget: &Budget,
+    final_ids: bool,
 ) -> Result<()> {
     budget.spend(16).ok_or(LIMIT)?;
     match node {
         Value::Array(items) => {
             for item in items {
-                rewrite(item, key, names, budget)?;
+                rewrite(item, key, names, budget, final_ids)?;
             }
         }
         Value::Object(object) => {
             for (field, value) in object {
-                rewrite(value, field, names, budget)?;
+                rewrite(value, field, names, budget, final_ids)?;
             }
         }
         Value::String(text)
-            if matches!(
-                key,
-                "ref"
-                    | "dependsOn"
-                    | "provides"
-                    | "assemblies"
-                    | "dependencies"
-                    | "vulnerabilities"
-                    | "subjects"
-                    | "algorithms"
-                    | "cryptoRefArray"
-                    | "algorithmRef"
-                    | "signatureAlgorithmRef"
-                    | "subjectPublicKeyRef"
-                    | "patentRefs"
-                    | "assessor"
-                    | "requirement"
-                    | "claims"
-                    | "counterClaims"
-                    | "mitigationStrategies"
-                    | "counterEvidence"
-                    | "target"
-                    | "requirements"
-                    | "parent"
-                    | "members"
-                    | "attributedTo"
-                    | "process"
-                    | "asserter"
-                    | "tools"
-                    | "evidence"
-                    | "algorithm"
-                    | "auth"
-                    | "encr"
-                    | "integ"
-                    | "ke"
-                    | "prf"
-            ) =>
+            if final_ids && key == "bom-ref"
+                || matches!(
+                    key,
+                    "ref"
+                        | "dependsOn"
+                        | "provides"
+                        | "assemblies"
+                        | "dependencies"
+                        | "vulnerabilities"
+                        | "subjects"
+                        | "algorithms"
+                        | "cryptoRefArray"
+                        | "algorithmRef"
+                        | "signatureAlgorithmRef"
+                        | "subjectPublicKeyRef"
+                        | "patentRefs"
+                        | "assessor"
+                        | "requirement"
+                        | "claims"
+                        | "counterClaims"
+                        | "mitigationStrategies"
+                        | "counterEvidence"
+                        | "target"
+                        | "requirements"
+                        | "parent"
+                        | "members"
+                        | "attributedTo"
+                        | "process"
+                        | "asserter"
+                        | "tools"
+                        | "evidence"
+                        | "algorithm"
+                        | "auth"
+                        | "encr"
+                        | "integ"
+                        | "ke"
+                        | "prf"
+                ) =>
         {
             if let Some(new) = names.get(text) {
+                budget.spend(new.len()).ok_or(LIMIT)?;
                 text.clone_from(new);
-            } else if matches!(
-                key,
-                "ref" | "dependsOn" | "provides" | "assemblies" | "dependencies"
-            ) && !text.starts_with("urn:cdx:")
+            } else if !final_ids
+                && matches!(
+                    key,
+                    "ref" | "dependsOn" | "provides" | "assemblies" | "dependencies"
+                )
+                && !text.starts_with("urn:cdx:")
             {
                 return Err("unresolved local reference in CycloneDX document");
             }
