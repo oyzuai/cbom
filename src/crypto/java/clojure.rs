@@ -166,18 +166,46 @@ fn code(into: &mut Cryptography, file: &File, items: &[Form]) -> Read<()> {
         }
         if matches!(
             call,
-            "defmacro" | "eval" | "apply" | ".getInstance" | ".setEnabledProtocols" | "set!" | "."
+            "defmacro"
+                | "clojure.core/defmacro"
+                | "eval"
+                | "clojure.core/eval"
+                | "apply"
+                | ".getInstance"
+                | ".setEnabledProtocols"
+                | ".setEnabledCipherSuites"
+                | "set!"
         ) {
             into.missed(file.path, OPEN);
-            if call == "defmacro" {
+            if matches!(call, "defmacro" | "clojure.core/defmacro") {
                 skip = t.end
             }
             continue;
         }
-        let (class, method) = if let Some(pair) = call.split_once('/') {
-            pair
+        let (class, method, args) = if call == "." {
+            // Clojure 1.12 accepts both (. Class method arg) and
+            // (. Class (method arg)). Never infer a class from a receiver.
+            let [class, member, rest @ ..] = args else {
+                return Err(OPEN);
+            };
+            if class.text.len() > 256 || member.text.len() > 256 {
+                return Err(LIMIT);
+            }
+            if member.text == "(" {
+                let [method, args @ ..] = rest else {
+                    return Err(OPEN);
+                };
+                if member.end != t.end || method.text.len() > 256 {
+                    return Err(OPEN);
+                }
+                (class.text, method.text, args)
+            } else {
+                (class.text, member.text, rest)
+            }
+        } else if let Some((class, method)) = call.split_once('/') {
+            (class, method, args)
         } else if let Some(class) = call.strip_suffix('.') {
-            (class, "<init>")
+            (class, "<init>", args)
         } else {
             continue;
         };
@@ -185,7 +213,7 @@ fn code(into: &mut Cryptography, file: &File, items: &[Form]) -> Read<()> {
         let full = imports.get(class).map_or(class, String::as_str);
         let owner = full.replace('.', "/");
         let Some(asked) = asks(&owner, method, FACTORY_KIND, 1) else {
-            if method == "getInstance" {
+            if call == "." || method == "getInstance" {
                 into.missed(file.path, OPEN)
             }
             continue;
