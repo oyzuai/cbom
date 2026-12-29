@@ -724,6 +724,8 @@ impl Reader<'_, '_> {
                 || one.tls_list().is_some()
                 || one.is_version()
                 || one.is_ssl_mode()
+                || value.len() <= MAX_VALUE
+                    && (one.is_protocol() && protocol_choice(value).is_some() || one.is_tls_end())
                 || chooses(setting.name)
                 || names_any(setting.name)
                 || has_tls_address(value)
@@ -958,7 +960,7 @@ impl Reader<'_, '_> {
             }
         } else if one.is_version() {
             return self.versions(one);
-        } else if low.ends_with("protocol") || low == "scheme" || one.is_ssl_mode() {
+        } else if one.is_protocol() {
             return self.protocol(one);
         } else if one.is_tls_end() {
             self.tls(one.of.shown, one.of.line);
@@ -1134,25 +1136,15 @@ impl Reader<'_, '_> {
 
     fn protocol(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
-        if let Some(version) = names::version(one.value, false) {
-            self.tls(shown, line).versions.insert(version);
-            return true;
-        }
-        let value = one.value.to_ascii_uppercase();
-        match &*value {
-            "HTTPS" | "TLS" | "SSL" | "SASL_SSL" | "GRPCS" | "WSS" | "MTLS" | "FTPS" | "LDAPS"
-            | "TLS_PASSTHROUGH" => {
+        match protocol_choice(one.value) {
+            Some(ProtocolChoice::Version(version)) => {
+                self.tls(shown, line).versions.insert(version);
+            }
+            Some(ProtocolChoice::Tls) => {
                 self.tls(shown, line);
             }
-            "REQUIRE" | "REQUIRED" | "VERIFY-CA" | "VERIFY-FULL" | "VERIFY_CA"
-            | "VERIFY_IDENTITY" => {
-                self.tls(shown, line);
-            }
-            "PREFER" | "ALLOW" | "PREFERRED" => self.missed(shown, line, OFFERED),
-            _ if value.contains("REDIRECT-TO-HTTPS") || value.contains("HTTPS-ONLY") => {
-                self.tls(shown, line);
-            }
-            _ => return false,
+            Some(ProtocolChoice::Offered) => self.missed(shown, line, OFFERED),
+            None => return false,
         }
         true
     }
@@ -1419,12 +1411,20 @@ impl One<'_, '_> {
         self.low.ends_with("sslmode")
     }
 
+    fn is_protocol(&self) -> bool {
+        self.low.ends_with("protocol") || self.low == "scheme" || self.is_ssl_mode()
+    }
+
     /// It says how a connection with TLS ends here, so there is one.
     fn is_tls_end(&self) -> bool {
-        let value = self.value.to_ascii_lowercase();
         match self.low {
-            "mode" => self.of.tls && has_any(&value, MODES),
-            "termination" => self.of.tls && matches!(&*value, "edge" | "reencrypt" | "passthrough"),
+            "mode" => self.of.tls && has_any(&self.value.to_ascii_lowercase(), MODES),
+            "termination" => {
+                self.of.tls
+                    && ["edge", "reencrypt", "passthrough"]
+                        .iter()
+                        .any(|mode| self.value.eq_ignore_ascii_case(mode))
+            }
             "clientauthtype" => self.tls,
             _ => false,
         }
@@ -1453,6 +1453,29 @@ impl One<'_, '_> {
                 && (limits || !self.low.ends_with("tls"))
                 && ends.iter().any(|end| self.low.ends_with(end))
     }
+}
+
+enum ProtocolChoice {
+    Version(&'static str),
+    Tls,
+    Offered,
+}
+
+fn protocol_choice(value: &str) -> Option<ProtocolChoice> {
+    if let Some(version) = names::version(value, false) {
+        return Some(ProtocolChoice::Version(version));
+    }
+    let value = value.to_ascii_uppercase();
+    Some(match &*value {
+        "HTTPS" | "TLS" | "SSL" | "SASL_SSL" | "GRPCS" | "WSS" | "MTLS" | "FTPS" | "LDAPS"
+        | "TLS_PASSTHROUGH" | "REQUIRE" | "REQUIRED" | "VERIFY-CA" | "VERIFY-FULL"
+        | "VERIFY_CA" | "VERIFY_IDENTITY" => ProtocolChoice::Tls,
+        "PREFER" | "ALLOW" | "PREFERRED" => ProtocolChoice::Offered,
+        _ if value.contains("REDIRECT-TO-HTTPS") || value.contains("HTTPS-ONLY") => {
+            ProtocolChoice::Tls
+        }
+        _ => return None,
+    })
 }
 
 /// More than all suites that there are.
