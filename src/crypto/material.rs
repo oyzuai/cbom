@@ -9,12 +9,10 @@ use super::{
 };
 use crate::{finder, Budget};
 use aho_corasick::AhoCorasick;
+use eccoxide::curve::sec2::{p224r1, p256r1, p384r1, p521r1};
 use num_bigint::BigUint;
-use p256::{
-    elliptic_curve::sec1::ToEncodedPoint,
-    pkcs8::{der::Decode, PrivateKeyInfo},
-};
-use pkcs1::der::Encode;
+use pkcs1::der::{asn1::ObjectIdentifier, Decode, Encode};
+use pkcs8::PrivateKeyInfo;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeSet, fmt::Write, sync::LazyLock};
@@ -1284,7 +1282,7 @@ fn checked_private_identity(file: &File, label: &str, der: &[u8]) -> Option<Fing
                 EC => checked_ec_identity(
                     file.budget,
                     key.private_key,
-                    Some(key.algorithm.parameters_oid().ok()?.as_bytes()),
+                    Some(key.algorithm.parameters_oid().ok()?),
                 ),
                 _ => None,
             }
@@ -1295,30 +1293,28 @@ fn checked_private_identity(file: &File, label: &str, der: &[u8]) -> Option<Fing
 fn checked_ec_identity(
     budget: &Budget,
     der: &[u8],
-    outer_curve: Option<&[u8]>,
+    outer_curve: Option<ObjectIdentifier>,
 ) -> Option<Fingerprint> {
-    let mut fields = Der(Der(der).only(SEQUENCE)?);
-    fields.of(INTEGER)?;
-    fields.of(OCTETS)?;
-    let curve = outer_curve.or_else(|| Der(fields.optional(0xa0)?).only(OID))?;
-    let parameters = identity::tagged(OID, &[curve]);
-    let fingerprint = |point: &[u8]| identity::public(EC, &parameters, point);
+    let key = sec1::EcPrivateKey::from_der(der).ok()?;
+    let curve = outer_curve.or_else(|| key.parameters?.named_curve())?;
+    let parameters = identity::tagged(OID, &[curve.as_bytes()]);
     budget.spend(64 * 1024)?;
-    match curve {
-        b"\x2a\x86\x48\xce\x3d\x03\x01\x07" => {
-            let key = p256::SecretKey::from_sec1_der(der).ok()?;
-            fingerprint(key.public_key().to_encoded_point(false).as_bytes())
-        }
-        b"\x2b\x81\x04\x00\x22" => {
-            let key = p384::SecretKey::from_sec1_der(der).ok()?;
-            fingerprint(key.public_key().to_encoded_point(false).as_bytes())
-        }
-        b"\x2b\x81\x04\x00\x23" => {
-            let key = p521::SecretKey::from_sec1_der(der).ok()?;
-            fingerprint(key.public_key().to_encoded_point(false).as_bytes())
-        }
-        _ => None,
+    macro_rules! point {
+        ($curve:ident) => {{
+            let scalar = $curve::Scalar::from_slice(key.private_key)?;
+            let point = $curve::Point::mul_base(&scalar).to_affine()?;
+            let (x, y) = point.to_coordinate();
+            [&[4][..], &x.to_bytes(), &y.to_bytes()].concat()
+        }};
     }
+    let point = match curve.as_bytes() {
+        b"\x2b\x81\x04\x00\x21" => point!(p224r1),
+        b"\x2a\x86\x48\xce\x3d\x03\x01\x07" => point!(p256r1),
+        b"\x2b\x81\x04\x00\x22" => point!(p384r1),
+        b"\x2b\x81\x04\x00\x23" => point!(p521r1),
+        _ => return None,
+    };
+    identity::public(EC, &parameters, &point)
 }
 
 /// Read the two-prime form and check the private and CRT fields in RFC 8017.
