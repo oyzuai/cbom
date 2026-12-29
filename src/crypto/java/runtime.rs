@@ -10,13 +10,31 @@ use super::super::{
     },
     shown, Cryptography, File,
 };
-use crate::{mark, turned, SPENT};
+use crate::{mark, turned, Look, SPENT};
 use std::{collections::BTreeMap, sync::LazyLock};
 
 static GROUPS: [u8; 19] = turned(b"jdk.tls.namedGroups");
 
 pub(super) fn groups(name: &str) -> bool {
     name.as_bytes() == mark(&GROUPS)
+}
+
+pub(in crate::crypto) fn options(into: &mut Cryptography, file: &File) -> Look {
+    let name = file.name();
+    if name != "jvm.options" && !name.ends_with(".vmoptions") {
+        return Ok(());
+    }
+    file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+    let Ok(options) = std::str::from_utf8(file.bytes) else {
+        return Ok(());
+    };
+    into.java_options_set_groups |= options.lines().any(|line| {
+        line.trim()
+            .strip_prefix("-D")
+            .and_then(|option| option.split_once('='))
+            .is_some_and(|(name, _)| groups(name))
+    });
+    Ok(())
 }
 
 /// `25.0.5`, by its numbers. Java 8 calls itself 1.8.0.
