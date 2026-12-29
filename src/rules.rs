@@ -154,6 +154,8 @@ pub(crate) struct Rule {
     #[serde(default, deserialize_with = "present")]
     certificate_check: Option<String>,
     #[serde(default, deserialize_with = "present")]
+    declared_non_security: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
     path: Option<String>,
     #[serde(default, deserialize_with = "present")]
     deprecated_from: Option<Date>,
@@ -542,6 +544,7 @@ impl Rule {
             && self.min_level.is_none()
             && self.at_least_level.is_none()
             && self.tls_classical_groups.is_none()
+            && self.declared_non_security.is_none()
         {
             return Err("rule cannot match: name at least one condition".to_owned());
         }
@@ -929,6 +932,7 @@ struct Place<'a> {
     ships: Option<&'a str>,
     check: Option<&'a str>,
     password: bool,
+    declared_non_security: bool,
     uses: Option<u32>,
     versions: TlsVersions,
     offer: Option<TlsOffer>,
@@ -961,6 +965,7 @@ impl<'a> Place<'a> {
             evidence: place["evidence"].as_str(),
             ships: place["ships"].as_str(),
             check: place["certificate_check"].as_str(),
+            declared_non_security: place["usedforsecurity"] == false,
             password: place["password_stretching"]["scheme"].is_string()
                 || place["password"] == true,
             uses: place.get("uses").map(|uses| {
@@ -996,6 +1001,7 @@ impl<'a> Place<'a> {
                 facts.check
             },
             password: facts.password,
+            declared_non_security: facts.declared_non_security,
             uses: facts.uses.or(asset_place.uses),
             versions: facts.versions,
             offer: facts.offer,
@@ -1249,6 +1255,11 @@ impl Rule {
                 })
             }))
             .and(test(self.evidence.as_deref(), evidence, equal))
+            .and(test(
+                self.declared_non_security,
+                Some(place.declared_non_security),
+                |wanted, declared| wanted == declared,
+            ))
             .and(test(
                 self.ships.as_deref(),
                 place
@@ -2561,6 +2572,7 @@ impl Evaluation<'_> {
             ("oyzu-cbom:occurrence-ships", SHIPS_FIELD),
             ("oyzu-cbom:occurrence-certificate-check", CHECK_FIELD),
             ("oyzu-cbom:password-stretching", 1 << 4),
+            ("oyzu-cbom:occurrence-usedforsecurity", 1 << 5),
         ] {
             for raw in property_values(component, field) {
                 let Some(text) = raw.as_str() else {
@@ -2620,6 +2632,10 @@ impl Evaluation<'_> {
                             .into_iter()
                             .find(|word| value["value"] == *word);
                         place.check = check.filter(|_| !previously_set || check == place.check);
+                    }
+                    "oyzu-cbom:occurrence-usedforsecurity" => {
+                        place.declared_non_security = !previously_set && value["value"] == false;
+                        place.invalid |= !place.declared_non_security;
                     }
                     "oyzu-cbom:password-stretching" => {
                         let password = value["parameters"]["scheme"].is_string();

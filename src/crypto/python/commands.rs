@@ -136,12 +136,16 @@ impl Program<'_> {
             })
         };
         // What comes after `*others` has a place that isn't known.
-        let places = args.iter().take_while(|(pass, _)| *pass != Pass::Spread);
+        let places = args
+            .iter()
+            .take_while(|(pass, _)| !matches!(pass, Pass::Spread | Pass::Keywords));
         let places: Vec<At> = places
             .filter(|(pass, _)| *pass == Pass::Place)
             .map(|(_, at)| *at)
             .collect();
-        let is_spread = args.iter().any(|(pass, _)| *pass == Pass::Spread);
+        let is_spread = args
+            .iter()
+            .any(|(pass, _)| matches!(pass, Pass::Spread | Pass::Keywords));
         let mut out = Vec::new();
         match takes {
             Takes::Whole => {

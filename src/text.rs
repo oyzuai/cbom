@@ -209,6 +209,18 @@ impl Report {
         let word = plural(count, "place", "places");
         self.line(&format!("  {name} | {evidence} | {count} {word}"), false);
         self.place(first);
+        let declared = places(finding)
+            .filter(|p| p["usedforsecurity"] == false)
+            .count();
+        if declared > 0 {
+            self.line(
+                &format!(
+                    "    Author declares usedforsecurity=False at {declared} listed {}",
+                    plural(declared as u64, "place", "places")
+                ),
+                false,
+            );
+        }
     }
 
     fn not_shipped(&mut self, finding: &Value) {

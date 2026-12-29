@@ -610,6 +610,22 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and
   `clojure.java.shell/sh`, are not read as address or command uses yet. Known
   cryptographic names in Scala structural method lookups are reported as open.
+- WireGuard configuration with both `[Interface]` and `[Peer]` identifies
+  the fixed X25519, ChaCha20-Poly1305 and BLAKE2s suite
+  ([WireGuard protocol](https://www.wireguard.com/protocol/)).
+- [OpenVPN 2.6](https://openvpn.net/community-docs/community-articles/openvpn-2-6-manual.html)
+  profiles (`.ovpn`, OpenVPN `.conf` and distinctive options in plain
+  `.conf`) report cipher, data-ciphers, data-ciphers-fallback, auth,
+  tls-version-min, tls-cipher, tls-ciphersuites, dh and ecdh-curve.
+  List positions start at 1, including the 2.4 name `ncp-ciphers`.
+  Optional entries are candidates. No negotiation or defaults are inferred.
+  Embedded certificates and keys use the existing material reader.
+- [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)
+  settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and
+  triple-DES encryption types in default ticket, permitted and supported
+  lists. Salt types and MAC truncation are outside this inventory.
+  Enabling `allow_weak_crypto` permits choices without selecting any,
+  so the report explains this limit. Includes are not followed.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - A tar that ends exactly between two of its files looks like a whole one,
@@ -623,6 +639,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
+- Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors
+  and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration
+  at each call, including a known `**` dictionary. Variables used as flags,
+  ambiguous dictionaries and runtime choices give no declaration.
 - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
@@ -664,6 +684,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Java that opens an address is known by a list of what does that in Java
   itself and in well known libraries. A library that isn't in it can connect
   with TLS without being listed.
+- Python follows digest choices across calls, including text values of Enum and
+  StrEnum members and plain data classes with up to 64 required fields annotated
+  str, bytes, bool or int. Generated constructors with defaults or inheritance,
+  argument unpacking and dynamically selected members can leave the choice open.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
 - The source of C is read as C99 or later, where `//` starts a comment.

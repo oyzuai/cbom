@@ -59,10 +59,23 @@ conditions. All conditions on a line must match for that rule to break.
 | `use` | The occurrence has this use: `signature`, `key-exchange`, `hash`, `cipher` or `password`. Use `sign` or `encrypt` when the direction matters. |
 | `evidence` | The evidence is `own-call`, `dependency-call`, `source`, `config`, `linked`, `certificate` or `library-name`. |
 | `ships` | The source join reports `yes`, `dependency` or `not-found`. |
+| `declared_non_security` | `true` selects calls where the author explicitly passed `usedforsecurity=False`. `false` selects places without that declaration, including older reports. |
 | `certificate_check` | TLS checking is `on`, `off` or `hostname-off`. The `off` rule also catches disabled hostname checks. |
 | `path` | The location starts with this literal path, on a path or archive boundary. Include the artifact name, such as `server.jar!/org/example`. |
 
-An absent field used by a rule gives an unknown answer if the other conditions still
+To flag MD5 calls in your code unless the author made this declaration, use
+
+```jsonl
+{"id":"review-md5","because":"Review MD5 calls without a declaration.","algorithm":"MD5","evidence":"own-call","declared_non_security":false}
+```
+
+The declaration is the author's statement. It cannot establish how a digest
+is ultimately used. Built-in rules ignore it. The CycloneDX property
+`oyzu-cbom:occurrence-usedforsecurity` carries the zero-based occurrence
+index and `value: false`. SARIF records `usedforsecurity: false` on that result.
+A changed declaration appears as one gone and one new place in `diff`.
+
+For other fields, an absent field used by a rule gives an unknown answer if the other conditions still
 could match. Older or third-party CBOMs may have fewer fields. A digest alone does
 not show whether it supplies a signature. For `use: password`, a known password
 scheme or explicit password use is evidence. Iteration counts alone leave the

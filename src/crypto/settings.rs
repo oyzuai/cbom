@@ -32,6 +32,7 @@ mod tls_groups;
 mod tomcat;
 mod toml;
 mod tree;
+mod vpn;
 mod web;
 mod wifi;
 mod wildfly;
@@ -60,6 +61,8 @@ pub(super) enum Format {
     Wlan,
     Stunnel,
     Postfix,
+    OpenVpn,
+    Kerberos,
     Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
@@ -201,6 +204,15 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     if name.starts_with("stunnel") && name.ends_with(".conf") {
         return Some(Format::Stunnel);
+    }
+    if matches!(name, "krb5.conf" | "kdc.conf") {
+        return Some(Format::Kerberos);
+    }
+    if name.ends_with(".ovpn")
+        || name.ends_with(".conf")
+            && (path.split('/').any(|part| part == "openvpn") || name.starts_with("openvpn"))
+    {
+        return Some(Format::OpenVpn);
     }
     if name == "main.cf" {
         return Some(Format::Postfix);
@@ -583,6 +595,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Wlan => wifi::windows(reader, &text),
         Format::Stunnel => lines::stunnel(reader, &text),
         Format::Postfix => lines::postfix(reader, &text),
+        Format::OpenVpn => vpn::openvpn(reader, &text),
+        Format::Kerberos => vpn::kerberos(reader, &text),
         Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
         Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
@@ -947,6 +961,9 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
 pub(super) const UNREAD_TEXT: &str = NOT_READ;
 
 pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
+    if is_wireguard(file.bytes) {
+        return known(into, file, Format::Plain, marks);
+    }
     let mut named = None;
     // The body of a key can spell a word by chance.
     let mut inside = false;
@@ -970,7 +987,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
             });
         }
     }
-    if named.is_some() || is_wireguard(file.bytes) {
+    if named.is_some() {
         into.missed(file.path, NOT_READ);
     }
 }

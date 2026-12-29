@@ -62,6 +62,8 @@ pub(super) enum ScopeKind {
     File,
     Class {
         bases: Vec<At>,
+        /// One decorator and ordered required fields of a possible data class.
+        record: Option<Box<(At, Vec<Sym>)>>,
     },
     Function {
         params: Vec<(Sym, Take)>,
@@ -201,6 +203,15 @@ impl Module {
         }
         for scope in &mut self.scopes {
             scope.name = symbol(scope.name);
+            if let ScopeKind::Class {
+                record: Some(record),
+                ..
+            } = &mut scope.kind
+            {
+                for field in &mut record.1 {
+                    *field = symbol(*field);
+                }
+            }
             if let ScopeKind::Function { params, .. } = &mut scope.kind {
                 for (name, _) in params {
                     *name = symbol(*name);
@@ -230,6 +241,17 @@ impl Module {
             + self.lists.len() * 4
             + self.calls.len() * size_of::<Asks>()
             + self.scopes.len() * size_of::<Scope>()
+            + self
+                .scopes
+                .iter()
+                .map(|scope| match &scope.kind {
+                    ScopeKind::Class {
+                        record: Some(record),
+                        ..
+                    } => size_of::<(At, Vec<Sym>)>() + record.1.capacity() * size_of::<Sym>(),
+                    _ => 0,
+                })
+                .sum::<usize>()
             + self.defs.len() * 64
             + self.mentions.len() * size_of::<Mention>()
             + size_of::<Self>()
@@ -415,15 +437,34 @@ impl<'n> Builder<'n> {
                 body,
                 line,
             } => {
-                for decorator in decorators {
-                    self.value(decorator);
-                }
+                let decorators: Vec<_> = decorators.into_iter().map(|d| self.value(d)).collect();
+                // Only plain required fields. Inherited fields, ClassVar,
+                // init=False and custom constructors change argument order.
+                let mut seen = HashSet::new();
+                let record = match decorators.as_slice() {
+                    [decorator] if bases.is_empty() && !body.is_empty() && body.len() <= 64 => body
+                        .iter()
+                        .map(|stmt| match stmt {
+                            Stmt::Typed(Expr::Name(name, _), Expr::Name(ty, _), None)
+                                if matches!(
+                                    self.names.text(*ty),
+                                    "str" | "int" | "bool" | "bytes"
+                                ) && seen.insert(*name) =>
+                            {
+                                Some(*name)
+                            }
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .map(|fields| Box::new((*decorator, fields))),
+                    _ => None,
+                };
                 let bases = bases.into_iter().map(|base| self.value(base)).collect();
                 let scope = self.module.scopes.len() as u32;
                 self.module.scopes.push(Scope {
                     around: self.scope,
                     name,
-                    kind: ScopeKind::Class { bases },
+                    kind: ScopeKind::Class { bases, record },
                     line,
                 });
                 let around = std::mem::replace(&mut self.scope, scope);

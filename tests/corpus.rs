@@ -2188,6 +2188,22 @@ the lists under the table say what is known to go wrong.
          - Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and\n\
          \x20 `clojure.java.shell/sh`, are not read as address or command uses yet. Known\n\
          \x20 cryptographic names in Scala structural method lookups are reported as open.\n\
+         - WireGuard configuration with both `[Interface]` and `[Peer]` identifies\n\
+         \x20 the fixed X25519, ChaCha20-Poly1305 and BLAKE2s suite\n\
+         \x20 ([WireGuard protocol](https://www.wireguard.com/protocol/)).\n\
+         - [OpenVPN 2.6](https://openvpn.net/community-docs/community-articles/openvpn-2-6-manual.html)\n\
+         \x20 profiles (`.ovpn`, OpenVPN `.conf` and distinctive options in plain\n\
+         \x20 `.conf`) report cipher, data-ciphers, data-ciphers-fallback, auth,\n\
+         \x20 tls-version-min, tls-cipher, tls-ciphersuites, dh and ecdh-curve.\n\
+         \x20 List positions start at 1, including the 2.4 name `ncp-ciphers`.\n\
+         \x20 Optional entries are candidates. No negotiation or defaults are inferred.\n\
+         \x20 Embedded certificates and keys use the existing material reader.\n\
+         - [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)\n\
+         \x20 settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and\n\
+         \x20 triple-DES encryption types in default ticket, permitted and supported\n\
+         \x20 lists. Salt types and MAC truncation are outside this inventory.\n\
+         \x20 Enabling `allow_weak_crypto` permits choices without selecting any,\n\
+         \x20 so the report explains this limit. Includes are not followed.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\
@@ -2201,6 +2217,10 @@ the lists under the table say what is known to go wrong.
          - Connections go by lists of libraries and programs. One that isn't in them is\n\
          \x20 only reported if it is given an address with `https:` in a usual way. What\n\
          \x20 package managers and other programs connect to by themselves is not told.\n\
+         - Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors\n\
+         \x20 and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration\n\
+         \x20 at each call, including a known `**` dictionary. Variables used as flags,\n\
+         \x20 ambiguous dictionaries and runtime choices give no declaration.\n\
          - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,\n\
          \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
          \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\
@@ -2242,6 +2262,10 @@ the lists under the table say what is known to go wrong.
          - Java that opens an address is known by a list of what does that in Java\n\
          \x20 itself and in well known libraries. A library that isn't in it can connect\n\
          \x20 with TLS without being listed.\n\
+         - Python follows digest choices across calls, including text values of Enum and\n\
+         \x20 StrEnum members and plain data classes with up to 64 required fields annotated\n\
+         \x20 str, bytes, bool or int. Generated constructors with defaults or inheritance,\n\
+         \x20 argument unpacking and dynamically selected members can leave the choice open.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
          - The source of C is read as C99 or later, where `//` starts a comment.\n\

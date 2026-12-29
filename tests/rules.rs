@@ -2428,3 +2428,84 @@ fn a_combined_certificate_setting_does_not_answer_for_a_place() {
     assert_eq!(row["kept"], 0, "{row}");
     assert_eq!(row["unknown"], 2, "{row}");
 }
+
+#[test]
+fn hash_security_declarations_are_per_call_in_every_report() {
+    let files = Files::new("hash-declarations");
+    let input = files.write("calls.py", "import hashlib\nhashlib.md5()\n");
+    let scan = |format: &str| {
+        let out = program()
+            .args(["scan", "--format", format])
+            .arg(&input)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let old = files.write(
+        "old.json",
+        program().arg("scan").arg(&input).output().unwrap().stdout,
+    );
+    files.write(
+        "calls.py",
+        "import hashlib\nhashlib.md5(usedforsecurity=False)\n",
+    );
+    let new = files.write(
+        "new.json",
+        program().arg("scan").arg(&input).output().unwrap().stdout,
+    );
+    let diff = program()
+        .args(["diff", "--format", "json"])
+        .arg(&old)
+        .arg(&new)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let changes = report["changes"].as_array().unwrap();
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["state"] == "new" && c["usedforsecurity"] == false),
+        "{report}"
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|c| c["state"] == "gone" && c.get("usedforsecurity").is_none()),
+        "{report}"
+    );
+    files.write(
+        "calls.py",
+        "import hashlib\nhashlib.md5(usedforsecurity=False)\nhashlib.md5()\n",
+    );
+    assert!(scan("text").contains("Author declares usedforsecurity=False at 1 listed place"));
+    let sarif: Value = serde_json::from_str(&scan("sarif")).unwrap();
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| r["properties"]["usedforsecurity"] == false)
+            .count(),
+        1,
+        "{sarif}"
+    );
+    let rules = files.write("calls.jsonl",r#"{"id":"declared","because":"Review the declaration.","algorithm":"MD5","declared_non_security":true}
+{"id":"other","because":"Review other uses.","algorithm":"MD5","declared_non_security":false}"#);
+    let bill = files.write(
+        "saved.json",
+        program().arg("scan").arg(&input).output().unwrap().stdout,
+    );
+    for (cmd, file) in [("scan", input), ("check", bill)] {
+        let made = program()
+            .args([cmd, "--format", "json", "--rules"])
+            .arg(&rules)
+            .arg(file)
+            .output()
+            .unwrap();
+        assert_eq!(made.status.code(), Some(3), "{made:?}");
+        let result: Value = serde_json::from_slice(&made.stdout).unwrap();
+        for id in ["declared", "other"] {
+            assert_eq!(rule(&result, id)["broken"], 1, "{result}");
+        }
+    }
+}

@@ -166,6 +166,10 @@ fn report(
                     properties["tls_versions"] = place["versions"].clone();
                 }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
+                if place["usedforsecurity"] == false {
+                    properties["usedforsecurity"] = json!(false);
+                    message.push_str(". The author declares this hash is not for security");
+                }
                 if let Some(description) = description {
                     message = format!("{message}. {description}");
                     properties["generator_for_secrets"] = json!(false);

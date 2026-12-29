@@ -161,7 +161,7 @@ impl Program<'_> {
                     continue;
                 }
                 for (pass, value) in &call.args {
-                    if *pass != Pass::Spread {
+                    if !matches!(pass, Pass::Spread | Pass::Keywords) {
                         changed.extend(self.lists(number, *value));
                     }
                 }
