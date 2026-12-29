@@ -85,7 +85,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut line = 1;
     let mut start = (1, 0);
     let mut last_version_line = None;
-    let mut scopes = vec![(0, Protocols::new())];
+    let mut scopes = vec![(0, ProtocolScope::default())];
     let mut block = 0_usize;
     let mut letters = text.char_indices().peekable();
     let mut stopped = false;
@@ -106,14 +106,15 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     stopped = true;
                     break;
                 }
-                if !protocols(
-                    reader,
-                    &mut scopes.last_mut().unwrap().1,
-                    &words,
-                    start.0,
-                    letter != ';',
-                ) {
-                    directive(reader, &words, start, &mut last_version_line);
+                let scope = &mut scopes.last_mut().unwrap().1;
+                if !protocols(reader, &mut scope.protocols, &words, start.0, letter != ';') {
+                    directive(
+                        reader,
+                        &words,
+                        start,
+                        &mut last_version_line,
+                        &mut scope.included,
+                    );
                 }
                 words.clear();
                 match letter {
@@ -124,7 +125,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                             break;
                         }
                         block += 1;
-                        scopes.push((block, Protocols::new()));
+                        scopes.push((block, ProtocolScope::default()));
                     }
                     '}' if scopes.len() == 1 => {
                         reader.missed("", line, BROKEN);
@@ -183,14 +184,15 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     if !stopped && (!words.is_empty() || scopes.len() > 1) {
-        if !protocols(
-            reader,
-            &mut scopes.last_mut().unwrap().1,
-            &words,
-            start.0,
-            true,
-        ) {
-            directive(reader, &words, start, &mut last_version_line);
+        let scope = &mut scopes.last_mut().unwrap().1;
+        if !protocols(reader, &mut scope.protocols, &words, start.0, true) {
+            directive(
+                reader,
+                &words,
+                start,
+                &mut last_version_line,
+                &mut scope.included,
+            );
             reader.missed("", line, BROKEN);
         }
         stopped = true;
@@ -201,6 +203,12 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
 }
 
 type Protocols = BTreeMap<&'static str, (u32, BTreeSet<&'static str>, bool)>;
+
+#[derive(Default)]
+struct ProtocolScope {
+    protocols: Protocols,
+    included: bool,
+}
 
 fn protocols(
     reader: &mut Reader,
@@ -233,7 +241,11 @@ fn protocols(
     true
 }
 
-fn tell(reader: &mut Reader, block: usize, protocols: Protocols, incomplete: bool) {
+fn tell(reader: &mut Reader, block: usize, scope: ProtocolScope, incomplete: bool) {
+    let ProtocolScope {
+        protocols,
+        included,
+    } = scope;
     if !protocols.is_empty() {
         let caller = reader.caller.take();
         reader.caller = Some(match caller.as_deref() {
@@ -241,7 +253,7 @@ fn tell(reader: &mut Reader, block: usize, protocols: Protocols, incomplete: boo
             None => format!("nginx block {block}"),
         });
         for (name, (line, seen, open)) in protocols {
-            let facts = if open || incomplete {
+            let facts = if open || incomplete || included {
                 TlsVersions::named(seen.iter().copied()).open()
             } else {
                 TlsVersions::list(seen.iter().copied())
@@ -274,6 +286,7 @@ fn directive(
     words: &[String],
     (line, offset): (u32, usize),
     last_version_line: &mut Option<u32>,
+    included: &mut bool,
 ) {
     let Some((name, values)) = words.split_first() else {
         return;
@@ -299,6 +312,7 @@ fn directive(
         "include" => {
             let file = value.rsplit('/').next().unwrap_or(&value);
             if !OWN_FILES.contains(&file) {
+                *included = true;
                 reader.includes(&value, line);
             }
         }

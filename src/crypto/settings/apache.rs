@@ -188,6 +188,12 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             continue;
         }
         match &*known {
+            "include" | "includeoptional" => {
+                let scope = scopes.iter_mut().rev().flatten().next().unwrap();
+                for (_, _, facts, _, _) in scope.directives.iter_mut().flatten() {
+                    *facts = TlsVersions::Open(0);
+                }
+            }
             "sessioncryptopassphrase" | "sessioncryptopassphrasefile" => {
                 secret.get_or_insert(line);
             }
@@ -430,12 +436,20 @@ fn protocols(
     let mut mentioned = std::collections::BTreeSet::new();
     let mut complete = !words.is_empty();
     let mut excluded = 0;
+    let mut missed = None;
     for word in words {
         let (action, protocol) = if let Some(rest) = word.strip_prefix(['+', '-']) {
             (word.as_bytes().first().copied(), rest)
         } else {
             (None, word.as_str())
         };
+        if is_open(protocol) {
+            allowed.clear();
+            excluded = 0;
+            complete = false;
+            missed = Some(CHOSEN);
+            continue;
+        }
         if protocol.eq_ignore_ascii_case("all") {
             complete = action == Some(b'-');
             excluded = 0;
@@ -454,11 +468,7 @@ fn protocols(
             _ => None,
         };
         let Some(version) = version else {
-            return (
-                TlsVersions::named(allowed).open(),
-                mentioned,
-                Some(if is_open(protocol) { CHOSEN } else { UNKNOWN }),
-            );
+            return (TlsVersions::named(allowed).open(), mentioned, Some(UNKNOWN));
         };
         if version == "SSL 2.0" && action != Some(b'-') {
             mentioned.insert(version);
@@ -490,7 +500,7 @@ fn protocols(
             }
         }
     }
-    let (facts, missed) = if complete {
+    let (facts, reason) = if complete {
         if allowed.is_empty() {
             (TlsVersions::List(0), None)
         } else {
@@ -504,7 +514,7 @@ fn protocols(
         };
         (facts.with_exclusions(excluded), Some(LEFT))
     };
-    (facts, mentioned, missed)
+    (facts, mentioned, missed.or(reason))
 }
 
 fn algorithm(reader: &mut Reader, name: &str, value: &str, line: u32) {
