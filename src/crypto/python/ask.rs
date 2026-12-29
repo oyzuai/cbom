@@ -886,7 +886,9 @@ impl Asker<'_, '_> {
                 if matches!(self.program.names.text(*name), "stdin" | "input"))
         });
         let commands = self.program.commands((self.module, number), takes);
-        let settings = self.program.environment((self.module, number), takes);
+        let settings =
+            self.program
+                .environment((self.module, number), takes, self.budget.is_spent());
         self.set(&settings);
         for command in commands {
             match command {

@@ -164,6 +164,8 @@ pub(super) struct Program<'p> {
     /// what it has, such as `os.environ`.
     pub(super) added: HashMap<Gift, Vec<(u32, At)>>,
     pub(super) wholes: HashMap<(u32, At), Rc<Whole>>,
+    /// A dictionary already resolved to one literal setting per pair.
+    pub(super) literal_settings: Option<(u32, At)>,
     /// Lists and dictionaries that code which isn't known can change.
     pub(super) changed: HashSet<(u32, At)>,
     /// Where names are made that can't be told, by file and line.
@@ -225,6 +227,7 @@ impl<'p> Program<'p> {
             more: HashMap::new(),
             added: HashMap::new(),
             wholes: HashMap::new(),
+            literal_settings: None,
             changed: HashSet::new(),
             made: BTreeSet::new(),
             unclear: BTreeSet::new(),
@@ -352,6 +355,7 @@ impl<'p> Program<'p> {
         self.members.clear();
         self.set_known.clear();
         self.wholes.clear();
+        self.literal_settings = None;
         self.variables.clear();
     }
 
