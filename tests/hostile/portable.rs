@@ -236,6 +236,12 @@ fn portable_sidecar_requires_matching_build_in_either_order() {
     let reference = scan("a.zip", &super::zip(&[("a.dll", &dll)]), Limits::default());
     assert!(reference.to_string().contains("SHA-256"));
     assert!(!reference.to_string().contains("Here.cs"));
+    let duplicate = scan(
+        "a.zip",
+        &super::zip(&[("a.dll", &dll), ("one.pdb", &pdb), ("two.pdb", &pdb)]),
+        Limits::default(),
+    );
+    assert_eq!(reference["findings"], duplicate["findings"]);
     for index in [68, 84] {
         let mut mismatch = pdb.clone();
         mismatch[index] ^= 1;
