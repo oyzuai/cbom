@@ -2170,6 +2170,9 @@ the lists under the table say what is known to go wrong.
          \x20 reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of\n\
          \x20 nesting or 128 bytes per field name. Depth-weighted work is bounded and\n\
          \x20 at most 100 errors and a truncation notice are printed. See [validation](docs/output.md).\n\
+         - Plain scan JSON pages list coverage, unread reasons and recorded places.\n\
+         \x20 Each page is at most 16 KiB. Fields longer than 384 bytes are shortened\n\
+         \x20 and marked. Use CycloneDX for full details.\n\
          - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
          \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
          \x20 in properties. See [the output formats](docs/output.md).\n\
@@ -2295,6 +2298,10 @@ the lists under the table say what is known to go wrong.
          \x20 table entries are reference data for review. Build options,\n\
          \x20 provider selection and distribution backports may change availability. A missing\n\
          \x20 row or empty field means unknown. Availability alone never creates a finding.\n\
+         - Offline Windows SYSTEM and SOFTWARE hives are partial. Only the selected\n\
+         \x20 control set, SCHANNEL protocol and cipher switches, FIPS policy and .NET\n\
+         \x20 SchUseStrongCrypto are considered. No transaction log is replayed. Policy\n\
+         \x20 switches alone cannot identify which algorithm an application will choose.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
          - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,\n\
@@ -2333,9 +2340,6 @@ the lists under the table say what is known to go wrong.
          \x20 looked at. Nor is what APFS keeps of older states of the disk, and of which\n\
          \x20 blocks are free. What stands behind the end of a file in its last block is\n\
          \x20 looked at in the file systems of macOS only.\n\
-         - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
-         \x20 and the names that an old Windows program keeps for debugging are not files,\n\
-         \x20 and nothing says that they were not read.\n\
          - Release signing metadata covers Sigstore bundles, cosign signatures and\n\
          \x20 OCI descriptors, including explicit digest names, certificates and log\n\
          \x20 entries. A detached base64 signature alone identifies no algorithm.\n\
@@ -2343,6 +2347,15 @@ the lists under the table say what is known to go wrong.
          \x20 minisign, OpenSSL dgst and GitHub attestation actions. GitLab script\n\
          \x20 commands are read independently of Sigstore identity tokens.\n\
          \x20 These findings do not verify a signature, certificate or log inclusion.\n\
+         - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
+         \x20 and the names that an old Windows program keeps for debugging are not files,\n\
+         \x20 and nothing says that they were not read.\n\
+         - OpenPGP public keys and subkeys, signatures and declared message ciphers are read\n\
+         \x20 in bounded RFC 4880 and RFC 9580 packets, including armor and OpenPGP keybox records.\n\
+         \x20 Public identities use the same public fields as DER and SSH. User IDs are omitted.\n\
+         \x20 The packet reader stops after 8,192 steps, four nested compression levels or 4 MiB\n\
+         \x20 of expanded data. Private packets, encrypted contents and literal payloads remain\n\
+         \x20 unread. Age v1 reports known recipient types only. No signature is verified.\n\
          - For a Windows program or an msi, the certificates and algorithms of a signature\n\
          \x20 are listed. Whether the signature is right is not looked at,\n\
          \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\

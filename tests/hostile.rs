@@ -1,6 +1,32 @@
 //! Artifacts that are broken, or made to break what reads them.
 
 #[test]
+fn scan_json_bounds_escaped_paths_and_preserves_unread_reasons() {
+    let root = folder("json-pages");
+    let nested = root.join("雪".repeat(70)).join("山".repeat(70));
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        nested.join("ignore\u{202e} me.sh"),
+        "sha256sum x\n".repeat(80),
+    )
+    .unwrap();
+    fs::write(root.join("bad\u{202e}.jar"), b"PK\x03\x04").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.len() <= 16384);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains('\u{202e}'));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value["next"].is_number());
+    let rows = value["records"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["shortened"] == true));
+    assert!(rows.iter().any(|r| r["unread"].is_string()));
+}
+
+#[test]
 fn validate_cyclonedx_bounds_work_and_diagnostics() {
     let folder = folder("validate-limits");
     let path = folder.join("bill.json");
@@ -85,6 +111,8 @@ fn merge_rejects_oversized_and_deep_documents() {
 
 mod limit;
 mod made;
+#[path = "hostile/policy.rs"]
+mod policy;
 
 #[test]
 fn check_rejects_large_deep_and_high_work_inputs() {
@@ -1619,6 +1647,124 @@ fn a_key_is_known_across_its_public_encodings_and_places() {
     );
     assert_eq!(state(&clean), "covered");
     assert_eq!(clean["findings"]["cryptography"], json!([]));
+}
+
+#[test]
+fn openpgp_public_inventory_excludes_user_ids() {
+    // The first magnitude byte has its high bit set. It is unsigned here.
+    let mut rsa = vec![0xc6, 141, 4, 0, 0, 0, 0, 1, 4, 0];
+    rsa.extend([0xa5; 128]);
+    rsa.extend([0, 17, 1, 0, 1]);
+    let result = scan("public.gpg", &rsa, Limits::default());
+    assert!(
+        names(&result).contains(&"RSA-1024 public key".to_owned()),
+        "{result}"
+    );
+    assert!(result["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["public_fingerprint"].is_string()));
+    // Fixed, public Ed25519 bytes, the same in a v6 packet and a DER SPKI.
+    let mut stream = vec![0xc6, 42, 6, 0, 0, 0, 0, 27, 0, 0, 0, 32];
+    stream.extend([0x42; 32]);
+    let uid = b"Unpublished Reader <user@example.invalid>";
+    stream.extend([0xcd, uid.len() as u8]);
+    stream.extend(uid);
+    let mut spki = vec![0x30, 42, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 3, 33, 0];
+    spki.extend([0x42; 32]);
+    let fingerprint = |answer: &Value| {
+        answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["type"] == "public-key")
+            .unwrap()["public_fingerprint"]
+            .clone()
+    };
+    let public = scan("same.der", &spki, Limits::default());
+    let answer = scan("keys.gpg", &stream, Limits::default());
+    assert!(names(&answer).contains(&"Ed25519".to_owned()), "{answer}");
+    assert!(fingerprint(&answer).is_string());
+    assert_eq!(fingerprint(&answer), fingerprint(&public));
+    for marker in ["Unpublished", "example.invalid"] {
+        assert!(!answer.to_string().contains(marker))
+    }
+    let mut keybox = vec![0, 0, 0, 12, 1, 1, 0, 0, b'K', b'B', b'X', b'f'];
+    keybox.extend(((stream.len() + 16) as u32).to_be_bytes());
+    keybox.extend([2, 1, 0, 0, 0, 0, 0, 16]);
+    keybox.extend((stream.len() as u32).to_be_bytes());
+    keybox.extend(stream);
+    assert_eq!(
+        fingerprint(&scan("pubring.kbx", &keybox, Limits::default())),
+        fingerprint(&public)
+    );
+}
+
+#[test]
+fn openpgp_packets_and_age_recipients_are_bounded() {
+    for bytes in [
+        &[0xc6, 255, 255, 255, 255, 255][..],
+        &[0xc6, 254, 42],
+        &[0xc8, 224, 0, 224, 0],
+        &[0xc5, 8, 0, 0, 0, 0, 0, 0, 0, 0],
+    ] {
+        let answer = scan("invalid.pgp", bytes, Limits::default());
+        assert!(unread(&answer).contains("OpenPGP"), "{answer}");
+        assert!(names(&answer).is_empty(), "{answer}");
+    }
+    let mut nested = vec![0xcd, 1, 42];
+    for _ in 0..12 {
+        nested = [&[0xc8, nested.len() as u8 + 1, 0][..], &nested].concat();
+    }
+    let answer = scan("nested.pgp", &nested, Limits::default());
+    assert!(unread(&answer).contains("OpenPGP"), "{answer}");
+    let age=b"age-encryption.org/v1\n-> X25519 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-> opaque hidden-recipient\nAA\n--- AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n";
+    let answer = scan("file.age", age, Limits::default());
+    assert!(names(&answer).contains(&"X25519".to_owned()), "{answer}");
+    assert!(!answer.to_string().contains("hidden-recipient"));
+    assert!(unread(&answer).contains("age"));
+}
+
+#[test]
+fn openpgp_armored_and_compressed_signatures() {
+    use base64ct::{Base64, Encoding};
+    use std::io::Write;
+    let signature = [0xc2, 13, 4, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+    let text = format!(
+        "-----BEGIN PGP SIGNATURE-----\nVersion: sample\n\n{}\n-----END PGP SIGNATURE-----\n",
+        Base64::encode(&signature, &mut [0; 32]).unwrap()
+    );
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&signature).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let mut packet = vec![0xc8, (compressed.len() + 1) as u8, 2];
+    packet.extend(compressed);
+    let mut extra = packet.clone();
+    extra[1] += 1;
+    extra.push(0);
+    assert!(unread(&scan("data.gpg", &extra, Limits::default()))
+        .contains("behind a compressed OpenPGP"));
+    for (name, bytes) in [
+        ("file.asc", text.as_bytes()),
+        ("file.pgp", &packet),
+        ("file.sig", &signature),
+    ] {
+        let answer = scan(name, bytes, Limits::default());
+        for choice in ["SHA-256", "RSASSA-PKCS1"] {
+            assert!(names(&answer).contains(&choice.to_owned()), "{answer}");
+        }
+    }
+    let answer = scan(
+        "encrypted.pgp",
+        &[0xd2, 6, 2, 9, 3, 0, 0, 0],
+        Limits::default(),
+    );
+    assert!(
+        names(&answer).contains(&"AES-GCM-256".to_owned()),
+        "{answer}"
+    );
+    assert!(unread(&answer).contains("encrypted OpenPGP"));
 }
 
 #[test]

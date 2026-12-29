@@ -13,6 +13,7 @@ mod cloud;
 mod docker;
 mod dotnet;
 mod haproxy;
+pub(super) mod hive;
 mod iis;
 mod java;
 mod jetty;

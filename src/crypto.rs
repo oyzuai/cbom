@@ -1506,6 +1506,13 @@ impl Cryptography {
                 return Ok(());
             }
         }
+        if file.bytes.starts_with(b"regf")
+            && (file.name().eq_ignore_ascii_case("SYSTEM")
+                || file.name().eq_ignore_ascii_case("SOFTWARE")
+                || file.bytes.get(4..32).is_some_and(|h| h.contains(&0)))
+        {
+            return settings::hive::read(self, file).map_err(Into::into);
+        }
         libraries::read(self, file);
         if self.is_source {
             match file.name() {
@@ -1564,6 +1571,9 @@ impl Cryptography {
         let is_text = matches!(kind, Kind::Text | Kind::Package | Kind::Settings(_));
         if is_text {
             self.text(file.path);
+        }
+        if material::openpgp::read(self, file) {
+            return Ok(());
         }
         if let Some(read) = material::putty(self, file) {
             read?;

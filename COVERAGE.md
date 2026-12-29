@@ -599,6 +599,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of
   nesting or 128 bytes per field name. Depth-weighted work is bounded and
   at most 100 errors and a truncation notice are printed. See [validation](docs/output.md).
+- Plain scan JSON pages list coverage, unread reasons and recorded places.
+  Each page is at most 16 KiB. Fields longer than 384 bytes are shortened
+  and marked. Use CycloneDX for full details.
 - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts
   rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields
   in properties. See [the output formats](docs/output.md).
@@ -724,6 +727,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   table entries are reference data for review. Build options,
   provider selection and distribution backports may change availability. A missing
   row or empty field means unknown. Availability alone never creates a finding.
+- Offline Windows SYSTEM and SOFTWARE hives are partial. Only the selected
+  control set, SCHANNEL protocol and cipher switches, FIPS policy and .NET
+  SchUseStrongCrypto are considered. No transaction log is replayed. Policy
+  switches alone cannot identify which algorithm an application will choose.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
 - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,
@@ -762,9 +769,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   looked at. Nor is what APFS keeps of older states of the disk, and of which
   blocks are free. What stands behind the end of a file in its last block is
   looked at in the file systems of macOS only.
-- What stands between the files that .NET, Bun, Deno or Node pack into a program
-  and the names that an old Windows program keeps for debugging are not files,
-  and nothing says that they were not read.
 - Release signing metadata covers Sigstore bundles, cosign signatures and
   OCI descriptors, including explicit digest names, certificates and log
   entries. A detached base64 signature alone identifies no algorithm.
@@ -772,6 +776,15 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   minisign, OpenSSL dgst and GitHub attestation actions. GitLab script
   commands are read independently of Sigstore identity tokens.
   These findings do not verify a signature, certificate or log inclusion.
+- What stands between the files that .NET, Bun, Deno or Node pack into a program
+  and the names that an old Windows program keeps for debugging are not files,
+  and nothing says that they were not read.
+- OpenPGP public keys and subkeys, signatures and declared message ciphers are read
+  in bounded RFC 4880 and RFC 9580 packets, including armor and OpenPGP keybox records.
+  Public identities use the same public fields as DER and SSH. User IDs are omitted.
+  The packet reader stops after 8,192 steps, four nested compression levels or 4 MiB
+  of expanded data. Private packets, encrypted contents and literal payloads remain
+  unread. Age v1 reports known recipient types only. No signature is verified.
 - For a Windows program or an msi, the certificates and algorithms of a signature
   are listed. Whether the signature is right is not looked at,
   so what has the size of a key, a signature or a sum in the place of one is taken
