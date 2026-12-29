@@ -8,9 +8,9 @@
 //! reach every method of that name.
 
 use super::{
-    archive, ask, asks, by_class, checks, choice, chosen, commands, connecting, curve, is_inside,
-    is_key_builder, is_name, is_piece, is_text, keep_command, kotlin, libraries, library, modes,
-    names, numbers, opened, parse,
+    archive, ask, asks, by_class, checks, choice, chosen, commands, connecting, curve, default_tls,
+    is_inside, is_key_builder, is_name, is_piece, is_text, keep_command, kotlin, libraries,
+    library, modes, names, numbers, opened, parse,
     parse::{is_named, Id, Node, Type, Unit},
     passes, password_derivation, password_use, pbe_spec, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
@@ -479,7 +479,7 @@ fn platform_method(owner: &str, name: &str, arguments: usize) -> bool {
         || made_by(owner, name).is_some()
         || commands::starts(owner, name).is_some()
         || opened(owner, name).is_some()
-        || plain_tls(owner, name).is_some()
+        || default_tls(owner, name).is_some()
         || checks::setting(Some(owner), name, arguments).is_some()
         || name == "<init>" && checks::open_class(owner, None).is_some()
         || (owner, name) == ("java/lang/System", "setProperty")
@@ -573,6 +573,10 @@ const URI_BUILDER_5: &str = "org/apache/hc/core5/net/URIBuilder";
 /// The class that a known call gives back.
 fn made_by(owner: &str, name: &str) -> Option<&'static str> {
     Some(match (owner, name) {
+        (
+            "javax/xml/crypto/dsig/XMLSignatureFactory",
+            "unmarshalXMLSignature" | "newXMLSignature",
+        ) => "javax/xml/crypto/dsig/XMLSignature",
         ("javax/xml/crypto/dsig/XMLSignature", "getSignatureValue") => {
             "javax/xml/crypto/dsig/XMLSignature$SignatureValue"
         }
@@ -952,7 +956,7 @@ impl<'a> Follower<'a> {
         let program = &into.java.program;
         let mut said = BTreeSet::new();
         let mut imports = BTreeSet::new();
-        for import in &unit.imports {
+        for import in unit.imports.iter().filter(|import| !import.is_implicit) {
             let name = program.name(import.path);
             if self.budget.spend(64 + name.len()).is_none() {
                 break;

@@ -455,6 +455,7 @@ pub(super) struct Import {
     pub is_static: bool,
     /// All that is below.
     pub is_all: bool,
+    pub is_implicit: bool,
     /// What the file calls it.
     pub alias: Option<Name>,
 }
@@ -935,6 +936,7 @@ impl<'a> Parser<'a, '_> {
                                 path,
                                 is_static: false,
                                 is_all: true,
+                                is_implicit: true,
                                 alias: None,
                             });
                         }
@@ -950,6 +952,7 @@ impl<'a> Parser<'a, '_> {
                         path,
                         is_static,
                         is_all,
+                        is_implicit: false,
                         alias: None,
                     });
                 }
@@ -980,6 +983,7 @@ impl<'a> Parser<'a, '_> {
                 path,
                 is_static: false,
                 is_all: true,
+                is_implicit: true,
                 alias: None,
             });
         }

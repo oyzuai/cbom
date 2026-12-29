@@ -814,6 +814,7 @@ impl<'a> Parser<'a, '_> {
                 // It can be a class, or something that a package or object has.
                 is_static: false,
                 is_all,
+                is_implicit: false,
                 alias,
             });
             self.takes(b';')?;

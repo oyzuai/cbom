@@ -266,8 +266,8 @@ It also follows fluent methods whose return types are in the table. The class an
 DEX readers use the same owner and member rules for calls and references.
 
 A name in a package of the Java platform is the platform's type. This applies
-to names in the current package, explicit and wildcard imports, qualified and
-nested names, aliases, and types reached through inheritance. The source reader
+to names in the current package, explicit, wildcard, and module imports, qualified
+and nested names, aliases, and types reached through inheritance. The source reader
 reads method bodies in platform source trees. The modules for Kerberos, SASL and
 XML signatures choose their algorithms by themselves or in a document. The
 source reader reports calls that start or use cryptography in these modules as

@@ -945,15 +945,21 @@ fn password_use(
 
 /// A call that uses TLS as the platform has it, without a name for it.
 fn plain_tls(owner: &str, name: &str) -> Option<&'static str> {
+    if owner == "javax/net/ssl/HttpsURLConnection" {
+        // The address can be chosen when it runs. This is only for `https:`, and
+        // so is what is set for all of them, such as who checks the host's name.
+        return Some("HttpsURLConnection");
+    }
+    default_tls(owner, name)
+}
+
+fn default_tls(owner: &str, name: &str) -> Option<&'static str> {
     Some(match (owner, name) {
         ("javax/net/ssl/SSLContext", "getDefault") => "SSLContext.getDefault",
         ("javax/net/ssl/SSLSocketFactory", "getDefault") => "SSLSocketFactory.getDefault",
         ("javax/net/ssl/SSLServerSocketFactory", "getDefault") => {
             "SSLServerSocketFactory.getDefault"
         }
-        // The address can be chosen when it runs. This is only for `https:`, and
-        // so is what is set for all of them, such as who checks the host's name.
-        ("javax/net/ssl/HttpsURLConnection", _) => "HttpsURLConnection",
         _ => return None,
     })
 }
