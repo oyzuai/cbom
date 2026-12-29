@@ -385,8 +385,13 @@ impl Names {
         }
         if object.format() == object::BinaryFormat::Pe {
             let all = calls::imports(file.bytes, file.budget).ok_or(WORK)?;
-            for (library, name, delayed) in all.functions {
-                names.windows(name, &String::from_utf8_lossy(library), delayed, file)?;
+            for import in all.functions {
+                names.windows(
+                    import.name,
+                    &String::from_utf8_lossy(import.library),
+                    import.delayed,
+                    file,
+                )?;
             }
             let libraries: BTreeSet<_> = all.libraries.into_iter().collect();
             let libraries = libraries.into_iter().map(String::from_utf8_lossy);

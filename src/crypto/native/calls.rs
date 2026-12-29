@@ -811,9 +811,15 @@ fn windows_slots<Pe: ImageNtHeaders>(
 #[derive(Default)]
 pub(super) struct Imports<'a> {
     pub libraries: Vec<&'a [u8]>,
-    pub functions: Vec<(&'a [u8], Option<&'a [u8]>, bool)>,
+    pub functions: Vec<Import<'a>>,
     /// Whether something of this could not be read.
     pub is_unclear: bool,
+}
+
+pub(super) struct Import<'a> {
+    pub library: &'a [u8],
+    pub name: Option<&'a [u8]>,
+    pub delayed: bool,
 }
 
 /// Compilers make no longer ones.
@@ -909,17 +915,23 @@ fn imports_of<'a, Pe: ImageNtHeaders>(
                 break;
             };
             let Some(thunk) = next else { break };
-            if thunk.is_ordinal() {
-                found.functions.push((library, None, delayed));
-                continue;
-            }
-            // A hint of two bytes comes first.
-            let name = thunk.address().checked_add(2).and_then(text);
-            budget.spend(name.map_or(MAX_NAME, <[u8]>::len))?;
-            match name {
-                Some(name) => found.functions.push((library, Some(name), delayed)),
-                None => found.is_unclear = true,
-            }
+            let name = if thunk.is_ordinal() {
+                None
+            } else {
+                // A hint of two bytes comes first.
+                let name = thunk.address().checked_add(2).and_then(text);
+                budget.spend(name.map_or(MAX_NAME, <[u8]>::len))?;
+                let Some(name) = name else {
+                    found.is_unclear = true;
+                    continue;
+                };
+                Some(name)
+            };
+            found.functions.push(Import {
+                library,
+                name,
+                delayed,
+            });
         }
     }
     Some(())
