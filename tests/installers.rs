@@ -930,6 +930,76 @@ fn whose() -> Vec<u8> {
     base64(&lines)
 }
 
+/// A PKCS #7 message with separate file and signer digests. The signature
+/// bytes serve only to exercise the format; the scanner does not verify them.
+fn authenticode(length: usize) -> Vec<u8> {
+    let sequence = |parts: &[&[u8]]| part(0x30, &parts.concat());
+    let algorithm = |last| sequence(&[&part(6, &[0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, last])]);
+    let data = sequence(&[&part(6, b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x0f")]);
+    let digest = sequence(&[&algorithm(3), &part(4, &vec![7; length])]);
+    let content = sequence(&[
+        &part(6, b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04"),
+        &part(0xa0, &sequence(&[&data, &digest])),
+    ]);
+    let rsa = sequence(&[&part(6, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01")]);
+    let version = part(2, &[1]);
+    let signer = sequence(&[
+        &version,
+        &sequence(&[&part(0x30, &[]), &version]),
+        &algorithm(2),
+        &rsa,
+        &part(4, &[7; 256]),
+    ]);
+    signed(&sequence(&[
+        &version,
+        &part(0x31, &algorithm(2)),
+        &content,
+        &part(0xa0, &whose()),
+        &part(0x31, &signer),
+    ]))
+}
+
+#[test]
+fn windows_signatures_list_certificates_and_algorithms() {
+    let exe = |signature: &[u8]| {
+        let mut bytes = program();
+        let start = u32::from_le_bytes(*bytes[60..].first_chunk().unwrap()) as usize;
+        let at = start + 24 + if bytes[start + 25] == 2 { 144 } else { 128 };
+        let length = signature.len() + 8;
+        let directory =
+            [bytes.len() as u32, length.next_multiple_of(8) as u32].map(u32::to_le_bytes);
+        bytes[at..at + 8].copy_from_slice(directory.as_flattened());
+        bytes.extend((length as u32).to_le_bytes());
+        bytes.extend([0, 2, 2, 0]);
+        bytes.extend(signature);
+        bytes.resize(bytes.len() + length.next_multiple_of(8) - length, 0);
+        bytes
+    };
+    let msi = |signature: &[u8]| ole(&[("\u{5}DigitalSignature", signature)]);
+    for (name, make) in [
+        ("a.exe", &exe as &dyn Fn(&[u8]) -> Vec<u8>),
+        ("a.msi", &msi),
+    ] {
+        let answer = scan(name, &make(&authenticode(64)));
+        let findings = answer["findings"].to_string();
+        for expected in [
+            "rsa.example",
+            "SHA-512",
+            "SHA-384",
+            "RSASSA-PKCS1",
+            "Authenticode file digest",
+            "PKCS #7 signer",
+        ] {
+            assert!(findings.contains(expected), "{expected}: {answer}");
+        }
+        is_reported(
+            name,
+            &make(&authenticode(63)),
+            "Authenticode digest that could not be read",
+        );
+    }
+}
+
 #[test]
 fn a_signature_of_an_installer_cannot_hide_anything() {
     let msi = |signature: &[u8]| ole(&[("\u{5}DigitalSignature", signature)]);

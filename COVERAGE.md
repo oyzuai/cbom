@@ -648,8 +648,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program
   and the names that an old Windows program keeps for debugging are not files,
   and nothing says that they were not read.
-- Of the signature of a Windows program or an msi only the certificates are listed,
-  not the sums that it is made of. Whether it is right is not looked at (#82),
+- For a Windows program or an msi, the certificates and algorithms of a signature
+  are listed. Whether the signature is right is not looked at,
   so what has the size of a key, a signature or a sum in the place of one is taken
   for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and
   a small private key fits in once it is packed. Nor is anything found that was

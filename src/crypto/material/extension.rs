@@ -1,4 +1,4 @@
-//! Signing metadata in Chrome, Firefox and VS Code extension packages.
+//! Signing metadata in browser and editor extensions and Windows installers.
 
 use super::{
     hash, known_key, message, named, oid, place, plain, public_key, signature, Algorithm,
@@ -17,7 +17,10 @@ pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
         return Some(Format::Crx);
     }
     let name = file.name().to_ascii_lowercase();
-    if name.ends_with(".signature.p7s") {
+    if name.ends_with(".signature.p7s")
+        || file.path.ends_with("!/(signature)")
+        || file.path.ends_with("!/(signature)/DigitalSignature")
+    {
         return is_pkcs7(file.bytes).then_some(Format::Pkcs7);
     }
     let (package, entry) = file.path.rsplit_once("!/")?;
@@ -273,8 +276,17 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
     message.of(INTEGER)?;
     let mut digests = Der(message.of(SET)?);
     let mut content = message.sequence()?;
-    content.of(OID)?;
-    if !content.0.is_empty() {
+    // SpcIndirectDataContent (1.3.6.1.4.1.311.2.1.4) has the digest
+    // of the signed file, independently of how the signer signs that digest.
+    if content.of(OID)? == b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04" {
+        match authenticode(content) {
+            Some(hash) => signed(into, file, hash, "Authenticode file digest"),
+            None => into.missed(
+                file.path,
+                "has an Authenticode digest that could not be read",
+            ),
+        }
+    } else if !content.0.is_empty() {
         into.missed(
             file.path,
             "has a PKCS #7 signature with embedded content that was not read",
@@ -324,6 +336,31 @@ fn pkcs7(into: &mut Cryptography, file: &File) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// Windows uses a sequence directly. CMS can wrap it in an octet string.
+fn authenticode(content: Der<'_>) -> Option<Algorithm> {
+    let value = content.only(0xa0)?;
+    let value = Der(value).only(OCTETS).unwrap_or(value);
+    let mut indirect = one(value, SEQUENCE)?;
+    let mut data = indirect.sequence()?;
+    data.of(OID)?;
+    if !data.0.is_empty() {
+        data.item()?;
+    }
+    let mut info = indirect.sequence()?;
+    let algorithm = digest(&identifier(&mut info)?)?;
+    let length = match algorithm.name {
+        "MD5" => 16,
+        "SHA-1" => 20,
+        "SHA-224" => 28,
+        "SHA-256" => 32,
+        "SHA-384" => 48,
+        "SHA-512" => 64,
+        _ => return None,
+    };
+    (data.0.is_empty() && indirect.0.is_empty() && info.only(OCTETS)?.len() == length)
+        .then_some(algorithm)
 }
 
 fn identifier(der: &mut Der<'_>) -> Option<String> {
