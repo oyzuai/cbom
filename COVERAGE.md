@@ -694,6 +694,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is recognised only in native code, by the names of its
   functions or by its fixed tables. RC4 and X25519 have none.
+- Code sections can supply nearby fixed numbers through A32 MOVW and MOVT,
+  MIPS32 LUI and ORI, PowerPC32 LIS and ORI, and RISC-V LUI and ADDI or
+  RV64 ADDIW. The pairs must be adjacent except for a MIPS return with
+  an ORI delay slot. Thumb and arbitrary register flows are not followed.
+  Shared stream constants alone cannot distinguish ChaCha20 from Salsa20.
 - Of WebAssembly only names, fixed numbers and tables are told, and always that
   there can be more. A module in a script is found in base64, hex, a list of
   numbers or the bytes themselves, also compressed as zlib or gzip. One that was
