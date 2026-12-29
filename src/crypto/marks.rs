@@ -898,7 +898,7 @@ enum Instructions {
 fn unloaded_debug_info(bytes: &[u8]) -> Option<Range<usize>> {
     let object = object::File::parse(bytes).ok()?;
     let section = object.section_by_name(".debug_info")?;
-    let SectionFlags::Elf { sh_flags } = section.flags() else {
+    let SectionFlags::Elf { sh_flags, .. } = section.flags() else {
         return None;
     };
     if sh_flags.contains(object::elf::SHF_ALLOC) {
