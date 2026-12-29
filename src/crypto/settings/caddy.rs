@@ -61,9 +61,38 @@ struct Block<'t> {
     name: Cow<'t, str>,
     line: u32,
     scope: Scope,
-    curves: Option<(u32, Vec<Word<'t>>)>,
-    invalid_curves: bool,
+    transport: Transport<'t>,
     protocols: Protocols,
+}
+
+#[derive(Default)]
+struct Transport<'t> {
+    curves: Option<(u32, Vec<Word<'t>>)>,
+    tls: Option<u32>,
+    skip_verify: Option<u32>,
+    invalid: bool,
+}
+
+impl Transport<'_> {
+    fn tell(self, reader: &mut Reader) {
+        if self.invalid {
+            return;
+        }
+        if let Some(line) = self.tls {
+            reader.tls("tls", line);
+        }
+        if let Some(line) = self.skip_verify {
+            reader.checked(
+                Checks::Off,
+                "tls_insecure_skip_verify",
+                line,
+                Evidence::Config,
+            );
+        }
+        if let Some((line, args)) = self.curves {
+            list(reader, "tls_curves", &args, line, false);
+        }
+    }
 }
 
 struct Protocols {
@@ -355,13 +384,11 @@ fn read_file(reader: &mut Reader, text: &str) {
                         .last_mut()
                         .filter(|block| block.scope == Scope::Proxy)
                     {
-                        proxy.curves = block.curves;
+                        proxy.transport = block.transport;
                     }
                 }
                 Some(block) => {
-                    if let Some((line, args)) = block.curves {
-                        list(reader, "tls_curves", &args, line, false);
-                    }
+                    block.transport.tell(reader);
                     block.protocols.tell(reader);
                 }
                 None => reader.missed_at("", line, BROKEN),
@@ -378,23 +405,33 @@ fn read_file(reader: &mut Reader, text: &str) {
         if opens {
             words.pop();
         }
-        if let Some(block) = blocks.last_mut().filter(|block| block.scope == Scope::Http) {
+        if let Some(transport) = blocks
+            .last_mut()
+            .filter(|block| block.scope == Scope::Http)
+            .map(|block| &mut block.transport)
+        {
             match words.first().map(|word| &*word.text) {
-                Some("tls_curves") if opens || words.len() == 1 => {
-                    reader.missed_at("tls_curves", line, BROKEN);
-                    block.curves = None;
-                    block.invalid_curves = true;
+                Some(name @ ("tls" | "tls_insecure_skip_verify" | "tls_curves"))
+                    if opens || (name == "tls_curves") == (words.len() == 1) =>
+                {
+                    reader.missed_at(name, line, BROKEN);
+                    transport.invalid = true;
                     if !opens {
                         continue;
                     }
                 }
+                Some("tls") => transport.tls = Some(line),
+                Some("tls_insecure_skip_verify") => transport.skip_verify = Some(line),
                 Some("tls_curves") => {
-                    if !block.invalid_curves {
-                        block.curves = Some((line, words.split_off(1)));
-                    }
+                    transport.curves = Some((line, words.split_off(1)));
                     continue;
                 }
-                Some(name) if name == "import" || variable(name) => block.curves = None,
+                Some(name) if name == "import" || variable(name) => {
+                    *transport = Transport {
+                        invalid: transport.invalid,
+                        ..Transport::default()
+                    };
+                }
                 _ => {}
             }
         }
@@ -405,7 +442,7 @@ fn read_file(reader: &mut Reader, text: &str) {
             .filter(|block| block.scope == Scope::Proxy)
         {
             if matches!(name, "transport" | "import") || variable(name) {
-                proxy.curves = None;
+                proxy.transport = Transport::default();
             }
         }
         if let Some(block) = blocks
@@ -502,8 +539,7 @@ fn read_file(reader: &mut Reader, text: &str) {
                 name,
                 line,
                 scope,
-                curves: None,
-                invalid_curves: false,
+                transport: Transport::default(),
                 protocols: Protocols::default(),
             });
             saw_block = true;
@@ -553,7 +589,8 @@ fn directive(
             }
             Scope::Tls
         }
-        (Scope::Http, "tls_curves") | (Scope::Tls, "protocols") => Scope::Deferred,
+        (Scope::Http, "tls" | "tls_insecure_skip_verify" | "tls_curves")
+        | (Scope::Tls, "protocols") => Scope::Deferred,
         (Scope::Tls | Scope::Global, "key_type") | (Scope::Tls, "curves" | "ciphers") => {
             list(reader, name, args, line, opens);
             Scope::Other
@@ -614,16 +651,6 @@ fn directive(
         (Scope::Proxy, "dynamic") => {
             reader.missed_at(name, line, "takes Caddy upstream addresses from a module");
             Scope::Deferred
-        }
-        (Scope::Http, "tls" | "tls_insecure_skip_verify") => {
-            if opens || !args.is_empty() {
-                reader.missed_at(name, line, BROKEN);
-            } else if name == "tls" {
-                reader.tls(name, line);
-            } else {
-                reader.checked(Checks::Off, name, line, Evidence::Config);
-            }
-            Scope::Other
         }
         (Scope::Http, name) if name.starts_with("tls_") || name == "network_proxy" => {
             reader.missed_at(name, line, "sets a Caddy TLS option that is not read yet");

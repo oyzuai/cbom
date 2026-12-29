@@ -414,7 +414,14 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                 };
                 properties.push(property(key, &entry.to_string()));
             }
-            if let Some(from) = first["groups_from"].as_str() {
+            let sources: BTreeSet<_> = uses
+                .iter()
+                .flat_map(|(.., finding)| {
+                    ["groups_from", "runtime_groups_from"].map(|key| &finding[key])
+                })
+                .filter_map(Value::as_str)
+                .collect();
+            for from in sources {
                 properties.push(property("groups-from", from));
             }
             let kind = first["name"].as_str().unwrap_or_default().to_lowercase();
@@ -427,7 +434,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                     .iter()
                     .map(|word| property("version-allowed", word)),
             );
-            let (groups, suites) = (all("groups"), all("suites"));
+            let mut groups = all("groups");
+            groups.extend(all("runtime_groups"));
+            let suites = all("suites");
             let allowed: BTreeSet<_> = uses
                 .iter()
                 .filter(|(.., finding)| finding["groups_usage"] == "allowed")

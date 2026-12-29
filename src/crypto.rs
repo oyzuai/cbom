@@ -364,16 +364,22 @@ impl Finding {
                 out[key] = json!(value);
             }
         }
-        // What is set takes the place of what a program does by itself.
-        let (groups, from) = if !self.set_groups.is_empty() {
-            (&self.set_groups, "config")
-        } else if self.key_exchange_defaults.values().any(|entry| {
+        let runtime_source = if self.key_exchange_defaults.values().any(|entry| {
             let status = entry["status"].as_str().unwrap_or_default();
             status.starts_with(knowledge::key_exchange::BUILD)
         }) {
-            (&self.groups, "build")
+            "build"
         } else {
-            (&self.groups, "default")
+            "default"
+        };
+        let (groups, from) = if self.set_groups.is_empty() {
+            (&self.groups, runtime_source)
+        } else {
+            if !self.groups.is_empty() {
+                out["runtime_groups"] = json!(self.groups);
+                out["runtime_groups_from"] = json!(runtime_source);
+            }
+            (&self.set_groups, "config")
         };
         for (key, values) in [
             ("functions", &self.functions),
@@ -418,8 +424,7 @@ impl Finding {
                 .values()
                 .cloned()
                 .map(|mut entry| {
-                    let configured = !self.set_groups.is_empty()
-                        || (entry["role"] == "client" && client_kex)
+                    let configured = (entry["role"] == "client" && client_kex)
                         || (entry["role"] == "server" && server_kex);
                     if configured
                         && (entry["status"] == knowledge::key_exchange::DEFAULT
