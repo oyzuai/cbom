@@ -1558,6 +1558,15 @@ impl Cryptography {
         java::runtime::options(self, file)?;
         let kind = match kind(file) {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
+            Kind::Other(_) | Kind::Text | Kind::Unknown
+                if java::clojure::matches(file.name())
+                    && (self.is_source
+                        || (file.path.contains(".jar!/")
+                            && file.name() != "deps.edn"
+                            && file.name() != "project.clj")) =>
+            {
+                Kind::JavaSource
+            }
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
             Kind::Other(_)

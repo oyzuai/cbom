@@ -90,7 +90,7 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that puts names together | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – | – |
 | Java | Jar that puts names together, for Java 8 | Yes | 3 of 3 | 2 of 2 | – | 1 of 1 | – | – | – | – | – |
 | Java | Jar without cryptography | Yes | – | – | – | – | – | – | – | – | – |
-| Clojure | Jar with Clojure source only | **No**, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
+| Clojure | Jar with Clojure source only | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 JCA factory | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
@@ -330,8 +330,6 @@ the lists under the table say what is known to go wrong.
 
 ## Not found
 
-- SHA-512. The source in the jar has no compiled class.
-  In: Clojure (Jar with Clojure source only).
 - DES-ECB. This compiler uses Groovy call-site arrays.
   In: Groovy (Groovy 2.5.23 JCA factory); Groovy (Groovy 2.5.23 interpolated cipher name); Groovy (Groovy 3.0.22 JCA factory); Groovy (Groovy 3.0.22 interpolated cipher name).
 - EC-P-192. This compiler uses Groovy call-site arrays.
@@ -469,7 +467,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala | Jars with JVM classes | **Started** | **Started** |
 | Groovy | Jars with JVM classes, including the two call-site formats | **Started** | **Started** |
-| Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
+| Clojure | Jars with ahead-of-time JVM classes or Clojure source | **Started** | **Started** |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Third-party .NET cryptography calls | Assembly references | **Started** | **Started** |
 | F# | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
@@ -738,6 +736,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   switches alone cannot identify which algorithm an application will choose.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
+- Clojure 1.12 source and source-only jars follow direct Java calls,
+  imports and literal names. Only executable forms in project.clj and
+  literal alias eval options in deps.edn are considered. Macros, Vars,
+  reader tags and unresolved receivers can leave the answer partial.
 - Scala 2.13 and 3 source and sbt scripts follow direct Java factories,
   named constructors, simple val bindings and one known substitution.
   Unresolved interpolations, macros, implicit calls and structural dispatch
