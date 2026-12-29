@@ -1592,6 +1592,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             into.missed(&items.path, PROJECT_MEMBERSHIP);
         }
     }
+    all.activate_bodies(into);
     let unread_projects: BTreeSet<_> = all
         .unread_inputs
         .iter()
@@ -1606,7 +1607,6 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             && std::iter::successors(Some(scope), |&at| (!at.is_empty()).then(|| folder(at)))
                 .any(|at| unread_projects.contains(at))
     };
-    all.activate_bodies(into);
     for source in all
         .sources
         .iter_mut()
