@@ -30,6 +30,20 @@ fn portable_pdb_cli_uses_only_supplied_symbols_in_either_order() {
     assert!(!scan(&["app.dll"]).contains("Here.cs"));
     for symbols in ["secret.pdb", "package.snupkg"] {
         for args in [["app.dll", symbols], [symbols, "app.dll"]] {
+            let page = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+                .current_dir(&dir)
+                .args(["scan", "--format", "json"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(page.status.success() && page.stderr.is_empty(), "{page:?}");
+            let json: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+            assert_eq!(json["records"][0]["artifact"], args[0]);
+            assert!(json["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == "SHA-256"));
             let csv = scan(&args);
             assert!(
                 csv.find(args[0]).unwrap() < csv.find(args[1]).unwrap(),

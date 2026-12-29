@@ -689,6 +689,13 @@ fn all_of_an_rpm_package_is_shown() {
         is_found("a.rpm", &rpm(&none, &none, &files));
     }
     is_covered("a.rpm", &rpm(&none, &none, &xz(&plain)));
+    let signature = [0xc2, 13, 4, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+    let pgp = header(&[(268, 7, signature.len() as u32, &signature)]);
+    let answer = scan("test.rpm", &rpm(&pgp, &none, &plain));
+    assert!(
+        answer["findings"].to_string().contains("RSASSA-PKCS1"),
+        "{answer}"
+    );
     let signed = header(&[(268, 7, 64, &[7; 64])]);
     is_reported("a.rpm", &rpm(&signed, &none, &plain), "(signature)/rsa");
     let script = b"openssl dgst -md5 a\0";

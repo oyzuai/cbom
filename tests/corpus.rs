@@ -2170,6 +2170,9 @@ the lists under the table say what is known to go wrong.
          \x20 reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of\n\
          \x20 nesting or 128 bytes per field name. Depth-weighted work is bounded and\n\
          \x20 at most 100 errors and a truncation notice are printed. See [validation](docs/output.md).\n\
+         - Plain scan JSON pages list coverage, unread reasons and recorded places.\n\
+         \x20 Each page is at most 16 KiB. Fields longer than 384 bytes are shortened\n\
+         \x20 and marked. Use CycloneDX for full details.\n\
          - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
          \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
          \x20 in properties. See [the output formats](docs/output.md).\n\
@@ -2348,6 +2351,12 @@ the lists under the table say what is known to go wrong.
          - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
          \x20 and the names that an old Windows program keeps for debugging are not files,\n\
          \x20 and nothing says that they were not read.\n\
+         - OpenPGP public keys and subkeys, signatures and declared message ciphers are read\n\
+         \x20 in bounded RFC 4880 and RFC 9580 packets, including armor and OpenPGP keybox records.\n\
+         \x20 Public identities use the same public fields as DER and SSH. User IDs are omitted.\n\
+         \x20 The packet reader stops after 8,192 steps, four nested compression levels or 4 MiB\n\
+         \x20 of expanded data. Private packets, encrypted contents and literal payloads remain\n\
+         \x20 unread. Age v1 reports known recipient types only. No signature is verified.\n\
          - For a Windows program or an msi, the certificates and algorithms of a signature\n\
          \x20 are listed. Whether the signature is right is not looked at,\n\
          \x20 so what has the size of a key, a signature or a sum in the place of one is taken\n\

@@ -224,7 +224,11 @@ impl Header {
         out.pay(bytes.len() + 1)?;
         if !bytes.is_empty() {
             let name = format!("(signature)/{name}");
-            out.missed(&name, super::SIGNATURE);
+            if matches!(tag, 266 | 267 | 268 | 278 | 1002 | 1005 | 1006) {
+                out.file(&name, &mut &bytes[..]);
+            } else {
+                out.missed(&name, super::SIGNATURE);
+            }
         }
         Ok(())
     }
