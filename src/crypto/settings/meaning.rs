@@ -732,7 +732,7 @@ impl Reader<'_, '_> {
                 || value
                     .split_whitespace()
                     .filter_map(java::option)
-                    .any(|(_, value)| has_tls_address(value))
+                    .any(|(name, value)| is_ssl_mode(name) || has_tls_address(value))
                 || word_or_group(value.as_bytes()).is_some()
             {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
@@ -1408,7 +1408,7 @@ impl One<'_, '_> {
     }
 
     fn is_ssl_mode(&self) -> bool {
-        self.low.ends_with("sslmode")
+        is_ssl_mode(self.low)
     }
 
     fn is_protocol(&self) -> bool {
@@ -1842,6 +1842,20 @@ pub(super) fn low(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let last = last.chars().filter(char::is_ascii_alphanumeric);
     last.collect::<String>().to_ascii_lowercase()
+}
+
+/// Check the normalized suffix without copying a potentially long name.
+fn is_ssl_mode(name: &str) -> bool {
+    let mut suffix = name
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte != b'/')
+        .filter(u8::is_ascii_alphanumeric);
+    b"sslmode".iter().rev().all(|wanted| {
+        suffix
+            .next()
+            .is_some_and(|byte| byte.eq_ignore_ascii_case(wanted))
+    })
 }
 
 /// A name with those it is in, in the same way.
