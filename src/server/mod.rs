@@ -255,7 +255,10 @@ fn ask(plan: Plan, target: &Target, hello: &[u8], stream: &mut Stream) -> Probe<
         return probe;
     }
     let response = reply::read(&mut *stream, offer, plan.read_certificates, name.is_some());
-    probe.got_certificate = !response.chain.is_empty();
+    probe.got_certificate = response
+        .chain
+        .iter()
+        .any(|certificate| certificate.gaps.iter().all(Option::is_none));
     probe.stop = match response.gap {
         Some(Failure::Transport(stop)) => Some(stop),
         Some(Failure::Limit(_)) => Some(Stop::ReplyLimit),

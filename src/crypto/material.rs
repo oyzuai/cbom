@@ -57,6 +57,8 @@ struct Der<'a>(&'a [u8]);
 pub(crate) struct ServerCertificate {
     pub(crate) fingerprint: String,
     pub(crate) public_fingerprint: Option<String>,
+    pub(crate) key_algorithm: Option<Algorithm>,
+    pub(crate) rsa_pss_digests: [bool; 2],
     pub(crate) algorithms: Vec<String>,
     pub(crate) gaps: [Option<&'static str>; 3],
 }
@@ -64,6 +66,7 @@ pub(crate) struct ServerCertificate {
 /// Keep only cryptographic evidence from a certificate presented by a peer.
 pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
     let certificate = Certificate::read(der, &Budget::of(1 << 17))?.ok()?;
+    let key_algorithm = certificate.key.algorithm.as_ref().ok().copied();
     let mut algorithms = certificate
         .signature
         .iter()
@@ -71,15 +74,7 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
         .copied()
         .map(Algorithm::full_name)
         .collect::<Vec<_>>();
-    algorithms.extend(
-        certificate
-            .key
-            .algorithm
-            .as_ref()
-            .ok()
-            .copied()
-            .map(Algorithm::full_name),
-    );
+    algorithms.extend(key_algorithm.map(Algorithm::full_name));
     algorithms.sort_unstable();
     algorithms.dedup();
     let unread_algorithm = certificate.signature.is_err()
@@ -88,6 +83,8 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
     let unknown_curve = certificate.key.unknown_curve();
     Some(ServerCertificate {
         fingerprint: crate::contents::sha256(der),
+        key_algorithm: key_algorithm.filter(|_| certificate.key.fingerprint.is_some()),
+        rsa_pss_digests: certificate.rsa_pss_digests,
         public_fingerprint: certificate
             .key
             .fingerprint
@@ -95,8 +92,7 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
         algorithms,
         gaps: [
             unknown_curve.then_some("certificate has an elliptic curve that is not known"),
-            certificate
-                .chrome_unread
+            (certificate.chrome_unread || !certificate.signature_framed)
                 .then_some("certificate has extensions or a signature that could not be read"),
             unread_algorithm.then_some("some certificate algorithms or keys could not be read"),
         ],
@@ -394,6 +390,37 @@ fn certificate_key(mut spki: Der) -> Option<KeyInfo> {
     Some(key)
 }
 
+fn rsa_pss_digests(mut spki: Der) -> Option<[bool; 2]> {
+    use pkcs1::der::asn1::AnyRef;
+
+    let mut identifier = spki.sequence()?;
+    identifier.of(OID)?;
+    if identifier.0.is_empty() {
+        return Some([true; 2]);
+    }
+    let parameters = pkcs1::RsaPssParams::from_der(identifier.0).ok()?;
+    let mask = parameters.mask_gen.parameters?;
+    let mgf1 = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.8");
+    if parameters.mask_gen.oid != mgf1
+        || [parameters.hash, mask].iter().any(|identifier| {
+            identifier
+                .parameters
+                .is_some_and(|value| value != AnyRef::NULL)
+        })
+    {
+        return None;
+    }
+    Some(
+        [
+            (ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1"), 32),
+            (ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2"), 48),
+        ]
+        .map(|(digest, salt)| {
+            parameters.hash.oid == digest && mask.oid == digest && parameters.salt_len <= salt
+        }),
+    )
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Certificate {
     subject: String,
@@ -405,6 +432,10 @@ pub(super) struct Certificate {
     not_after: Option<String>,
     key: KeyInfo,
     signature: Result<Vec<Algorithm>, String>,
+    #[serde(skip)]
+    signature_framed: bool,
+    #[serde(skip)]
+    rsa_pss_digests: [bool; 2],
     pub(super) chrome: Option<chrome::Details>,
     chrome_unread: bool,
 }
@@ -415,6 +446,7 @@ impl Certificate {
         let mut certificate = top.sequence()?;
         let mut body = certificate.sequence()?;
         let mut outer = certificate.sequence()?;
+        let outer_identifier = outer.0;
         let outer_id = outer.of(OID)?;
         let signed = certificate.of(BITS)?;
         if !top.0.is_empty() || !certificate.0.is_empty() {
@@ -433,6 +465,20 @@ impl Certificate {
         }
         let key = certificate_key(spki)?;
         let signature = signature(&oid(outer_id)?);
+        let mut parameters = outer;
+        let signature_framed = matches!(signed, [0, _, ..])
+            && inner.0 == outer_identifier
+            && chrome::valid_oid(outer_id)
+            && (parameters.0.is_empty() || parameters.item().is_some() && parameters.0.is_empty());
+        let rsa_pss_digests = if key
+            .algorithm
+            .as_ref()
+            .is_ok_and(|key| key.name == "RSASSA-PSS")
+        {
+            rsa_pss_digests(spki).unwrap_or_default()
+        } else {
+            [false; 2]
+        };
         let ecdsa = signature
             .as_ref()
             .is_ok_and(|algorithms| algorithms.iter().any(|algorithm| algorithm.name == "ECDSA"));
@@ -473,6 +519,8 @@ impl Certificate {
             not_after: time(to),
             key,
             signature,
+            signature_framed,
+            rsa_pss_digests,
             chrome,
             chrome_unread,
         }))

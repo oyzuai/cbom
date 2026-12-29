@@ -224,6 +224,13 @@ fn flight(
     let key = reader.body(len)?;
     let (group, signature) = key_exchange(&key, offer, parsed.suite)
         .ok_or(Failure::Bad("invalid ECDHE ServerKeyExchange"))?;
+    if !out
+        .chain
+        .first()
+        .is_some_and(|leaf| supports_signature(leaf, signature))
+    {
+        return Err(Failure::Bad("invalid ECDHE ServerKeyExchange"));
+    }
     reader.input.check()?;
     if let Some(selected) = out.selected.as_mut() {
         selected.group = Some(group);
@@ -384,6 +391,19 @@ fn key_exchange(body: &[u8], offer: Offer, suite: u16) -> Option<(u16, u16)> {
         return None;
     }
     Some((group, signature))
+}
+
+fn supports_signature(leaf: &ServerCertificate, signature: u16) -> bool {
+    let Some(key) = leaf.key_algorithm else {
+        return false;
+    };
+    match (signature, key.name) {
+        (0x0401 | 0x0501 | 0x0804 | 0x0805, "RSA") | (0x0807, "Ed25519") => true,
+        (0x0403 | 0x0503, "EC") => matches!(key.parameter, Some("P-256" | "P-384")),
+        (0x0809, "RSASSA-PSS") => leaf.rsa_pss_digests[0],
+        (0x080a, "RSASSA-PSS") => leaf.rsa_pss_digests[1],
+        _ => false,
+    }
 }
 
 fn certificate_request(body: &[u8]) -> Option<()> {

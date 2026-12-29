@@ -227,7 +227,8 @@ fn read_broadcasts(reader: impl io::Read) -> io::Result<BTreeSet<Ipv4Addr>> {
     for line in routes.lines().map(str::trim) {
         if let Some(ip) = line.strip_prefix("|-- ") {
             address = ip.parse().ok();
-        } else if line.ends_with(" BROADCAST") {
+        } else if line.starts_with('/') && line.split_ascii_whitespace().nth(2) == Some("BROADCAST")
+        {
             let ip = address.ok_or_else(|| io::Error::other("invalid broadcast route"))?;
             broadcasts.insert(ip);
         }
