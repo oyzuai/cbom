@@ -2293,8 +2293,7 @@ impl<'a> Follower<'a> {
                 Some((known.kinds[receiver as usize], import))
             });
             if let Some((kind, import)) = fallback {
-                return if enclosing.is_none() && self.can_rule_out_member(program, at, about, kind)
-                {
+                return if self.can_rule_out_member(program, at, about, kind, enclosing.is_some()) {
                     Target::Outside(import)
                 } else {
                     Target::UnresolvedImport(Vec::new())
@@ -2334,14 +2333,23 @@ impl<'a> Follower<'a> {
         Target::Methods(if suiting.is_empty() { fits } else { suiting }, possible)
     }
 
-    fn can_rule_out_member(&self, program: &Program, at: At, call: &Call, kind: Kind) -> bool {
+    fn can_rule_out_member(
+        &self,
+        program: &Program,
+        at: At,
+        call: &Call,
+        kind: Kind,
+        check_receiver_methods: bool,
+    ) -> bool {
         let (Kind::Of(class, 0) | Kind::Class(class)) = kind else {
             return false;
         };
-        let count = self.unit(at.0).list(call.arguments).len();
+        let unit = self.unit(at.0);
+        let count = unit.list(call.arguments).len();
+        let name = program.name(call.name);
         if call.has_outer_receiver
             || matches!(
-                (program.name(call.name), count),
+                (name, count),
                 ("equals", 1)
                     | (
                         "clone"
@@ -2367,7 +2375,16 @@ impl<'a> Follower<'a> {
                         && !self.all.fields.contains_key(&(*class, call.name))
                 })
         };
-        is_read(class)
+        let is_class_literal = unit.is_kotlin
+            && call
+                .receiver
+                .is_some_and(|on| matches!(unit.node(on), Node::Class(_)));
+        let no_member = if is_class_literal {
+            (name, count) != ("isInstance", 1)
+        } else {
+            (!check_receiver_methods || self.methods(class, call.name).is_empty()) && is_read(class)
+        };
+        no_member
             && self
                 .all
                 .around(at)
