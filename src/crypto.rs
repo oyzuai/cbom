@@ -194,7 +194,34 @@ impl WorkValue {
 }
 
 type WorkParameters = Box<[(&'static str, WorkValue)]>;
-type PlaceKey = (Occurrence, WorkParameters);
+// Keep declarations in the key so that two calls on the same line can disagree.
+// The untagged work array remains readable from earlier saved layers.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum CallParameters {
+    Work(#[serde(deserialize_with = "work")] WorkParameters),
+    Hash { usedforsecurity: bool },
+}
+
+impl CallParameters {
+    fn work(&self) -> &[(&'static str, WorkValue)] {
+        match self {
+            Self::Work(values) => values,
+            Self::Hash { .. } => &[],
+        }
+    }
+
+    fn declared_non_security(&self) -> bool {
+        matches!(
+            self,
+            Self::Hash {
+                usedforsecurity: false
+            }
+        )
+    }
+}
+
+type PlaceKey = (Occurrence, CallParameters);
 
 /// The use of an algorithm at this place. A digest with no known destination
 /// does not tell whether those bytes are later used as a signature.
@@ -392,8 +419,7 @@ enum SavedFacts {
 fn places<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<PlaceKey, PlaceFacts>, D::Error> {
-    let saved: Vec<((Occurrence, SavedWork), SavedFacts)> =
-        serde::Deserialize::deserialize(deserializer)?;
+    let saved: Vec<(PlaceKey, SavedFacts)> = serde::Deserialize::deserialize(deserializer)?;
     Ok(saved
         .into_iter()
         .map(|((place, work), facts)| {
@@ -404,7 +430,7 @@ fn places<'de, D: serde::Deserializer<'de>>(
                     ..PlaceFacts::default()
                 },
             };
-            ((place, work.0), facts)
+            ((place, work), facts)
         })
         .collect())
 }
@@ -445,7 +471,7 @@ impl Places {
     ) -> bool {
         self.add_with_work(
             place,
-            Box::default(),
+            CallParameters::Work(Box::default()),
             PlaceFacts {
                 checks,
                 ..PlaceFacts::default()
@@ -456,20 +482,20 @@ impl Places {
     }
 
     fn size(place: &Occurrence, work: &[(&'static str, WorkValue)]) -> usize {
-        place.size() + size_of::<WorkParameters>() + size_of::<PlaceFacts>() + size_of_val(work)
+        place.size() + size_of::<CallParameters>() + size_of::<PlaceFacts>() + size_of_val(work)
     }
 
     fn add_with_work(
         &mut self,
         mut place: Occurrence,
-        work: WorkParameters,
+        work: CallParameters,
         facts: PlaceFacts,
         kept: &mut usize,
         dotnet: Option<&mut dotnet::Files>,
     ) -> bool {
         self.checks = self.checks.max(facts.checks);
         place.limit_text();
-        let size = Self::size(&place, &work);
+        let size = Self::size(&place, work.work());
         let key = (place, work);
         // The first few are what a reader needs most.
         if let Some(known) = self.all.get_mut(&key) {
@@ -517,7 +543,7 @@ impl Places {
             let mut retained = BTreeMap::new();
             for ((place, work), facts) in self.all.iter().filter(|(key, _)| !visible.contains(key))
             {
-                let password = work.iter().any(|(key, _)| *key == "scheme");
+                let password = work.work().iter().any(|(key, _)| *key == "scheme");
                 let key = (
                     &place.location,
                     place.evidence,
@@ -525,13 +551,14 @@ impl Places {
                     facts.versions,
                     facts.uses,
                     password,
+                    work.declared_non_security(),
                 );
                 *retained.entry(key).or_insert(0_usize) += 1;
             }
             out["retained"] = retained
                 .into_iter()
                 .map(
-                    |((location, evidence, checks, versions, uses, password), count)| {
+                    |((location, evidence, checks, versions, uses, password, declared), count)| {
                         let mut value =
                             json!({"location":location,"evidence":evidence.word(),"count":count});
                         if let Some(word) = checks.word() {
@@ -546,6 +573,9 @@ impl Places {
                                 .copied()
                                 .filter(|word| uses & use_bit(word) != 0)
                                 .collect::<Vec<_>>());
+                        }
+                        if declared {
+                            value["usedforsecurity"] = json!(false);
                         }
                         if password {
                             value["password"] = json!(true);
@@ -583,6 +613,10 @@ impl Places {
                 // Older kept layers can have group functions without place use.
                 out["uses"] = Value::Null;
             }
+            if work.declared_non_security() {
+                out["usedforsecurity"] = json!(false);
+            }
+            let work = work.work();
             if !work.is_empty() {
                 let parameters: serde_json::Map<_, _> = work
                     .iter()
@@ -1046,10 +1080,13 @@ impl Cryptography {
         finding
             .functions
             .extend(function.filter(|function| *function != "signature"));
-        if !finding
-            .aot_places
-            .add_with_work(place, Box::default(), facts, &mut self.aot_kept, None)
-        {
+        if !finding.aot_places.add_with_work(
+            place,
+            CallParameters::Work(Box::default()),
+            facts,
+            &mut self.aot_kept,
+            None,
+        ) {
             self.missed(&path, MORE_AOT_PLACES);
         }
     }
@@ -1064,7 +1101,7 @@ impl Cryptography {
                 uses: use_bit("password"),
                 ..PlaceFacts::default()
             },
-            Box::default(),
+            CallParameters::Work(Box::default()),
         )
     }
 
@@ -1090,7 +1127,7 @@ impl Cryptography {
                 versions,
                 ..PlaceFacts::default()
             },
-            Box::default(),
+            CallParameters::Work(Box::default()),
         )
     }
 
@@ -1137,13 +1174,20 @@ impl Cryptography {
         told.caller = told.caller.as_deref().map(shown);
         let mut previous = PlaceFacts::default();
         if let Some(finding) = self.findings.get_mut(&algorithm.without_use()) {
-            let key = (told, WorkParameters::default());
+            let key = (told, CallParameters::Work(Box::default()));
             if let Some(facts) = finding.places.all.remove(&key) {
                 previous = facts;
-                self.kept = self.kept.saturating_sub(Places::size(&key.0, &key.1));
+                self.kept = self.kept.saturating_sub(Places::size(&key.0, key.1.work()));
             }
         }
-        self.add_place(algorithm, None, place, &BTreeSet::new(), previous, work);
+        self.add_place(
+            algorithm,
+            None,
+            place,
+            &BTreeSet::new(),
+            previous,
+            CallParameters::Work(work),
+        );
     }
 
     fn evidence(&self, place: &Occurrence) -> Evidence {
@@ -1171,7 +1215,7 @@ impl Cryptography {
                 checks,
                 ..PlaceFacts::default()
             },
-            work,
+            CallParameters::Work(work),
         )
     }
 
@@ -1182,7 +1226,7 @@ impl Cryptography {
         mut place: Occurrence,
         protocols: &BTreeSet<&'static str>,
         facts: PlaceFacts,
-        work: WorkParameters,
+        work: CallParameters,
     ) -> &mut Finding {
         let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
