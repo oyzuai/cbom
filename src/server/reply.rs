@@ -333,7 +333,9 @@ fn server_hello(body: &[u8], offer: Offer, sent_name: bool) -> Option<Selection>
                 }
                 (false, 0, []) if sent_name => 3,
                 (false, 11, [n, formats @ ..])
-                    if usize::from(*n) == formats.len() && formats.contains(&0) =>
+                    if super::hello::uses_ecdh(suite)
+                        && usize::from(*n) == formats.len()
+                        && formats.contains(&0) =>
                 {
                     4
                 }

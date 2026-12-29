@@ -16,6 +16,24 @@ const SIGNATURES: &[u16] = &[
     0x0403, 0x0503, 0x0807, 0x0804, 0x0805, 0x0809, 0x080a, 0x0401, 0x0501,
 ];
 
+pub(super) fn uses_ecdh(suite: u16) -> bool {
+    matches!(
+        suite,
+        0xc007..=0xc00a
+            | 0xc011..=0xc014
+            | 0xc023
+            | 0xc024
+            | 0xc027
+            | 0xc028
+            | 0xc02b
+            | 0xc02c
+            | 0xc02f
+            | 0xc030
+            | 0xcca8
+            | 0xcca9
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Offer {
     pub(super) id: u8,

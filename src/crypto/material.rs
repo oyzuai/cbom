@@ -58,7 +58,7 @@ pub(crate) struct ServerCertificate {
     pub(crate) fingerprint: String,
     pub(crate) public_fingerprint: Option<String>,
     pub(crate) algorithms: Vec<String>,
-    pub(crate) gap: Option<&'static str>,
+    pub(crate) gaps: [Option<&'static str>; 3],
 }
 
 /// Keep only cryptographic evidence from a certificate presented by a peer.
@@ -82,16 +82,9 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
     );
     algorithms.sort_unstable();
     algorithms.dedup();
-    let gap = if certificate.key.unknown_curve() {
-        Some("certificate has an elliptic curve that is not known")
-    } else if certificate.signature.is_err()
+    let unread_algorithm = certificate.signature.is_err()
         || certificate.key.algorithm.is_err()
-        || certificate.key.unread
-    {
-        Some("some certificate algorithms or keys could not be read")
-    } else {
-        None
-    };
+        || certificate.key.unread;
     Some(ServerCertificate {
         fingerprint: crate::contents::sha256(der),
         public_fingerprint: certificate
@@ -99,7 +92,16 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
             .fingerprint
             .map(|key| key.as_str().to_owned()),
         algorithms,
-        gap,
+        gaps: [
+            certificate
+                .key
+                .unknown_curve()
+                .then_some("certificate has an elliptic curve that is not known"),
+            certificate
+                .chrome_unread
+                .then_some("certificate has extensions or a signature that could not be read"),
+            unread_algorithm.then_some("some certificate algorithms or keys could not be read"),
+        ],
     })
 }
 
