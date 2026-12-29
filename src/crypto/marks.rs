@@ -6,7 +6,7 @@
 
 use crate::turned;
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
-use object::{Object, ObjectSection};
+use object::{Object, ObjectSection, ObjectSegment, SectionFlags};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashMap},
@@ -895,6 +895,34 @@ enum Instructions {
     Wasm,
 }
 
+fn unloaded_debug_info(bytes: &[u8]) -> Option<Range<usize>> {
+    let object = object::File::parse(bytes).ok()?;
+    let section = object.section_by_name(".debug_info")?;
+    let SectionFlags::Elf { sh_flags } = section.flags() else {
+        return None;
+    };
+    if sh_flags.contains(object::elf::SHF_ALLOC) {
+        return None;
+    }
+    let range = |(start, size)| {
+        let start = usize::try_from(start).ok()?;
+        let end = start.checked_add(usize::try_from(size).ok()?)?;
+        (end <= bytes.len()).then_some(start..end)
+    };
+    let debug = range(section.file_range()?)?;
+    let mut has_loaded = false;
+    for segment in object.segments() {
+        let loaded = range(segment.file_range())?;
+        if !loaded.is_empty() {
+            has_loaded = true;
+            if loaded.start < debug.end && debug.start < loaded.end {
+                return None;
+            }
+        }
+    }
+    has_loaded.then_some(debug)
+}
+
 fn search(
     bytes: &[u8],
     code: &[Range<usize>],
@@ -919,15 +947,11 @@ fn search(
                 continue;
             }
             // DWARF offsets can also have printable bytes on either side.
-            let debug = debug_info.get_or_init(|| {
-                object::File::parse(bytes)
-                    .ok()?
-                    .section_by_name(".debug_info")?
-                    .file_range()
-            });
-            if debug.is_some_and(|(start, len)| {
-                (start..start.saturating_add(len)).contains(&(found.start() as u64))
-            }) {
+            let debug = debug_info.get_or_init(|| unloaded_debug_info(bytes));
+            if debug
+                .as_ref()
+                .is_some_and(|debug| debug.start <= found.start() && found.end() <= debug.end)
+            {
                 continue;
             }
         }
