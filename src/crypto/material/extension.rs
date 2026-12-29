@@ -23,13 +23,7 @@ pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
     {
         return is_pkcs7(file.bytes).then_some(Format::Pkcs7);
     }
-    let (package, entry) = file.path.rsplit_once("!/")?;
-    let (folder, _) = entry.split_once('/')?;
-    let package = package.as_bytes();
-    if !package.last_chunk::<4>()?.eq_ignore_ascii_case(b".xpi")
-        || !folder.eq_ignore_ascii_case("META-INF")
-        || entry[folder.len() + 1..].contains('/')
-    {
+    if !in_xpi_metadata(file.path) {
         return None;
     }
     match name.as_str() {
@@ -43,6 +37,74 @@ pub(in crate::crypto) fn format(file: &File) -> Option<Format> {
         }
         _ => None,
     }
+}
+
+fn in_xpi_metadata(path: &str) -> bool {
+    let Some((package, entry)) = path.rsplit_once("!/") else {
+        return false;
+    };
+    let Some((folder, name)) = entry.split_once('/') else {
+        return false;
+    };
+    package
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|end| end.eq_ignore_ascii_case(b".xpi"))
+        && folder.eq_ignore_ascii_case("META-INF")
+        && !name.contains('/')
+}
+
+/// The manifest made for the COSE signature in a Mozilla extension.
+pub(in crate::crypto) fn is_cose_manifest(file: &File) -> bool {
+    if !file.name().eq_ignore_ascii_case("cose.manifest")
+        || file.budget.xpi_manifest.borrow().as_deref() != Some(file.path)
+    {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(file.bytes) else {
+        return false;
+    };
+    let mut lines = text.lines().peekable();
+    if lines.next() != Some("Manifest-Version: 1.0") || lines.next() != Some("") {
+        return false;
+    }
+    let digest = |line: Option<&str>, header: &str, len| {
+        line.and_then(|line| line.strip_prefix(header))
+            .and_then(|digest| digest.strip_suffix('='))
+            .is_some_and(|digest| {
+                digest.len() == len
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
+            })
+    };
+    let mut entries = 0;
+    while let Some(name) = lines.next() {
+        let Some(name) = name.strip_prefix("Name: ") else {
+            return false;
+        };
+        let mut has_name = !name.trim().is_empty();
+        if name.chars().any(char::is_control) {
+            return false;
+        }
+        while let Some(part) = lines.peek().and_then(|line| line.strip_prefix(' ')) {
+            if part.chars().any(char::is_control) {
+                return false;
+            }
+            has_name |= !part.trim().is_empty();
+            lines.next();
+        }
+        if !has_name
+            || lines.next() != Some("Digest-Algorithms: SHA1 SHA256")
+            || !digest(lines.next(), "SHA1-Digest: ", 27)
+            || !digest(lines.next(), "SHA256-Digest: ", 43)
+            || lines.next() != Some("")
+        {
+            return false;
+        }
+        entries += 1;
+    }
+    entries > 0
 }
 
 pub(in crate::crypto) fn read(
@@ -438,7 +500,12 @@ mod tests {
             };
             let mut into = Cryptography::new([]);
             let result = super::read(&mut into, &file, Format::Pkcs7);
-            let said: Vec<_> = into.unread.entries.keys().cloned().collect();
+            let said: Vec<_> = into
+                .unread
+                .entries
+                .into_keys()
+                .map(|(text, _)| text)
+                .collect();
             (result, said)
         };
         let enough = (0..100 * bytes.len()).find(|work| read(*work).0.is_ok());

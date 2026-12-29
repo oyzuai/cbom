@@ -1,5 +1,24 @@
 {
   "planted": {
+    "aot-dotnet-linux": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-384", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-512", "kind": "digest", "evidence": "linked"}
+    ],
+    "aot-layout": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "aot-dotnet-runtime": [
+      {"name": "SHA-1", "kind": "digest", "evidence": "linked"}
+    ],
+    "aot-library-name": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "library-name"}
+    ],
     "dnssec": [
       {"name": "RSASSA-PKCS1-1024", "kind": "signature", "evidence": "config"},
       {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "config"},
@@ -1096,6 +1115,16 @@
     ],
     "chart": [
       {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "3DES-CBC",
         "kind": "cipher",
         "evidence": "config"
@@ -1305,6 +1334,16 @@
     ],
     "nginx": [
       {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "ECDH",
         "kind": "key exchange",
         "evidence": "config"
@@ -1369,7 +1408,44 @@
         "evidence": "config"
       }
     ],
+    "stunnel": [
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-ffdhe2048",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      }
+    ],
     "openssl": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-521",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "ECDH",
         "kind": "key exchange",
@@ -2139,6 +2215,16 @@
     ],
     "apache": [
       {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "AES-192",
         "kind": "cipher",
         "evidence": "config"
@@ -2200,6 +2286,16 @@
       }
     ],
     "haproxy": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES-CBC-256",
         "kind": "cipher",
@@ -2580,6 +2676,16 @@
       }
     ],
     "envoy": [
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES-CBC-256",
         "kind": "cipher",
@@ -3521,6 +3627,11 @@
       }
     ],
     "java-servers": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES",
         "kind": "cipher",
@@ -6318,6 +6429,22 @@
       ]
     },
     {
+      "artifact": "stunnel.conf",
+      "stack": "stunnel settings",
+      "shape": "Groups and cipher suites",
+      "planted": [
+        "stunnel"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stunnel-clean.conf",
+      "stack": "stunnel settings",
+      "shape": "Process settings",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
       "artifact": "openssl.cnf",
       "stack": "Server settings",
       "shape": "OpenSSL",
@@ -7430,6 +7557,81 @@
         "SHA-256": "What the signature uses",
         "SHA-512": "What the signature uses"
       }
+    },
+    {
+      "artifact": "aot-layout-dotnet-linux",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with no sections",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-windows.exe",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT PE layout model with a CNG import and a frozen string",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "aot-layout-graal-linux",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with no sections",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-windows.exe",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM PE layout model with a heap section",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "names a cryptography package in its GraalVM SBOM"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-clean",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-clean",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": ".NET 10.0.1 Native AOT, Linux x86-64",
+      "planted": ["aot-dotnet-linux"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own", "can load"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-clean.zst",
+      "stack": "Compiled ahead",
+      "shape": "Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64",
+      "planted": ["aot-dotnet-runtime"],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "graal-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM 25.0.1 Native Image with SBOM, Linux x86-64",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "has code of its own", "can load cryptography when it runs"]
     },
     {"artifact": "secret-generators-planted.zip", "stack": "Generators used for secrets", "shape": "Source ZIP", "planted": ["secret-generator-mt@example.py", "secret-generator-math@example.js", "secret-generator-math@example.ts", "secret-generator-mt@example.php", "secret-generator-mt@example.rb"], "coverage": "covered"},
     {"artifact": "secret-generators-clean.zip", "stack": "Generators used for secrets", "shape": "Clean source ZIP", "planted": [], "coverage": "covered"}

@@ -415,6 +415,7 @@ fn a_single_file_stays_read_only_until_its_digest_is_made() {
     let mut detector = Cryptography::new([]);
     walk::opened(
         &input,
+        &path,
         "a.txt",
         &mut detector,
         Limits::default(),

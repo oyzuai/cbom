@@ -1,6 +1,7 @@
 //! Presentation format of DNS master files (RFC 1035, section 5).
 
 use super::{dkim, ech, found, missed, Cryptography, File, Lexer, Syntax, SPENT};
+pub(super) use crate::crypto::material::strict_base64_len;
 use crate::crypto::{
     algorithms::{named, size, tls},
     material, settings,
@@ -567,33 +568,7 @@ pub(super) fn base64_words(words: &[&str]) -> bool {
 }
 
 pub(super) fn base64_digits(bytes: impl Iterator<Item = u8>) -> bool {
-    base64_len(bytes, false).is_some()
-}
-
-pub(super) fn strict_base64_len(bytes: impl Iterator<Item = u8>) -> Option<usize> {
-    base64_len(bytes, true)
-}
-
-fn base64_len(bytes: impl Iterator<Item = u8>, strict: bool) -> Option<usize> {
-    let (mut digits, mut pad, mut last) = (0usize, 0, 0);
-    for byte in bytes {
-        match byte {
-            b'=' => pad += 1,
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => {
-                digits += 1;
-                last = byte;
-            }
-            _ => return None,
-        }
-    }
-    let valid = match (digits % 4, pad) {
-        (0, 0) => true,
-        (2 | 3, 0) => !strict,
-        (2, 2) => !strict || b"AQgw".contains(&last),
-        (3, 1) => !strict || b"AEIMQUYcgkosw048".contains(&last),
-        _ => false,
-    };
-    (digits > 0 && valid).then_some(digits * 3 / 4)
+    material::base64_len(bytes, false).is_some()
 }
 
 enum Action<'a> {

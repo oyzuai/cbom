@@ -471,6 +471,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         let (mut answer, reused) = if let Some(input) = &file {
             walk::opened(
                 input,
+                &path,
                 &name,
                 &mut detector,
                 Limits::default(),

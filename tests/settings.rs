@@ -2413,7 +2413,7 @@ fn what_jetty_wildfly_and_liberty_have_is_read() {
         ("a.xml", &jetty("<Set name='Provider' property='a'/>"), &[][..], "chooses which"),
         ("a.xml", "<Configure class='a.Server'><New class='a.security.authentication.DigestAuthenticator'/></Configure>", &[][..], "its own default"),
         ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Set></Configure>", &["SHA-384"][..], ""),
-        ("a.xml", "<Configure class='a.Server'><Call class='java.lang.System' name='setProperty'><Arg>jdk.tls.namedGroups</Arg><Arg>secp384r1</Arg></Call></Configure>", &["TLS"][..], ""),
+        ("a.xml", "<Configure class='a.Server'><Call class='java.lang.System' name='setProperty'><Arg>jdk.tls.namedGroups</Arg><Arg>secp384r1</Arg></Call></Configure>", &["ECDH-P-384", "TLS"][..], ""),
         ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Set></a>", &["SHA-384"][..], "to its end"),
         ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Ref></Configure>", &["SHA-384"][..], "to its end"),
         ("start.ini", "--module=http,ssl\n", &["TLS"][..], ""),
