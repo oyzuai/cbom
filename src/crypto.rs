@@ -1505,6 +1505,13 @@ impl Cryptography {
                 return Ok(());
             }
         }
+        if file.bytes.starts_with(b"regf")
+            && (file.name().eq_ignore_ascii_case("SYSTEM")
+                || file.name().eq_ignore_ascii_case("SOFTWARE")
+                || file.bytes.get(4..32).is_some_and(|h| h.contains(&0)))
+        {
+            return settings::hive::read(self, file).map_err(Into::into);
+        }
         libraries::read(self, file);
         if self.is_source {
             match file.name() {
