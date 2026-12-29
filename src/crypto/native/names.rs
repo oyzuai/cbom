@@ -186,7 +186,6 @@ const STARTS: &[Row] = &[
     ("SHA512_256", &["SHA-512/256"], None),
     ("WHIRLPOOL", &["Whirlpool"], None),
     ("X25519", &["X25519"], None),
-    ("X25519_keypair", &["X25519"], Some("keygen")),
     // libsodium. The plain names stand for what it takes by itself.
     ("crypto_aead_aes256gcm", &["AES-GCM-256"], None),
     ("crypto_aead_chacha20poly1305", &["ChaCha20-Poly1305"], None),
@@ -200,7 +199,7 @@ const STARTS: &[Row] = &[
     ("crypto_auth_hmacsha512", &["HMAC-SHA-512"], None),
     ("crypto_box", &["X25519", "XSalsa20-Poly1305"], None),
     (
-        "crypto_box_curve25519xchacha20",
+        "crypto_box_curve25519xchacha20poly1305",
         &["X25519", "XChaCha20-Poly1305"],
         None,
     ),
@@ -211,6 +210,8 @@ const STARTS: &[Row] = &[
     ("crypto_hash", &["SHA-512"], None),
     ("crypto_hash_sha256", &["SHA-256"], None),
     ("crypto_hash_sha512", &["SHA-512"], None),
+    ("crypto_hashblocks_sha256", &["SHA-256"], None),
+    ("crypto_hashblocks_sha512", &["SHA-512"], None),
     ("crypto_kdf_blake2b", &["BLAKE2b"], None),
     ("crypto_kdf_derive", &["BLAKE2b"], None),
     ("crypto_kdf_hkdf", &["HKDF"], None),
@@ -382,7 +383,12 @@ const STARTS: &[Row] = &[
     ("nettle_cmac", &["CMAC"], None),
     ("nettle_des3", &["3DES"], None),
     ("nettle_des_", &["DES"], None),
+    ("nettle_dsa_sha1_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_sha1_verify", &["DSA"], Some("verify")),
+    ("nettle_dsa_sha256_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_sha256_verify", &["DSA"], Some("verify")),
     ("nettle_dsa_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_signature", &[], None),
     ("nettle_dsa_verify", &["DSA"], Some("verify")),
     ("nettle_ecdsa_sign", &["ECDSA"], Some("sign")),
     ("nettle_ecdsa_verify", &["ECDSA"], Some("verify")),
@@ -409,6 +415,7 @@ const STARTS: &[Row] = &[
     ("nettle_rsa_pkcs1_verify", &["RSASSA-PKCS1"], Some("verify")),
     ("nettle_rsa_pss_", &["RSASSA-PSS"], None),
     ("nettle_salsa20", &["Salsa20"], None),
+    ("nettle_salsa20r12", &["Salsa20"], None),
     ("nettle_serpent", &["Serpent"], None),
     ("nettle_sha1", &["SHA-1"], None),
     ("nettle_sha224", &["SHA-224"], None),
@@ -642,10 +649,28 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
+    system::function(name).or_else(|| exact(name)).or_else(|| {
+        // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
+        if name.starts_with("CRYPTO_") && name.contains("128_") {
+            Some(Meaning::Later)
+        } else {
+            start(name)
+        }
+    })
+}
+
+fn exact(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
-    if let Some(known) = system::function(name) {
-        return Some(known);
+    if name.starts_with("X25519_") {
+        static KEYPAIR: [u8; 14] = crate::turned(b"X25519_keypair");
+        static PUBLIC: [u8; 26] = crate::turned(b"X25519_public_from_private");
+        if name.as_bytes() == crate::mark(&KEYPAIR) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, Some("keygen"))]));
+        }
+        if name.as_bytes() == crate::mark(&PUBLIC) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, None)]));
+        }
     }
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
@@ -654,10 +679,6 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
                 return Some(Meaning::Uses(all));
             }
         }
-    }
-    // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
-    if name.starts_with("CRYPTO_") && name.contains("128_") {
-        return Some(Later);
     }
     if let Some((_, version)) = VERSIONS.iter().find(|(start, _)| {
         name.strip_prefix(start)
@@ -791,7 +812,7 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
         "AcquireCredentialsHandleA" | "AcquireCredentialsHandleW" => {
             Unread("uses TLS or another protocol of Windows, which is not read yet")
         }
-        _ => return start(name),
+        _ => return None,
     })
 }
 
@@ -816,6 +837,25 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
         0x304 => "1.3",
         _ => return None,
     })
+}
+
+/// Whether a name is one that the tables here have, and not only the start of it.
+pub(super) fn is_whole(name: &str) -> bool {
+    STARTS.iter().any(|row| row.0 == name) || start(name).is_none() && function(name).is_some()
+}
+
+pub(super) fn has_exact_name(name: &str) -> bool {
+    STARTS.iter().any(|row| row.0 == name) || system::exact(name).is_some() || exact(name).is_some()
+}
+
+/// Whether a name that is whole by itself is also what longer names begin with, and this
+/// is how one of those goes on.
+pub(super) fn goes_on(name: &str, rest: &str) -> bool {
+    let digit = |letter: char| letter.is_ascii_digit();
+    name.ends_with('_')
+        || rest.starts_with('_')
+        || name.trim_end_matches(digit).ends_with("_cfb") && rest.starts_with(digit)
+        || name.ends_with("_Verify") && (rest.starts_with("Check") || rest.starts_with("Inline"))
 }
 
 fn start(name: &str) -> Option<Meaning> {
@@ -1027,34 +1067,51 @@ fn cipher(text: &str) -> Vec<Known> {
 }
 
 /// What Windows calls them.
+pub(super) const WINDOWS_NAMES: &[(&str, &str)] = &[
+    ("3DES", "3DES"),
+    ("3DES_112", "3DES"),
+    ("AES", "AES"),
+    ("AES-CMAC", "CMAC"),
+    ("AES-GMAC", "AES-GCM"),
+    ("DES", "DES"),
+    ("DESX", "DES"),
+    ("DH", "DH"),
+    ("DSA", "DSA"),
+    ("ECDH", "ECDH"),
+    ("ECDH_P256", "ECDH-P-256"),
+    ("ECDH_P384", "ECDH-P-384"),
+    ("ECDH_P521", "ECDH-P-521"),
+    ("ECDSA", "ECDSA"),
+    ("ECDSA_P256", "ECDSA-P-256"),
+    ("ECDSA_P384", "ECDSA-P-384"),
+    ("ECDSA_P521", "ECDSA-P-521"),
+    ("ML-DSA", "ML-DSA"),
+    ("ML-KEM", "ML-KEM"),
+    ("PBKDF2", "PBKDF2"),
+    ("RC2", "RC2"),
+    ("RC4", "RC4"),
+    ("RSA", "RSA"),
+    ("RSA_SIGN", "RSA"),
+    ("MD2", "MD2"),
+    ("MD4", "MD4"),
+    ("MD5", "MD5"),
+    ("SHA1", "SHA-1"),
+    ("SHA256", "SHA-256"),
+    ("SHA384", "SHA-384"),
+    ("SHA512", "SHA-512"),
+    ("SHA3-256", "SHA3-256"),
+    ("SHA3-384", "SHA3-384"),
+    ("SHA3-512", "SHA3-512"),
+];
+
 pub(super) fn windows(text: &str) -> Vec<Known> {
-    let name = match text {
-        "3DES" | "3DES_112" => "3DES",
-        "AES" => "AES",
-        "AES-CMAC" => "CMAC",
-        "AES-GMAC" => "AES-GCM",
-        "DES" | "DESX" => "DES",
-        "DH" => "DH",
-        "DSA" => "DSA",
-        "ECDH" => "ECDH",
-        "ECDH_P256" => "ECDH-P-256",
-        "ECDH_P384" => "ECDH-P-384",
-        "ECDH_P521" => "ECDH-P-521",
-        "ECDSA" => "ECDSA",
-        "ECDSA_P256" => "ECDSA-P-256",
-        "ECDSA_P384" => "ECDSA-P-384",
-        "ECDSA_P521" => "ECDSA-P-521",
-        "ML-DSA" => "ML-DSA",
-        "ML-KEM" => "ML-KEM",
-        "PBKDF2" => "PBKDF2",
-        "RC2" => "RC2",
-        "RC4" => "RC4",
-        "RSA" | "RSA_SIGN" => "RSA",
-        "MD2" | "MD4" | "MD5" | "SHA1" | "SHA256" | "SHA384" | "SHA512" | "SHA3-256"
-        | "SHA3-384" | "SHA3-512" => return hash(text).map(|h| (h, None)).into_iter().collect(),
-        _ => return Vec::new(),
-    };
-    sized(name).map(|one| (one, None)).into_iter().collect()
+    WINDOWS_NAMES
+        .iter()
+        .find(|(name, _)| *name == text)
+        .and_then(|(_, algorithm)| sized(algorithm))
+        .map(|one| (one, None))
+        .into_iter()
+        .collect()
 }
 
 /// A function of C++ as its source has it: `app::Auth::login` instead of
@@ -1194,6 +1251,47 @@ const IMPLEMENTED: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_algorithm_names_are_not_split() {
+        let mut names: std::collections::BTreeSet<_> =
+            [include_str!("names.rs"), include_str!("system.rs")]
+                .into_iter()
+                .flat_map(|source| source.split('"'))
+                .filter(|word| {
+                    !word.is_empty()
+                        && word
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                })
+                .map(str::to_owned)
+                .collect();
+        for (start, _) in VERSIONS {
+            for ending in ["method", "client_method", "server_method"] {
+                names.insert(format!("{start}{ending}"));
+            }
+        }
+        let mut checked = 0;
+        for name in names {
+            let reports_algorithm = match function(&name) {
+                Some(Meaning::Tls(_)) => true,
+                Some(Meaning::Uses(all)) => !all.is_empty(),
+                _ => false,
+            };
+            if !reports_algorithm || !has_exact_name(&name) {
+                continue;
+            }
+            checked += 1;
+            for at in 0_u64..64 {
+                let len = name.len() as u64;
+                if matches!(len, 8 | 16 | 32) && at.is_multiple_of(len) {
+                    continue;
+                }
+                assert!(!super::super::is_joined(&name, at), "{name} at {at}");
+            }
+        }
+        assert!(checked > 0);
+    }
 
     fn names(all: &[Known]) -> Vec<String> {
         all.iter().map(|(one, _)| one.full_name()).collect()

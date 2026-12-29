@@ -17,9 +17,20 @@ set -euo pipefail
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here/built
+if [[ -L "$out" ]]; then
+  printf 'Invalid corpus output directory: %s\n' "$out" >&2
+  exit 1
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-rm -rf "$out" && mkdir -p "$out"
+# build-aot.py builds these images with its own pinned toolchains.
+mkdir -p "$out"
+find "$out" -mindepth 1 -maxdepth 1 \
+  ! -name dotnet-aot-linux-x64-clean.zst \
+  ! -name dotnet-aot-linux-x64-planted.zst \
+  ! -name graal-aot-linux-x64-planted.zst \
+  -exec rm -rf -- {} +
+python3 -I "$here/aot-layouts.py"
 python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
 python3 -I "$here/extensions.py"
@@ -229,6 +240,7 @@ tool webpack --mode production --target node --entry ./index.js --output-library
 cp "$work/webpack/node-webpack.js" "$out"
 tool esbuild "$node_src/web.ts" --log-level=error --minify --outfile="$out/web.min.js"
 cp "$node_src/web.ts" "$node_src/page.html" "$out"
+python3 "$here/cipher-marks.py"
 # One program as it is written, and as it is shipped with its source map.
 packed --transform 's,^\.,checkout,' -czf "$out/node-checkout.tar.gz" -C "$here/src/joined/node" .
 mkdir -p "$work/shipped/node_modules"
@@ -294,11 +306,13 @@ pack "$work/rust-joined/release/shop" rust-joined
 
 # Settings and scripts, most of which are used the way they are written.
 settings=$here/src/settings
+python3 "$here/dnssec-fixtures.py"
 helm package "$settings/chart" --destination "$work" > /dev/null
 mv "$work/planted-1.0.0.tgz" "$out/chart.tgz"
 cp "$settings/kubernetes/all.yaml" "$out/kubernetes.yaml"
 cp "$settings"/{docker/Dockerfile,nginx/nginx.conf,openssl/openssl.cnf} "$out"
 cp "$settings"/{apache/httpd.conf,haproxy/haproxy.cfg} "$out"
+python3 "$here/settings-fixtures.py"
 cp "$settings/envoy/envoy.yaml" "$out"
 cp "$settings/cloudformation/stack.yaml" "$out/cloudformation.yaml"
 cp "$settings"/{dotnet/*,iis/applicationHost}.config "$out"

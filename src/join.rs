@@ -441,7 +441,8 @@ fn stem(path: &str, from_compiler: bool) -> String {
         }
     }
     let start = out.rfind('/').map_or(0, |at| at + 1);
-    let name = &out[start..];
+    let stable = build_name(&out[start..]);
+    let name = stable.as_ref();
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     // `seal.h` is beside `seal.c`, and has code of its own.
     let extension = name.rsplit_once('.').map_or("", |(_, end)| end);
@@ -449,9 +450,91 @@ fn stem(path: &str, from_compiler: bool) -> String {
         return out;
     }
     let class = stem.split('$').next().filter(|class| !class.is_empty());
-    let end = start + class.unwrap_or(stem).len();
-    out.truncate(end);
+    let stem = class.unwrap_or(stem);
+    // Build suffixes only remove text after this stem, so it still starts at `start`.
+    out.truncate(start + stem.len());
     out
+}
+
+/// Build suffixes do not belong to the name of a package or a script.
+pub(crate) fn build_name(name: &str) -> Cow<'_, str> {
+    let Some((stem, end)) = name.rsplit_once('.') else {
+        return name.into();
+    };
+    let (stem, end) = match (stem.strip_suffix(".tar"), end) {
+        (Some(stem), "gz" | "xz" | "bz2" | "zst") => (stem, &name[stem.len() + 1..]),
+        _ => (stem, end),
+    };
+    let script = matches!(end, "js" | "mjs" | "cjs" | "css");
+    if end == "deb" {
+        if let Some((base, version)) = stem.split_once('_') {
+            if let Some((version, arch)) = version.rsplit_once('_') {
+                if !base.is_empty()
+                    && !arch.is_empty()
+                    && version.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    return format!("{base}_{arch}.deb").into();
+                }
+            }
+        }
+    }
+    let packages = [
+        "jar",
+        "war",
+        "ear",
+        "zip",
+        "tgz",
+        "tar.gz",
+        "tar.xz",
+        "tar.bz2",
+        "tar.zst",
+        "whl",
+        "gem",
+        "crate",
+        "dll",
+        "exe",
+        "so",
+        "deb",
+        "rpm",
+        "apk",
+        "pkg",
+        "msi",
+        "dmg",
+        "dist-info",
+        "egg-info",
+    ];
+    if !script && !packages.contains(&end) {
+        return name.into();
+    }
+    let version_chars = |c: char| c.is_ascii_alphanumeric() || ".-_+".contains(c);
+    let suffix = stem.rsplit(|c| !version_chars(c)).next().unwrap_or(stem);
+    let version = suffix.match_indices(['-', '_']).find_map(|(at, _)| {
+        let tail = &suffix[at + 1..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let rest = tail.get(digits..)?;
+        let ends_in_version = matches!(
+            end,
+            "deb" | "rpm" | "apk" | "pkg" | "msi" | "dmg" | "dist-info" | "egg-info"
+        );
+        let minor = rest
+            .strip_prefix('.')
+            .is_some_and(|minor| minor.starts_with(|c: char| c.is_ascii_digit()));
+        let cut = stem.len() - suffix.len() + at;
+        (cut > 0
+            && digits > 0
+            && (minor || ends_in_version && (rest.is_empty() || rest.starts_with('-'))))
+        .then_some(&stem[..cut])
+    });
+    let hash = stem.rsplit_once('.').filter(|(_, hash)| {
+        script
+            && (4..=64).contains(&hash.len())
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && hash.bytes().any(|b| b.is_ascii_digit())
+    });
+    match version.or(hash.map(|(base, _)| base)) {
+        Some(base) => format!("{base}.{end}").into(),
+        None => name.into(),
+    }
 }
 
 /// A function without what compilers add for code inside of it.

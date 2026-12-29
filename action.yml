@@ -31,7 +31,7 @@ inputs:
       Optional broken-today or nist-ir-8547 set, or a rules file path. Uses the
       rules' recorded baseline. Uploads both reports before failing the job
       if a rule is broken or evaluation fails. Set program to a build that
-      supports --rules when the bundled release is v0.2.0
+      supports --format reports when the bundled release is v0.2.0
   as-of:
     description: >-
       Evaluation date for rules, as YYYY-MM-DD or today (UTC). With no date,

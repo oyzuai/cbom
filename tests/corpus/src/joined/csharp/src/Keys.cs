@@ -47,7 +47,7 @@ public abstract class Box<TKey> where TKey : SymmetricAlgorithm, new()
     public abstract ICryptoTransform Open();
     protected virtual SymmetricAlgorithm Make() { var made = TripleDES.Create(); made.Mode = CipherMode.ECB; return made; } // ships: yes
 }
-public class OldBox : Box<DESCryptoServiceProvider>
+public class OldBox : Box<DESCryptoServiceProvider> // ships: yes
 {
     public override ICryptoTransform Open() { using var made = Make(); return Key.CreateDecryptor(); }
 }

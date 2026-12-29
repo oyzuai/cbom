@@ -794,7 +794,7 @@ fn code(
         });
         kernel::look(into, file, tokens, usize::from(language == Language::Perl))?;
     }
-    for reason in &code.missed {
+    for &reason in &code.missed {
         into.missed(path, reason);
     }
     if is_page {
@@ -1844,12 +1844,12 @@ impl Reader<'_, '_> {
 
     /// PHP has a constant for what it takes for the best at the time.
     fn password(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
-        let position = |index, key| {
+        let position = |index: usize, key| {
             found
                 .arguments
                 .get(index + skip)
                 .copied()
-                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                .filter(|&(from, _)| self.program.text(from + 1_u32) != b":")
                 .or_else(|| self.argument(Given::Key(key), found, skip))
         };
         let range = match given {

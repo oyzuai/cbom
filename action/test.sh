@@ -58,6 +58,23 @@ run 1 'nothere' ARTIFACT='$(touch bad); nothere`touch bad`'
 run 1 '--help' ARTIFACT='--help'
 [ ! -e bad ]
 run 1 'output and sarif must name different files' ARTIFACT=clean.jar SARIF=./cbom.cdx.json
+mkdir case-check
+: > case-check/Test
+if [ case-check/Test -ef case-check/test ]; then
+  run 1 'output and sarif must name different files' ARTIFACT=clean.jar \
+    OUTPUT=case-check/Report.json SARIF=case-check/report.json
+else
+  run 0 'complete=true' ARTIFACT=clean.jar OUTPUT=case-check/Report.json SARIF=case-check/report.json
+  grep -q '"bomFormat": "CycloneDX"' case-check/Report.json
+  grep -q '"runs"' case-check/report.json
+fi
+mkdir output-directory
+run 1 'must name files' ARTIFACT=clean.jar OUTPUT=output-directory
+[ ! -s out ]
+[ -z "$(ls -A output-directory)" ]
+run 1 'must name files' ARTIFACT=clean.jar SARIF=output-directory
+[ ! -s out ]
+[ -z "$(ls -A output-directory)" ]
 cat >old-program <<'END'
 #!/usr/bin/env bash
 [ "$1" = --help ] || exit 88
@@ -88,6 +105,9 @@ grep -q '"as_of_source": "option"' cbom.sarif
 run 1 'as-of requires rules.' ARTIFACT=weak.py AS_OF=today
 run 0 'gate-status=1' ARTIFACT=weak.py RULES=missing.jsonl
 grep -q '"level": "note"' cbom.sarif
+reports=$(sed -n 's/^reports=//p' out)
+grep -q '"executionSuccessful": false' "$reports/cbom.sarif"
+grep -q 'Build rules could not be evaluated' "$reports/cbom.sarif"
 run 1 "There is no oyzu-cbom for S390X" ARTIFACT=clean.jar RUNNER_ARCH=S390X
 run 1 "has no release yet" ARTIFACT=clean.jar HERE=/nothing
 echo x >>"releases/v9.9.9/$name.tar.gz"

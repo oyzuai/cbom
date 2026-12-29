@@ -43,19 +43,31 @@ digest() {
 }
 
 different_outputs() {
-  local output_path sarif_path
+  local output_dir sarif_dir output_name sarif_name probe
+  if [ -d "$OUTPUT" ] || [ -d "$SARIF" ]; then
+    fail "output and sarif must name files."
+  fi
   [ "$OUTPUT" != "$SARIF" ] && ! [ "$OUTPUT" -ef "$SARIF" ] ||
     fail "output and sarif must name different files."
-  mkdir -p -- "$(dirname -- "$OUTPUT")" "$(dirname -- "$SARIF")"
-  output_path=$(cd -P -- "$(dirname -- "$OUTPUT")" && printf '%s/%s' "$PWD" "$(basename -- "$OUTPUT")")
-  sarif_path=$(cd -P -- "$(dirname -- "$SARIF")" && printf '%s/%s' "$PWD" "$(basename -- "$SARIF")")
-  if (shopt -s nocasematch; [[ "$output_path" == "$sarif_path" ]]); then
-    fail "output and sarif must name different files."
+  output_dir=$(dirname -- "$OUTPUT")
+  sarif_dir=$(dirname -- "$SARIF")
+  mkdir -p -- "$output_dir" "$sarif_dir"
+  [ "$output_dir" -ef "$sarif_dir" ] || return 0
+  output_name=$(basename -- "$OUTPUT")
+  sarif_name=$(basename -- "$SARIF")
+  [ "$output_name" != "$sarif_name" ] || fail "output and sarif must name different files."
+  if (shopt -s nocasematch; [[ "$output_name" == "$sarif_name" ]]); then
+    probe=$(cd -P -- "$output_dir" && mktemp "$PWD/.cbom-case.XXXXXXXX")
+    if [ "$probe" -ef "${probe%/*}/.CBOM-CASE.${probe##*.}" ]; then
+      rm -f -- "$probe"
+      fail "output and sarif must name different files."
+    fi
+    rm -f -- "$probe"
   fi
 }
 
 rules_version() {
-  fail "rules requires an oyzu-cbom build newer than v0.2.0 that supports --rules. Set the program input to that build."
+  fail "rules requires an oyzu-cbom build newer than v0.2.0 that supports --format reports. Set the program input to that build."
 }
 
 different_outputs
@@ -69,7 +81,7 @@ program=${PROGRAM:-}
 [ -n "$program" ] || released
 if [ -n "${RULES:-}" ]; then
   help=$("$program" --help 2>/dev/null) || rules_version
-  grep -qF -- '--rules RULES' <<<"$help" || rules_version
+  grep -qF -- '--format reports' <<<"$help" || rules_version
 fi
 
 artifacts=()
@@ -87,35 +99,49 @@ if [ -n "${AS_OF:-}" ]; then
 fi
 
 # Written elsewhere first, so that neither is a part of what is read.
-"$program" scan ${source[@]+"${source[@]}"} --output "$work/cbom" -- ${artifacts[@]+"${artifacts[@]}"}
+cbom=$work/cbom
+sarif=$work/sarif
 gate=
 if [ -n "${RULES:-}" ]; then
   gate=0
+  cbom=$work/reports/cbom.cdx.json
+  sarif=$work/reports/cbom.sarif
   "$program" scan ${source[@]+"${source[@]}"} --rules "$RULES" ${date_args[@]+"${date_args[@]}"} \
-    --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} || gate=$?
+    --format reports --output "$work/reports" -- ${artifacts[@]+"${artifacts[@]}"} || gate=$?
+else
+  "$program" scan ${source[@]+"${source[@]}"} --output "$cbom" -- ${artifacts[@]+"${artifacts[@]}"}
+  "$program" scan ${source[@]+"${source[@]}"} --format sarif --output "$sarif" -- ${artifacts[@]+"${artifacts[@]}"} 2>/dev/null
 fi
-# If evaluation couldn't produce SARIF, keep the ordinary scan results available.
-if [ ! -s "$work/sarif" ]; then
-  "$program" scan ${source[@]+"${source[@]}"} --format sarif --output "$work/sarif" -- ${artifacts[@]+"${artifacts[@]}"} 2>/dev/null
+[ -f "$cbom" ] && [ -s "$cbom" ] && [ -f "$sarif" ] && [ -s "$sarif" ] ||
+  fail "scan did not write both reports."
+algorithms=$(grep -c '"type": "cryptographic-asset"' -- "$cbom") ||
+  [ "$?" -eq 1 ] || fail "could not read the CBOM."
+complete=true
+if grep '"aggregate": "\(incomplete\|unknown\)"' -- "$cbom" >/dev/null; then
+  complete=false
+elif [ "$?" -ne 1 ]; then
+  fail "could not read the CBOM."
 fi
+different_outputs
 if [ -n "$gate" ]; then
   # Upload fixed report names, since upload-artifact treats its paths as globs.
   reports=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/oyzu-cbom-reports.XXXXXXXX")
-  printf 'report-name=%s\n' "${reports##*/}" >>"$GITHUB_OUTPUT"
-  cp -- "$work/cbom" "$reports/cbom.cdx.json"
-  cp -- "$work/sarif" "$reports/cbom.sarif"
+  cp -- "$cbom" "$reports/cbom.cdx.json"
+  cp -- "$sarif" "$reports/cbom.sarif"
+  report_name=${reports##*/}
   if [ "${RUNNER_OS:-}" = Windows ]; then
     reports=$(cygpath -m "$reports")
   fi
-  printf 'reports=%s\n' "$reports" >>"$GITHUB_OUTPUT"
-  printf 'gate-status=%s\n' "$gate" >>"$GITHUB_OUTPUT"
 fi
-mv -- "$work/cbom" "$OUTPUT"
-mv -- "$work/sarif" "$SARIF"
-
-algorithms=$(grep -c '"type": "cryptographic-asset"' -- "$OUTPUT" || true)
-complete=true
-! grep -q '"aggregate": "\(incomplete\|unknown\)"' -- "$OUTPUT" || complete=false
+mv -- "$cbom" "$OUTPUT"
+mv -- "$sarif" "$SARIF"
+if [ -n "$gate" ]; then
+  {
+    printf 'report-name=%s\n' "$report_name"
+    printf 'reports=%s\n' "$reports"
+    printf 'gate-status=%s\n' "$gate"
+  } >>"$GITHUB_OUTPUT"
+fi
 {
   printf 'cbom=%s\n' "${OUTPUT//$'\n'/}"
   printf 'sarif=%s\n' "${SARIF//$'\n'/}"

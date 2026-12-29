@@ -76,11 +76,11 @@ algorithm rules open unless the spelling has an unambiguous mapping. A bare
 password-encryption scheme may also leave its constituent algorithms open.
 
 A complete TLS version list answers for the place that names it. A minimum
-excludes versions below it and allows versions from that endpoint through an
-explicit maximum. A maximum alone leaves earlier versions open. Defaults, partial
-lists and combined version summaries from older scans leave unspecified support
-open. Places omitted by the occurrence limit and absent coverage are reported
-alongside the gate.
+excludes lower versions and a maximum excludes higher versions. Each endpoint is
+allowed. Two bounds allow the range between them. A single bound leaves the
+unbounded side open. Defaults, partial lists and combined version summaries from
+older scans leave unspecified support open. Places omitted by the occurrence
+limit and absent coverage are reported alongside the gate.
 
 Certificate evidence identifies the digest, while a signing or encryption
 rule needs the operation attributable to one place.
@@ -254,5 +254,6 @@ oyzu-cbom check cbom.cdx.json --rules "$RUNNER_TEMP/cbom-rules.jsonl"
 The GitHub action takes the same path or a built-in set as its `rules` input.
 Set the input `as-of` to a date or `today`. Without it, the built-in
 2036 rows never fail a build. The action publishes both reports before
-returning the gate's exit code. The CLI takes rules only from an explicit
-`--rules` argument.
+returning the gate's exit code. If evaluation fails, SARIF keeps the scan
+findings and records a failed invocation. The CLI takes rules only from an
+explicit `--rules` argument.

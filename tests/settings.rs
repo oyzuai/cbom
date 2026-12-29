@@ -2232,20 +2232,167 @@ fn settings_without_a_reader_are_said() {
             "wg0.conf",
             "[Interface]\nPrivateKey = a\n[Peer]\nAllowedIPs = 10.0.0.0/8\n",
         ),
-        ("slapd.conf", "TLSCipherSuite HIGH\n"),
         ("slapd.ldif", "dn: cn=config\nolcTLSProtocolMin: 3.3\n"),
         (
             "jaas.conf",
             "a { org.apache.kafka.common.security.scram.ScramLoginModule required; };\n",
         ),
-        (
-            "postgresql.conf",
-            "ssl = on\nssl_min_protocol_version = 'TLSv1.2'\n",
-        ),
     ] {
         let said = unread(&scan(name, text));
         assert!(said.contains("not read yet"), "{text}: {said}");
     }
+}
+
+#[test]
+fn plain_settings_require_the_right_shape_for_each_assignment() {
+    for (file, text) in [
+        ("a.conf", "[storage]\ncipher = AES-256-GCM # note\n"),
+        ("a.cfg", "cipher: 'AES-256-GCM' ; note\n"),
+        ("a.ini", "cipher AES-256-GCM // note\nretries 2\n"),
+        ("a.properties", "cipher = AES-256-GCM\n"),
+        ("a.env", "CIPHER=\"AES-256-GCM\"\n"),
+        (".env.local", "CIPHER=AES-256-GCM\n"),
+    ] {
+        let answer = scan(file, text);
+        assert_eq!(names(&answer), ["AES-GCM-256"], "{file}");
+        assert_eq!(state(&answer), "covered", "{file}: {}", unread(&answer));
+    }
+    let mixed = scan("a.cfg", "cipher AES-256-GCM\nretries = 2\n");
+    assert!(names(&mixed).is_empty());
+    assert!(unread(&mixed).contains("a.cfg:1: uses a settings format that is not read yet"));
+    for (text, reason) in [
+        ("cipher = AES-256-GCM\nretries 2\n", None),
+        ("cipher = AES-256-GCM\nother {\n  retries = 2\n}\n", None),
+        ("cipher = AES-256-GCM\ncommand alpha beta\n", None),
+        ("cipher = AES-256-GCM\ninclude \"another.conf\"\n", None),
+        (
+            "cipher = AES-256-GCM\ninclude \"tls.conf\"\n",
+            Some("a.cfg:2: uses a settings format that is not read yet"),
+        ),
+    ] {
+        let answer = scan("a.cfg", text);
+        assert_eq!(names(&answer), ["AES-GCM-256"]);
+        assert_eq!(
+            state(&answer),
+            if reason.is_some() {
+                "partial"
+            } else {
+                "covered"
+            }
+        );
+        if let Some(reason) = reason {
+            assert!(unread(&answer).contains(reason));
+        }
+    }
+    let postgres = scan(
+        "postgresql.conf",
+        "ssl = on\nssl_min_protocol_version = 'TLSv1.2'\n",
+    );
+    assert_eq!(names(&postgres), ["TLS"]);
+    assert_eq!(state(&postgres), "covered");
+    let slapd = scan("slapd.conf", "TLSCipherSuite HIGH\n");
+    assert!(unread(&slapd).contains("only as a group"));
+}
+
+#[test]
+fn plain_settings_ignore_labels_digests_and_comments() {
+    let text = "# cipher = AES-256-GCM\n; hash = SHA-256\n// cipher = DES\n\
+        title = AES-256-GCM\nname = des\nmode = gcm\n\
+        sha256 = 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n\
+        url = http://localhost:8080/a#part\n";
+    for file in ["a.conf", "a.cfg", "a.ini", ".env"] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{file}");
+        assert_eq!(state(&answer), "covered", "{file}: {}", unread(&answer));
+    }
+    assert_eq!(
+        names(&scan("a.conf", "selected = AES-256-GCM\n")),
+        ["AES-GCM-256"]
+    );
+    assert_eq!(names(&scan("a.conf", "cipher = des\n")), ["DES"]);
+}
+
+#[test]
+fn generic_settings_keep_secret_values_out_of_every_output() {
+    for (file, text) in [
+        (
+            ".env",
+            "API_TOKEN='SECRET # ; // = value'\nCIPHER=AES-256-GCM\n",
+        ),
+        (
+            "a.toml",
+            "password = '''\nSECRET\n'''\ncipher = 'AES-256-GCM'\n",
+        ),
+    ] {
+        let text = text.replace("SECRET", SECRET);
+        assert_eq!(names(&scan(file, &text)), ["AES-GCM-256"]);
+        let said = written(file, &text);
+        assert!(!said.contains("7Hx9Qz"), "{file}");
+        assert!(!said.contains("9QzSecret"), "{file}");
+    }
+}
+
+#[test]
+fn toml_reads_tables_arrays_dotted_keys_and_multiline_strings() {
+    let text = concat!(
+        "storage.cipher = \"\"\"\nAES-\\\n  256-GCM\"\"\"\n",
+        "[tls]\nmin_version = 1.2\n",
+        "[[signers]]\noptions = {signature = 'Ed25519', hash = ['SHA-256', 'SHA-384']}\n",
+        "[[signers]]\noptions = {hash = ['SHA-512', # first\n 'SHA-256',]}\n",
+        "'not.a.path' = 'value'\n",
+        "'odd.key' . \"ci\\u0070her\" = 'AES-128-GCM'\n",
+        "created = 2025-12-10 12:30:45Z\n",
+    );
+    let answer = scan("a.toml", text);
+    let mut found = names(&answer);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "AES-GCM-128",
+            "AES-GCM-256",
+            "Ed25519",
+            "SHA-256",
+            "SHA-384",
+            "SHA-512",
+            "TLS"
+        ]
+    );
+    assert_eq!(
+        places(&answer, "AES-GCM-256"),
+        [("storage.cipher".into(), 1)]
+    );
+    assert_eq!(places(&answer, "TLS"), [("tls.min_version".into(), 5)]);
+    assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    assert_eq!(answer, scan("a.toml", text));
+}
+
+#[test]
+fn malformed_toml_never_commits_settings() {
+    for tail in [
+        "other = [\"never ends\"\n",
+        "cipher = 'AES-128-GCM'\n",
+        "cipher.more = 1\n",
+        "a = {b = 1,}\n",
+        "a = 01\n",
+        "a = \"\\uD800\"\n",
+        "[a]\n[a]\n",
+        "[a]\nb.c = 1\n[a.b]\n",
+        "a = {b = 1}\n[a]\n",
+    ] {
+        let answer = scan("a.toml", &format!("cipher = 'AES-256-GCM'\n{tail}"));
+        assert!(names(&answer).is_empty(), "{tail}");
+        assert!(unread(&answer).contains("not written correctly"), "{tail}");
+    }
+}
+
+#[test]
+fn toml_requires_utf8() {
+    let mut detector = Cryptography::new([]);
+    let text = b"cipher = 'AES-256-GCM'\ninvalid = '\xff\xff\xff\xff\xff\xff\xff\xff'\n";
+    let answer = walk::bytes(text, "a.toml", &mut [&mut detector], Limits::default());
+    assert!(names(&answer).is_empty());
+    assert!(unread(&answer).contains("not written correctly"));
 }
 
 #[test]
@@ -2264,7 +2411,7 @@ fn what_jetty_wildfly_and_liberty_have_is_read() {
         ("a.xml", &jetty("<Set name='Provider' property='a'/>"), &[][..], "chooses which"),
         ("a.xml", "<Configure class='a.Server'><New class='a.security.authentication.DigestAuthenticator'/></Configure>", &[][..], "its own default"),
         ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Set></Configure>", &["SHA-384"][..], ""),
-        ("a.xml", "<Configure class='a.Server'><Call class='java.lang.System' name='setProperty'><Arg>jdk.tls.namedGroups</Arg><Arg>secp384r1</Arg></Call></Configure>", &["TLS"][..], ""),
+        ("a.xml", "<Configure class='a.Server'><Call class='java.lang.System' name='setProperty'><Arg>jdk.tls.namedGroups</Arg><Arg>secp384r1</Arg></Call></Configure>", &["ECDH-P-384", "TLS"][..], ""),
         ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Set></a>", &["SHA-384"][..], "to its end"),
         ("a.xml", "<Configure class='a.Server'><Set name='algorithm'>SHA-384</Ref></Configure>", &["SHA-384"][..], "to its end"),
         ("start.ini", "--module=http,ssl\n", &["TLS"][..], ""),

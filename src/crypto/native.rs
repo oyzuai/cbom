@@ -6,6 +6,7 @@
 //! program was built with stays in it with its names, until it is stripped of
 //! them, and then only that it is there can be told.
 
+mod aot;
 mod apple;
 mod calls;
 mod lines;
@@ -132,7 +133,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     let mut is_dart = false;
     // One that has Rust in it can have code of others, too.
     let rust = rust::is_program(file.bytes).then(|| rust::read(into, file));
-    match Names::read(&object, file) {
+    let names = match Names::read(&object, file) {
         Ok(names) => {
             is_dart = dart::is_program(names.offers.iter());
             super::libraries::native_links(
@@ -141,12 +142,16 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
                 names.needs.iter().take(MAX_NEEDS).map(String::as_str),
             );
             into.needs_libraries(&object, file, &names);
-            found(into, file, &object, &names, rust.as_ref());
+            found(into, file, &object, &names, rust.as_ref(), code);
+            Some(names)
         }
         // What is Rust was read.
-        Err(why) if rust.is_some() => into.missed(file.path, why),
+        Err(why) if rust.is_some() => {
+            into.missed(file.path, why);
+            None
+        }
         Err(why) => return Err(why),
-    }
+    };
     apple::signed(into, file);
     if is_dart {
         // Texts behind the program are none of its own.
@@ -162,6 +167,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         Contents::Missing => into.missed(file.path, EMPTY),
         Contents::There => into.missed(file.path, OWN_CODE),
         Contents::None => {}
+    }
+    if let Some(names) = names {
+        if let Err(why) = aot::read(into, file, &object, &names) {
+            into.missed(file.path, why);
+        }
     }
     Ok(())
 }
@@ -278,6 +288,9 @@ struct Names {
     has: BTreeMap<String, u64>,
     /// Libraries with cryptography, of which it calls functions by number.
     by_number: BTreeSet<String>,
+    /// A real import of the entry point that takes a CNG algorithm identifier.
+    bcrypt_open: bool,
+    sbom: aot::Sbom,
     loaders: BTreeSet<&'static str>,
     /// Whether some that it calls could not be read.
     is_unclear: bool,
@@ -297,6 +310,8 @@ impl Names {
             offers: BTreeSet::new(),
             has: BTreeMap::new(),
             by_number: BTreeSet::new(),
+            bcrypt_open: false,
+            sbom: aot::Sbom::default(),
             loaders: BTreeSet::new(),
             is_unclear: false,
             needs: Vec::new(),
@@ -329,6 +344,7 @@ impl Names {
             if symbol.is_undefined() {
                 names.calls.insert(plain(name));
             } else if symbol.is_definition() {
+                names.sbom.symbol(name, symbol.address());
                 let is_code = symbol.kind() == SymbolKind::Text;
                 // Those it offers stay when the others are taken out. A program
                 // for macOS has both in one list.
@@ -351,6 +367,9 @@ impl Names {
             let name = symbol.name();
             let name = String::from_utf8_lossy(name.name().unwrap_or_default());
             file.budget.spend(name.len() + 32).ok_or(WORK)?;
+            if let object::ExportTarget::Address { address } = symbol.target() {
+                names.sbom.symbol(&name, address);
+            }
             names.offers.insert(plain(&name));
         }
         if object.format() == object::BinaryFormat::Pe {
@@ -477,6 +496,10 @@ impl Names {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
+            self.bcrypt_open |=
+                name == aot::CNG_OPEN.as_bytes() && library.eq_ignore_ascii_case("bcrypt.dll");
+            self.calls
+                .insert(String::from_utf8_lossy(name).into_owned());
             let name = String::from_utf8_lossy(name).into_owned();
             if calls::windows_loader_library(library.as_bytes()) {
                 self.loaders.extend(
@@ -541,6 +564,7 @@ fn found(
     object: &object::File,
     names: &Names,
     rust: Option<&rust::Callers>,
+    contents: Contents,
 ) {
     let code = Code::read(object, file.bytes.len(), file.budget);
     let used = match is_dependency(file.path, is_library(object, file)) {
@@ -732,6 +756,7 @@ fn found(
         .flat_map(|(_, calls)| calls.iter().map(|call| call.at))
         .collect();
     let lines = lines::of(object, &at, file.budget);
+    let include_wide = contents != Contents::None;
     let mut chooses = false;
     let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
@@ -829,7 +854,7 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && (*by != By::WideName || include_wide);
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
                     let told = match by {
@@ -888,11 +913,22 @@ fn found(
                 any = true;
             }
             Some(Meaning::Chooses(_, by)) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && (by != By::WideName || include_wide);
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
             _ => {}
+        }
+    }
+    for name in &names.offers {
+        let name_bytes = name.trim_start_matches('_').as_bytes();
+        if name_bytes == crate::mark(const { &crate::turned(b"scrypt") })
+            || name_bytes == crate::mark(const { &crate::turned(b"libscrypt_scrypt") })
+        {
+            if let Some(algorithm) = named("scrypt") {
+                own.push(algorithm);
+                into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
+            }
         }
     }
     for name in names.offers.iter().chain(names.has.keys()) {
@@ -929,7 +965,7 @@ fn found(
 
     // Where a name decides, those in the file are what it can be.
     if chooses {
-        for (text, all) in candidates(object, file) {
+        for (text, all) in candidates(object, file, include_wide) {
             for (algorithm, _) in all {
                 into.found(
                     algorithm,
@@ -978,13 +1014,13 @@ fn found(
         let (libraries, is_told) =
             windows_loads(into, file, code.as_ref(), names, &mut by_name, called.len());
         if !is_told || keeps_lookups {
-            by_text(into, file, object, names, libraries);
+            by_text(into, file, object, names, libraries, rust.is_some());
         } else if !libraries.is_empty() {
             let libraries = libraries.into_iter().collect::<Vec<_>>().join(", ");
             into.missed(file.path, format!("can load {libraries} when it runs"));
         }
     } else if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
-        by_text(into, file, object, names, BTreeSet::new());
+        by_text(into, file, object, names, BTreeSet::new(), rust.is_some());
     }
 }
 
@@ -1000,6 +1036,23 @@ const LOADS: &[&str] = &[
     "dlsym",
     "dlvsym",
 ];
+
+/// Whether a text is only a part of what is there. Rust's compiler puts texts of 8, 16
+/// or 32 bytes next to each other with nothing in between, so `crypto_shorthash` and
+/// `HashAlgorithmNam` can look like one name. A name that is asked for has a zero behind
+/// it, and that counts, so it is longer and has no fixed place.
+fn is_joined(text: &str, address: u64) -> bool {
+    [8_u8, 16, 32].into_iter().any(|size| {
+        address.is_multiple_of(size.into())
+            && text
+                .split_at_checked(size.into())
+                .is_some_and(|(first, rest)| {
+                    names::is_whole(first)
+                        && !names::goes_on(first, rest)
+                        && (rest.is_empty() || !names::has_exact_name(text))
+                })
+    })
+}
 
 /// The imported function, its name argument, and whether it takes wide text.
 const WINDOWS_LOADS: &[(&str, usize, bool)] = &[
@@ -1093,6 +1146,7 @@ fn by_text(
     object: &object::File,
     names: &Names,
     mut libraries: BTreeSet<String>,
+    is_rust: bool,
 ) {
     // One that offers cryptography has such texts for many reasons.
     let offers = names.offers.iter().any(|name| function(name).is_some());
@@ -1103,10 +1157,11 @@ fn by_text(
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
-            && !runs_on(text)
     };
+    // Which function is meant can't be told, but that one is.
+    let mut is_cut = false;
     let mut functions = BTreeMap::new();
-    texts(object, file, |text| {
+    texts(object, file, |text, address| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
         // there for any reason.
@@ -1116,7 +1171,7 @@ fn by_text(
         }
         // A linker can put texts without an end of their own behind each other, and
         // the first of them is then no name. No library has one that is this long.
-        let is_joined = text.len() > 64;
+        let is_long = text.len() > 64;
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
         if library.contains('.') && is_known(library) {
             if !names
@@ -1126,11 +1181,17 @@ fn by_text(
             {
                 libraries.insert(library.to_owned());
             }
-        } else if let Some(meaning) = function(text).filter(|_| !is_joined && is_name(text)) {
-            functions.insert(text.to_owned(), meaning);
+        } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
+            let runs_on =
+                runs_on(text) || text.starts_with("X25519") && !names::has_exact_name(text);
+            if is_long || runs_on || is_rust && address.is_some_and(|at| is_joined(text, at)) {
+                is_cut |= is_rust || runs_on;
+            } else {
+                functions.insert(text.to_owned(), meaning);
+            }
         }
     });
-    if functions.is_empty() && libraries.is_empty() {
+    if functions.is_empty() && libraries.is_empty() && !is_cut {
         return;
     }
     for (name, meaning) in &functions {
@@ -1175,7 +1236,11 @@ fn unnamed(
         searched += range.len().min(file.bytes.len());
     }
     file.budget.spend(searched)?;
-    let mut found = by_marks(&marks::find(file.bytes, if arm { &code } else { &[] }));
+    let mut found = by_marks(&marks::find_with_names(
+        file.bytes,
+        if arm { &code } else { &[] },
+        own.iter().map(|algorithm| algorithm.name),
+    ));
     let aes = calls::aes(object, file.bytes, &code);
     if aes == calls::Aes::Encrypts {
         found.extend(named("AES"));
@@ -1201,8 +1266,9 @@ fn by_marks(marks: &[marks::Mark]) -> BTreeSet<Algorithm> {
 fn not_told(found: &mut BTreeSet<Algorithm>, own: &[Algorithm]) {
     found.retain(|mark| {
         !own.iter().any(|one| {
-            // `ChaCha` is what ChaCha20 and ChaCha20-Poly1305 have in common.
-            let same = one.name.starts_with(mark.name) || one.family == Some(mark.name);
+            let same = one.name.starts_with(mark.name)
+                || one.family == Some(mark.name)
+                || (mark.name == marks::STREAM && marks::stream_family(one.name));
             let curve = one.parameter == mark.parameter;
             if mark.name == "EC" {
                 curve
@@ -1301,11 +1367,15 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 }
 
 /// Texts of the file that are the name of an algorithm and nothing else.
-fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
+fn candidates(
+    object: &object::File,
+    file: &File,
+    include_wide: bool,
+) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text| {
-        if text.len() > 48 || found.contains_key(text) {
+    texts(object, file, |text, address| {
+        if (!include_wide && address.is_none()) || text.len() > 48 || found.contains_key(text) {
             return;
         }
         let mut all = spelled(text);
@@ -1319,8 +1389,9 @@ fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>
     found
 }
 
-/// Each text in the data of a program, up to the length of a long name.
-fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
+/// Each text in the data of a program, up to the length of a long name, and the address
+/// of those in letters of one byte.
+fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str, Option<u64>)) {
     const MOST: usize = 128;
     let data = [
         SectionKind::ReadOnlyString,
@@ -1334,10 +1405,15 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
         if file.budget.spend(bytes.len()).is_none() {
             break;
         }
+        let mut next = section.address();
         for text in bytes.split(|byte| *byte == 0) {
+            let address = next;
+            next = next.wrapping_add(text.len() as u64 + 1);
             let begins = |first: &u8| first.is_ascii_alphanumeric() || *first == b'/';
             if (3..=MOST).contains(&text.len()) && text.first().is_some_and(begins) {
-                std::str::from_utf8(text).into_iter().for_each(&mut each);
+                if let Ok(text) = std::str::from_utf8(text) {
+                    each(text, Some(address));
+                }
             }
         }
         // Those of Windows, in letters of two bytes.
@@ -1346,7 +1422,7 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
                 let is_plain = |letter: &[u8; 2]| letter[1] == 0 && letter[0].is_ascii_graphic();
                 if (2..=MOST).contains(&text.len()) && text.iter().all(is_plain) {
                     let text: String = text.iter().map(|letter| char::from(letter[0])).collect();
-                    each(&text);
+                    each(&text, None);
                 }
             }
         }

@@ -1528,17 +1528,48 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     // v0.2.0 did not record occurrence use. Adding it also changes the serial.
     assert_ne!(normalized["serialNumber"], old["serialNumber"]);
     normalized["serialNumber"] = old["serialNumber"].clone();
+    let comparison = normalized["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("properties")
+        .unwrap();
+    let version = &comparison[0]["value"];
+    assert!(version.as_str().is_some_and(|version| !version.is_empty()));
+    assert_eq!(
+        comparison,
+        json!([{"name": "oyzu-cbom:reader-version", "value": version}])
+    );
     let mut use_facts = 0;
+    let mut path_statuses = 0;
+    let mut occurrence_refs = 0;
     for asset in normalized["components"].as_array_mut().unwrap() {
         if let Some(properties) = asset["properties"].as_array_mut() {
             properties.retain(|property| {
+                if property["name"] == "oyzu-cbom:unread-paths" {
+                    assert_eq!(property["value"], "complete");
+                    path_statuses += 1;
+                    return false;
+                }
                 let use_fact = property["name"] == "oyzu-cbom:occurrence-use";
                 use_facts += usize::from(use_fact);
                 !use_fact
             });
         }
+        if let Some(places) = asset
+            .get_mut("evidence")
+            .and_then(|evidence| evidence["occurrences"].as_array_mut())
+        {
+            for place in places {
+                let reference = place.as_object_mut().unwrap().remove("bom-ref").unwrap();
+                assert!(reference
+                    .as_str()
+                    .is_some_and(|reference| reference.starts_with("occurrence:1:")));
+                occurrence_refs += 1;
+            }
+        }
     }
     assert!(use_facts > 0);
+    assert_eq!((path_statuses, occurrence_refs), (1, 2));
     assert_eq!(
         serde_json::to_string_pretty(&normalized).unwrap() + "\n",
         expected
@@ -1707,6 +1738,32 @@ fn openssl_header_identifies_a_tls_maximum() {
 }
 
 #[test]
+fn one_tls_bound_leaves_the_unbounded_side_open() {
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"low","because":"Check TLS 1.1","protocol_version":"TLS 1.1"}
+{"id":"endpoint","because":"Check TLS 1.2","protocol_version":"TLS 1.2"}
+{"id":"high","because":"Check TLS 1.3","protocol_version":"TLS 1.3"}"#,
+    )
+    .unwrap();
+    for (versions, low, high) in [
+        (json!({"min":"TLS 1.2"}), "kept", "unknown"),
+        (json!({"max":"TLS 1.2"}), "unknown", "kept"),
+    ] {
+        let mut asset = protocol(None, None);
+        let facts = json!({"occurrence":0,"versions":versions});
+        asset["properties"] =
+            json!([{"name":"oyzu-cbom:occurrence-versions","value":facts.to_string()}]);
+        let report = rules
+            .check_bytes(bill(asset).to_string().as_bytes(), false)
+            .unwrap();
+        let report = serde_json::to_value(report).unwrap();
+        assert_eq!(rule(&report, "low")[low], 1, "{report}");
+        assert_eq!(rule(&report, "endpoint")["broken"], 1, "{report}");
+        assert_eq!(rule(&report, "high")[high], 1, "{report}");
+    }
+}
+
+#[test]
 fn pbes1_names_the_cipher_and_hash_when_the_scheme_identifies_them() {
     let files = Files::new("pbes1");
     let java = files.write(
@@ -1755,6 +1812,32 @@ fn pkcs8_names_3des_and_sha1_without_claiming_a_signature() {
 }
 
 #[test]
+fn pkcs8_records_an_encrypted_key_with_an_unrecognized_scheme() {
+    let files = Files::new("pkcs8-encrypted");
+    // An unlisted identifier in the PKCS #12 PBE arc, with an opaque payload.
+    let input = files.write(
+        "key.der",
+        b"\x30\x12\x30\x0c\x06\x0a\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x01\x7f\x04\x02\x00\x00",
+    );
+    let ran = program().arg("scan").arg(input).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let report: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let components = report["components"].as_array().unwrap();
+    assert!(
+        components
+            .iter()
+            .any(|asset| asset["name"] == "Encrypted private key"),
+        "{report}"
+    );
+    assert!(
+        !components
+            .iter()
+            .any(|asset| asset["cryptoProperties"]["assetType"] == "algorithm"),
+        "{report}"
+    );
+}
+
+#[test]
 fn openssl_mac_and_open_keys_do_not_prove_a_signature() {
     let files = Files::new("openssl-digest-sign");
     let mac = files.write("hmac.c", include_str!("made/rules/hmac.c"));
@@ -1783,7 +1866,7 @@ void sign(EVP_MD_CTX *c) {
 
 #[test]
 fn export_can_exceed_the_gate_token_limit() {
-    use oyzu_cbom::{cyclonedx, rules::Rules};
+    use oyzu_cbom::{cyclonedx, rules::Rules, sarif};
     let answer = json!({});
     let artifacts: Vec<_> = (0..110_000)
         .map(|_| cyclonedx::Artifact {
@@ -1801,6 +1884,12 @@ fn export_can_exceed_the_gate_token_limit() {
         .err()
         .unwrap();
     drop(document);
+    let paths: Vec<_> = artifacts.iter().map(|artifact| (artifact, None)).collect();
+    let log = sarif::log_with_rules(&paths, Some(&rules));
+    assert!(
+        format!("{log:?}") == format!("Err({sarif_error:?})"),
+        "the public helper must return the evaluation error"
+    );
     for error in [
         rules.check_bytes(&bytes, false).err().unwrap(),
         rules.scan(&artifacts, false).err().unwrap(),
@@ -1858,11 +1947,26 @@ fn every_builtin_row_is_open_without_any_facts() {
 
 #[test]
 fn a_partial_use_list_cannot_rule_out_an_unrecognized_use() {
-    let mut asset = algorithm("SHA-1", json!({}));
-    let facts = json!({"occurrence":0,"uses":["cipher","vendor-defined"]});
-    asset["properties"] = json!([{"name":"oyzu-cbom:occurrence-use","value":facts.to_string()}]);
-    let report = saved_report(bill(asset));
-    assert_eq!(rule(&report, "sha1-signature")["unknown"], 1, "{report}");
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"signature","because":"Check signature use","algorithm":"RSA","use":"signature"}"#,
+    )
+    .unwrap();
+    for (uses, answer) in [
+        (json!(["cipher"]), "kept"),
+        (json!(["cipher", "vendor-defined"]), "unknown"),
+    ] {
+        let mut asset = algorithm("RSA", json!({}));
+        let facts = json!({"occurrence":0,"uses":uses});
+        asset["properties"] =
+            json!([{"name":"oyzu-cbom:occurrence-use","value":facts.to_string()}]);
+        let report = rules
+            .check_bytes(bill(asset).to_string().as_bytes(), false)
+            .unwrap();
+        assert_eq!(
+            rule(&serde_json::to_value(report).unwrap(), "signature")[answer],
+            1
+        );
+    }
 }
 
 #[test]
@@ -1926,6 +2030,50 @@ fn rule_paths_use_archive_boundaries() {
                 .unwrap()
                 .status(),
             status
+        );
+    }
+}
+
+#[test]
+fn path_scope_can_exclude_an_unknown_algorithm() {
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"scope","because":"Limit the rule","algorithm":"MD5","path":"app"}"#,
+    )
+    .unwrap();
+    for (path, status) in [("elsewhere/part", 0), ("app/part", 4)] {
+        let mut asset = algorithm("unlisted", json!({}));
+        asset["evidence"]["occurrences"][0]["location"] = json!(path);
+        let mut input = bill(json!({
+            "type":"file", "name":"example",
+            "properties":[{"name":"oyzu-cbom:coverage","value":"covered"}],
+            "components":[asset]
+        }));
+        input["metadata"]["tools"]["components"] = json!([{"name":oyzu_cbom::TOOL}]);
+        assert_eq!(
+            rules
+                .check_bytes(input.to_string().as_bytes(), true)
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+}
+
+#[test]
+fn a_single_certificate_setting_answers_for_its_path() {
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"scope","because":"Check certificates here","certificate_check":"off","path":"app"}"#,
+    )
+    .unwrap();
+    for (check, status) in [("on", 0), ("off", 3), ("hostname-off", 3)] {
+        let input = bill(protocol(None, Some(check)));
+        assert_eq!(
+            rules
+                .check_bytes(input.to_string().as_bytes(), false)
+                .unwrap()
+                .status(),
+            status,
+            "{check}"
         );
     }
 }

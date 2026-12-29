@@ -88,12 +88,14 @@ fn explicit_text_matches_the_documented_example() {
 #[test]
 fn default_pipe_and_files_keep_the_cyclonedx_bytes() {
     let demo = Demo::new("json");
-    let answer = walk::artifact(
+    let mut detector = Cryptography::new([]).tracking_paths();
+    let mut answer = walk::artifact(
         &demo.0.join("demo.sh"),
         "demo.sh",
-        &mut [&mut Cryptography::new([])],
+        &mut [&mut detector],
         Limits::default(),
     );
+    answer["unread_paths"] = detector.unread_paths();
     let sha256: String = Sha256::digest(DEMO)
         .iter()
         .map(|byte| format!("{byte:02x}"))
