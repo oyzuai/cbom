@@ -12,7 +12,7 @@ pub(in crate::crypto::go::source) const UNREAD: &str = "Go cryptography settings
 
 #[derive(Default)]
 pub(in crate::crypto::go::source) struct Settings {
-    pub found: Vec<Found>,
+    pub found: Vec<(Field, Found)>,
     pub unread: BTreeMap<&'static str, u32>,
     pub conditional: BTreeMap<(Condition, Field), u32>,
     pub package_values: HashMap<usize, u8>,
@@ -142,7 +142,7 @@ pub(in crate::crypto::go::source) fn read(
     source: &Source<'_>,
     file: &File<'_>,
     imports: u8,
-    room: &mut dyn FnMut(&Found) -> bool,
+    room: &mut dyn FnMut(Field, &Found) -> bool,
 ) -> Settings {
     let mut report = Settings::default();
     let has_field = source.tokens.iter().any(|token| {
@@ -162,7 +162,7 @@ fn walk(
     source: &Source<'_>,
     file: &File<'_>,
     imports: u8,
-    room: &mut dyn FnMut(&Found) -> bool,
+    room: &mut dyn FnMut(Field, &Found) -> bool,
     report: &mut Settings,
 ) -> Option<()> {
     let work = Work::new(file.budget);
@@ -181,6 +181,8 @@ fn walk(
         results,
         changed: HashSet::new(),
         indirect: HashSet::new(),
+        callbacks: HashSet::new(),
+        open_callbacks: false,
         imports,
         standard_tls: source.paths.contains(&"crypto/tls"),
         dots: source.open.iter().fold(0, |bits, import| {
@@ -196,6 +198,17 @@ fn walk(
         }),
         most: source.tokens.len() * 4 + 256,
     };
+    if let Some(at) = reader.scopes.limited_writes {
+        report.mark(UNREAD, source.tokens[at].line);
+        reader.work.spend(source.tokens.len())?;
+        reader.open_callbacks = source.tokens.iter().any(|token| {
+            matches!(
+                token.what,
+                What::Name("VerifyConnection" | "VerifyPeerCertificate")
+            )
+        });
+        return read_fields(&reader, file, room, report, false);
+    }
     reader.mutations(report)?;
     read_fields(&reader, file, room, report, false)?;
     if source
@@ -211,7 +224,7 @@ fn walk(
 fn read_fields(
     reader: &Reader<'_, '_>,
     file: &File<'_>,
-    room: &mut dyn FnMut(&Found) -> bool,
+    room: &mut dyn FnMut(Field, &Found) -> bool,
     report: &mut Settings,
     suites: bool,
 ) -> Option<()> {
@@ -265,7 +278,9 @@ fn read_fields(
             What::Sign(b'}' | b')' | b']') => {
                 stack.pop();
             }
-            What::Sign(b'=') if !source.is(at + 1, b'=') => {
+            What::Sign(b'=')
+                if reader.scopes.limited_writes.is_none() && !source.is(at + 1, b'=') =>
+            {
                 let Some((operator, plain)) = reader.assignment(at) else {
                     continue;
                 };
@@ -290,6 +305,7 @@ fn read_fields(
                     let value = (plain && values.len() == targets.len()).then(|| values[index]);
                     let mut site = Site {
                         at: target.at,
+                        field: target.field,
                         receiver: reader.storage(target.receiver, 0)?.map(|(at, _)| at),
                         caller: &caller,
                         room,
@@ -306,7 +322,9 @@ fn read_fields(
                     }
                 }
             }
-            What::Sign(sign @ (b'+' | b'-')) if source.is(at + 1, sign) => {
+            What::Sign(sign @ (b'+' | b'-'))
+                if reader.scopes.limited_writes.is_none() && source.is(at + 1, sign) =>
+            {
                 let left = reader.syntax.left(at, &reader.work)?;
                 if let Some(target) = reader.target((left, at))? {
                     reader.unresolved(report, target.field, target.at);
@@ -361,6 +379,7 @@ fn read_fields(
                 }
                 let mut site = Site {
                     at,
+                    field,
                     receiver: Some(open),
                     caller: &caller,
                     room,
@@ -397,9 +416,10 @@ struct Target {
 
 struct Site<'a, 'f> {
     at: usize,
+    field: Field,
     receiver: Option<usize>,
     caller: &'a Option<Rc<str>>,
-    room: &'a mut dyn FnMut(&Found) -> bool,
+    room: &'a mut dyn FnMut(Field, &Found) -> bool,
     report: &'a mut Settings,
     file: &'a File<'f>,
     start: usize,
@@ -412,6 +432,8 @@ struct Reader<'s, 'a> {
     results: HashMap<&'a str, Span>,
     changed: HashSet<Span>,
     indirect: HashSet<(Field, usize)>,
+    callbacks: HashSet<usize>,
+    open_callbacks: bool,
     imports: u8,
     standard_tls: bool,
     dots: u8,
@@ -830,9 +852,7 @@ impl<'a> Reader<'_, 'a> {
             if to == from + 1 && self.local(from)?.is_none() {
                 match self.syntax.name(from) {
                     Some("false") => return Some(()),
-                    Some("true")
-                        if tls_context && !source.has_own_check(site.start, site.file)? =>
-                    {
+                    Some("true") if tls_context && !self.has_callback(site)? => {
                         return self.emit(tls(), "crypto/tls.Config".into(), Checks::Off, site);
                     }
                     _ => {}
@@ -841,6 +861,17 @@ impl<'a> Reader<'_, 'a> {
         }
         self.unresolved(site.report, Field::Checks, site.at);
         Some(())
+    }
+
+    fn has_callback(&self, site: &Site<'_, '_>) -> Option<bool> {
+        if self.open_callbacks
+            || site
+                .receiver
+                .is_some_and(|receiver| self.callbacks.contains(&receiver))
+        {
+            return Some(true);
+        }
+        self.source().has_own_check(site.start, site.file)
     }
 
     fn builtin(&self, at: usize, name: &str) -> Option<bool> {
@@ -885,6 +916,18 @@ impl<'a> Reader<'_, 'a> {
                         }
                         for target in targets {
                             let target = self.syntax.bare(target, &self.work)?;
+                            let (first, end) = target;
+                            if end > first + 2
+                                && source.is(end - 2, b'.')
+                                && matches!(
+                                    self.syntax.name(end - 1),
+                                    Some("VerifyConnection" | "VerifyPeerCertificate")
+                                )
+                            {
+                                if let Some((receiver, _)) = self.storage((first, end - 2), 0)? {
+                                    self.callbacks.insert(receiver);
+                                }
+                            }
                             if target.0 < target.1
                                 && source.is(target.1 - 1, b']')
                                 && self.target(target)?.is_none()
@@ -1079,6 +1122,17 @@ impl<'a> Reader<'_, 'a> {
                     if self.changed.insert(initial) {
                         self.record_mutation(initial, at, steps + 1, report)?;
                     }
+                } else {
+                    let mut possible = Vec::new();
+                    for initial in self.scopes.possible_values(local, from) {
+                        self.work.spend(1)?;
+                        if self.changed.insert(initial) {
+                            possible.push(initial);
+                        }
+                    }
+                    for initial in possible {
+                        self.record_mutation(initial, at, steps + 1, report)?;
+                    }
                 }
             }
         }
@@ -1262,7 +1316,7 @@ impl<'a> Reader<'_, 'a> {
                 }
                 match self.syntax.name(from) {
                     Some("false") => Some(true),
-                    Some("true") if !source.has_own_check(site.start, site.file)? => {
+                    Some("true") if !self.has_callback(site)? => {
                         self.emit(tls(), "crypto/tls.Config".into(), Checks::Off, site)?;
                         Some(true)
                     }
@@ -1376,6 +1430,7 @@ impl<'a> Reader<'_, 'a> {
         if before
             .iter()
             .rev()
+            .map(|(_, item)| item)
             .take_while(|item| item.at == site.at)
             .any(is_same)
         {
@@ -1394,7 +1449,7 @@ impl<'a> Reader<'_, 'a> {
             caller: site.caller.clone(),
             work: Box::default(),
         };
-        (site.room)(&found).then(|| site.report.found.push(found))
+        (site.room)(site.field, &found).then(|| site.report.found.push((site.field, found)))
     }
 }
 

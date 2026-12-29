@@ -475,6 +475,7 @@ pub(super) struct Scopes<'a> {
     locals: Vec<Local>,
     rebindings: HashMap<usize, Vec<Rebinding>>,
     has_goto: bool,
+    pub(super) limited_writes: Option<usize>,
     declarations: HashSet<usize>,
     pub(super) functions: Vec<usize>,
 }
@@ -500,6 +501,7 @@ impl<'a> Scopes<'a> {
             locals: Vec::new(),
             rebindings: HashMap::new(),
             has_goto: false,
+            limited_writes: None,
             declarations: HashSet::new(),
             functions: Vec::new(),
         };
@@ -635,10 +637,12 @@ impl<'a> Scopes<'a> {
                 && at > 0
             {
                 let previous = source.what(at - 1);
-                if matches!(previous, Some(What::Sign(b'=' | b'!'))) {
+                let short = previous == Some(What::Sign(b':'));
+                if matches!(previous, Some(What::Sign(b'=' | b'!')))
+                    || (!short && scopes.limited_writes.is_some())
+                {
                     continue;
                 }
-                let short = previous == Some(What::Sign(b':'));
                 let compound = matches!(
                     previous,
                     Some(What::Sign(
@@ -687,6 +691,9 @@ impl<'a> Scopes<'a> {
                             .name(name)
                             .and_then(|word| scopes.in_block(block, word, at))
                         {
+                            if scopes.limited_writes.is_some() {
+                                continue;
+                            }
                             let value = (values.len() == parts.len()
                                 && syntax.name(at + 1) != Some("range"))
                             .then(|| values[index]);
@@ -743,6 +750,9 @@ impl<'a> Scopes<'a> {
                     }
                 }
             }
+            if scopes.limited_writes.is_some() {
+                continue;
+            }
             if source.is(at, b'&') && !source.is(at + 1, b'&') {
                 let from = at + 1;
                 let to = if source.is(from, b'(') {
@@ -775,8 +785,15 @@ impl<'a> Scopes<'a> {
                 }
             }
             if writes.len() > MAX_ENTRIES {
-                return None;
+                if !track {
+                    return None;
+                }
+                scopes.limited_writes.get_or_insert(at);
+                writes.clear();
             }
+        }
+        if scopes.limited_writes.is_some() {
+            return Some(scopes);
         }
         for (at, binding, write) in writes {
             work.spend(1)?;
@@ -945,7 +962,15 @@ impl<'a> Scopes<'a> {
     }
 
     pub(super) fn local(&self, at: usize, name: &str, work: &Work<'_>) -> Option<Option<Local>> {
-        Some(self.find(at, name, work)?.map(|id| self.locals[id]))
+        Some(self.find(at, name, work)?.map(|id| {
+            let mut local = self.locals[id];
+            if self.limited_writes.is_some()
+                && matches!(local.value, Value::Alias(_) | Value::PackageVar(_))
+            {
+                local.value = Value::Open;
+            }
+            local
+        }))
     }
 
     /// Follows assignments in the same lexical block. Other reaching writes are open.
@@ -962,6 +987,18 @@ impl<'a> Scopes<'a> {
             None if self.at[local.declaration] == self.at[at] => local.initial,
             _ => None,
         }
+    }
+
+    pub(super) fn possible_values(&self, local: Local, at: usize) -> impl Iterator<Item = Span> {
+        let writes = self
+            .rebindings
+            .get(&local.declaration)
+            .map_or(&[][..], Vec::as_slice);
+        let before = writes.partition_point(|write| write.after <= at);
+        local
+            .initial
+            .into_iter()
+            .chain(writes[..before].iter().filter_map(|write| write.value))
     }
 
     pub(super) fn declares(&self, at: usize) -> bool {

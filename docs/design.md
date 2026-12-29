@@ -673,9 +673,10 @@ of true is recognized from a standard TLS import or a TLS configuration field se
 there is no custom check. The reader follows known constants, slice literals and built-in
 append calls. It names the suites selected by the configuration field and reads settings in
 composite literals, including values sent on channels. It follows local references and reports
-unresolved writes. Certificate checks and signature settings are read before cipher-suite lists.
-Suites read from package lists can appear alongside a coverage note when other files may affect
-the choice. Open settings include a source line when available.
+unresolved writes. Certificate checks and signature settings share the ordinary findings budget.
+Cipher-suite lists use a separate limit. Suites read from package lists can appear alongside a
+coverage note when other files may affect the choice. Open settings include a source line when
+available.
 
 *The source of C and C++* (`native/source.rs`) is split into words, not compiled. The
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have

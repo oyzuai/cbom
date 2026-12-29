@@ -613,12 +613,15 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         into.missed(file.path, MORE_PLACES);
     } else {
         let mut retained = 0;
-        let mut settings = settings::read(&source, file, imports, &mut |found| {
+        let mut settings = settings::read(&source, file, imports, &mut |field, found| {
             let size = size
                 + found.symbol.len()
                 + found.caller.as_ref().map_or(0, |caller| caller.len())
                 + size_of_val(&*found.work)
                 + package.as_ref().map_or(0, String::len);
+            if field != SettingField::Suites {
+                return into.keep(size);
+            }
             let next = retained + size + size_of::<String>();
             if into.go.settings_kept + next > MAX_SETTINGS_KEPT {
                 return false;
@@ -636,10 +639,9 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
                 + size_of_val(conditions.as_slice())
                 + size_of::<(String, SettingReasons)>();
             if conditions.is_empty()
-                || into.go.settings_kept + retained + reserve <= MAX_SETTINGS_KEPT
+                || into.has_room(reserve + size_of::<String>()) && into.keep(reserve)
             {
                 if !conditions.is_empty() {
-                    into.go.settings_kept += reserve;
                     if let Some(info) = into
                         .go
                         .sources
@@ -653,13 +655,13 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             } else {
                 settings
                     .found
-                    .retain(|item| !settings.package_values.contains_key(&item.at));
+                    .retain(|(_, item)| !settings.package_values.contains_key(&item.at));
                 into.missed(file.path, MORE_PLACES);
             }
         } else {
             settings
                 .found
-                .retain(|item| !settings.package_values.contains_key(&item.at));
+                .retain(|(_, item)| !settings.package_values.contains_key(&item.at));
         }
         into.go.settings_kept += retained;
         settings_found = settings.found;
@@ -668,10 +670,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         }
     }
     let is_vendored = file.path.split('/').any(|part| part == "vendor");
-    let usual = found.into_iter().map(|used| (used, false));
-    let choices = settings_found.into_iter().map(|used| (used, true));
-    for (used, setting) in usual.chain(choices) {
-        let out = if setting {
+    let usual = found.into_iter().map(|used| (None, used));
+    let choices = settings_found
+        .into_iter()
+        .map(|(field, used)| (Some(field), used));
+    for (field, used) in usual.chain(choices) {
+        let out = if field == Some(SettingField::Suites) {
             &mut into.go.settings_uses
         } else {
             &mut into.go.uses
@@ -680,7 +684,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             algorithm: used.algorithm,
             function: used.function,
             checks: used.checks,
-            settings_scope: if setting {
+            settings_scope: if field.is_some() {
                 settings_scope
                     .get(&used.at)
                     .and_then(|&conditions| package.clone().map(|package| (package, conditions)))
