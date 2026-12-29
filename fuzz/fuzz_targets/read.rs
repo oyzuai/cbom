@@ -10,7 +10,9 @@ use oyzu_cbom::{
     compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, sarif, text, walk,
+    join,
+    rules::Rules,
+    sarif, text, walk,
 };
 use serde_json::Value;
 use std::{
@@ -45,6 +47,7 @@ extern "C" fn getrandom(buffer: *mut u8, length: usize, _flags: u32) -> isize {
 }
 
 struct Target {
+    rules: bool,
     comparison: bool,
     server_tls: bool,
     /// The name of a file, and whether it is of a checkout.
@@ -59,8 +62,10 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let names = seeds::texts(&target["names"]);
     let source = seeds::texts(&target["source"]);
     let layers = target["name"] == "containers";
+    let rules = target["name"] == "rules";
     if target["pairs"].is_array() {
         return Target {
+            rules,
             comparison: false,
             server_tls: false,
             names: names.into_iter().map(|name| (name, false)).collect(),
@@ -71,6 +76,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let names = names.into_iter().map(|name| (name, false));
     let source = source.into_iter().map(|name| (name, true));
     Target {
+        rules,
         comparison: target["name"] == "compare",
         server_tls: target["name"] == "server-tls",
         names: names.chain(source).collect(),
@@ -160,6 +166,16 @@ fn answer(data: &[u8]) -> Option<[String; 3]> {
         ]);
     }
     let (first, rest) = data.split_first()?;
+    if TARGET.rules {
+        static BUILT_IN: LazyLock<Rules> =
+            LazyLock::new(|| Rules::load(std::path::Path::new("broken-today")).unwrap());
+        let parsed = Rules::parse(rest).map_or_else(|error| error, |_| "rules read".to_owned());
+        let checked = BUILT_IN.check_bytes(rest, false).map_or_else(
+            |error| error,
+            |report| serde_json::to_string(&report).unwrap(),
+        );
+        return Some([parsed, checked, String::new()]);
+    }
     if TARGET.comparison {
         let result = compare::parse(rest).and_then(|bill| {
             let empty = serde_json::json!({"bomFormat":"CycloneDX", "specVersion":"1.7"});

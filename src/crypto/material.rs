@@ -9,6 +9,10 @@ use super::{
 };
 use crate::{finder, Budget};
 use aho_corasick::AhoCorasick;
+use eccoxide::curve::sec2::{p224r1, p256r1, p384r1, p521r1};
+use num_bigint::BigUint;
+use pkcs1::der::{asn1::ObjectIdentifier, Decode, Encode};
+use pkcs8::PrivateKeyInfo;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeSet, fmt::Write, sync::LazyLock};
@@ -189,10 +193,32 @@ fn oid(content: &[u8]) -> Option<String> {
 }
 
 fn bits(number: &[u8]) -> Option<&'static str> {
+    size(bit_length(number)?)
+}
+
+pub(super) fn bit_length(number: &[u8]) -> Option<i32> {
     let zeros = number.iter().take_while(|byte| **byte == 0).count();
     let number = &number[zeros..];
     let first = number.first()?;
-    size(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+    Some(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+}
+
+/// An RSA public key in PKCS #1 or SubjectPublicKeyInfo form.
+pub(super) fn rsa_public_bits(bytes: &[u8]) -> Option<i32> {
+    let mut fields = Der(Der(bytes).only(SEQUENCE)?);
+    if let Some(header) = fields.optional(SEQUENCE) {
+        let mut header = Der(header);
+        if oid(header.of(OID)?)?.as_str() != "1.2.840.113549.1.1.1"
+            || !(header.0.is_empty() || header.0 == [5, 0])
+        {
+            return None;
+        }
+        let public = fields.only(BITS)?.strip_prefix(&[0])?;
+        fields = Der(Der(public).only(SEQUENCE)?);
+    }
+    let modulus = fields.of(INTEGER)?;
+    bit_length(fields.only(INTEGER)?)?;
+    bit_length(modulus)
 }
 
 /// A curve by its number.
@@ -357,6 +383,8 @@ pub(super) struct Certificate {
     subject: String,
     issuer: String,
     serial: String,
+    #[serde(skip)]
+    nonnegative_serial: bool,
     not_before: Option<String>,
     not_after: Option<String>,
     key: KeyInfo,
@@ -415,6 +443,7 @@ impl Certificate {
             && (ecdsa
                 || curve
                     .is_some_and(|algorithm| matches!(algorithm.parameter, None | Some("P-256"))));
+        let nonnegative_serial = matches!(serial, [0..=127, ..]);
         let serial = serial
             .strip_prefix(&[0])
             .filter(|rest| !rest.is_empty())
@@ -423,6 +452,7 @@ impl Certificate {
             subject: super::name(&distinguished(subject)),
             issuer: super::name(&distinguished(issuer)),
             serial: hexadecimal(serial.get(..64).unwrap_or(serial)),
+            nonnegative_serial,
             not_before: time(from),
             not_after: time(to),
             key,
@@ -669,20 +699,42 @@ fn sec1_key(key: &mut Der, parameters: &[u8]) -> Option<Fingerprint> {
 }
 
 /// A private key behind a password.
-fn encrypted_key(der: &[u8]) -> Option<Algorithm> {
+fn encrypted_key(der: &[u8]) -> Option<[Option<Algorithm>; 3]> {
     let mut key = Der(der).sequence()?;
     let id = key.sequence()?.of(OID).and_then(oid)?;
     key.of(OCTETS)?;
     scheme(&id)
 }
 
-fn scheme(id: &str) -> Option<Algorithm> {
-    match id {
-        "1.2.840.113549.1.5.13" => named("PBES2"),
-        _ if id.starts_with("1.2.840.113549.1.5.") => named("PBES1"),
-        _ if id.starts_with("1.2.840.113549.1.12.1.") => named("PBES1"),
-        _ => None,
-    }
+fn scheme(id: &str) -> Option<[Option<Algorithm>; 3]> {
+    let (hash, cipher, bits) = match id {
+        "1.2.840.113549.1.5.13" => return Some([named("PBES2"), None, None]),
+        // PKCS #5 (RFC 8018, A.3) and PKCS #12 (RFC 7292, C).
+        "1.2.840.113549.1.5.1" => ("MD2", "DES-CBC", None),
+        "1.2.840.113549.1.5.3" => ("MD5", "DES-CBC", None),
+        "1.2.840.113549.1.5.4" => ("MD2", "RC2-CBC", None),
+        "1.2.840.113549.1.5.6" => ("MD5", "RC2-CBC", None),
+        "1.2.840.113549.1.5.10" => ("SHA-1", "DES-CBC", None),
+        "1.2.840.113549.1.5.11" => ("SHA-1", "RC2-CBC", None),
+        "1.2.840.113549.1.12.1.1" => ("SHA-1", "RC4", Some("128")),
+        "1.2.840.113549.1.12.1.2" => ("SHA-1", "RC4", Some("40")),
+        "1.2.840.113549.1.12.1.3" => ("SHA-1", "3DES-CBC", None),
+        "1.2.840.113549.1.12.1.4" => ("SHA-1", "3DES-CBC", None),
+        "1.2.840.113549.1.12.1.5" => ("SHA-1", "RC2-CBC", Some("128")),
+        "1.2.840.113549.1.12.1.6" => ("SHA-1", "RC2-CBC", Some("40")),
+        _ if id.starts_with("1.2.840.113549.1.5.") || id.starts_with("1.2.840.113549.1.12.1.") => {
+            return Some([None; 3]);
+        }
+        _ => return None,
+    };
+    let (base, mode) = cipher
+        .strip_suffix("-CBC")
+        .map_or((cipher, ""), |base| (base, "cbc"));
+    Some([
+        named("PBES1"),
+        named(hash),
+        named(base).map(|algorithm| algorithm.in_mode(mode).with(bits)),
+    ])
 }
 
 fn place(file: &File, symbol: &str) -> Occurrence {
@@ -795,7 +847,10 @@ fn save_key(
         }
         key.encrypted |= encrypted;
         key.clear |= !encrypted;
-        if !key.places.add(at, Checks::Unseen, &mut into.kept) {
+        if !key
+            .places
+            .add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet)
+        {
             into.missed(path, MORE_PLACES);
         }
     }
@@ -908,8 +963,19 @@ fn known_key(
     }
 }
 
-fn locked_key(into: &mut Cryptography, file: &File, scheme: Algorithm, position: Position) {
-    into.found(scheme, None, place(file, "private-key"));
+fn locked_key(
+    into: &mut Cryptography,
+    file: &File,
+    scheme: [Option<Algorithm>; 3],
+    position: Position,
+) {
+    let [scheme, hash, cipher] = scheme;
+    if let Some(algorithm) = scheme {
+        into.found_password_scheme(algorithm, place(file, "private-key"));
+    }
+    for algorithm in [hash, cipher].into_iter().flatten() {
+        into.found(algorithm, None, place(file, "private-key"));
+    }
     key(into, file, "Encrypted", "private-key", true, None, position);
     into.missed(file.path, "has a private key behind a password");
 }
@@ -970,7 +1036,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
     match &certificate.signature {
         Ok(algorithms) => {
             for algorithm in algorithms {
-                into.found(*algorithm, None, at.clone());
+                into.found(algorithm.for_signature(), None, at.clone());
             }
         }
         Err(id) => unknown(into, file, id),
@@ -979,7 +1045,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
         .certificates
         .entry(fingerprint)
         .or_insert_with(|| (certificate, Places::default()));
-    if !places.add(at, Checks::Unseen, &mut into.kept) {
+    if !places.add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet) {
         into.missed(file.path, MORE_PLACES);
     }
     true
@@ -1233,6 +1299,156 @@ pub(super) struct Marks {
     pub ssh: bool,
 }
 
+pub(super) enum PemIdentity {
+    Certificate(Fingerprint),
+    PrivateKey(Fingerprint),
+}
+
+/// The first certificate or the private key in a PEM file with a known path.
+pub(super) fn pem_identity(file: &File) -> Option<PemIdentity> {
+    let rest = file.bytes.strip_prefix(b"-----BEGIN ")?;
+    if rest.len() > MAX_BLOCK {
+        return None;
+    }
+    file.budget.spend(rest.len())?;
+    let (header, rest) = std::str::from_utf8(rest).ok()?.split_once('\n')?;
+    let label = header.trim_end_matches('\r').strip_suffix("-----")?;
+    let (body, end) = rest.split_once("\n-----END ")?;
+    let end = end.strip_prefix(label)?.strip_prefix("-----")?;
+    let end = if end.is_empty() {
+        end
+    } else {
+        end.strip_prefix("\r\n")
+            .or_else(|| end.strip_prefix('\n'))?
+    };
+    let body = body.as_bytes();
+    let payload = body
+        .iter()
+        .copied()
+        .filter(|&byte| !matches!(byte, b'\r' | b'\n' | b' ' | b'\t'));
+    let length = strict_base64_len(payload)?;
+    let der = base64(body).filter(|der| der.len() == length)?;
+    match label {
+        "CERTIFICATE" => {
+            let cert = Certificate::read(&der, file.budget)?.ok()?;
+            if !cert.nonnegative_serial {
+                return None;
+            }
+            cert.key.fingerprint.map(PemIdentity::Certificate)
+        }
+        "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
+            if der.len() <= 8192 && end.trim_ascii().is_empty() =>
+        {
+            checked_private_identity(file, label, &der).map(PemIdentity::PrivateKey)
+        }
+        _ => None,
+    }
+}
+
+fn checked_private_identity(file: &File, label: &str, der: &[u8]) -> Option<Fingerprint> {
+    match label {
+        "RSA PRIVATE KEY" => checked_rsa_identity(file.budget, der),
+        "EC PRIVATE KEY" => checked_ec_identity(file.budget, der, None),
+        _ => {
+            let key = PrivateKeyInfo::from_der(der).ok()?;
+            if key.public_key.is_some() {
+                return None;
+            }
+            match key.algorithm.oid.as_bytes() {
+                RSA if key.algorithm.parameters.is_none_or(|value| value.is_null()) => {
+                    checked_rsa_identity(file.budget, key.private_key)
+                }
+                EC => checked_ec_identity(
+                    file.budget,
+                    key.private_key,
+                    Some(key.algorithm.parameters_oid().ok()?),
+                ),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn checked_ec_identity(
+    budget: &Budget,
+    der: &[u8],
+    outer_curve: Option<ObjectIdentifier>,
+) -> Option<Fingerprint> {
+    let key = sec1::EcPrivateKey::from_der(der).ok()?;
+    let curve = outer_curve.or_else(|| key.parameters?.named_curve())?;
+    let parameters = identity::tagged(OID, &[curve.as_bytes()]);
+    budget.spend(64 * 1024)?;
+    macro_rules! point {
+        ($curve:ident) => {{
+            let scalar = $curve::Scalar::from_slice(key.private_key)?;
+            let point = $curve::Point::mul_base(&scalar).to_affine()?;
+            let (x, y) = point.to_coordinate();
+            [&[4][..], &x.to_bytes(), &y.to_bytes()].concat()
+        }};
+    }
+    let point = match curve.as_bytes() {
+        b"\x2b\x81\x04\x00\x21" => point!(p224r1),
+        b"\x2a\x86\x48\xce\x3d\x03\x01\x07" => point!(p256r1),
+        b"\x2b\x81\x04\x00\x22" => point!(p384r1),
+        b"\x2b\x81\x04\x00\x23" => point!(p521r1),
+        _ => return None,
+    };
+    identity::public(EC, &parameters, &point)
+}
+
+/// Read the two-prime form and check the private and CRT fields in RFC 8017.
+fn checked_rsa_identity(budget: &Budget, der: &[u8]) -> Option<Fingerprint> {
+    let key = pkcs1::RsaPrivateKey::try_from(der).ok()?;
+    let width = key.modulus.as_bytes().len();
+    let fields = [
+        key.modulus,
+        key.public_exponent,
+        key.private_exponent,
+        key.prime1,
+        key.prime2,
+        key.exponent1,
+        key.exponent2,
+        key.coefficient,
+    ];
+    if key.version() != pkcs1::Version::TwoPrime
+        || width > 1024
+        || fields.iter().any(|field| field.as_bytes().len() > width)
+    {
+        return None;
+    }
+    budget.spend(width * width)?;
+    let [n, e, d, p, q, dp, dq, coefficient] =
+        fields.map(|field| BigUint::from_bytes_be(field.as_bytes()));
+    let one = BigUint::from(1_u8);
+    if e <= one
+        || e.bits() > 31
+        || !e.bit(0)
+        || !p.bit(0)
+        || !q.bit(0)
+        || p <= one
+        || q <= one
+        || d >= n
+        || d.bits() <= n.bits() / 2
+        || &p * &q != n
+        || coefficient >= p
+    {
+        return None;
+    }
+    let distance = std::cmp::max(&p, &q) - std::cmp::min(&p, &q);
+    let p_minus_one = &p - &one;
+    let q_minus_one = &q - &one;
+    if distance.bits() <= (n.bits() / 2).saturating_sub(100)
+        || &d % &p_minus_one != dp
+        || &d % &q_minus_one != dq
+        || (&e * &dp) % p_minus_one != one
+        || (&e * &dq) % q_minus_one != one
+        || (q * coefficient) % p != one
+    {
+        return None;
+    }
+    identity::public(RSA, &[], &key.public_key().to_der().ok()?)
+}
+
 /// Certificates and keys in PEM, wherever they are written. Programs that read
 /// PEM contain its first line without anything after it, which is no key.
 pub(super) fn embedded(into: &mut Cryptography, file: &File, is_text: bool) -> Marks {
@@ -1404,6 +1620,32 @@ fn block(
     if !read {
         into.missed(file.path, format!("has a {label:?} that could not be read"));
     }
+}
+
+pub(super) fn strict_base64_len(bytes: impl Iterator<Item = u8>) -> Option<usize> {
+    base64_len(bytes, true)
+}
+
+pub(super) fn base64_len(bytes: impl Iterator<Item = u8>, strict: bool) -> Option<usize> {
+    let (mut digits, mut pad, mut last) = (0usize, 0, 0);
+    for byte in bytes {
+        match byte {
+            b'=' => pad += 1,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => {
+                digits += 1;
+                last = byte;
+            }
+            _ => return None,
+        }
+    }
+    let valid = match (digits % 4, pad) {
+        (0, 0) => true,
+        (2 | 3, 0) => !strict,
+        (2, 2) => !strict || b"AQgw".contains(&last),
+        (3, 1) => !strict || b"AEIMQUYcgkosw048".contains(&last),
+        _ => false,
+    };
+    (digits > 0 && valid).then_some(digits * 3 / 4)
 }
 
 pub(crate) fn base64(body: &[u8]) -> Option<Vec<u8>> {

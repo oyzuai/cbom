@@ -491,7 +491,11 @@ fn report(
     function: Option<&'static str>,
     place: Occurrence,
 ) {
-    // A digest in a signature only digests.
+    let algorithm = if matches!(function, Some("sign" | "verify")) {
+        algorithm.for_signature()
+    } else {
+        algorithm
+    };
     let own = algorithm.only_function();
     into.found(algorithm, own.or(function), place);
 }
@@ -1836,12 +1840,12 @@ impl Reader<'_, '_> {
 
     /// PHP has a constant for what it takes for the best at the time.
     fn password(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
-        let position = |index, key| {
+        let position = |index: usize, key| {
             found
                 .arguments
                 .get(index + skip)
                 .copied()
-                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                .filter(|&(from, _)| self.program.text(from + 1_u32) != b":")
                 .or_else(|| self.argument(Given::Key(key), found, skip))
         };
         let range = match given {

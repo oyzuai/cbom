@@ -666,7 +666,7 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
         {
             continue;
         }
-        for ((mut place, work), checks) in std::mem::take(&mut finding.places.all) {
+        for ((mut place, work), facts) in std::mem::take(&mut finding.places.all) {
             into.kept = into
                 .kept
                 .saturating_sub(super::super::Places::size(&place, &work));
@@ -677,10 +677,13 @@ pub(super) fn apply(into: &mut Cryptography, known: &Known) {
                 }
             }
             let location = place.location.clone();
-            if !finding
-                .places
-                .add_with_work(place, work, checks, &mut into.kept)
-            {
+            if !finding.places.add_with_work(
+                place,
+                work,
+                facts,
+                &mut into.kept,
+                Some(&mut into.dotnet),
+            ) {
                 lost.insert(location);
             }
         }

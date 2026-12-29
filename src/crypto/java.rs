@@ -12,7 +12,7 @@ mod flow;
 mod kotlin;
 mod libraries;
 mod mapping;
-mod names;
+pub(super) mod names;
 mod numbers;
 mod parse;
 mod program;
@@ -49,7 +49,7 @@ use std::{
 };
 
 /// These contain every algorithm they offer, which says nothing about use.
-const LIBRARIES: &[&str] = &[
+pub(super) const LIBRARIES: &[&str] = &[
     "org/bouncycastle/",
     "org/spongycastle/",
     "com/google/crypto/tink/",
@@ -458,7 +458,8 @@ pub(super) fn read_dex(into: &mut Cryptography, file: &File) -> Result<(), &'sta
     let ids: Vec<String> = tables.ids().into_iter().map(str::to_owned).collect();
     let mut size = file.path.len() + ids.iter().map(String::len).sum::<usize>();
     // What is found needs room too.
-    let has_room = into.kept.saturating_add(file.bytes.len()) <= MAX_KEPT / 2;
+    let kept = into.kept - into.dotnet.deferred_bytes();
+    let has_room = kept.saturating_add(file.bytes.len()) <= MAX_KEPT / 2;
     let waits = !is_plain && has_room;
     if waits {
         size += file.bytes.len();
@@ -984,7 +985,18 @@ fn uses(
     if sizes.is_empty() {
         sizes.push(None);
     }
-    for algorithm in meaning(on, name) {
+    let algorithms = meaning(on, name);
+    let password_scheme = algorithms
+        .first()
+        .is_some_and(|algorithm| match algorithm.name {
+            "PBES1" => algorithms.len() > 1,
+            "PBES2" => {
+                names::standard_pbes2(on, name)
+                    || on == "AlgorithmParameters" && name.eq_ignore_ascii_case("PBES2")
+            }
+            _ => false,
+        });
+    for algorithm in algorithms {
         if algorithm.uses_named_parameters() && !parameters.is_empty() {
             into.missed(&at.location, CHOSEN_SIZE);
             into.found(
@@ -996,8 +1008,22 @@ fn uses(
         }
         for size in &sizes {
             let function = on.ends_with("Generator").then_some("keygen");
-            let finding = into.found(algorithm.with(*size), function, at.clone());
-            if on == "Cipher" {
+            let algorithm = algorithm.with(*size);
+            let finding = if matches!(algorithm.name, "PBES1" | "PBES2")
+                && password_scheme
+                && at.evidence != Evidence::LibraryName
+            {
+                into.found_password_scheme(algorithm, at.clone())
+            } else {
+                into.found(algorithm, function, at.clone())
+            };
+            if on == "Cipher"
+                && (matches!(algorithm.name, "PBES1" | "PBES2" | "RSA")
+                    || matches!(
+                        algorithm.primitive,
+                        Some("ae" | "block-cipher" | "key-wrap" | "pke" | "stream-cipher")
+                    ))
+            {
                 finding.paddings.extend(padding(name));
             }
             if on == "SSLContext" {

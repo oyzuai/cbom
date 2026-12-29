@@ -23,6 +23,7 @@ unsafe_code = "forbid"
 [dependencies]
 aho-corasick = "1.1.5"
 bzip2 = "0.6.1"
+eccoxide = { version = "0.4.0", default-features = false, features = ["p224r1", "p256r1", "p384r1", "p521r1"] }
 flate2 = "1.1.11"
 getrandom = "0.4.4"
 gimli = { version = "0.34.1", default-features = false, features = ["read"] }
@@ -31,8 +32,11 @@ lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", 
 miniz_oxide = { version = "0.9.1", default-features = false }
 num-bigint = { version = "0.4.8", default-features = false }
 object = { version = "0.41.1", default-features = false, features = ["read_core", "elf", "pe", "macho", "std", "compression"] }
+pkcs1 = { version = "0.7.5", default-features = false, features = ["alloc"] }
+pkcs8 = { version = "0.10.2", default-features = false }
 rustc-demangle = "0.1.28"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+sec1 = { version = "0.7.3", default-features = false, features = ["der"] }
 serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_core = "1.0.230"
 serde_json = { version = "1.0.157", features = ["raw_value"] }

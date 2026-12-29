@@ -258,7 +258,7 @@ fn run_mode(
         budget: Rc::new(if parallel {
             Budget::parallel(initial, retry.clone())
         } else {
-            Budget::new(initial)
+            Budget::new(initial).with_aot(initial, retry.clone())
         }),
         size: 0,
         contents: Contents::default(),
@@ -689,7 +689,7 @@ impl Walk<'_, '_> {
                     }
                     Ok(())
                 } else {
-                    walk.stream(name, &mut file, 0)
+                    walk.stream_from(name, &mut file, 0, Some(path))
                 }
             });
         } else if kind.is_symlink() {
@@ -718,6 +718,16 @@ impl Walk<'_, '_> {
 
     /// Read a file, and keep its digest if there are others in it.
     fn stream(&mut self, path: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
+        self.stream_from(path, input, depth, None)
+    }
+
+    fn stream_from(
+        &mut self,
+        path: &str,
+        input: &mut dyn Read,
+        depth: usize,
+        disk_file: Option<&Path>,
+    ) -> io::Result<()> {
         if self.files_left() == 0 || depth > self.limits.depth {
             self.unread(path, PAST_LIMIT);
             return Ok(());
@@ -737,7 +747,7 @@ impl Walk<'_, '_> {
         if !is_stream(&head) {
             hashed.stop();
         }
-        let read = self.open(path, &head, &mut hashed, depth);
+        let read = self.open(path, &head, &mut hashed, depth, disk_file);
         // What stands behind the end of an archive belongs to its digest too.
         let is_container = compress::kind(&head).is_none()
             || self.contents.digests(path).is_some()
@@ -759,6 +769,7 @@ impl Walk<'_, '_> {
         head: &[u8],
         mut whole: impl Read,
         depth: usize,
+        disk_file: Option<&Path>,
     ) -> io::Result<()> {
         if dmg::may_begin(head) {
             let most = self.room();
@@ -783,15 +794,21 @@ impl Walk<'_, '_> {
                 .is_some_and(|end| archive::is_last(&bytes, *end))
             {
                 self.count_file();
-                self.whole(path, &bytes, depth);
+                self.whole(path, &bytes, depth, disk_file);
                 Ok(())
             } else {
-                self.sequence(path, head, Cursor::new(&bytes).chain(whole), depth)
+                self.sequence(
+                    path,
+                    head,
+                    Cursor::new(&bytes).chain(whole),
+                    depth,
+                    disk_file,
+                )
             };
             self.held.release(bytes.len() as u64);
             return read;
         }
-        self.sequence(path, head, whole, depth)
+        self.sequence(path, head, whole, depth, disk_file)
     }
 
     /// How much more can be read at once.
@@ -807,6 +824,7 @@ impl Walk<'_, '_> {
         head: &[u8],
         mut whole: impl Read,
         depth: usize,
+        disk_file: Option<&Path>,
     ) -> io::Result<()> {
         if let Some(kind) = compress::kind(head) {
             let memory = self.limits.held.saturating_sub(self.held.get());
@@ -879,7 +897,7 @@ impl Walk<'_, '_> {
         self.images.file(path, &bytes);
         let before = self.contents.inside;
         if !self.image(path, &&bytes[..], depth)? {
-            self.whole(path, &bytes, depth);
+            self.whole(path, &bytes, depth, disk_file);
         }
         let is_program = contents::is_program(&bytes);
         if is_program || self.contents.inside > before {
@@ -892,13 +910,13 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    fn whole(&mut self, path: &str, bytes: &[u8], depth: usize) {
+    fn whole(&mut self, path: &str, bytes: &[u8], depth: usize, disk_file: Option<&Path>) {
         let starts = [&b"PK\x03\x04"[..], b"PK\x05\x06"];
         if let Some((_, zip)) = archive::crx(bytes) {
             if starts.iter().any(|start| zip.starts_with(start)) {
                 let header = within(path, "(signature)");
-                self.show(&header, &bytes[..bytes.len() - zip.len()]);
-                self.whole(path, zip, depth);
+                self.show(&header, &bytes[..bytes.len() - zip.len()], None);
+                self.whole(path, zip, depth, None);
                 return;
             }
             self.unread(path, "has a CRX payload that could not be opened as a ZIP");
@@ -912,7 +930,7 @@ impl Walk<'_, '_> {
                 0 => {}
                 _ if bytes.starts_with(b"PK\x03\x04") => self.unread(path, UNLISTED),
                 _ if depth >= self.limits.depth => self.unread(path, PAST_LIMIT),
-                start => self.whole(path, &bytes[..start], depth + 1),
+                start => self.whole(path, &bytes[..start], depth + 1, None),
             }
             return;
         }
@@ -960,7 +978,8 @@ impl Walk<'_, '_> {
         }
         // An AppImage has its files behind the program that starts it.
         let end = program::with_image(bytes).unwrap_or(bytes.len());
-        self.show(path, &bytes[..end]);
+        let disk_file = disk_file.filter(|_| end == bytes.len() && !has_files);
+        self.show(path, &bytes[..end], disk_file);
         if end < bytes.len() {
             let mut files = Files::new(self, path, depth);
             unpack::Out::disk(&mut files, "", &&bytes[end..]);
@@ -987,8 +1006,9 @@ impl Walk<'_, '_> {
     }
 
     /// A file for the detectors. None of them has read it unless it says so.
-    fn show(&mut self, path: &str, bytes: &[u8]) {
+    fn show(&mut self, path: &str, bytes: &[u8], disk_file: Option<&Path>) {
         let budget = &self.budget;
+        budget.disk_file.replace(disk_file.map(Path::to_owned));
         self.detectors.each(|detector| {
             budget.begin(bytes.len());
             let file = File {
@@ -1003,6 +1023,7 @@ impl Walk<'_, '_> {
                 unread_at(path, reason)(detector);
             }
         });
+        budget.disk_file.take();
     }
 
     /// Returns where the first file in it starts.
@@ -1029,6 +1050,10 @@ impl Walk<'_, '_> {
         // Where each file is, and the list, and what ends it.
         let mut known = vec![(start, start.saturating_add(length))];
         known.extend(end.map(|end| (end, archive::behind(bytes, end))));
+        let is_xpi = path
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|end| end.eq_ignore_ascii_case(b".xpi"));
         for index in 0..archive.len() {
             let name = match archive.name_for_index(index) {
                 Some(Ok(name)) => name.into_owned(),
@@ -1048,6 +1073,13 @@ impl Walk<'_, '_> {
                         continue;
                     }
                     if !entry.is_symlink() {
+                        if is_xpi && name.eq_ignore_ascii_case("META-INF/cose.manifest") {
+                            let previous =
+                                self.budget.xpi_manifest.replace(Some(within(path, &name)));
+                            self.inner(path, &name, None, &mut entry, depth);
+                            self.budget.xpi_manifest.replace(previous);
+                            continue;
+                        }
                         self.inner(path, &name, None, &mut entry, depth);
                         continue;
                     }
@@ -1072,7 +1104,7 @@ impl Walk<'_, '_> {
         }
         if let Some(signature) = archive::signature(bytes, list) {
             known.push((signature.start, signature.end));
-            self.show(&format!("{path}!/(signature)"), &bytes[signature]);
+            self.show(&format!("{path}!/(signature)"), &bytes[signature], None);
         }
         if archive::has_more(bytes, start, known) {
             self.unread(path, MORE);
@@ -1261,6 +1293,7 @@ impl Walk<'_, '_> {
             doubts,
             bytes,
             work,
+            aot_work,
             memory,
             reused,
         } = layer;
@@ -1269,6 +1302,7 @@ impl Walk<'_, '_> {
             || self.doubts.checked_add(doubts)? > MAX_DOUBTS
             || bytes > self.limits.total
             || work > self.limits.work
+            || aot_work > self.limits.work
             || memory > self.limits.held
         {
             return None;
@@ -1371,6 +1405,7 @@ impl LayerJob {
     fn charge(&self, layer: &Layer) {
         let bytes = self.left.take(layer.bytes);
         let work = self.budget.scan.take(layer.work);
+        let aot_work = self.budget.charge_aot(layer.aot_work);
         let files = self.counts.as_ref().map_or(0, |counts| {
             let previous = counts
                 .files
@@ -1380,6 +1415,7 @@ impl LayerJob {
         });
         if bytes.is_none()
             || work.is_none()
+            || aot_work.is_none()
             || files > self.limits.files as u64
             || layer.memory > self.limits.held
         {
@@ -1443,6 +1479,7 @@ impl LayerJob {
             doubts,
             bytes: left.spent(),
             work: budget.scan.spent(),
+            aot_work: budget.aot_spent(),
             memory: held.peak,
             reused: false,
         }

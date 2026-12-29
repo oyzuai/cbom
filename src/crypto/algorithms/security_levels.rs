@@ -10,8 +10,12 @@ pub(crate) struct Details {
 }
 
 impl Details {
+    pub(crate) fn classical(&self) -> Option<u16> {
+        self.classical
+    }
+
     pub(crate) fn write_levels(self, properties: &mut Value) {
-        if let Some(bits) = self.classical {
+        if let Some(bits) = self.classical() {
             properties["classicalSecurityLevel"] = json!(bits);
         }
         if let Some(category) = self.quantum {
@@ -82,7 +86,7 @@ pub(crate) fn of(finding: &Value) -> Details {
     }
 }
 
-pub(super) fn ffdhe_strength(group: &str) -> Option<u16> {
+pub(crate) fn ffdhe_strength(group: &str) -> Option<u16> {
     // SP 800-56A Rev. 3 Appendix D, Table 26 (maximum of each supported range).
     Some(match group {
         "ffdhe2048" => 112,

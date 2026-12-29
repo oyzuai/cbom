@@ -136,6 +136,12 @@ it is, and has a reader for each:
   reader for shell scripts.
   C#, Visual Basic and ASP.NET page code use the same member reader through
   [the .NET source resolver](source.md#how-visual-basic-and-aspnet-pages-are-read).
+  [Third-party .NET library calls](dotnet-libraries.svg) share one member table with
+  the [C# source reader](source.md#how-c-source-is-read). The assembly reader takes the
+  owner from metadata. Source follows the names and types in the checkout before
+  asking the table. Selected APIs also take a literal algorithm name from the call.
+  Both readers record one reason per library per file for unresolved uses, including
+  an unused known library import in source.
 - *Native programs* (`crypto/native.rs`): ELF, PE and Mach-O files of C, C++ and
   whatever has no reader of its own. Three things show what they use, see below.
   In C source that includes OpenSSL's EVP header, the reader takes PBKDF2
@@ -195,16 +201,59 @@ it is, and has a reader for each:
   This compares the certificate fields without verifying a signature or building
   a trust chain. CycloneDX keeps each certificate, and SARIF counts CA keys once
   per file. [Certificate flow](chrome-p256.svg).
+- *DNS records and BIND keys* (`crypto/dns.rs`): DNS master files are identified
+  by their records, including inherited owners, optional class and TTL, comments
+  and parentheses around continued data. Master file names can contain escaped
+  characters, slashes, and non-ASCII labels. BIND `key` blocks at the top level
+  and within a `view` report the configured TSIG algorithm. BIND DNSSEC and
+  TSIG key files report the algorithm and the presence of the key, with an RSA size
+  when the modulus can be read. Key and secret values stay out of the report.
 - *Settings and scripts* (`crypto/settings.rs`): Kubernetes, Helm, Terraform, Ansible,
   Dockerfiles, CloudFormation, Bicep, Pulumi, Puppet, Chef, Java, Tomcat, Jetty, WildFly,
   Liberty, IIS, nginx, Apache, HAProxy, Envoy, OpenSSL, SSH, shell, SQL, PowerShell,
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  The Caddyfile reader walks logical lines and directive blocks with a bounded
+  stack. It reads explicit site and HTTP transport TLS settings, certificate
+  key types, HTTPS upstreams and password hash schemes in the supported scopes
+  listed in [settings.md](settings.md#caddyfile). Coverage reasons record
+  unsupported block layouts, unresolved imports and named route invocations,
+  dynamic directives or TLS choices, and the TLS options it leaves open.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.
 - *Any other text* that names cryptography is reported as not read.
+
+![DNS text is checked as a master file or BIND key configuration before findings and unread parts are reported](dns.svg)
+
+DNSKEY, CDNSKEY, KEY and BIND KEYDATA name the key algorithm, including the
+modulus bit length of RSA public keys. DS and CDS name the key algorithm and
+digest. RRSIG and SIG name the signature algorithm. DNS key, signer and
+delegation records accept the IANA algorithm and digest mnemonics. NSEC3 and
+NSEC3PARAM name the hash. TLSA names TLS and the matching hash, when present.
+SSHFP names the public key algorithm and fingerprint hash. BIND `trust-anchors`,
+`managed-keys` and `trusted-keys` name the algorithms in their key and digest
+entries. The CDS and CDNSKEY deletion signals carry no algorithm. These are inventory
+findings. They do not verify signatures or resolve delegations.
+
+TXT records can declare a DKIM public key across several character strings. The
+reader recognizes RSA and Ed25519 and any declared SHA-1 or SHA-256 hash. RSA
+defaults when the key type is omitted, and a withdrawn key carries no algorithm.
+The reader also recognizes legacy record types such as GPOS, PX and NXT and
+locator records such as NID, L32 and L64.
+
+The reader reports unknown numbers, malformed recognized records, unread RSA key
+sizes, and TLSA associations that contain a full certificate or key. It names
+`$INCLUDE` and `$GENERATE` without opening other files or expanding ranges.
+RFC 3597 generic record data and other cryptographic record types, such as
+CERT, DLV, TA, IPSECKEY, OPENPGPKEY, HIP, SMIMEA, TKEY, TSIG, ZONEMD and
+RKEY, are reported as unread. A zone's unread records are listed by line. It
+reads text master files and reports other BIND
+statements, including includes and DNSSEC policy blocks, as unread.
+The reader reports when it reaches the record or work limits. A file with a line
+that is not a record is read for other settings too. Without an SOA record or
+`$ORIGIN`, such a file is reported as unread, because notes can show a record.
 
 ![Source readers and ELF evidence lead to the same Linux Crypto API name parser](linux-kernel.svg)
 
@@ -642,6 +691,55 @@ do without its list of sections, and then `native/loaded.rs` reads what the one 
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
 
+**.NET and Java compiled ahead.** A Native AOT or GraalVM Native Image program
+is a native executable. The assembly and class readers cannot follow its
+application calls. The reader keeps every ordinary finding and adds what the
+compiled runtime shows. It reports that it cannot follow
+application calls. Linux and Windows programs can supply evidence from both runtimes.
+Mach-O programs of either kind get the general native-code note.
+
+These are observations from published x86-64 binaries, read as data. The counts
+refer to the named evidence in the table, rather than to application calls.
+
+| Published program | Linux | Windows |
+| --- | --- | --- |
+| [.NET ILCompiler 10.0.1](https://www.nuget.org/packages/runtime.linux-x64.Microsoft.DotNet.ILCompiler/10.0.1) | Native AOT header with 34 entries, including reflection metadata with `CryptoNative_EvpSha256` | Native AOT header with 33 entries, eight named imports from `bcrypt.dll` and a frozen UTF-16 `SHA256` string. There is no `.managed` section. |
+| [bflat 8.0.2](https://github.com/bflattened/bflat/releases/tag/v8.0.2) | Stripped ELF, with `__managedcode`, a 34-entry Native AOT header and `CryptoNative_EvpSha256` in reflection metadata | PE with `.managed`, a 34-entry Native AOT header and eight named imports from `bcrypt.dll` |
+| [Coursier 2.1.27](https://github.com/coursier/coursier/releases/tag/v2.1.27) | ELF with `.svm_heap` and the `__svm_code_section` symbol | PE with the eight-byte section name `.svm_hea`. Both builds retain Substrate VM properties and `sun.security.provider.SHA2$SHA256`. Neither exposes `sbom`. |
+
+![Runtime records, imports and retained names supply evidence, with an explicit gap for application calls](native-aot.svg)
+
+- .NET Native AOT is identified by its runtime module header and section table.
+  Known OpenSSL shims say which algorithm they provide in their function symbols
+  or length-prefixed metadata names. These include digest and cipher selectors,
+  RSA, DSA, EC, ECDSA, ECDH, HMAC, HKDF, SP800-108 counter-mode HMAC,
+  ML-DSA, SLH-DSA, TLS and SHA-1 for X.509 thumbprints, issuer-name hashes and
+  OCSP certificate IDs. When an OCSP shim also checks a response, the reader
+  reports the response-signature algorithm as unresolved. It reports generic
+  EVP digest, cipher, MAC and KEM operations as unread when their algorithm
+  depends on an argument, context, key or managed binding. The random-number
+  shim also reports an unresolved algorithm when the provider cannot be read.
+  Known support shims for data, diagnostics and resource lifetime do not add
+  an unread report.
+  The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
+  On Windows, the native reader can name a CNG algorithm when it recovers the
+  provider argument. Names in a frozen object region remain candidates until
+  the reader can tie them to a provider call.
+- GraalVM can be recognised by Substrate VM properties in the loaded image or
+  by its heap section name. Provider class names in loaded segments can
+  distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.
+  The usual native reader still looks for fixed algorithm tables.
+  A [GraalVM SBOM](https://github.com/oracle/graal/blob/master/docs/security/SBOM.md)
+  can be a gzip member in a named section or at `sbom`, with its size at
+  `sbom_length`. A component's group or Maven package URL can name a
+  cryptography package, including in nested components. The entry leaves the
+  package's algorithms unspecified. A missing optional SBOM is ordinary.
+- Application call ownership, inlined code, indirect calls, Native AOT import
+  cells and dynamically resolved shims, Java provider selection and JNI targets,
+  reflection and runtime-generated names are not followed. A recognised image
+  with no cryptography evidence still names this limit. Native files without a
+  recognised runtime marker keep the general native-code limit.
+
 *Go source* (`crypto/go/source.rs`) uses the imports to name library calls. For
 HMAC, HKDF and PBKDF2, it follows the argument where that API takes its hash factory.
 
@@ -673,6 +771,12 @@ their names. Which side of an `#ifdef` is built can't be known, so both are read
 each side starts with the braces that were open before it. Functions are named as in
 the program, `app::Auth::login`, so that the two can be matched. The source reader
 keeps up to 10,000 open brace scopes and reports when it reaches that limit.
+
+For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
+`_ex` forms, a resolved digest is attributed to a signature only when the key
+argument directly constructs an RSA or EC key through a recognized OpenSSL
+factory. Keys passed through variables, opaque calls and other expressions leave
+the operation unresolved. This covers the HMAC form of DigestSign as well.
 
 `native/system.rs` adds tables for the following system libraries:
 
@@ -1107,6 +1211,33 @@ in an image.
 
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
+
+An explicit `--rules` argument sends the scan's CycloneDX view to the build gate.
+`check` reads the same view from a saved CycloneDX JSON CBOM. Uses and TLS
+version statements travel with their occurrences through image layer absorption
+and kept layers. Older kept records can lack these facts. The gate reports answers
+alongside unread parts and can set the exit code or raise a SARIF finding to `error`.
+[Rules and data flow](rules.md)
+
+| Source of TLS versions | Facts used by the gate | Where support stays open |
+| --- | --- | --- |
+| nginx | Explicit versions in protocol lists and OpenSSL protocol bounds. | Unread list members and settings supplied by a template or include. |
+| Node | Bounds from literal options in known argument positions when the connection settings can be resolved. | Calls whose connection settings, callee or runtime defaults could not be resolved. |
+| Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
+| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. OpenSSL configuration uses its protocol literals. | Runtime values and version summaries whose role is unresolved. |
+
+Signature digests are recorded where the reader has both the operation and its
+digest. These are the forms the readers can follow:
+
+| Reader | Evidence of a signature digest | Where the use stays open |
+| --- | --- | --- |
+| Certificates and signing metadata | A certificate's signature identifier or the digest in a recognized CMS, COSE or CRX signature. | An unrecognized identifier or unread signature. |
+| Java, Kotlin and Scala | A resolved signature factory with a known name that gives both the signature scheme and digest. | A factory or algorithm argument the JVM reader could not resolve. |
+| .NET | A resolved RSA, DSA or ECDSA signing or verification call supplies a known `HashAlgorithmName` or a legacy RSA overload's hash name. | A parameter passed through an untraced helper or a call that takes already-hashed bytes without naming the digest. |
+| Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
+| Go source | A direct RSA sign or verify call through a resolved import with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. The source reader checks local bindings before attributing a call to an import. | An indirect call, an unresolved package binding, a digest chosen elsewhere, or a choice outside the compiled Go call. |
+| Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
+| OpenSSL and settings | A known digest in an EVP initialization with a directly constructed asymmetric key, or a recognized command or setting that names the signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
 
 ## Comparing scans
 
