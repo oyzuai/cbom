@@ -258,7 +258,7 @@ fn run_mode(
         budget: Rc::new(if parallel {
             Budget::parallel(initial, retry.clone())
         } else {
-            Budget::new(initial)
+            Budget::new(initial).with_aot(initial, retry.clone())
         }),
         size: 0,
         contents: Contents::default(),
@@ -1261,6 +1261,7 @@ impl Walk<'_, '_> {
             doubts,
             bytes,
             work,
+            aot_work,
             memory,
             reused,
         } = layer;
@@ -1269,6 +1270,7 @@ impl Walk<'_, '_> {
             || self.doubts.checked_add(doubts)? > MAX_DOUBTS
             || bytes > self.limits.total
             || work > self.limits.work
+            || aot_work > self.limits.work
             || memory > self.limits.held
         {
             return None;
@@ -1371,6 +1373,7 @@ impl LayerJob {
     fn charge(&self, layer: &Layer) {
         let bytes = self.left.take(layer.bytes);
         let work = self.budget.scan.take(layer.work);
+        let aot_work = self.budget.charge_aot(layer.aot_work);
         let files = self.counts.as_ref().map_or(0, |counts| {
             let previous = counts
                 .files
@@ -1380,6 +1383,7 @@ impl LayerJob {
         });
         if bytes.is_none()
             || work.is_none()
+            || aot_work.is_none()
             || files > self.limits.files as u64
             || layer.memory > self.limits.held
         {
@@ -1443,6 +1447,7 @@ impl LayerJob {
             doubts,
             bytes: left.spent(),
             work: budget.scan.spent(),
+            aot_work: budget.aot_spent(),
             memory: held.peak,
             reused: false,
         }

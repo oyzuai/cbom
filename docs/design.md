@@ -685,6 +685,55 @@ do without its list of sections, and then `native/loaded.rs` reads what the one 
 loads it reads. Where a program still has what a debugger needs,
 `native/lines.rs` gives each call the file and line of its source.
 
+**.NET and Java compiled ahead.** A Native AOT or GraalVM Native Image program
+is a native executable. The assembly and class readers cannot follow its
+application calls. The reader keeps every ordinary finding and adds what the
+compiled runtime shows. It reports that it cannot follow
+application calls. Linux and Windows programs can supply evidence from both runtimes.
+Mach-O programs of either kind get the general native-code note.
+
+These are observations from published x86-64 binaries, read as data. The counts
+refer to the named evidence in the table, rather than to application calls.
+
+| Published program | Linux | Windows |
+| --- | --- | --- |
+| [.NET ILCompiler 10.0.1](https://www.nuget.org/packages/runtime.linux-x64.Microsoft.DotNet.ILCompiler/10.0.1) | Native AOT header with 34 entries, including reflection metadata with `CryptoNative_EvpSha256` | Native AOT header with 33 entries, eight named imports from `bcrypt.dll` and a frozen UTF-16 `SHA256` string. There is no `.managed` section. |
+| [bflat 8.0.2](https://github.com/bflattened/bflat/releases/tag/v8.0.2) | Stripped ELF, with `__managedcode`, a 34-entry Native AOT header and `CryptoNative_EvpSha256` in reflection metadata | PE with `.managed`, a 34-entry Native AOT header and eight named imports from `bcrypt.dll` |
+| [Coursier 2.1.27](https://github.com/coursier/coursier/releases/tag/v2.1.27) | ELF with `.svm_heap` and the `__svm_code_section` symbol | PE with the eight-byte section name `.svm_hea`. Both builds retain Substrate VM properties and `sun.security.provider.SHA2$SHA256`. Neither exposes `sbom`. |
+
+![Runtime records, imports and retained names supply evidence, with an explicit gap for application calls](native-aot.svg)
+
+- .NET Native AOT is identified by its runtime module header and section table.
+  Known OpenSSL shims say which algorithm they provide in their function symbols
+  or length-prefixed metadata names. These include digest and cipher selectors,
+  RSA, DSA, EC, ECDSA, ECDH, HMAC, HKDF, SP800-108 counter-mode HMAC,
+  ML-DSA, SLH-DSA, TLS and SHA-1 for X.509 thumbprints, issuer-name hashes and
+  OCSP certificate IDs. When an OCSP shim also checks a response, the reader
+  reports the response-signature algorithm as unresolved. It reports generic
+  EVP digest, cipher, MAC and KEM operations as unread when their algorithm
+  depends on an argument, context, key or managed binding. The random-number
+  shim also reports an unresolved algorithm when the provider cannot be read.
+  Known support shims for data, diagnostics and resource lifetime do not add
+  an unread report.
+  The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
+  On Windows, the native reader can name a CNG algorithm when it recovers the
+  provider argument. Names in a frozen object region remain candidates until
+  the reader can tie them to a provider call.
+- GraalVM can be recognised by Substrate VM properties in the loaded image or
+  by its heap section name. Provider class names in loaded segments can
+  distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.
+  The usual native reader still looks for fixed algorithm tables.
+  A [GraalVM SBOM](https://github.com/oracle/graal/blob/master/docs/security/SBOM.md)
+  can be a gzip member in a named section or at `sbom`, with its size at
+  `sbom_length`. A component's group or Maven package URL can name a
+  cryptography package, including in nested components. The entry leaves the
+  package's algorithms unspecified. A missing optional SBOM is ordinary.
+- Application call ownership, inlined code, indirect calls, Native AOT import
+  cells and dynamically resolved shims, Java provider selection and JNI targets,
+  reflection and runtime-generated names are not followed. A recognised image
+  with no cryptography evidence still names this limit. Native files without a
+  recognised runtime marker keep the general native-code limit.
+
 *Go source* (`crypto/go/source.rs`) uses the imports to name library calls. For
 HMAC, HKDF and PBKDF2, it follows the argument where that API takes its hash factory.
 
