@@ -2905,8 +2905,9 @@ impl<'a> Follower<'a> {
                     let name = about.name;
                     let count = unit.list(about.arguments).len();
                     let target = self.target(program, &self.known[file], file, call);
+                    from.open |= matches!(target, Target::UnresolvedImport(..));
                     match target {
-                        Target::Methods(methods, _) => {
+                        Target::Methods(methods, _) | Target::UnresolvedImport(methods) => {
                             self.budget.spend(methods.len())?;
                             for method in methods {
                                 if self.signatures[method.0][method.1 as usize].gives_text {
@@ -2961,7 +2962,6 @@ impl<'a> Follower<'a> {
                                 (false, _) => unit.list(about.arguments)[index - 1],
                             });
                         }
-                        Target::UnresolvedImport(..) => from.open = true,
                         Target::Anything => {
                             from.open = true;
                             let place = self.anything(program, name, count, Part::Returned);
