@@ -210,6 +210,10 @@ fn clojure_runs_are_distinct_from_version_data() {
     for (file, code) in [
         (
             "deps.edn",
+            r#"{:aliases {:run {:main-opts ["-i" "init.clj" "run.clj" "-e" "(java.security.MessageDigest/getInstance \"MD5\")"]}}}"#,
+        ),
+        (
+            "deps.edn",
             r#"{:deps {org.example/SHA1 {:mvn/version "2"}} :notes "(java.security.MessageDigest/getInstance \"MD5\")"}"#,
         ),
         (
@@ -227,6 +231,12 @@ fn clojure_runs_are_distinct_from_version_data() {
         let answer = source(file, code);
         assert!(names(&answer).is_empty(), "{answer}")
     }
+    let report = source(
+        "demo.clj",
+        r#"(ns a (:import java.security.MessageDigest)) (ns b) (MessageDigest/getInstance "MD5")"#,
+    );
+    assert!(names(&report).is_empty(), "{report}");
+    assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
     for fixture in ["cbean", "cfld", "cgetd", "cnewd", "csetp"] {
         let code =
             std::fs::read_to_string(format!("tests/corpus/src/jvm/clojure/{fixture}.clj")).unwrap();

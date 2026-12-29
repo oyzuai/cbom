@@ -83,6 +83,9 @@ impl Files {
 }
 
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    if super::clojure::matches(file.name()) {
+        return super::clojure::read(into, file);
+    }
     if super::scala::matches(file.name()) {
         return super::scala::read(into, file);
     }

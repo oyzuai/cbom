@@ -5,6 +5,7 @@
 
 mod checks;
 mod class;
+pub(super) mod clojure;
 mod commands;
 pub(super) mod dex;
 mod dispatch;

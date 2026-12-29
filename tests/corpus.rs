@@ -2304,6 +2304,10 @@ the lists under the table say what is known to go wrong.
          \x20 switches alone cannot identify which algorithm an application will choose.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Clojure 1.12 source and source-only jars follow direct Java calls,\n\
+         \x20 imports and literal names. Only executable forms in project.clj and\n\
+         \x20 literal alias eval options in deps.edn are considered. Macros, Vars,\n\
+         \x20 reader tags and unresolved receivers can leave the answer partial.\n\
          - Scala 2.13 and 3 source and sbt scripts follow direct Java factories,\n\
          \x20 named constructors, simple val bindings and one known substitution.\n\
          \x20 Unresolved interpolations, macros, implicit calls and structural dispatch\n\

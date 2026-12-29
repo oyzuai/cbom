@@ -225,7 +225,10 @@ impl<'a> Class<'a> {
             }
             let file = self.text(content.u2()?)?;
             if file.len() > 200
-                || !(super::groovy::matches(file) || super::scala::matches(file))
+                || !(super::groovy::matches(file)
+                    || super::scala::matches(file)
+                    || file.ends_with(".clj")
+                    || file.ends_with(".cljc"))
                 || file.starts_with('.')
                 || !file
                     .bytes()

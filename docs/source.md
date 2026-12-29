@@ -136,6 +136,21 @@ parameters, fields and what methods give back work alike in both.
 
 Kotlin has its own parser that gives the same `Unit` and shares the rest.
 
+## How Clojure source is read
+
+The reader looks for direct Java interop in `.clj` and `.cljc` files in
+checkouts and jars. An imported name such as `MessageDigest` and its fully
+qualified equivalent use the same Java tables. Literal algorithm arguments
+can be matched to AOT classes and to source distributed in a jar.
+
+In `project.clj` the reader skips the data in `defproject` and follows
+ordinary calls outside it. In `deps.edn` it considers only literal `-e` or
+`--eval` arguments in an alias's `:main-opts`. An alias being present does
+not establish that a user selected it. No form runs. Reader tags, macros,
+calls through a Var and unresolved receivers can leave a partial answer.
+Comments, discarded forms, quoted data and dependency versions are not
+evidence of an algorithm.
+
 ## How Scala source is read
 
 The checkout reader follows direct Java calls in Scala 2.13 and 3 source
