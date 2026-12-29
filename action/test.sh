@@ -58,6 +58,16 @@ run 1 'nothere' ARTIFACT='$(touch bad); nothere`touch bad`'
 run 1 '--help' ARTIFACT='--help'
 [ ! -e bad ]
 run 1 'output and sarif must name different files' ARTIFACT=clean.jar SARIF=./cbom.cdx.json
+mkdir case-check
+: > case-check/Test
+if [ case-check/Test -ef case-check/test ]; then
+  run 1 'output and sarif must name different files' ARTIFACT=clean.jar \
+    OUTPUT=case-check/Report.json SARIF=case-check/report.json
+else
+  run 0 'complete=true' ARTIFACT=clean.jar OUTPUT=case-check/Report.json SARIF=case-check/report.json
+  grep -q '"bomFormat": "CycloneDX"' case-check/Report.json
+  grep -q '"runs"' case-check/report.json
+fi
 mkdir output-directory
 run 1 'must name files' ARTIFACT=clean.jar OUTPUT=output-directory
 [ ! -s out ]
