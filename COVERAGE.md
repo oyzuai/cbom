@@ -639,6 +639,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
+- Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors
+  and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration
+  at each call, including a known `**` dictionary. Variables used as flags,
+  ambiguous dictionaries and runtime choices give no declaration.
 - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
