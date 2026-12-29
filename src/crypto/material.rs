@@ -805,7 +805,10 @@ fn save_key(
         }
         key.encrypted |= encrypted;
         key.clear |= !encrypted;
-        if !key.places.add(at, Checks::Unseen, &mut into.kept) {
+        if !key
+            .places
+            .add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet)
+        {
             into.missed(path, MORE_PLACES);
         }
     }
@@ -1000,7 +1003,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
         .certificates
         .entry(fingerprint)
         .or_insert_with(|| (certificate, Places::default()));
-    if !places.add(at, Checks::Unseen, &mut into.kept) {
+    if !places.add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet) {
         into.missed(file.path, MORE_PLACES);
     }
     true

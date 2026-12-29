@@ -64,6 +64,9 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| C# | Aliased, static-imported and qualified calls of external libraries | In part, and it says so | – | – | – | – | 1 of 1 | – | – | – | – |
+| Third-party .NET cryptography calls | Compiler-built assembly calling the BCrypt package | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
+| C# | A checkout calls its own type in a cryptography-named namespace | Yes | – | – | – | – | – | – | – | – | – |
 | Newer algorithms in Java and Kotlin | Java factories and Bouncy Castle parameter constants | Yes | – | – | 3 of 3 | 2 of 2 | – | – | – | – | – |
 | Newer algorithms in Java and Kotlin | Aliased factory and Bouncy Castle and AndroidX parameter constants | Yes | 1 of 1 | – | 1 of 1 | 1 of 1 | – | – | – | – | – |
 | Newer algorithms in Java and Kotlin | Unrelated local factories and constants | Yes | – | – | – | – | – | – | – | – | – |
@@ -444,6 +447,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
 | Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
+| Third-party .NET cryptography calls | Assembly references | **Started** | **Started** |
 | F# | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
 | Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
@@ -613,9 +617,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   unlisted libraries they look for whole words such as `crypto` or `jwt`
   in imports and resolved type names. Unlisted names without a word on
   that list can go unreported.
-- C# source that uses a library for cryptography, such as `BCrypt.Net`, is
-  reported as not read, by a list of libraries. One that isn't in it is not
-  looked for yet, and nothing is said.
+- Source and assemblies share a table of third-party .NET APIs. Calls of a
+  known library whose cryptography isn't known are reported. C# also reports
+  unresolved external names with a word such as `Crypto` or `Jwt`. A name
+  without a word on that list can go unreported.
 - C# source is read as a current .NET builds it, with every other choice of an
   `#if` that is whole by itself. A choice that isn't is reported.
 - A list of shortened names is believed if it has the number that the Android app
