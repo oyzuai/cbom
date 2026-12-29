@@ -37,6 +37,7 @@ const MAX_DEPTH: usize = 150;
 /// of others.
 const MAX_LINE: usize = 64;
 const MAX_CONSTANTS: usize = 8;
+const MAX_LOOKUP_VARIANTS: usize = 16;
 /// What all files may take once they are known, beside what their size allows.
 const WORK: u64 = 1 << 27;
 const WORK_PER_BYTE: u64 = 8;
@@ -354,58 +355,15 @@ fn different_declarations(left: &Unit, right: &Unit) -> bool {
     left.kinds != right.kinds || left.methods != right.methods || !fields(left).eq(fields(right))
 }
 
-fn same_lookup_declarations(
-    left: &Unit,
-    right: &Unit,
-    types: &BTreeSet<Word>,
-    names: &[Word],
-) -> bool {
-    fn includes(path: &[Word], types: &BTreeSet<Word>) -> bool {
-        path.last().is_some_and(|name| types.contains(name))
-    }
-    fn kinds<'a>(
-        unit: &'a Unit,
-        types: &'a BTreeSet<Word>,
-    ) -> impl Iterator<Item = (&'a [Word], Form, &'a [Written])> + 'a {
-        unit.kinds
+fn different_lookup_inputs(left: &Unit, right: &Unit) -> bool {
+    left.usings != right.usings
+        || left.globals != right.globals
+        || different_declarations(left, right)
+        || !left
+            .fields
             .iter()
-            .filter(move |kind| includes(&kind.path, types))
-            .map(|kind| (kind.path.as_slice(), kind.form, kind.bases.as_slice()))
-    }
-    fn fields<'a>(
-        unit: &'a Unit,
-        types: &'a BTreeSet<Word>,
-        names: &'a [Word],
-    ) -> impl Iterator<Item = (&'a [Word], Word, &'a Written, bool)> + 'a {
-        unit.fields
-            .iter()
-            .filter(move |field| names.contains(&field.name))
-            .filter_map(move |field| {
-                let path = unit.kinds[field.kind as usize].path.as_slice();
-                includes(path, types).then_some((
-                    path,
-                    field.name,
-                    &field.of,
-                    field.constant.is_some(),
-                ))
-            })
-    }
-    fn methods<'a>(
-        unit: &'a Unit,
-        types: &'a BTreeSet<Word>,
-        names: &'a [Word],
-    ) -> impl Iterator<Item = (&'a [Word], Word)> + 'a {
-        unit.methods
-            .iter()
-            .filter(move |method| names.contains(&method.name))
-            .filter_map(move |method| {
-                let path = unit.kinds[method.kind as usize].path.as_slice();
-                includes(path, types).then_some((path, method.name))
-            })
-    }
-    kinds(left, types).eq(kinds(right, types))
-        && fields(left, types, names).eq(fields(right, types, names))
-        && methods(left, types, names).eq(methods(right, types, names))
+            .map(|field| field.constant.is_some())
+            .eq(right.fields.iter().map(|field| field.constant.is_some()))
 }
 
 fn different_constants(left: &Unit, right: &Unit) -> bool {
@@ -744,13 +702,18 @@ const ROOT: Node = 0;
 /// Something in a file, by its number there.
 type At = (usize, usize);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Place {
     up: Node,
     /// The type of .NET that it is.
     known: Option<usize>,
     /// Where the checkout declares it, which can be in several files.
     kinds: Vec<At>,
+}
+
+struct PlatformNames {
+    places: Vec<Place>,
+    below: HashMap<(Node, Word), Node>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -903,9 +866,8 @@ struct Follower<'a> {
     invariant_constants: RefCell<HashMap<At, bool>>,
     inherited_constants: RefCell<HashMap<(Node, At), bool>>,
     constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
-    primary_sources: &'a [Source],
-    basic_variants: &'a [(usize, Vec<Source>)],
-    basic_membership: &'a [Option<&'a BasicProject>],
+    imports: SourceImports<'a>,
+    platform: &'a PlatformNames,
     conditional_reads: RefCell<BTreeMap<usize, u32>>,
     depth: Cell<usize>,
     is_deep: Cell<bool>,
@@ -1140,6 +1102,7 @@ fn unresolved_callers(
     }
 }
 
+#[derive(Clone, Copy)]
 struct SourceImports<'a> {
     projects: &'a BTreeSet<String>,
     globals: &'a [(String, Using)],
@@ -1194,40 +1157,17 @@ fn follow_sources(
         }
         places[node as usize].known = Some(at);
     }
-    let mut follower = Follower {
-        files: sources,
+    let platform = PlatformNames { places, below };
+    let mut follower = Follower::new(
+        sources,
         words,
-        places,
-        below,
-        nodes: Vec::new(),
-        usings: Vec::new(),
-        fields: HashMap::new(),
-        methods: HashMap::new(),
-        extensions: HashMap::new(),
+        *imports,
+        &platform,
         budget,
-        above: RefCell::default(),
-        generic: RefCell::default(),
-        constants: RefCell::default(),
-        invariant_constants: RefCell::default(),
-        inherited_constants: RefCell::default(),
         constant_readers,
-        primary_sources: imports.primary_sources,
-        basic_variants: imports.basic_variants,
-        basic_membership: imports.basic_membership,
-        conditional_reads: RefCell::default(),
-        depth: Cell::new(0),
-        is_deep: Cell::new(false),
-        made: HashMap::new(),
-        addresses: RefCell::default(),
-        openings: RefCell::default(),
-        spots: RefCell::default(),
-        hashed: RefCell::default(),
-        inner: RefCell::default(),
-        reached: RefCell::default(),
-        basic_unbound: Cell::new(false),
-    };
+    );
     follower.addresses.get_mut().notes.is_on = is_started;
-    if !follower.declare(imports.projects, imports.globals, imports.basic_projects) {
+    if !follower.declare() {
         for &at in selected {
             into.missed(&sources[at].path, SPENT);
         }
@@ -1303,6 +1243,47 @@ fn place(
 }
 
 impl<'a> Follower<'a> {
+    fn new(
+        files: &'a [&'a Source],
+        words: &'a Words,
+        imports: SourceImports<'a>,
+        platform: &'a PlatformNames,
+        budget: Budget,
+        constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
+    ) -> Self {
+        Self {
+            files,
+            words,
+            places: platform.places.clone(),
+            below: platform.below.clone(),
+            nodes: Vec::new(),
+            usings: Vec::new(),
+            fields: HashMap::new(),
+            methods: HashMap::new(),
+            extensions: HashMap::new(),
+            budget,
+            above: RefCell::default(),
+            generic: RefCell::default(),
+            constants: RefCell::default(),
+            invariant_constants: RefCell::default(),
+            inherited_constants: RefCell::default(),
+            constant_readers,
+            imports,
+            platform,
+            conditional_reads: RefCell::default(),
+            depth: Cell::new(0),
+            is_deep: Cell::new(false),
+            made: HashMap::new(),
+            addresses: RefCell::default(),
+            openings: RefCell::default(),
+            spots: RefCell::default(),
+            hashed: RefCell::default(),
+            inner: RefCell::default(),
+            reached: RefCell::default(),
+            basic_unbound: Cell::new(false),
+        }
+    }
+
     /// Say which files use a library that isn't in the checkout.
     fn libraries(&self, into: &mut Cryptography, selected: &[usize]) {
         let mut all = HashMap::new();
@@ -1346,12 +1327,13 @@ impl<'a> Follower<'a> {
     }
 
     /// Give everything that is declared its place.
-    fn declare(
-        &mut self,
-        projects: &BTreeSet<String>,
-        globals: &'a [(String, Using)],
-        basic_projects: &'a BTreeMap<String, BasicProject>,
-    ) -> bool {
+    fn declare(&mut self) -> bool {
+        let SourceImports {
+            projects,
+            globals,
+            basic_projects,
+            ..
+        } = self.imports;
         let project = |path: &str| {
             let mut at = folder(path);
             while !projects.contains(at) {
@@ -1822,10 +1804,11 @@ impl<'a> Follower<'a> {
     }
 
     fn variants_of(&self, file: usize) -> &[Source] {
-        self.basic_variants
+        self.imports
+            .basic_variants
             .binary_search_by_key(&file, |(file, _)| *file)
             .ok()
-            .map_or(&[], |index| self.basic_variants[index].1.as_slice())
+            .map_or(&[], |index| self.imports.basic_variants[index].1.as_slice())
     }
 
     /// What a constant is.
@@ -1874,7 +1857,17 @@ impl<'a> Follower<'a> {
         if let Some(&stays) = self.inherited_constants.borrow().get(&(node, field)) {
             return stays;
         }
-        let stays = self.lookup_stays(node, None, &[name]).is_some() && self.constant_stays(field);
+        let stays = self.constant_stays(field)
+            && self.places[node as usize]
+                .kinds
+                .first()
+                .is_some_and(|&(file, kind)| {
+                    let path = &self.unit(file).kinds[kind].path;
+                    self.same_binding_in_variants(field, |variant| {
+                        variant.field(variant.path_after(ROOT, path, |_| 0)?, name)
+                    })
+                    .is_some()
+                });
         if !self.budget.is_spent() {
             self.inherited_constants
                 .borrow_mut()
@@ -1883,15 +1876,14 @@ impl<'a> Follower<'a> {
         stays
     }
 
-    fn invariant_constant(&self, (file, at): At, depth: usize) -> Option<()> {
+    fn invariant_constant(&self, (file, member): At, depth: usize) -> Option<()> {
         if depth >= MAX_CONSTANTS {
             return None;
         }
         let unit = self.unit(file);
-        let field = &unit.fields[at];
+        let field = &unit.fields[member];
         let span = field.constant?;
         let owner = &unit.kinds[field.kind as usize];
-        let node = self.nodes[file][field.kind as usize];
         if !matches!(field.of.path.as_slice(), [word] if is_built_in(*word))
             || field.of.arrays != 0
             || !field.of.arguments.is_empty()
@@ -1899,7 +1891,9 @@ impl<'a> Follower<'a> {
             return None;
         }
         let tokens = || constant_tokens(unit, span);
-        for source in std::iter::once(&self.primary_sources[file]).chain(self.variants_of(file)) {
+        for source in
+            std::iter::once(&self.imports.primary_sources[file]).chain(self.variants_of(file))
+        {
             let other = &source.unit;
             self.budget.spend(1 + tokens().len())?;
             if other.left_out.is_some() {
@@ -1936,29 +1930,23 @@ impl<'a> Follower<'a> {
                 ) => {}
                 What::Name(name) if is_free(name) => {
                     let mut last = at;
-                    let mut names = Vec::new();
+                    let mut count = 1;
                     while matches!(tokens.peek(), Some((_, What::Sign(b'.' | SCOPE)))) {
-                        if names.len() == MAX_LINE {
+                        if count == MAX_LINE {
                             return None;
-                        }
-                        if names.is_empty() {
-                            names.push(name);
                         }
                         tokens.next();
-                        let (position, What::Name(next)) = tokens.next()? else {
+                        let (position, What::Name(_)) = tokens.next()? else {
                             return None;
                         };
-                        names.push(next);
+                        count += 1;
                         last = position;
                     }
                     if matches!(tokens.peek(), Some((_, What::Sign(b'(')))) {
                         return None;
                     }
-                    let dependency = if names.is_empty() {
-                        *self.fields.get(&(node, name))?
-                    } else {
-                        self.qualified_constant(file, field.kind, (at, last - 1), &names)?
-                    };
+                    let dependency =
+                        self.constant_dependency((file, member), (at - span.0, last + 1 - span.0))?;
                     self.invariant_constant(dependency, depth + 1)?;
                 }
                 _ => return None,
@@ -1967,154 +1955,116 @@ impl<'a> Follower<'a> {
         Some(())
     }
 
-    fn qualified_constant(
-        &self,
-        file: usize,
-        kind: u32,
-        qualifier: Span,
-        names: &[Word],
-    ) -> Option<At> {
-        self.lookup_stays(self.nodes[file][kind as usize], Some(file), names)?;
-        let mut walker = Walker::new(self, file, kind, qualifier);
-        walker.qualifying = true;
-        let value = walker.expression(None);
-        if !value.is_type || walker.at != qualifier.1 as usize {
-            return None;
-        }
-        let owner = self.own(&value.of)?;
-        let name = *names.last()?;
-        if self.below(owner, name, 0).is_some() {
-            return None;
-        }
-        self.field(owner, name)
+    fn constant_dependency(&self, initializer: At, reference: Span) -> Option<At> {
+        let (path, field_name) = self.field_name(initializer);
+        let field = self.reference_field(initializer, reference)?;
+        self.same_binding_in_variants(field, |variant| {
+            let scope = variant.path_after(ROOT, path, |_| 0)?;
+            let origin = *variant.fields.get(&(scope, field_name))?;
+            if origin.0 != initializer.0 {
+                return None;
+            }
+            variant.reference_field(origin, reference)
+        })?;
+        Some(field)
     }
 
-    fn lookup_stays(&self, scope: Node, file: Option<usize>, names: &[Word]) -> Option<()> {
-        let mut types: BTreeSet<_> = names.iter().copied().collect();
-        let mut imports: BTreeSet<_> = file.into_iter().collect();
-        let mut scope = scope;
-        while scope != ROOT {
-            let place = &self.places[scope as usize];
-            self.budget.spend(1 + place.kinds.len())?;
-            for &(file, at) in &place.kinds {
-                let path = &self.unit(file).kinds[at].path;
-                self.budget.spend(path.len())?;
-                types.extend(path.iter().copied());
-            }
-            scope = place.up;
+    fn reference_field(&self, (file, member): At, reference: Span) -> Option<At> {
+        let field = &self.unit(file).fields[member];
+        let (start, end) = field.constant?;
+        let stop = start.checked_add(reference.1)?;
+        if stop > end {
+            return None;
         }
-        // Bases and imports can introduce names used by the lookup.
-        loop {
-            let before = types.len();
-            for (file, source) in self.files.iter().enumerate() {
-                self.budget.spend(1 + source.unit.kinds.len())?;
-                for kind in &source.unit.kinds {
-                    if !kind.path.last().is_some_and(|word| types.contains(word)) {
-                        continue;
-                    }
-                    if source.unit.left_out.is_some()
-                        && (source.configuration.open || source.configuration.symbols != 0)
-                    {
-                        return None;
-                    }
-                    self.budget.spend(kind.path.len())?;
-                    types.extend(kind.path.iter().copied());
-                    if !kind.bases.is_empty() {
-                        imports.insert(file);
-                        for base in &kind.bases {
-                            self.lookup_type_names(base, &mut types)?;
-                        }
-                    }
-                }
-            }
-            for &file in &imports {
-                let usings = &self.usings[file];
-                self.budget.spend(1 + usings.len())?;
-                for using in usings {
-                    match using {
-                        Using::Alias(name, written) if types.contains(name) => {
-                            self.lookup_type_names(written, &mut types)?;
-                        }
-                        Using::Alias(..) => {}
-                        Using::Basic(written) | Using::Static(written) => {
-                            self.lookup_type_names(written, &mut types)?;
-                        }
-                        Using::Space(path) => {
-                            self.budget.spend(1 + path.len())?;
-                            types.extend(path.iter().copied());
-                        }
-                    }
-                }
-            }
-            if types.len() == before {
-                break;
-            }
-        }
+        let mut walker = Walker::new(self, file, field.kind, (start + reference.0, stop));
+        walker.qualifying = true;
+        walker.expression(None);
+        (walker.at == stop as usize)
+            .then_some(walker.binding)
+            .flatten()
+    }
 
-        // A prefix can be supplied by any file that declares it in every variant.
-        let mut possible = BTreeSet::new();
-        let mut certain = BTreeSet::new();
-        for (file, source) in self.primary_sources.iter().enumerate() {
-            let primary = &source.unit;
-            let mut paths = self.lookup_paths(primary, &types)?;
-            possible.extend(paths.iter().copied());
-            for alternative in self.variants_of(file) {
-                let other = &alternative.unit;
-                self.budget
-                    .spend(primary.size().saturating_add(other.size()))?;
-                if primary.left_out.is_some()
-                    || other.left_out.is_some()
-                    || primary.globals != other.globals
-                    || imports.contains(&file) && primary.usings != other.usings
-                    || !same_lookup_declarations(primary, other, &types, names)
-                {
+    fn field_name(&self, (file, member): At) -> (&[Word], Word) {
+        let unit = self.unit(file);
+        let field = &unit.fields[member];
+        (&unit.kinds[field.kind as usize].path, field.name)
+    }
+
+    fn same_binding_in_variants(
+        &self,
+        field: At,
+        lookup: impl Fn(&Follower<'_>) -> Option<At>,
+    ) -> Option<()> {
+        let mut variations = Vec::new();
+        let mut count: usize = 1;
+        for (file, alternatives) in self.imports.basic_variants {
+            let mut choices = vec![self.files[*file]];
+            for source in std::iter::once(&self.imports.primary_sources[*file]).chain(alternatives)
+            {
+                if source.unit.left_out.is_some() {
                     return None;
                 }
-                let other_paths = self.lookup_paths(other, &types)?;
-                possible.extend(other_paths.iter().copied());
-                paths.retain(|path| other_paths.contains(path));
-            }
-            certain.extend(paths);
-        }
-        possible.is_subset(&certain).then_some(())
-    }
-
-    fn lookup_type_names(&self, written: &Written, names: &mut BTreeSet<Word>) -> Option<()> {
-        self.budget.spend(1 + written.path.len())?;
-        names.extend(written.path.iter().copied());
-        if let Some(&word) = written
-            .path
-            .last()
-            .filter(|_| !written.arguments.is_empty())
-        {
-            names.extend(self.words.find(&format!(
-                "{word}`{count}",
-                word = self.words.text(word),
-                count = written.arguments.len()
-            )));
-        }
-        for argument in &written.arguments {
-            self.lookup_type_names(argument, names)?;
-        }
-        Some(())
-    }
-
-    fn lookup_paths<'b>(
-        &self,
-        unit: &'b Unit,
-        names: &BTreeSet<Word>,
-    ) -> Option<BTreeSet<&'b [Word]>> {
-        self.budget.spend(1 + unit.kinds.len())?;
-        let mut paths = BTreeSet::new();
-        for kind in &unit.kinds {
-            self.budget.spend(kind.path.len())?;
-            for (index, name) in kind.path.iter().enumerate() {
-                if names.contains(name) {
-                    paths.insert(&kind.path[..=index]);
+                if choices.iter().any(|&choice| std::ptr::eq(source, choice)) {
+                    continue;
+                }
+                let mut different = true;
+                for choice in &choices {
+                    self.budget
+                        .spend(choice.unit.size().saturating_add(source.unit.size()))?;
+                    if !different_lookup_inputs(&choice.unit, &source.unit) {
+                        different = false;
+                        break;
+                    }
+                }
+                if different {
+                    choices.push(source);
                 }
             }
+            if choices.len() > 1 {
+                count = count
+                    .checked_mul(choices.len())
+                    .filter(|&count| count <= MAX_LOOKUP_VARIANTS)?;
+                variations.push((*file, choices));
+            }
         }
-        Some(paths)
+        if count == 1 {
+            return Some(());
+        }
+
+        let expected = self.field_name(field);
+        let mut sources = self.files.to_vec();
+        // Replay declaration lookup in the other distinct source configurations.
+        for mut version in 1..count {
+            self.budget
+                .spend(sources.len() + self.platform.places.len())?;
+            for (file, choices) in &variations {
+                sources[*file] = choices[version % choices.len()];
+                version /= choices.len();
+            }
+            let allowance = self.budget.of_file();
+            let mut alternate = Follower::new(
+                &sources,
+                self.words,
+                self.imports,
+                self.platform,
+                Budget::of(allowance),
+                None,
+            );
+            let same = if alternate.declare() && !alternate.budget.is_spent() {
+                alternate.budget.begin(0);
+                lookup(&alternate).is_some_and(|found| {
+                    found.0 == field.0 && alternate.field_name(found) == expected
+                })
+            } else {
+                false
+            };
+            self.budget
+                .spend(allowance - alternate.budget.left() as usize)?;
+            if !same || alternate.budget.is_spent() {
+                return None;
+            }
+        }
+        Some(())
     }
 
     /// Which methods make one kind of cipher and give it back.
@@ -2553,6 +2503,7 @@ struct Walker<'a, 'b, 'c> {
     /// Finds are only noted with one.
     reader: Option<&'b mut Reader<'c>>,
     qualifying: bool,
+    binding: Option<At>,
     /// The ciphers that are made.
     made: Vec<Algorithm>,
     /// The number of the last line where a program is started or made ready.
@@ -2580,6 +2531,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             returned: None,
             reader: None,
             qualifying: false,
+            binding: None,
             made: Vec::new(),
             spot: None,
             caller: None,
@@ -4400,7 +4352,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     fn configuration_agrees(&self, provider: usize) -> bool {
-        let membership = self.all.basic_membership;
+        let membership = self.all.imports.basic_membership;
         provider == self.file
             || (membership[provider].is_some()
                 && membership[self.file].is_some()
@@ -4461,6 +4413,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
         if self.qualifying {
+            if self.at == self.end {
+                self.binding = Some(field);
+            }
             return Value::unknown();
         }
         let about = &self.all.unit(field.0).fields[field.1];
