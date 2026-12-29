@@ -57,8 +57,8 @@ thread drops the receiver. A late answer cannot be pinned, logged, or reported.
 Once four timed-out workers are still running, stop starting lookups. Report
 each remaining name as
 `not reached (resolver not answering, lookup not started)`.
-The main thread never joins the workers. The process exits without waiting for
-them, and they do not extend the run deadline. A timed-out worker may keep sending
+The main thread never joins the workers. They do not extend the preflight and
+probing deadline or delay process exit. A timed-out worker may keep sending
 queries to the configured resolver until the system's own timeout or process
 exit. It never connects to a target. Native cancellation on Windows and macOS
 can come later.
@@ -66,7 +66,8 @@ can come later.
 An empty, failed, or timed-out lookup marks each target that uses that name as
 `not reached` with its reason. Other targets continue through the address checks.
 The address check could not see a timed-out name's answers. That name is never
-dialed. Lookup time counts against the per-name and whole-run deadlines.
+dialed. Lookup time counts against the per-name deadline and the shared deadline
+for preflight and probing.
 
 ### Which addresses pass
 
@@ -97,7 +98,8 @@ address bytes.
 - **Refused unless `--allow-private` is set.** Loopback `127.0.0.0/8` and
   `::1`. Private IPv4 `10.0.0.0/8`, `172.16.0.0/12`, and `192.168.0.0/16`.
   Shared IPv4 `100.64.0.0/10`, protocol assignments `192.0.0.0/24`,
-  benchmarking `198.18.0.0/15`, and IPv6 unique local addresses `fc00::/7`.
+  benchmarking `198.18.0.0/15`, IPv6 unique local addresses `fc00::/7`, and
+  IPv6 site-local addresses `fec0::/10`.
   The always-refused addresses in these ranges stay refused with the flag,
   including the AWS, Google Cloud, and Oracle Cloud IPv6 metadata addresses.
   A public name can point to an internal address. A script or CI job may also
@@ -135,7 +137,7 @@ or a value above the fixed ceiling before any lookup. The minimum pause is fixed
 | Per connection attempt | Up to 5 seconds from before the dial through the last parse or close. TLS offers 1–4 each get 250,000 bytes. Offers 5–7 each get 16,384 bytes, except offer 5 gets 250,000 bytes if it may read a certificate. An SSH attempt gets 65,536 bytes. |
 | Per target | Up to 7 TLS attempts, or 4 with `--no-legacy`. SSH makes 1 attempt. Dial each scheduled offer at most once. Stop checking that target after a TCP refusal. |
 | Per pinned IP | Up to 12 TCP attempts, including failed dials, 45 seconds of work, and 1,300,000 payload bytes. After pinning, count dial, write, read, parse, and pauses before attempts for that IP. Exclude lookup time and time spent on other IPs. A timeout allows the next distinct offer if time remains. Stop work for that IP after 2 consecutive timeouts. Any other result breaks the streak. |
-| Whole run | Up to 900 seconds from the start, including preflight and all pauses, and 26,000,000 target TCP payload bytes read or written by the command. The run has its own deadline and byte counter. Resolver traffic does not count as target TCP payload. |
+| Preflight and probing | Up to 900 seconds from the start of preflight through the last probe, including all pauses. Report writing is outside the deadline. Up to 26,000,000 target TCP payload bytes read or written by the command. Resolver traffic does not count as target TCP payload. |
 | TLS input | A plaintext record and an ordinary handshake body each hold at most 16,384 bytes. A session ID has at most 32 bytes. A Certificate body can hold its 3-byte list length plus up to 192 KiB of list data, with at most 16 DER certificates, each up to 64 KiB. |
 | SSH input | Up to 8 pre-banner lines. Each line and the identification line may have up to 255 bytes including the ending. The SSH packet payload cap is 32,768 bytes and the total packet cap is 35,000 bytes. Allow up to 8 `IGNORE` or `DEBUG` packets before the algorithm list. Each algorithm name may have up to 64 bytes. |
 | Memory | Up to 2 MiB of active server-derived buffers and parser state, including certificate parsing. Keep up to 64 KiB of report data per target. |
@@ -481,11 +483,11 @@ Keep unobserved versions unknown. Do not treat the selected version as a complet
 list. Rule results point back to the endpoint and offer. File paths, call
 provenance, and peer trust stay unknown when a rule needs them.
 
-A refused, skipped, or inconclusive offer supplies no positive finding. Keep
-each endpoint's coverage and gaps in the rules report, including targets that
-were never reached. Sampling always leaves coverage incomplete, so strict checking
-returns `4` even when every target answers and no rule breaks. A broken rule
-still takes precedence (exit `3`).
+Keep validated observations from partial replies. Report unvalidated or unread
+fields as gaps. Keep each endpoint's coverage and gaps in the rules report,
+including targets that were never reached. Sampling always leaves coverage
+incomplete, so strict checking returns `4` even when every target answers and
+no rule breaks. A broken rule still takes precedence (exit `3`).
 
 `check` reads the saved report offline and leaves its bytes unchanged. `server`
 uses the exit codes below. Rules stay explicit and file scan rules keep their
@@ -534,11 +536,11 @@ the implementation removes it. [OpenSSL server options][opensslserver].
 
 | Risk | What stops it | Planned test |
 | --- | --- | --- |
-| A scan connects or a dependency connects for it | Only `src/server/` can resolve names or open sockets. `scan` has no path into that module. `server` never starts another program. | On every platform, check for `std::net`, `ToSocketAddrs`, other socket and lookup APIs, socket crates, and subprocess tools such as `curl` outside `src/server/`. Compare the resolved crate list to one a maintainer approved. Prove the checks catch a forbidden import and an extra crate. |
+| A scan connects or a dependency connects for it | Only `src/server/` can resolve names or open sockets. `scan` has no path into that module. `server` never starts another program. | On every platform, check outside `src/server/` for APIs that resolve names or open sockets and for calls that launch network tools. Allow offline IP address parsing. Compare the resolved crate list to one a maintainer approved. Check that the gate accepts A and AAAA parsing and catches a forbidden network call and an extra crate. |
 | A network call escapes the source check | Trace network calls and system lookups separately on the standard Linux runner. A lookup can use a hosts file without a network call. | Trace the full `scan` process tree with `strace -f -e trace=network` over the corpus and all supported options and argument forms. Fail on any network syscall. The trace must catch `server` dialing loopback. The lookup check must catch a lookup answered by a hosts file. Compare scan output byte for byte in a namespace without a network. On macOS and Windows, document that only the source and dependency checks apply. |
 | An argument or a lookup changes where the command connects | Check every address from each usable result and dial only the pinned IP and port. Refuse the run before the first connection if any checked address is forbidden. | Check 20 and 21 targets, name and port bounds, numeric aliases, argument-only input, mapped addresses in both forms, locally directed broadcasts, and a mixed allowed and forbidden answer. Use a resolver whose answer changes if called again. Assert one lookup per distinct name and no second address, stale address, or target dial after preflight rejection. |
 | A name points into the local network or to a cloud service | Private ranges require `--allow-private`. Always-refused addresses stay blocked with that flag. | Resolve a name to `127.0.0.1` and require the flag for it to pass. Test every refused range, the individual cloud addresses including `168.63.129.16` and the blocked IPv6 metadata addresses, and DNS64 answers. Test literals and DNS answers. Assert zero dials for a rejected run and check the private flag in report metadata. |
-| A lookup stalls or fails | Give each lookup its own deadline and discard answers that arrive late. Keep failed lookups visible while other targets continue. | Test results with 32 and 33 addresses, no answers, and resolver errors. Simulate a lookup that never returns and one that returns after 5 seconds. The run ends on time, never dials or prints the late answer, and reports the target as `not reached` with exit 5. Supply five names whose lookups would hang. The fifth lookup never starts. Check the reason in text and the CBOM, and confirm that a reachable target keeps its results. |
+| A lookup stalls or fails | Give each lookup its own deadline and discard answers that arrive late. Keep failed lookups visible while other targets continue. | Test results with 32 and 33 addresses, no answers, and resolver errors. Simulate a lookup that never returns and one that returns after 5 seconds. Probing ends on time. The command skips the late answer and reports the target as `not reached` with exit 5. Supply five names whose lookups would hang. The fifth lookup never starts. Check the reason in text and the CBOM, and confirm that a reachable target keeps its results. |
 | Proxies, credentials, or follow-on protocols leak data | Each connection uses a direct socket and a fixed offer. | Set proxy, TLS key-log, and credential environment traps. Record the outgoing bytes at a loopback peer. Check the exact initial messages and allowed shutdown. Assert zero requests for authentication, application data, redirects, or certificate URLs. |
 | A connection stalls, drips bytes, floods, or hangs up | Check absolute deadlines and both directions of the byte limits. Keep partial evidence. | With a controlled clock and loopback peers, check the 5-second attempt and 45-second IP deadlines, one active socket, and the 250 ms pause. Test byte caps for both protocols and cleanup at the deadline. Use stalling, flooding, slow bytes, and mid-record close. |
 | Many targets or aliases take too much time or traffic | Count failed dials, share the IP limits, and enforce separate run caps. | Exercise the 12th and 13th attempts with aliases and ports, the 1,300,000-byte IP limit, a single dial after TCP refusal, one timeout followed by a different offer, and two timeouts with no later offer. Use the controlled clock to spend more than 45 seconds resolving aliases of one IP. Check that only the run and name budgets charge the lookups and that attempts still share the IP budget. Check the defaults of 900 seconds and 26,000,000 bytes. Lower each run limit in turn and exhaust it across several targets while each IP is within its own limits. Check that raising a limit fails before lookup. |
