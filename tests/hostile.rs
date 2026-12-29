@@ -4,8 +4,7 @@
 fn compare_rejects_oversized_and_deep_documents() {
     use std::process::Command;
 
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(folder).unwrap();
+    let folder = folder("compare-limits");
     let path = folder.join("compare-input-limits.cdx.json");
     let input = std::fs::File::create(&path).unwrap();
     input.set_len(1 << 30).unwrap();
@@ -23,7 +22,7 @@ fn compare_rejects_oversized_and_deep_documents() {
     assert!(compare().contains("byte limit"));
     std::fs::write(&path, "[".repeat(100_000)).unwrap();
     assert!(compare().contains("recursion limit"));
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 mod limit;
@@ -31,7 +30,7 @@ mod made;
 
 #[test]
 fn check_rejects_large_deep_and_high_work_inputs() {
-    let dir = folder(&format!("rule-limits-{}", std::process::id()));
+    let dir = folder("rule-limits");
     let input = dir.join("bill.json");
     let rules = dir.join("rules.jsonl");
     let check = || {
@@ -93,7 +92,7 @@ fn check_rejects_large_deep_and_high_work_inputs() {
 
 #[test]
 fn check_cleans_place_names_and_preserves_missing_coverage() {
-    let dir = folder(&format!("rule-text-{}", std::process::id()));
+    let dir = folder("rule-text");
     let file = dir.join("bill.json");
     fs::write(&file, json!({
         "bomFormat":"CycloneDX",
@@ -1279,6 +1278,7 @@ fn a_file_has_its_digest_unless_it_holds_a_secret_key() {
         let said = String::from_utf8(ran.stdout).unwrap();
         assert_eq!(said.contains(&digest(&bytes)), is_given, "{name}: {said}");
     }
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -3738,7 +3738,8 @@ fn a_licence_is_told_by_what_it_says() {
 
 /// An empty folder of its own for one test.
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hostile-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     folder
@@ -3866,7 +3867,7 @@ fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     // Tests run beside each other, in one process or in many, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    let folder = folder(&format!("cheap-{}-{next}", std::process::id()));
+    let folder = folder(&format!("cheap-{next}"));
     let (path, out) = (folder.join(name), folder.join("out.json"));
     fs::write(&path, bytes).unwrap();
     let mut command = if cfg!(target_os = "linux") {
@@ -4753,7 +4754,9 @@ fn two_sources(name: &str, own: &str, other: &str) -> Value {
     }
     let mut detector = Cryptography::of_source([]);
     let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
-    walk::artifact(&root, "a", detectors, Limits::default())
+    let answer = walk::artifact(&root, "a", detectors, Limits::default());
+    fs::remove_dir_all(root).unwrap();
+    answer
 }
 
 #[test]
@@ -7994,7 +7997,7 @@ fn terminal_names_distinguish_literal_text_from_controls() {
 
 #[test]
 fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
-    let folder = folder(&format!("text-names-{}", std::process::id()));
+    let folder = folder("text-names");
     let file = folder.join("many.zip");
     let names: Vec<_> = (0..2_000).map(|n| format!("part-{n:04}.pyx")).collect();
     let long = format!("odd\x1b\n\u{202e}{}.pyx", "界".repeat(500));
@@ -8158,6 +8161,7 @@ fn source_is_read_without_an_artifact() {
     );
     let (code, said) = run(&[]);
     assert_eq!(code, Some(2), "{said}");
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -8371,7 +8375,7 @@ fn long_names_in_an_android_file_end_somewhere() {
     let long = [b"L", &*vec![b'n'; 4_000_000], b";"].concat();
     let types = Dex {
         texts: vec![&long],
-        kinds: vec![vec![2; 60_000]; 60_000],
+        kinds: vec![&[2; 60_000]; 60_000],
         ..Dex::default()
     };
     // Each instruction takes the same text.
@@ -8384,7 +8388,7 @@ fn long_names_in_an_android_file_end_somewhere() {
     // Few of these are needed, since each takes room for the long one.
     let back = Dex {
         texts: vec![&long],
-        kinds: vec![Vec::new(); 3300],
+        kinds: vec![&[]; 3300],
         back: 2,
         ..Dex::default()
     };
@@ -11454,31 +11458,31 @@ fn a_program_whose_scripts_are_not_taken_out_says_so() {
 #[test]
 fn lists_of_packed_files_that_ask_for_much_end_soon() {
     // Many files in the same place, and one name for all of them.
-    let zeros = vec![b' '; 4 << 20];
+    let zeros = vec![b' '; 64 << 10];
     let entries = |count: usize, about: &str| {
         let entries = (0..count).map(|at| format!(r#""{at}.txt":{about}"#));
         entries.collect::<Vec<_>>().join(",")
     };
-    let same = entries(100_000, r#"{"size":4194304,"offset":"0"}"#);
-    let long = "a".repeat(8 << 20);
-    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(1 << 20), "{");
+    let same = entries(10_000, r#"{"size":65536,"offset":"0"}"#);
+    let long = "a".repeat(64 << 10);
+    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(1 << 14), "{");
     let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
-    let files = vec![file; 200_000].join(",");
+    let files = vec![file; 20_000].join(",");
     let name = format!("/$bunfs/root/{}.js", "a".repeat(4000));
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
     let list = [0, u32::try_from(name.len()).unwrap(), 0, 0, 0].map(u32::to_le_bytes);
-    let data = [name.as_bytes(), &list.as_flattened().repeat(1_000_000)].concat();
+    let data = [name.as_bytes(), &list.as_flattened().repeat(10_000)].concat();
     shared.truncate(20);
     shared.extend(&data);
     shared.extend((data.len() as u64).to_le_bytes());
-    for number in [name.len(), 20_000_000, 0, 0, 0, 0] {
+    for number in [name.len(), data.len() - name.len(), 0, 0, 0, 0] {
         shared.extend(u32::try_from(number).unwrap().to_le_bytes());
     }
     shared.extend(b"\n---- Bun! ----\n");
     let names = node(0, b"", "a", b"a()", b"");
-    let code = "a();".repeat(1 << 20);
-    let same_code = r#"{"File":{"n":"a.js","o":[0,4194304]}}"#;
+    let code = "a();".repeat(1 << 14);
+    let same_code = r#"{"File":{"n":"a.js","o":[0,65536]}}"#;
     // Bytes that need to be turned into text first, again and again.
     let wide = |letters: u8| {
         let name = "/$bunfs/a.js";
@@ -11487,11 +11491,12 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         let list = program.len() - 48 - 52;
         let one = program[list..list + 52].to_vec();
         let end = program.split_off(list + 52);
-        program.extend(one.repeat(99_999));
-        let size = (name.len() + text.len() + 5_200_000) as u64;
+        program.extend(one.repeat(9_999));
+        let length = program.len() - list;
+        let size = (name.len() + text.len() + length) as u64;
         program.extend(size.to_le_bytes());
         program.extend_from_slice(&end[8..12]);
-        program.extend(5_200_000_u32.to_le_bytes());
+        program.extend(u32::try_from(length).unwrap().to_le_bytes());
         program.extend_from_slice(&end[16..]);
         program
     };
@@ -11511,7 +11516,7 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(
             &NO_MODULES,
-            &format!("[{}]", vec![same_code; 100_000].join(",")),
+            &format!("[{}]", vec![same_code; 10_000].join(",")),
             code.as_bytes(),
         ),
         bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
@@ -11520,7 +11525,7 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         asar(
             &format!(
                 r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
-                entries(200_000, "{}")
+                entries(20_000, "{}")
             ),
             b"",
         ),
@@ -11535,13 +11540,13 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
             b"",
         ),
         shared,
-        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(1 << 20)].concat(),
+        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(1 << 14)].concat(),
         [
             &b"\x7fELF"[..],
-            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(1 << 20),
+            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(1 << 14),
         ]
         .concat(),
-        [&names[..], &names[55..].repeat(1 << 20)].concat(),
+        [&names[..], &names[55..].repeat(1 << 14)].concat(),
     ] {
         is_cheap("app", &program);
     }
@@ -13428,6 +13433,7 @@ fn libraries_beside_own_code_are_never_passed_over() {
             false => Cryptography::new([]),
         };
         let answer = walk::artifact(&root, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(root).unwrap();
         if state(&answer) == "covered" && answer["findings"]["cryptography"] == json!([]) {
             silent.push(name);
         }

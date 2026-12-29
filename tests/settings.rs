@@ -1394,7 +1394,8 @@ fn settings_that_are_not_there_are_said() {
         if other.is_empty() {
             continue;
         }
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("includes{index}"));
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("includes{index}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         for (path, text) in [(name, &*text), (other, "# nothing\n")] {
             let path = folder.join(path);
@@ -1403,6 +1404,7 @@ fn settings_that_are_not_there_are_said() {
         }
         let mut detector = Cryptography::new([]);
         let both = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(folder).unwrap();
         assert!(!unread(&both).contains(GONE), "{text}: {}", unread(&both));
     }
     let said = unread(&scan("nginx.conf", &nginx("mime.types")));

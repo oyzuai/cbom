@@ -585,7 +585,7 @@ pub struct Dex<'a> {
     /// Further texts, which are types too: the first is number 3 and type 2.
     pub texts: Vec<&'a [u8]>,
     /// The parameters of each type of a method, by the number of their type.
-    pub kinds: Vec<Vec<u16>>,
+    pub kinds: Vec<&'a [u16]>,
     /// The type that all of them give back.
     pub back: usize,
     pub classes: usize,
@@ -604,7 +604,7 @@ impl Default for Dex<'_> {
         Self {
             name: b"LMain;",
             texts: Vec::new(),
-            kinds: vec![Vec::new()],
+            kinds: vec![&[]],
             back: 1,
             classes: 1,
             methods: 1,
@@ -665,14 +665,14 @@ impl Dex<'_> {
         for text in types {
             put(&mut lists[1], text);
         }
-        let mut before = None;
-        for kind in &self.kinds {
+        let mut before: Option<(&[u16], usize)> = None;
+        for &kind in &self.kinds {
             rest.resize(rest.len().next_multiple_of(4), 0);
             put(&mut lists[2], 1);
             put(&mut lists[2], self.back);
             // Those that are the same are there once.
             let at = match before {
-                Some((known, at)) if known == kind => at,
+                Some((known, at)) if std::ptr::eq(known, kind) || known == kind => at,
                 _ => {
                     let at = data + rest.len();
                     put(&mut rest, kind.len());

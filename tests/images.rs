@@ -116,7 +116,8 @@ fn every_form_of_an_image_is_read() {
 /// An image is read in place, and still has the digest of the whole file.
 #[test]
 fn an_image_has_its_digest() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("images-in-a-folder");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("images-in-a-folder-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let names = ["planted.iso", "planted.qcow2", "planted.AppImage"];
@@ -145,6 +146,7 @@ fn an_image_has_its_digest() {
             assert_eq!(one["sha256"], digest(&built(name)).as_str(), "{path}");
         }
     }
+    fs::remove_dir_all(folder).unwrap();
 }
 
 /// Where a link leads is written in a different way in each.
@@ -394,7 +396,8 @@ impl Detector for Meddler<'_> {
 
 #[test]
 fn an_image_that_changes_has_no_digest() {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("image-that-changes");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("image-that-changes-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join("a.iso");
@@ -418,6 +421,7 @@ fn an_image_that_changes_has_no_digest() {
     );
     let mut all = answer["containers"].as_array().unwrap().iter();
     assert!(!all.any(|one| one["path"] == "a/a.iso"), "{answer}");
+    fs::remove_dir_all(folder).unwrap();
 }
 
 /// A CD keeps folders that are too deep elsewhere, and marks both places. The marks
