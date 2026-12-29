@@ -7802,6 +7802,11 @@
   ],
   "joined": [
     {
+      "stack": "Groovy",
+      "source": "groovy",
+      "artifact": "groovy40-get.jar"
+    },
+    {
       "stack": "C#",
       "source": "csharp",
       "artifact": "joined.dll"

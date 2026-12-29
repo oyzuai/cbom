@@ -2297,6 +2297,10 @@ the lists under the table say what is known to go wrong.
          \x20 row or empty field means unknown. Availability alone never creates a finding.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,\n\
+         \x20 named constructors and selected string, URL and TLS operations. Dynamic\n\
+         \x20 calls, slashy strings and unresolved interpolations can leave a choice open.\n\
+         \x20 Gradle and Jenkins plugins are not executed.\n\
          - Java that opens an address is known by a list of what does that in Java\n\
          \x20 itself and in well known libraries. A library that isn't in it can connect\n\
          \x20 with TLS without being listed.\n\

@@ -134,8 +134,21 @@ parameters, fields and what methods give back work alike in both.
   one that is called so, and one that has both `extract` and `expand` and takes a `Mac`.
 - `Class.forName` is not looked for yet. Nothing is said about it.
 
-Other languages for the Java machine have a parser of their own that gives the same
-`Unit`, and share the rest.
+Kotlin has its own parser that gives the same `Unit` and shares the rest.
+
+## How Groovy source is read
+
+The checkout reader recognizes `.groovy`, `.gvy`, `.gy`, `.gsh`, `.gradle` and
+`Jenkinsfile`. A direct call such as `javax.crypto.Cipher.getInstance('DES')` goes
+through the Java factory and algorithm tables. An imported class can have an alias.
+A simple local `def` can supply the class or the name. One literal substitution
+in a double-quoted string is followed when that binding is still known.
+
+The reader also handles selected digest extensions, TLS socket properties, URL
+text access and literal command extensions. A method pointer, closure delegation,
+slashy string or unknown algorithm expression can leave the answer incomplete.
+The reader does not run builds or infer what Gradle or Jenkins plugins do.
+It stops at 4 MiB, 131,072 tokens, 96 nested brackets or the scan work limit.
 
 ## How C# source is read
 

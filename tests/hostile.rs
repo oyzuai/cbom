@@ -1322,6 +1322,16 @@ fn jvm_fixture(
 }
 
 #[test]
+fn groovy_source_limits_and_computed_methods() {
+    let nested = "(".repeat(20000);
+    assert!(is_cheap_source("build.gradle", nested.as_bytes()).contains("more Groovy source"));
+    for kind in ["dyn", "ref", "with", "propuntyped"] {
+        let code = fs::read(format!("tests/corpus/src/jvm/groovy/{kind}.groovy")).unwrap();
+        assert!(is_cheap_source("step.groovy", &code).contains("could not be read"));
+    }
+}
+
+#[test]
 fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
     let name = "groovy40-digest.jar";
     let answer = scan(name, &built(name), Limits::default());
