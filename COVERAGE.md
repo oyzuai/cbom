@@ -225,7 +225,7 @@ the lists under the table say what is known to go wrong.
 | System cryptography libraries | C source with a project-local find_hash | Yes | – | – | – | – | – | – | – | – | – |
 | Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | 1 of 1 | – | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 | – |
-| Terraform | Plan as JSON | Yes | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
+| Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
 | Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – | – |
 | Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |

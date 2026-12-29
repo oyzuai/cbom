@@ -6471,7 +6471,10 @@
       "planted": [
         "terraform"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": [
+        "CloudFront lists groups for the service only"
+      ]
     },
     {
       "artifact": "terraform.tar.gz",
@@ -6483,6 +6486,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "CloudFront lists groups for the service only",
         "a variable or template chooses which"
       ]
     },
