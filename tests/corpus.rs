@@ -2193,6 +2193,7 @@ the lists under the table say what is known to go wrong.
          - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,\n\
          \x20\x20Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven\n\
          \x20\x20dependencies identify known cryptography libraries. Go sums must match go.mod.\n\
+         \x20\x20Direct lock file inputs and pip pins with hash options retain line numbers.\n\
          \x20\x20A lock record alone names a library without proving a call. Aliases, calculated\n\
          \x20\x20versions and alternate layouts may be missed.\n\
          - Elixir and Erlang source uses the BEAM call tables for literal calls and TLS\n\

@@ -15416,6 +15416,7 @@ fn web_pages_report_what_other_files_and_controls_bring() {
 fn lockfile_records_have_a_limit_and_secrets_stay_out() {
     let many = format!("packages:\n{}", "  unrelated@1.0: {}\n".repeat(500_001));
     for (file, text) in [
+        ("pnpm-lock.yaml", many.as_str()),
         ("app/pnpm-lock.yaml", many.as_str()),
         ("app/poetry.lock", many.as_str()),
         ("app/yarn.lock", "crypto-js@^4:\n"),

@@ -477,14 +477,15 @@ fn locked_library_locations_are_evidence_without_algorithm_use() {
         ("pom.xml", "<project><dependencies><dependency><groupId>org.other</groupId><artifactId>other</artifactId><version>2</version></dependency>\n<dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.78</version></dependency></dependencies></project>", "maven/org.bouncycastle/bcprov-jdk18on@1.78",2),
         ("mix.lock", "%{\n  \"jose\": {:hex, :jose, \"1.11.10\", \"abcd\", [:mix], [], \"hexpm\", \"xyz\"},\n  \"plug\": {:hex, :plug, \"1.1.1\", \"abc\"}\n}", "hex/jose@1.11.10",2),
     ] {
-        let answer=report(&[(file,text.as_bytes())],true);
-        let libs:Vec<_>=libraries(&answer).collect();
-        assert_eq!(libs.len(),1,"{file} {answer}");
-        let library=libs[0];
-        assert_eq!(library["purl"],format!("pkg:{expected}"),"{file} {answer}");
-        assert_eq!(library["evidence"]["occurrences"][0]["line"],line,"{answer}");
-        assert!(library.to_string().contains("named-only"),"{answer}");
-        assert!(!answer["components"].as_array().unwrap().iter().any(|c|c["type"]=="cryptographic-asset"),"{file} {answer}");
+        for answer in [report(&[(file,text.as_bytes())],true),scan(text.as_bytes(),file,true)] {
+            let libs:Vec<_>=libraries(&answer).collect();
+            assert_eq!(libs.len(),1,"{file} {answer}");
+            let library=libs[0];
+            assert_eq!(library["purl"],format!("pkg:{expected}"),"{file} {answer}");
+            assert_eq!(library["evidence"]["occurrences"][0]["line"],line,"{answer}");
+            assert!(library.to_string().contains("named-only"),"{answer}");
+            assert!(!answer["components"].as_array().unwrap().iter().any(|c|c["type"]=="cryptographic-asset"),"{file} {answer}");
+        }
     }
     let go=report(&[("go.mod",b"module example.com/app\nrequire golang.org/x/crypto v0.31.0\n"),("go.sum",b"other v1.2.3 h1:a\ngolang.org/x/crypto v0.31.0 h1:b\ngolang.org/x/crypto v0.1.0 h1:c\n")],true);
     let libs: Vec<_> = libraries(&go).collect();
@@ -622,5 +623,48 @@ fn inventory_tables_stale_pins_do_not_replace_the_manifest_or_identify_a_call() 
                 "{bill}"
             );
         }
+    }
+}
+
+#[test]
+fn direct_pip_pins_accept_spacing_and_hash_options() {
+    for requirement in [
+        "cryptography == 44.0.0",
+        "cryptography[extra] == 44.0.0 ; python_version >= '3.11'",
+        "cryptography==44.0.0 --hash=sha256:abc",
+        "cryptography==44.0.0 \\\n    --hash=sha256:abc",
+    ] {
+        let input = format!("# example\n{requirement}\n");
+        for answer in [
+            scan(input.as_bytes(), "requirements.txt", true),
+            report(&[("requirements.txt", input.as_bytes())], true),
+        ] {
+            let libs: Vec<_> = libraries(&answer).collect();
+            assert_eq!(libs.len(), 1, "{answer}");
+            assert_eq!(libs[0]["purl"], "pkg:pypi/cryptography@44.0.0", "{answer}");
+            assert_eq!(libs[0]["evidence"]["occurrences"][0]["line"], 2);
+            assert!(!libs[0].to_string().contains("sha256:abc"));
+        }
+    }
+    for input in [
+        "cryptography>=44",
+        "cryptography==44.*",
+        "cryptography==44.0.0 ,!=44.0.0",
+        "cryptography==44.0.0 \\\n  ,!=44.0.0",
+        "cryptography @ https://example.org/release",
+    ] {
+        let answer = scan(input.as_bytes(), "requirements.txt", true);
+        assert!(libraries(&answer).next().is_none(), "{answer}");
+    }
+    for (file, code) in [
+        (
+            "package-lock.json",
+            r#"{"packages":{"node_modules/crypto-js":{"version":"4.2.0"}}}"#,
+        ),
+        ("requirements.txt", "cryptography == 44.0.0"),
+    ] {
+        assert!(libraries(&scan(code.as_bytes(), file, false))
+            .next()
+            .is_none());
     }
 }

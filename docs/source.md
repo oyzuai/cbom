@@ -346,6 +346,11 @@ cipher it is for is said by the generator that is given the same settings.
 
 ## Versions named by lock files
 
+Pass a lock file directly to `--source` or scan its checkout. A standalone
+`go.sum` still needs the matching `go.mod`, so scan their directory together.
+For pip equality pins, spaces around `==` and trailing `--hash=` options
+do not change the reported version or the line of the requirement.
+
 The CycloneDX library records the lock file and line in its evidence. A
 `named-only` record identifies a dependency without inferring any algorithms.
 For an attributed call, the same component records the call location and
