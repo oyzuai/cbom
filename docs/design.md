@@ -672,8 +672,9 @@ TLS, uTLS and X.509 types. For an unresolved certificate-check receiver, a direc
 of true is recognized from a standard TLS import or a TLS configuration field selector when
 there is no custom check. The reader follows known constants, slice literals and built-in
 append calls. It names the suites selected by the configuration field and reads settings in
-composite literals, including values sent on channels. It follows local references and reports
-unresolved writes. Certificate checks and signature settings share the ordinary findings budget.
+composite literals, including values sent on channels. The reader follows local references for
+verification callbacks and reports unresolved writes. Direct certificate-check assignments on
+declared TLS types can be read independently of value tracking. Certificate checks and signature settings share the ordinary findings budget.
 Cipher-suite lists use a separate limit. Suites read from package lists can appear alongside a
 coverage note when other files may affect the choice. Open settings include a source line when
 available.

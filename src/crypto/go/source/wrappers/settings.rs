@@ -229,6 +229,7 @@ fn read_fields(
     suites: bool,
 ) -> Option<()> {
     let source = reader.source();
+    let limited = reader.scopes.limited_writes.is_some();
     let mut stack = Vec::<(usize, Option<(Kind, usize)>)>::new();
     let mut caller = None;
     let mut start = 0;
@@ -279,7 +280,10 @@ fn read_fields(
                 stack.pop();
             }
             What::Sign(b'=')
-                if reader.scopes.limited_writes.is_none() && !source.is(at + 1, b'=') =>
+                if !source.is(at + 1, b'=')
+                    && (!limited
+                        || reader.syntax.name(at.saturating_sub(1))
+                            == Some("InsecureSkipVerify")) =>
             {
                 let Some((operator, plain)) = reader.assignment(at) else {
                     continue;
@@ -306,7 +310,11 @@ fn read_fields(
                     let mut site = Site {
                         at: target.at,
                         field: target.field,
-                        receiver: reader.storage(target.receiver, 0)?.map(|(at, _)| at),
+                        receiver: if limited {
+                            None
+                        } else {
+                            reader.storage(target.receiver)?
+                        },
                         caller: &caller,
                         room,
                         report,
@@ -322,9 +330,7 @@ fn read_fields(
                     }
                 }
             }
-            What::Sign(sign @ (b'+' | b'-'))
-                if reader.scopes.limited_writes.is_none() && source.is(at + 1, sign) =>
-            {
+            What::Sign(sign @ (b'+' | b'-')) if !limited && source.is(at + 1, sign) => {
                 let left = reader.syntax.left(at, &reader.work)?;
                 if let Some(target) = reader.target((left, at))? {
                     reader.unresolved(report, target.field, target.at);
@@ -763,10 +769,20 @@ impl<'a> Reader<'_, 'a> {
             return Some(None);
         };
         let receiver = (from, to - 2);
-        let kind = self.receiver(receiver, 0)?;
+        let kind = if self.scopes.limited_writes.is_some() {
+            if field != Field::Checks || indexed || receiver.1 != from + 1 {
+                return Some(None);
+            }
+            let Some(ty) = self.local(from)?.and_then(|local| local.ty) else {
+                return Some(None);
+            };
+            self.ty(ty, 0)?
+        } else {
+            self.receiver(receiver, 0)?
+        };
         let owner = match self.selected(kind, field, 0)? {
             Some((Selection::Known(owner), _)) => Some(owner),
-            Some((Selection::Open, _)) => None,
+            Some((Selection::Open, _)) if self.scopes.limited_writes.is_none() => None,
             _ => return Some(None),
         };
         Some(Some(Target {
@@ -782,47 +798,70 @@ impl<'a> Reader<'_, 'a> {
         report.mark(field.unread(), self.source().tokens[at].line);
     }
 
-    /// Identifies a receiver by its declaration or literal and tracks direct pointer aliases.
-    fn storage(&self, span: Span, steps: usize) -> Option<Option<(usize, bool)>> {
+    fn storage(&self, span: Span) -> Option<Option<usize>> {
+        let mut storage = None;
+        self.visit_storage(span, 0, false, &mut |at, _| storage = Some(at))?;
+        Some(storage)
+    }
+
+    /// Visits storage through pointer aliases. A value copy has its own storage.
+    fn visit_storage(
+        &self,
+        span: Span,
+        steps: usize,
+        possible: bool,
+        visit: &mut dyn FnMut(usize, bool),
+    ) -> Option<()> {
         self.work.spend(1)?;
         let (from, to) = self.syntax.bare(span, &self.work)?;
-        if steps == STEPS || from >= to {
-            return Some(None);
+        if steps == STEPS {
+            return (!possible).then_some(());
+        }
+        if from >= to {
+            return Some(());
         }
         let source = self.source();
         if let Some(What::Sign(sign @ (b'&' | b'*'))) = source.what(from) {
-            return Some(
-                self.storage((from + 1, to), steps + 1)?
-                    .map(|(at, _)| (at, sign == b'&')),
-            );
+            return self.visit_storage((from + 1, to), steps + 1, possible, &mut |at, _| {
+                visit(at, sign == b'&');
+            });
         }
         if to == from + 1 {
             let Some(local) = self.local(from)? else {
-                return Some(None);
+                return Some(());
             };
-            if let Some(initial) = self.scopes.reaching(local, from) {
-                let initial = self.syntax.bare(initial, &self.work)?;
-                if initial.0 < initial.1 {
-                    if let Some((at, pointer)) = self.storage(initial, steps + 1)? {
-                        if pointer
-                            || (source.is(initial.1 - 1, b'}') && !source.is(initial.0, b'*'))
-                        {
-                            return Some(Some((at, pointer)));
+            let reaching = self.scopes.reaching(local, from);
+            let alternatives = (possible && reaching.is_none())
+                .then(|| self.scopes.possible_values(local, from))
+                .into_iter()
+                .flatten();
+            let mut matched = false;
+            for initial in reaching.into_iter().chain(alternatives) {
+                let (start, end) = self.syntax.bare(initial, &self.work)?;
+                if start < end {
+                    let literal = source.is(end - 1, b'}') && !source.is(start, b'*');
+                    self.visit_storage((start, end), steps + 1, possible, &mut |at, pointer| {
+                        if pointer || literal {
+                            visit(at, pointer);
+                            matched = true;
                         }
-                    }
+                    })?;
                 }
             }
-            let pointer = local.ty.is_some_and(|(at, _)| source.is(at, b'*'));
-            return Some(Some((local.declaration, pointer)));
-        }
-        Some(
-            source
-                .is(to - 1, b'}')
-                .then(|| self.syntax.mate(to - 1))
-                .flatten()
+            if !matched || (possible && reaching.is_none()) {
+                let pointer = local.ty.is_some_and(|(at, _)| source.is(at, b'*'));
+                visit(local.declaration, pointer);
+            }
+        } else if source.is(to - 1, b'}') {
+            if let Some(open) = self
+                .syntax
+                .mate(to - 1)
                 .filter(|&open| open > from && open < to - 1)
-                .map(|open| (open, false)),
-        )
+            {
+                visit(open, false);
+            }
+        }
+        Some(())
     }
 
     fn indirect_write(
@@ -832,7 +871,7 @@ impl<'a> Reader<'_, 'a> {
         receiver: Span,
         at: usize,
     ) -> Option<()> {
-        if let Some((receiver, _)) = self.storage(receiver, 0)? {
+        if let Some(receiver) = self.storage(receiver)? {
             self.indirect.insert((field, receiver));
         }
         self.unresolved(report, field, at);
@@ -885,6 +924,7 @@ impl<'a> Reader<'_, 'a> {
 
     fn mutations(&mut self, report: &mut Settings) -> Option<()> {
         let source = self.syntax.source;
+        let mut callbacks = HashSet::new();
         for (at, token) in source.tokens.iter().enumerate() {
             self.work.spend(1)?;
             match token.what {
@@ -924,9 +964,14 @@ impl<'a> Reader<'_, 'a> {
                                     Some("VerifyConnection" | "VerifyPeerCertificate")
                                 )
                             {
-                                if let Some((receiver, _)) = self.storage((first, end - 2), 0)? {
-                                    self.callbacks.insert(receiver);
-                                }
+                                self.visit_storage(
+                                    (first, end - 2),
+                                    0,
+                                    true,
+                                    &mut |receiver, _| {
+                                        callbacks.insert(receiver);
+                                    },
+                                )?;
                             }
                             if target.0 < target.1
                                 && source.is(target.1 - 1, b']')
@@ -1029,6 +1074,7 @@ impl<'a> Reader<'_, 'a> {
                 _ => {}
             }
         }
+        self.callbacks = callbacks;
         Some(())
     }
 
