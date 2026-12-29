@@ -500,6 +500,32 @@ fn nist_tls_uses_a_complete_nginx_list_beside_a_program() {
     let nginx = files.write("nginx.conf", "ssl_ecdh_curve X25519:prime256v1;\n");
     let program = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/clean.jar");
     let report = nist_source(&files, &[&nginx, &program], "2036-01-01");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(files.0.join("source.cdx.json")).unwrap()).unwrap();
+    let tls = saved["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["name"] == "TLS")
+        .unwrap();
+    assert!(
+        tls["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|property| property["name"] == "oyzu-cbom:occurrence-use")
+            .filter_map(|property| serde_json::from_str::<Value>(property["value"].as_str()?).ok())
+            .any(|facts| {
+                let place = facts["occurrence"].as_u64().unwrap() as usize;
+                tls["evidence"]["occurrences"][place]["symbol"] == "ssl_ecdh_curve"
+                    && facts["uses"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|word| word == "tls-classical-groups")
+            }),
+        "{tls}"
+    );
     let row = rule(&report, "tls-key-exchange-transition");
     assert_eq!(row["broken"], 1, "{report}");
     assert_eq!(row["unknown"], 0, "{report}");

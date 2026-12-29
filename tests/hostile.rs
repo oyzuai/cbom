@@ -339,7 +339,13 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|place| { place["evidence"] == "config" && places.contains(place) }),
+                .all(|place| {
+                    place["evidence"] == "config" && places.iter().any(|tls| {
+                        ["location", "line", "symbol", "caller", "source", "evidence"]
+                            .into_iter()
+                            .all(|field| tls[field] == place[field])
+                    })
+                }),
             "{file}: {answer}"
         );
         let bill = cyclonedx::bill(&[Artifact {
