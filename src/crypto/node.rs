@@ -2007,18 +2007,25 @@ impl Reader<'_> {
                 }
             }
         }
-        if from_hashes && matches!(algorithm, "PBKDF2" | "scrypt" | "Argon2") {
-            let count = if algorithm == "PBKDF2" { 4 } else { 3 };
+        let required: &[&[u8]] = match (from_hashes, algorithm) {
+            (true, "PBKDF2") => &[b"c"],
+            (true, "scrypt") => &[b"N", b"r", b"p"],
+            (true, "Argon2") => &[b"t", b"m", b"p"],
+            _ => &[],
+        };
+        let mut unread_work = false;
+        if !required.is_empty() {
+            let index = if algorithm == "PBKDF2" { 3 } else { 2 };
             let is_open = match asked.arguments {
                 Some(arguments) => {
-                    arguments.len() != count
-                        || algorithm == "Argon2"
-                            && !has_spread(&self.program, arguments, 2)
-                            && self.noble_argon2_options_missing(asked)
+                    arguments.len() != index + 1
+                        || !has_spread(&self.program, arguments, index)
+                            && self.noble_options_missing(asked, index, required)
                 }
                 None => !asked.is_open && !self.program.is_followed(asked.token, asked.last),
             };
             if is_open {
+                unread_work = true;
                 self.missed.insert(format!(
                     "uses {}, whose work parameters could not be read",
                     asked.symbol
@@ -2030,22 +2037,26 @@ impl Reader<'_> {
         }
         if algorithm != "HMAC" || digests.is_empty() {
             if let Some(algorithm) = named(algorithm) {
-                self.hit(algorithm.with(on), asked);
+                let algorithm = algorithm.with(on);
+                if unread_work {
+                    self.add(algorithm, asked.function, asked.symbol.clone(), asked.token);
+                } else {
+                    self.hit(algorithm, asked);
+                }
             }
         }
     }
 
-    fn noble_argon2_options_missing(&self, asked: &Asked) -> bool {
-        let Some(options) = self.argument(asked, 2) else {
+    fn noble_options_missing(&self, asked: &Asked, index: usize, required: &[&[u8]]) -> bool {
+        let Some(options) = self.argument(asked, index) else {
             return true;
         };
         if options.open || options.known.len() != 1 {
             return false;
         }
-        let here = asked.place(2);
+        let here = asked.place(index);
         match options.known.first() {
-            Some(Value::Object(open)) => ["t", "m", "p"].into_iter().any(|key| {
-                let key = key.as_bytes();
+            Some(Value::Object(open)) => required.iter().any(|&key| {
                 self.program.property(*open, key) == (None, false)
                     && self
                         .program
