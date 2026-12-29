@@ -93,7 +93,28 @@ fn valid_alpn(key: &str, value: &str) -> bool {
         return false;
     }
     if word!(key, b"alpn") {
-        return true;
+        let mut list = bytes.into_iter();
+        let mut length = 0;
+        while let Some(byte) = list.next() {
+            match byte {
+                b',' if length > 0 => {
+                    length = 0;
+                    continue;
+                }
+                b',' => return false,
+                b'\\' => {
+                    if !matches!(list.next(), Some(b'\\' | b',')) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            length += 1;
+            if length > usize::from(u8::MAX) {
+                return false;
+            }
+        }
+        return length > 0;
     }
 
     let mut wire = bytes.as_slice();
