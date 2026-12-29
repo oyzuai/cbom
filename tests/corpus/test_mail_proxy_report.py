@@ -4,6 +4,16 @@ from mail_proxy_report import coverage_reduced, read_report
 
 
 class MailProxyReportTests(unittest.TestCase):
+    def test_caddyfile_adapter_separator(self):
+        from mail_proxy_report import caddyfile_input
+
+        for ending in (b"\n", b"\r\n"):
+            config = b"example.test" + ending
+            self.assertEqual(caddyfile_input(config + b"---------- \t" + ending + b"{}"), config)
+        for fixture in (b"example.test", b"a\n----------\nb\n----------\nc"):
+            with self.assertRaises(ValueError):
+                caddyfile_input(fixture)
+
     def test_requires_caddy_fixtures(self):
         from mail_proxy_report import validate_caddy_fixtures
 

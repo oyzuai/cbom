@@ -4,7 +4,7 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
-base=${1:-e72e0ab97c4e84ac51f49e2fbc2441af1e6077a1}
+base=${1:-a68351e77122e8008b8f8e9ec8e00758b5d311ff}
 mkdir -p "$root/.oyzu"
 work=$(mktemp -d "$root/.oyzu/mail-proxy-comparison.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -31,13 +31,12 @@ from collections import Counter
 from io import BytesIO
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tarfile
 
 sys.path.insert(0, sys.argv[1])
-from mail_proxy_report import coverage_reduced, read_report, validate_caddy_fixtures
+from mail_proxy_report import caddyfile_input, coverage_reduced, read_report, validate_caddy_fixtures
 
 work, after = map(Path, sys.argv[2:])
 before = work / "before"
@@ -75,7 +74,10 @@ with tarfile.open(work / "caddy.tar.gz") as source:
     except ValueError as error:
         sys.exit(str(error))
     for member in fixtures:
-        content = re.split(rb"(?m)^----------\r?$", source.extractfile(member).read(), maxsplit=1)[0]
+        try:
+            content = caddyfile_input(source.extractfile(member).read())
+        except ValueError as error:
+            sys.exit(f"{member.name}: {error}")
         inputs.append(save("caddy", Path(member.name).stem + ".caddyfile", content))
 
 

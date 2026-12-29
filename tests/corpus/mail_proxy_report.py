@@ -1,6 +1,7 @@
 """Coverage and cryptographic evidence in a single-artifact scan."""
 
 
+import re
 from hashlib import sha256
 
 
@@ -10,6 +11,13 @@ def validate_caddy_fixtures(names):
     names = sorted(names)
     if len(names) != 221 or sha256("\n".join(names).encode("utf-8")).hexdigest() != expected:
         raise ValueError("Caddy archive does not contain the v2.11.4 adapter fixture set")
+
+
+def caddyfile_input(fixture):
+    parts = re.split(rb"^----------[ \t]*\r?$", fixture, maxsplit=2, flags=re.MULTILINE)
+    if len(parts) != 2:
+        raise ValueError("expected exactly one Caddyfile adapter separator")
+    return parts[0]
 
 
 def read_report(bill):
