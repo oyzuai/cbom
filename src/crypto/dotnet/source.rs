@@ -4165,8 +4165,41 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         agrees
     }
 
+    fn inherited_binding_agrees(&self, node: Node, name: Word, field: At, line: u32) -> bool {
+        if self.all.fields.get(&(node, name)) == Some(&field) {
+            return true;
+        }
+        let bases = self.all.line(node);
+        let lookup = std::iter::once(node).chain(bases.iter().filter_map(|of| self.all.own(of)));
+        for owner in lookup {
+            if self.all.fields.get(&(owner, name)) == Some(&field) {
+                return true;
+            }
+            let kinds = &self.all.places[owner as usize].kinds;
+            if self.all.budget.spend(1 + kinds.len()).is_none() {
+                break;
+            }
+            for &(file, _) in kinds {
+                self.reads_value(file, line);
+                if !self.agrees_with(file, line) {
+                    return false;
+                }
+            }
+        }
+        self.unresolved_binding(line);
+        false
+    }
+
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
         let about = &self.all.unit(field.0).fields[field.1];
+        if about.constant.is_some()
+            && self
+                .all
+                .own(&owner)
+                .is_some_and(|node| !self.inherited_binding_agrees(node, name, field, line))
+        {
+            return Value::unknown();
+        }
         let agrees = self.configuration_agrees(field.0);
         if !agrees && self.all.invariant_constant(field, 0).is_none() {
             self.unresolved_binding(line);
