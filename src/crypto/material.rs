@@ -9,6 +9,12 @@ use super::{
 };
 use crate::{finder, Budget};
 use aho_corasick::AhoCorasick;
+use num_bigint::BigUint;
+use p256::{
+    elliptic_curve::sec1::ToEncodedPoint,
+    pkcs8::{der::Decode, PrivateKeyInfo},
+};
+use pkcs1::der::Encode;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeSet, fmt::Write, sync::LazyLock};
@@ -1247,27 +1253,125 @@ pub(super) fn pem_identity(file: &File) -> Option<PemIdentity> {
             .or_else(|| end.strip_prefix('\n'))?
     };
     let der = base64(body.as_bytes())?;
-    let fields = Der(&der).only(SEQUENCE)?;
     match label {
         "CERTIFICATE" => {
+            Der(&der).only(SEQUENCE)?;
             let cert = Certificate::read(&der, file.budget)?.ok()?;
             cert.key.fingerprint.map(PemIdentity::Certificate)
         }
-        "PRIVATE KEY" | "RSA PRIVATE KEY" if end.trim_ascii().is_empty() => {
-            let mut fields = Der(fields);
-            let version = fields.of(INTEGER)?;
-            match (label, fields.item()?.tag) {
-                ("PRIVATE KEY", SEQUENCE) if version == [0] => {}
-                ("RSA PRIVATE KEY", INTEGER) => {}
-                _ => return None,
-            }
-            let key = private_key(file, &der)?;
-            (!key.unread && key.algorithm.ok()?.name == "RSA")
-                .then_some(key.fingerprint?)
-                .map(PemIdentity::PrivateKey)
+        "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
+            if der.len() <= 8192 && end.trim_ascii().is_empty() =>
+        {
+            checked_private_identity(file, label, &der).map(PemIdentity::PrivateKey)
         }
         _ => None,
     }
+}
+
+fn checked_private_identity(file: &File, label: &str, der: &[u8]) -> Option<Fingerprint> {
+    match label {
+        "RSA PRIVATE KEY" => checked_rsa_identity(file.budget, der),
+        "EC PRIVATE KEY" => checked_ec_identity(file.budget, der, None),
+        _ => {
+            let key = PrivateKeyInfo::from_der(der).ok()?;
+            if key.public_key.is_some() {
+                return None;
+            }
+            match key.algorithm.oid.as_bytes() {
+                RSA if key.algorithm.parameters.is_none_or(|value| value.is_null()) => {
+                    checked_rsa_identity(file.budget, key.private_key)
+                }
+                EC => checked_ec_identity(
+                    file.budget,
+                    key.private_key,
+                    Some(key.algorithm.parameters_oid().ok()?.as_bytes()),
+                ),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn checked_ec_identity(
+    budget: &Budget,
+    der: &[u8],
+    outer_curve: Option<&[u8]>,
+) -> Option<Fingerprint> {
+    let mut fields = Der(Der(der).only(SEQUENCE)?);
+    fields.of(INTEGER)?;
+    fields.of(OCTETS)?;
+    let curve = outer_curve.or_else(|| Der(fields.optional(0xa0)?).only(OID))?;
+    let parameters = identity::tagged(OID, &[curve]);
+    let fingerprint = |point: &[u8]| identity::public(EC, &parameters, point);
+    budget.spend(64 * 1024)?;
+    match curve {
+        b"\x2a\x86\x48\xce\x3d\x03\x01\x07" => {
+            let key = p256::SecretKey::from_sec1_der(der).ok()?;
+            fingerprint(key.public_key().to_encoded_point(false).as_bytes())
+        }
+        b"\x2b\x81\x04\x00\x22" => {
+            let key = p384::SecretKey::from_sec1_der(der).ok()?;
+            fingerprint(key.public_key().to_encoded_point(false).as_bytes())
+        }
+        b"\x2b\x81\x04\x00\x23" => {
+            let key = p521::SecretKey::from_sec1_der(der).ok()?;
+            fingerprint(key.public_key().to_encoded_point(false).as_bytes())
+        }
+        _ => None,
+    }
+}
+
+/// Read the two-prime form and check the private and CRT fields in RFC 8017.
+fn checked_rsa_identity(budget: &Budget, der: &[u8]) -> Option<Fingerprint> {
+    let key = pkcs1::RsaPrivateKey::try_from(der).ok()?;
+    let width = key.modulus.as_bytes().len();
+    let fields = [
+        key.modulus,
+        key.public_exponent,
+        key.private_exponent,
+        key.prime1,
+        key.prime2,
+        key.exponent1,
+        key.exponent2,
+        key.coefficient,
+    ];
+    if key.version() != pkcs1::Version::TwoPrime
+        || width > 1024
+        || fields.iter().any(|field| field.as_bytes().len() > width)
+    {
+        return None;
+    }
+    budget.spend(width * width)?;
+    let [n, e, d, p, q, dp, dq, coefficient] =
+        fields.map(|field| BigUint::from_bytes_be(field.as_bytes()));
+    let one = BigUint::from(1_u8);
+    if e <= one
+        || e.bits() > 31
+        || !e.bit(0)
+        || !p.bit(0)
+        || !q.bit(0)
+        || p <= one
+        || q <= one
+        || d >= n
+        || d.bits() <= n.bits() / 2
+        || &p * &q != n
+        || coefficient >= p
+    {
+        return None;
+    }
+    let distance = std::cmp::max(&p, &q) - std::cmp::min(&p, &q);
+    let p_minus_one = &p - &one;
+    let q_minus_one = &q - &one;
+    if distance.bits() <= (n.bits() / 2).saturating_sub(100)
+        || &d % &p_minus_one != dp
+        || &d % &q_minus_one != dq
+        || (&e * &dp) % p_minus_one != one
+        || (&e * &dq) % q_minus_one != one
+        || (q * coefficient) % p != one
+    {
+        return None;
+    }
+    identity::public(RSA, &[], &key.public_key().to_der().ok()?)
 }
 
 /// Certificates and keys in PEM, wherever they are written. Programs that read
