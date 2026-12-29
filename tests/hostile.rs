@@ -15275,6 +15275,129 @@ fn native_system_header_names_and_function_lists() {
 }
 
 #[test]
+fn openpgp_only_reports_public_parameters() {
+    let mut key = vec![0xc6, 141, 4, 0, 0, 0, 0, 1, 4, 0];
+    key.extend([0x81; 128]);
+    key.extend([0, 17, 1, 0, 1]);
+    let id = b"PRIVATE_NAME <PRIVATE_EMAIL>";
+    key.extend([0xcd, id.len() as u8]);
+    key.extend(id);
+    key.extend([0xce, 42, 6, 0, 0, 0, 0, 27, 0, 0, 0, 32]);
+    key.extend([0x81; 32]);
+    key.extend([0xc2, 13, 4, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 1, 1]);
+    let mut boxfile = vec![0, 0, 0, 32, 1, 1, 0, 2, b'K', b'B', b'X', b'f'];
+    boxfile.resize(32, 0);
+    boxfile.extend(((16 + key.len()) as u32).to_be_bytes());
+    boxfile.extend([2, 1, 0, 0, 0, 0, 0, 16]);
+    boxfile.extend((key.len() as u32).to_be_bytes());
+    boxfile.extend(&key);
+    for (name, bytes) in [("keys.gpg", key), ("pubring.kbx", boxfile)] {
+        let answer = scan(name, &bytes, Limits::default()).to_string();
+        for expected in ["RSA-1024", "SHA-256", "Ed25519"] {
+            assert!(answer.contains(expected), "{answer}");
+        }
+        assert!(!answer.contains("PRIVATE_"), "{answer}");
+    }
+}
+
+#[test]
+fn openpgp_bounds_lengths_and_nesting() {
+    let sig = [0xc2, 13, 4, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+    let armor=b"-----BEGIN PGP SIGNATURE-----\nVersion: synthetic\n\nwg0EAAEIAAAAAAAAAAEB\n-----END PGP SIGNATURE-----\n";
+    for (name, bytes) in [
+        ("check.sig", sig.as_slice()),
+        ("check.asc", armor.as_slice()),
+    ] {
+        let answer = scan(name, bytes, Limits::default());
+        assert!(answer.to_string().contains("SHA-256"), "{answer}");
+    }
+    let mut nested = sig.to_vec();
+    for _ in 0..12 {
+        let mut wrap = vec![0xc8, 1 + nested.len() as u8, 0];
+        wrap.extend(nested);
+        nested = wrap;
+    }
+    for broken in [
+        vec![0xc6, 255, 255, 255, 255, 255],
+        vec![0xc8, 254, 1],
+        nested,
+        vec![0xc5, 1, 4],
+    ] {
+        let answer = scan("example.gpg", &broken, Limits::default());
+        assert!(unread(&answer).contains("OpenPGP"), "{answer}");
+    }
+}
+
+#[test]
+fn age_stanzas_leave_addresses_and_payloads_out() {
+    let data=format!("age-encryption.org/v1\n-> X25519 {0}\n{0}\n-> PRIVATE_TYPE PRIVATE_ARG\n{0}\n--- {0}\nPRIVATE_PAYLOAD", "A".repeat(43));
+    let answer = scan("test.age", data.as_bytes(), Limits::default());
+    assert!(answer.to_string().contains("X25519"), "{answer}");
+    assert!(!answer.to_string().contains("PRIVATE_"), "{answer}");
+    assert!(unread(&answer).contains("recipient"), "{answer}");
+}
+
+#[test]
+fn openpgp_curves_compression_and_partial_data() {
+    // A synthetic uncompressed P-256 point, followed by an Ed25519 v6
+    // signature envelope. No validation of points or signatures is implied.
+    let mut packets = vec![
+        0x98, 82, 4, 0, 0, 0, 0, 19, 8, 42, 134, 72, 206, 61, 3, 1, 7, 2, 3, 4,
+    ];
+    packets.extend([1; 64]);
+    packets.extend([0xc2, 95, 6, 0, 27, 8]);
+    packets.extend([0; 10]);
+    packets.push(16);
+    packets.extend([1; 80]);
+    let mut zipped = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    zipped.write_all(&packets).unwrap();
+    let payload = zipped.finish().unwrap();
+    let mut compressed = vec![0xc8, payload.len() as u8 + 1, 2];
+    compressed.extend(payload);
+    let answer = scan("sample.pgp", &compressed, Limits::default()).to_string();
+    for name in ["ECDSA-P-256", "Ed25519", "SHA-256"] {
+        assert!(answer.contains(name), "{answer}");
+    }
+    let mut message = vec![0xd2, 233, 2, 9, 3, 0];
+    message.extend([0; 508]);
+    message.push(0);
+    let answer = scan("message.gpg", &message, Limits::default());
+    assert!(answer.to_string().contains("AES-GCM-256"), "{answer}");
+    assert!(unread(&answer).contains("encrypted OpenPGP payload"));
+    let salts = format!(
+        "age-encryption.org/v1\n-> scrypt {} 19\n{1}\n--- {1}\npayload",
+        "A".repeat(22),
+        "B".repeat(43)
+    );
+    let answer = scan("test.age", salts.as_bytes(), Limits::default());
+    assert!(answer.to_string().contains("scrypt"), "{answer}");
+}
+
+#[test]
+fn openpgp_rfc9580_public_packet_examples() {
+    for (bytes, expected) in [
+        (
+            include_bytes!("openpgp/RFC9580-A1.asc").as_slice(),
+            &["Ed25519"][..],
+        ),
+        (
+            include_bytes!("openpgp/RFC9580-A2.asc").as_slice(),
+            &["EdDSA", "SHA-256"][..],
+        ),
+        (
+            include_bytes!("openpgp/RFC9580-A3.asc").as_slice(),
+            &["Ed25519", "X25519", "SHA-512"][..],
+        ),
+    ] {
+        let answer = scan("example.asc", bytes, Limits::default());
+        assert_eq!(state(&answer), "covered", "{answer}");
+        for name in expected {
+            assert!(answer.to_string().contains(name), "{answer}");
+        }
+    }
+}
+
+#[test]
 fn native_system_pkcs7_identifiers_and_project_functions() {
     let text = b"#include <nss/secpkcs7.h>\nvoid f(void) { \
         SEC_PKCS7CreateEnvelopedData(a,b,c,SEC_OID_DES_EDE3_CBC,168,d,e); \

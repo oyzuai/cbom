@@ -586,6 +586,12 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 - nginx and Apache don't check the certificate of a server behind them unless they are
   told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with
   `none` or `optional_no_ca`, is written (#46).
+- OpenPGP reads common public-key and signature packets, including ASCII armor,
+  and the cipher in v2 integrity-protected messages. Keybox support is limited
+  to OpenPGP blobs. The reader skips identities and does not verify signatures.
+  Compressed packets have a four-level and 8 MiB expansion limit. Raw age v1
+  headers identify X25519 and scrypt recipients. Encrypted payloads, other
+  recipients and unsupported packets remain unread (#245).
 - In C and C++ source, a call can still look like a declaration when a macro
   supplies the braces and there is no visible return statement.
 

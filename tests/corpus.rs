@@ -2160,6 +2160,12 @@ the lists under the table say what is known to go wrong.
          - nginx and Apache don't check the certificate of a server behind them unless they are\n\
          \x20 told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with\n\
          \x20 `none` or `optional_no_ca`, is written (#46).\n\
+         - OpenPGP reads common public-key and signature packets, including ASCII armor,\n\
+         \x20 and the cipher in v2 integrity-protected messages. Keybox support is limited\n\
+         \x20 to OpenPGP blobs. The reader skips identities and does not verify signatures.\n\
+         \x20 Compressed packets have a four-level and 8 MiB expansion limit. Raw age v1\n\
+         \x20 headers identify X25519 and scrypt recipients. Encrypted payloads, other\n\
+         \x20 recipients and unsupported packets remain unread (#245).\n\
          - In C and C++ source, a call can still look like a declaration when a macro\n\
          \x20 supplies the braces and there is no visible return statement.\n\
          \n\

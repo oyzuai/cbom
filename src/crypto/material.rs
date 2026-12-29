@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::{borrow::Cow, collections::BTreeSet, fmt::Write, sync::LazyLock};
 
 pub(crate) mod chrome;
+pub(super) mod envelope;
 mod plain;
 use plain::{is_structure, plain};
 pub(super) mod extension;

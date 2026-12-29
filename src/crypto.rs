@@ -1561,6 +1561,11 @@ impl Cryptography {
         if is_text {
             self.text(file.path);
         }
+        if let Some(read) = material::envelope::read(self, file) {
+            read?;
+            self.read += 1;
+            return Ok(());
+        }
         if let Some(read) = material::putty(self, file) {
             read?;
             self.read += 1;
