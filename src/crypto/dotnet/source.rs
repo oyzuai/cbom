@@ -214,6 +214,7 @@ pub(in crate::crypto) fn read(
         return Err(MORE_PLACES);
     }
     let (units, basic) = read?;
+    let count = units.len();
     let mut sources = Vec::new();
     for (index, (unit, configuration)) in units.into_iter().enumerate() {
         let source = source_of(
@@ -235,8 +236,12 @@ pub(in crate::crypto) fn read(
             Err(why) => return Err(why),
         }
     }
+    let complete = sources.len() == count;
     let mut sources = sources.into_iter();
-    if let Some(first) = sources.next() {
+    if let Some(mut first) = sources.next() {
+        if !complete {
+            first.unit.left_out.get_or_insert(basic::CONDITIONAL);
+        }
         let at = into.dotnet.sources.len();
         into.dotnet.sources.push(first);
         let rest: Vec<_> = sources.collect();
@@ -350,16 +355,19 @@ fn different_declarations(left: &Unit, right: &Unit) -> bool {
 }
 
 fn different_constants(left: &Unit, right: &Unit) -> bool {
-    left.fields.iter().zip(&right.fields).any(|(a, b)| {
-        let tokens = |span: Span| span.0 as usize..span.1 as usize;
-        match (a.constant, b.constant) {
-            (Some(a), Some(b)) => !left.code.tokens[tokens(a)]
-                .iter()
-                .map(|token| token.what)
-                .eq(right.code.tokens[tokens(b)].iter().map(|token| token.what)),
+    left.fields
+        .iter()
+        .zip(&right.fields)
+        .any(|(a, b)| match (a.constant, b.constant) {
+            (Some(a), Some(b)) => !constant_tokens(left, a).eq(constant_tokens(right, b)),
             (a, b) => a.is_some() != b.is_some(),
-        }
-    })
+        })
+}
+
+fn constant_tokens(unit: &Unit, (from, to): Span) -> impl ExactSizeIterator<Item = What> + '_ {
+    unit.code.tokens[from as usize..to as usize]
+        .iter()
+        .map(|token| token.what)
 }
 
 fn different_return_bodies(left: &Unit, right: &Unit) -> bool {
@@ -839,6 +847,8 @@ struct Follower<'a> {
     generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
     constants: RefCell<HashMap<At, Value>>,
     constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
+    primary_sources: &'a [Source],
+    basic_variants: &'a [(usize, Vec<Source>)],
     basic_membership: &'a [Option<&'a BasicProject>],
     conditional_reads: RefCell<BTreeMap<usize, u32>>,
     depth: Cell<usize>,
@@ -908,6 +918,8 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         globals: &all.globals,
         basic_projects: &all.basic_projects,
         basic_membership: &basic_membership,
+        primary_sources: &all.sources,
+        basic_variants: &all.basic_variants,
     };
     let constant_readers = RefCell::new(BTreeMap::new());
     let mut budget = follow_sources(
@@ -1077,6 +1089,8 @@ struct SourceImports<'a> {
     globals: &'a [(String, Using)],
     basic_projects: &'a BTreeMap<String, BasicProject>,
     basic_membership: &'a [Option<&'a BasicProject>],
+    primary_sources: &'a [Source],
+    basic_variants: &'a [(usize, Vec<Source>)],
 }
 
 fn follow_sources(
@@ -1139,6 +1153,8 @@ fn follow_sources(
         generic: RefCell::default(),
         constants: RefCell::default(),
         constant_readers,
+        primary_sources: imports.primary_sources,
+        basic_variants: imports.basic_variants,
         basic_membership: imports.basic_membership,
         conditional_reads: RefCell::default(),
         depth: Cell::new(0),
@@ -1776,6 +1792,73 @@ impl<'a> Follower<'a> {
         .narrow_basic_integer(self.files[at.0].basic);
         self.constants.borrow_mut().insert(at, value.clone());
         value
+    }
+
+    fn invariant_constant(&self, (file, at): At, depth: usize) -> Option<()> {
+        if depth >= MAX_CONSTANTS {
+            return None;
+        }
+        let unit = self.unit(file);
+        let field = &unit.fields[at];
+        let span = field.constant?;
+        let owner = &unit.kinds[field.kind as usize];
+        let node = self.nodes[file][field.kind as usize];
+        if !matches!(field.of.path.as_slice(), [word] if is_built_in(*word))
+            || field.of.arrays != 0
+            || !field.of.arguments.is_empty()
+        {
+            return None;
+        }
+        let alternatives = self
+            .basic_variants
+            .binary_search_by_key(&file, |(file, _)| *file)
+            .ok()
+            .map_or(&[][..], |index| self.basic_variants[index].1.as_slice());
+        let tokens = || constant_tokens(unit, span);
+        for source in std::iter::once(&self.primary_sources[file]).chain(alternatives) {
+            let other = &source.unit;
+            self.budget.spend(1 + tokens().len())?;
+            if other.left_out.is_some() {
+                return None;
+            }
+            if std::ptr::eq(other, unit) {
+                continue;
+            }
+            self.budget
+                .spend(other.fields.len() * (1 + owner.path.len()))?;
+            let matching = other.fields.iter().find(|candidate| {
+                candidate.name == field.name
+                    && other.kinds[candidate.kind as usize].path == owner.path
+            })?;
+            let kind = &other.kinds[matching.kind as usize];
+            if matching.of != field.of
+                || matching.reach != field.reach
+                || kind.form != owner.form
+                || !tokens().eq(constant_tokens(other, matching.constant?))
+            {
+                return None;
+            }
+        }
+        let mut tokens = tokens().peekable();
+        while let Some(token) = tokens.next() {
+            match token {
+                What::Number(_)
+                | What::Text(_)
+                | What::Letter(_)
+                | What::Name(TRUE | FALSE)
+                | What::Sign(
+                    b'(' | b')' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!'
+                    | b'~' | FLOAT_DIV | INT_DIV | BASIC_MOD | SHIFT,
+                ) => {}
+                What::Name(name) if is_free(name) && tokens.peek() != Some(&What::Sign(b'(')) => {
+                    // The expression names a constant directly in its declaring type.
+                    let dependency = *self.fields.get(&(node, name))?;
+                    self.invariant_constant(dependency, depth + 1)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(())
     }
 
     /// Which methods make one kind of cipher and give it back.
@@ -4055,34 +4138,45 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
-    fn agrees_with(&self, provider: usize, line: u32) -> bool {
+    fn configuration_agrees(&self, provider: usize) -> bool {
         let membership = self.all.basic_membership;
-        if provider != self.file
-            && (membership[provider].is_none()
-                || membership[self.file].is_none()
-                || same_project(membership[provider], membership[self.file]))
-            && !self.all.files[self.file]
+        provider == self.file
+            || (membership[provider].is_some()
+                && membership[self.file].is_some()
+                && !same_project(membership[provider], membership[self.file]))
+            || self.all.files[self.file]
                 .configuration
                 .agrees(self.all.files[provider].configuration)
-        {
-            self.all
-                .conditional_reads
-                .borrow_mut()
-                .entry(self.file)
-                .or_insert(line);
-            return false;
+    }
+
+    fn unresolved_binding(&self, line: u32) {
+        self.all
+            .conditional_reads
+            .borrow_mut()
+            .entry(self.file)
+            .or_insert(line);
+    }
+
+    fn agrees_with(&self, provider: usize, line: u32) -> bool {
+        let agrees = self.configuration_agrees(provider);
+        if !agrees {
+            self.unresolved_binding(line);
         }
-        true
+        agrees
     }
 
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
         let about = &self.all.unit(field.0).fields[field.1];
-        if !self.agrees_with(field.0, line) {
+        let agrees = self.configuration_agrees(field.0);
+        if !agrees && self.all.invariant_constant(field, 0).is_none() {
+            self.unresolved_binding(line);
             self.reads_value(field.0, line);
             return Value::unknown();
         }
         if let Some(constant) = about.constant {
-            self.reads_value(field.0, line);
+            if agrees {
+                self.reads_value(field.0, line);
+            }
             let value = self.all.constant(field, constant);
             if let Some(text) = value.text {
                 self.says(text, line);
