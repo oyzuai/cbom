@@ -614,6 +614,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,
   management frame protection and a passphrase alone do not select a cipher.
   802.1X is recorded as TLS without identifying the negotiated EAP method.
+  This includes hostapd and wpa_supplicant FT-EAP-SHA384 and WPA-EAP-SUITE-B.
   Only recognized security sections count in NetworkManager and iwd files.
   Split XML values are unread. Defaults and credentials are outside scope.
 - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,

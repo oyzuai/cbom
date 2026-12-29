@@ -162,7 +162,8 @@ fn choice(reader: &mut Reader, key: &str, word: &str, line: u32) {
         | ("ieee80211w", "0" | "1" | "2")
         | ("ieee8021x", "0")
         | ("useOneX", "FALSE") => return,
-        ("ieee8021x", "1")
+        ("key_mgmt" | "wpa_key_mgmt", "WPA-EAP-SUITE-B" | "FT-EAP-SHA384")
+        | ("ieee8021x", "1")
         | ("useOneX", "TRUE")
         | ("EAP-Method" | "eap", "TLS" | "TTLS" | "PEAP" | "TEAP") => {
             reader.tls(key, line);

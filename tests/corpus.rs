@@ -2187,6 +2187,7 @@ the lists under the table say what is known to go wrong.
          \x20 iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,\n\
          \x20 management frame protection and a passphrase alone do not select a cipher.\n\
          \x20 802.1X is recorded as TLS without identifying the negotiated EAP method.\n\
+         \x20 This includes hostapd and wpa_supplicant FT-EAP-SHA384 and WPA-EAP-SUITE-B.\n\
          \x20 Only recognized security sections count in NetworkManager and iwd files.\n\
          \x20 Split XML values are unread. Defaults and credentials are outside scope.\n\
          - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,\n\
