@@ -102,7 +102,7 @@ grep -q '"executionSuccessful": false' "$reports/cbom.sarif"
 grep -q 'Build rules could not be evaluated' "$reports/cbom.sarif"
 run 1 "There is no oyzu-cbom for S390X" ARTIFACT=clean.jar RUNNER_ARCH=S390X
 run 1 "has no release yet" ARTIFACT=clean.jar HERE=/nothing
-# Only an HTTP 404 can select the single older version. Record every attempt.
+# Both the asset and release page must be missing. Record every attempt.
 previous=oyzu-cbom-9.9.8-x86_64-linux
 mkdir -p mock releases/v9.9.8 "$previous"
 cp "$program" "$previous/oyzu-cbom"
@@ -114,11 +114,19 @@ set -eu
 url=${!#}
 echo "${url##*/}" >>attempts
 case $url in
+  */releases/tag/v9.9.9)
+    case $RESPONSE in
+      published) echo 200 ;;
+      probe-offline) echo 000; exit 7 ;;
+      probe-error) echo 500 ;;
+      *) echo 404 ;;
+    esac
+    exit 0 ;;
   */v9.9.9/*)
     case $RESPONSE in
       offline) echo 000; exit 7 ;;
       200) ;;
-      both) echo 404; exit 22 ;;
+      both|published|probe-offline|probe-error) echo 404; exit 22 ;;
       *) echo "$RESPONSE"; exit 22 ;;
     esac ;;
   */v9.9.8/*) [ "$RESPONSE" != both ] || { echo 404; exit 22; } ;;
@@ -133,14 +141,17 @@ fetch() {
   printf '%s\n' "$name.tar.gz" "${@:4}" | diff - attempts
 }
 fetch 200 0 "complete=true"
-fetch 404 0 "9.9.9" "$previous.tar.gz"
+fetch published 1 "can't be fetched" v9.9.9
+fetch probe-offline 1 "can't be fetched" v9.9.9
+fetch probe-error 1 "can't be fetched" v9.9.9
+fetch 404 0 "9.9.9" v9.9.9 "$previous.tar.gz"
 grep -qF '9.9.8' log
 fetch offline 1 "can't be fetched"
 fetch 403 1 "can't be fetched"
 fetch 500 1 "can't be fetched"
-fetch both 1 "can't be fetched" "$previous.tar.gz"
+fetch both 1 "can't be fetched" v9.9.9 "$previous.tar.gz"
 echo x >>"releases/v9.9.8/$previous.tar.gz"
-fetch 404 1 "isn't the file that was released" "$previous.tar.gz"
+fetch 404 1 "isn't the file that was released" v9.9.9 "$previous.tar.gz"
 echo x >>"releases/v9.9.9/$name.tar.gz"
 fetch 200 1 "isn't the file that was released"
 run 1 "isn't the file that was released" ARTIFACT=clean.jar
