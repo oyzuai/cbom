@@ -139,7 +139,9 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
             .needs
             .extend(Some(name).filter(|name| !name.is_empty()));
     }
-    found.own = one(elf::DT_SONAME).and_then(&mut text);
+    if let Some(name) = one(elf::DT_SONAME) {
+        found.own = Some(text(name)?);
+    }
     if one(elf::DT_SYMTAB).is_none() {
         return Some(());
     }
