@@ -137,13 +137,13 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
         .flat_map(|method| method.trim().split(move |ch| !peer && ch == ' '))
     {
         if let Some((algorithm, digests)) = auth_constraint(method).filter(|_| peer) {
-            reader.set(&[algorithm], name, line);
+            reader.set(&[algorithm.for_signature()], name, line);
             for digest in digests
                 .into_iter()
                 .flat_map(|list| list.split('-'))
                 .filter_map(hash)
             {
-                reader.set(&[digest], name, line);
+                reader.set(&[digest.for_signature()], name, line);
             }
             continue;
         }
@@ -172,12 +172,12 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
         }
         if let Some(algorithm) = named(algorithm) {
             for digest in digests.iter().filter_map(|digest| named(digest)) {
-                reader.set(&[digest], name, line);
+                reader.set(&[digest.for_signature()], name, line);
             }
             reader.set(
                 &[Algorithm {
                     primitive: Some("signature"),
-                    ..algorithm
+                    ..algorithm.for_signature()
                 }],
                 name,
                 line,

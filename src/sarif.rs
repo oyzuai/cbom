@@ -1,5 +1,5 @@
 //! Answers as SARIF 2.1.0, for tools that show findings by their place in
-//! files. Each algorithm is a rule and each place a result of the lowest level, a note.
+//! files. Each algorithm is a rule. Each place is a note or a build-rule error.
 //! (SARIF has a kind for what only informs, but then GitHub knows no level for it.) What
 //! couldn't be read is a notification of the run, where SARIF has a tool say
 //! what it didn't do.
@@ -11,6 +11,7 @@ use crate::{
         checking, findings, occurrence_ref, record, reference_of, shipping, shown, Artifact,
     },
     image::Layers,
+    rules::{Report as RulesReport, Rules},
     TOOL,
 };
 use serde_json::{json, Value};
@@ -31,12 +32,53 @@ pub fn log(artifacts: &[Artifact]) -> Value {
 /// The same with where each artifact is from the folder that the command is run in.
 /// That is what a path means to whoever shows the results beside a checkout.
 pub fn log_from(artifacts: &[(&Artifact, Option<&str>)]) -> Value {
-    log_with_baseline(artifacts, None)
+    log_with_report(artifacts, None)
+}
+
+pub fn log_with_rules(
+    artifacts: &[(&Artifact, Option<&str>)],
+    checks: Option<&Rules>,
+) -> Result<Value, String> {
+    let mut report = checks
+        .map(|checks| {
+            let artifacts: Vec<_> = artifacts
+                .iter()
+                .map(|(artifact, _)| Artifact {
+                    name: artifact.name,
+                    sha256: artifact.sha256,
+                    answer: artifact.answer,
+                    is_source: artifact.is_source,
+                })
+                .collect();
+            checks.scan_sarif(&artifacts, false)
+        })
+        .transpose()?;
+    Ok(log_with_report(artifacts, report.as_mut()))
+}
+
+pub fn log_with_report(
+    artifacts: &[(&Artifact, Option<&str>)],
+    checks: Option<&mut RulesReport<'_>>,
+) -> Value {
+    report(artifacts, None, checks, None)
 }
 
 pub fn log_with_baseline(
     artifacts: &[(&Artifact, Option<&str>)],
     baseline: Option<&Report>,
+) -> Value {
+    report(artifacts, baseline, None, None)
+}
+
+pub fn log_with_gate_error(artifacts: &[(&Artifact, Option<&str>)], error: &str) -> Value {
+    report(artifacts, None, None, Some(error))
+}
+
+fn report(
+    artifacts: &[(&Artifact, Option<&str>)],
+    baseline: Option<&Report>,
+    mut checks: Option<&mut RulesReport<'_>>,
+    gate_error: Option<&str>,
 ) -> Value {
     let mut rules: BTreeMap<String, Value> = BTreeMap::new();
     let (mut results, mut notifications) = (Vec::new(), Vec::new());
@@ -113,6 +155,9 @@ pub fn log_with_baseline(
                 if place["password_stretching"].is_object() {
                     properties["password_stretching"] = place["password_stretching"].clone();
                 }
+                if place["versions"].is_object() {
+                    properties["tls_versions"] = place["versions"].clone();
+                }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
                 if let Some(description) = description {
                     message = format!("{message}. {description}");
@@ -134,6 +179,19 @@ pub fn log_with_baseline(
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
+                if let Some(checks) = checks.as_deref_mut() {
+                    let breaks = checks.take_breaks(name, place);
+                    if let Some((id, because)) = breaks.first() {
+                        result["level"] = json!("error");
+                        result["message"]["text"] =
+                            json!(plain(&format!("{message}. Rule {id}: {because}")));
+                        result["properties"]["brokenRule"] = json!(id);
+                        if breaks.len() > 1 {
+                            result["properties"]["brokenRules"] =
+                                json!(breaks.iter().map(|(id, _)| id).collect::<Vec<_>>());
+                        }
+                    }
+                }
                 if let Some((baseline, reference)) = baseline.zip(reference.as_deref()) {
                     let reference = occurrence_ref(root + 1, index, reference, place);
                     if let Some(state) = baseline.state(&reference) {
@@ -238,14 +296,37 @@ pub fn log_with_baseline(
         let text = format!("{left_out} more places are not in this list, which is full.");
         notifications.push(json!({"level": "warning", "message": {"text": text}}));
     }
-    document(rules.into_values().collect(), notifications, results)
+    if let Some(checks) = checks {
+        for (id, count) in checks.undisplayed_breaks() {
+            let noun = if count == 1 { "break" } else { "breaks" };
+            let text = format!("Rule {id}: {count} {noun} without a displayed place.");
+            notifications.push(json!({"level":"error", "message":{"text":text}}));
+        }
+    }
+    if let Some(error) = gate_error {
+        notifications.push(json!({
+            "level": "error",
+            "message": {"text": plain(&format!("Build rules could not be evaluated: {error}"))}
+        }));
+    }
+    document(
+        rules.into_values().collect(),
+        notifications,
+        results,
+        gate_error.is_none(),
+    )
 }
 
-fn document(rules: Vec<Value>, notifications: Vec<Value>, results: Vec<Value>) -> Value {
+fn document(
+    rules: Vec<Value>,
+    notifications: Vec<Value>,
+    results: Vec<Value>,
+    execution_successful: bool,
+) -> Value {
     json!({"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
         "runs": [{"tool": {"driver": {"name": TOOL, "version": env!("CARGO_PKG_VERSION"),
                 "rules": rules}},
-            "invocations": [{"executionSuccessful": true,
+            "invocations": [{"executionSuccessful": execution_successful,
                 "toolExecutionNotifications": notifications}],
             "results": results}]})
 }
@@ -287,7 +368,7 @@ pub fn diff(report: &Report) -> Value {
             report.changes().len() - MAX_RESULTS
         )));
     }
-    document(rules.into_values().collect(), notifications, results)
+    document(rules.into_values().collect(), notifications, results, true)
 }
 
 fn mark_baseline(result: &mut Value, state: &str) {
