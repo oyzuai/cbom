@@ -855,6 +855,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inventory_pages_preserve_names_and_bound_source_locations() {
+        let path = r"C:\tmp\file";
+        let names = [r"\u001b", r"\u{1b}", "\x1b"];
+        let long = "\x01".repeat(385);
+        let places: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "location":path, "caller":name, "source":format!("{path}{name}:7")
+                })
+            })
+            .chain((0..10).map(|_| json!({"location":path,"source":long})))
+            .collect();
+        let answer = json!({"detectors":[{"state":"covered"}],
+            "findings":{"cryptography":[{"name":"SHA-256","occurrences":places}]}});
+        let input = [Artifact {
+            name: path,
+            answer: &answer,
+            is_source: false,
+            sha256: None,
+        }];
+        let mut rows = Vec::new();
+        loop {
+            let bytes = inventory_page(&input, rows.len()).unwrap();
+            assert!(bytes.len() <= 16384);
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            let records = page["records"].as_array().unwrap();
+            assert!(!records.is_empty());
+            rows.extend_from_slice(records);
+            if page["next"].is_null() {
+                break;
+            }
+            assert_eq!(page["next"], rows.len());
+        }
+        assert_eq!(rows.len(), 14);
+        for (row, name) in rows[1..4].iter().zip(names) {
+            assert_eq!(row["location"], path);
+            assert_eq!(row["caller"], name);
+            assert_eq!(row["source_location"], format!("{path}{name}:7"));
+            assert_eq!(row["shortened"], false);
+        }
+        for row in &rows[4..] {
+            assert_eq!(row["shortened"], true);
+            assert_eq!(row["source_location"], &long[..384]);
+        }
+    }
+
+    #[test]
     fn gate_formats_scan_the_same_inventory_as_the_export() {
         let options = Options {
             validate: false,
