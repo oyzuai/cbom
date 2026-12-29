@@ -11337,13 +11337,14 @@ fn the_list_of_a_program_is_paid_for_once() {
 
 #[test]
 fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
-    looks_like_notes(built("c-linux-names.zst"));
-    // Rust in it changes nothing about that.
-    let rust = b"/library/core/src/\0".to_vec();
-    looks_like_notes([built("c-linux-names.zst"), rust].concat());
+    looks_like_notes(b"");
+    // A Rust path behind the program doesn't change which code is read.
+    looks_like_notes(b"/library/core/src/\0");
 }
 
-fn looks_like_notes(whole: Vec<u8>) {
+fn looks_like_notes(trailer: &[u8]) {
+    let mut whole = built("c-linux-names.zst");
+    whole.extend(trailer);
     let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
     without_sections(&mut bytes);
     let [_, segments] = linux(&bytes);
@@ -11379,7 +11380,16 @@ fn looks_like_notes(whole: Vec<u8>) {
         kind == 2 || kind == 3 || kind == 1 && flags & 2 != 0
     });
     let answer = scan("tool.debug", &bytes, Limits::default());
-    assert_eq!(state(&answer), "covered", "{answer}");
+    if trailer.is_empty() {
+        assert_eq!(state(&answer), "covered", "{answer}");
+    } else {
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(
+            unread(&answer).contains("unknown attachment behind the program"),
+            "{answer}"
+        );
+        assert!(!finds(&answer, "MD5"), "{answer}");
+    }
 }
 
 /// The program for Windows with this behind it, and the list of libraries that it
