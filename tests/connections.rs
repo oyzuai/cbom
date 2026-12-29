@@ -548,6 +548,8 @@ fn cpp_allocated_tls_clients_require_the_right_type_and_operation() {
         &[
             ("void f() { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
             ("void f() { auto *sock = new QSslSocket(); sock->startClientEncryption(); }", TLS),
+            ("C::C(int x) : field{x} { sock = new QSslSocket(this); sock->connectToHostEncrypted(host, 443); }", TLS),
+            ("C::C(int x) : field{x} { obj.sock = new QSslSocket(this); sock->startClientEncryption(); }", NOTHING),
             ("void f() { sock = new QSslSocket(this); sock->connectToHost(host, 80); }", NOTHING),
             ("void f() { sock = new QSslSocket(); other->startClientEncryption(); }", NOTHING),
             ("void f() { sock = new QSslSocket(); } void g() { sock->startClientEncryption(); }", NOTHING),
