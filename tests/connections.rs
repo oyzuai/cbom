@@ -39,6 +39,60 @@ fn check(name: &str, before: &str, programs: &[(&str, [bool; 3])]) {
 }
 
 #[test]
+fn native_client_macros_need_a_visible_header_and_call() {
+    for (name, header, definition, secure) in [
+        ("a.cpp", "<cpr/cpr.h>", "cpr::Get(cpr::Url{url})", "https"),
+        (
+            "a.cpp",
+            "\"cpr/api.h\"",
+            "cpr::Post(cpr::Url(url))",
+            "https",
+        ),
+        (
+            "a.c",
+            "\"mongoose.h\"",
+            "mg_http_connect(mgr,url,cb,NULL)",
+            "https",
+        ),
+        ("a.c", "<mongoose.h>", "mg_ws_connect(mgr,url,cb,0)", "wss"),
+    ] {
+        let prelude =
+            format!("#define CLIENT {header}\n#include CLIENT\n#define FETCH(url) {definition}\n");
+        let call = format!("void f() {{ FETCH(\"{secure}://example.org\"); }}");
+        check(
+            name,
+            &prelude,
+            &[
+                (&call, TLS),
+                ("void f(){ FETCH(\"http://example.org\"); }", NOTHING),
+                ("void f(){ FETCH(dynamic); }", OPEN),
+                (&format!("#undef FETCH\n{call}"), NOTHING),
+                (&format!("#define FETCH(url) other(url)\n{call}"), NOTHING),
+            ],
+        );
+        let result = walk::bytes(
+            format!("{prelude}{call}").as_bytes(),
+            name,
+            &mut [&mut Cryptography::new([])],
+            Limits::default(),
+        );
+        assert_eq!(
+            result["findings"]["cryptography"][0]["occurrences"][0]["line"], 4,
+            "{result}"
+        );
+        check(
+            name,
+            &prelude.replace("#include CLIENT", "#undef CLIENT\n#include CLIENT"),
+            &[(&call, NOTHING)],
+        );
+    }
+    check("a.cpp", "#define CLIENT <cpr/cpr.h>\n#include CLIENT\n", &[
+        ("void f(){ cpr::Get(cpr::Url{\"https://example.org\"}); }", TLS),
+        ("#define FETCH(url) cpr::Get(cpr::Url{other})\nvoid f(){ FETCH(\"https://example.org\"); }", OPEN),
+    ]);
+}
+
+#[test]
 fn cpp_client_addresses() {
     let headers = "#include <cpr/cpr.h>\n#include <QNetworkAccessManager>\n";
     for call in [
