@@ -1016,7 +1016,13 @@ fn uses(
             } else {
                 into.found(algorithm, function, at.clone())
             };
-            if on == "Cipher" {
+            if on == "Cipher"
+                && (matches!(algorithm.name, "PBES1" | "PBES2")
+                    || matches!(
+                        algorithm.primitive,
+                        Some("ae" | "block-cipher" | "key-wrap" | "pke" | "stream-cipher")
+                    ))
+            {
                 finding.paddings.extend(padding(name));
             }
             if on == "SSLContext" {
