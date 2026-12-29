@@ -48,6 +48,54 @@ For the full CycloneDX document, run the scan with --format cyclonedx.
 A scan of a script that uses more than five hashes continues the section with a
 line such as `Also there: SHA-384, SHA-512`.
 
+## Comparing scans
+
+```sh
+oyzu-cbom scan --output old.cdx.json app-1.2.jar
+oyzu-cbom scan --output new.cdx.json app-1.3.jar
+oyzu-cbom diff old.cdx.json new.cdx.json --format markdown
+oyzu-cbom scan --baseline old.cdx.json --format sarif app-1.3.jar
+```
+
+`diff` defaults to text. It also writes JSON, Markdown or SARIF with `--format`.
+`scan --baseline` compares a fresh scan with an earlier oyzu-cbom CycloneDX file.
+It keeps the usual CycloneDX default and also accepts the comparison formats.
+
+A finding keeps its identity when the asset name, artifact, caller and symbol
+stay the same. Line numbers and artifact hashes are ignored. Single artifacts of
+the same kind match across renames. The comparison ignores versions in package
+names and wheel metadata directories, script build hashes, and container layer
+digests. A public key that a certificate or a private key has is compared with that.
+If two single artifacts have different names, not only other versions, the answer says so.
+A second call or a call in another file can be a new place of the same finding.
+
+Text and Markdown begin with what can't be compared and a count of each kind of change,
+and only count what stayed. JSON lists every place. A complete list of unread paths can prove a
+finding is gone when it has neither the file nor a parent directory or archive.
+If the scan cannot tell whether the file still exists, the answer says
+`Gone, or its file is`. A path that the new scan lists as unread is reported as
+`Not read this time`. When both scans read it in part, the answer says
+`Can't tell: read in part both times`. A different scanner version, unclear
+paths, or a limited list of unread paths or occurrences can leave changes
+uncertain. Older bills can still identify matching calls. Their coverage of a
+whole standalone file can prove that the file was read. A bill
+from another tool only supports asset-name matches, with unmatched names listed
+on each side. JSON puts these warnings in `warnings` and gives each reported
+place a `state` in `changes`.
+
+With a baseline, SARIF uses `baselineState` of `new`, `updated`, and `unchanged`
+for new findings, new places of known findings, and stayed places. SARIF from
+`diff` also uses `absent` for gone places. Uncertain comparisons have no
+`baselineState`. Chrome P-256 plan summaries explain why they lack a baseline
+state. They count distinct CA keys and certificates per file, while CycloneDX
+records plan roles on certificate assets. CycloneDX uses
+`oyzu-cbom:baseline-state` on each asset to link
+a state to its occurrence by `bom-ref`, and puts comparison warnings in metadata.
+
+Findings and incomplete comparisons leave the exit status at zero. An unreadable
+or invalid input document is an error. The reader accepts CycloneDX JSON files
+up to 32 MiB and also limits nesting, the number of JSON items and comparison work.
+
 ## How sure a finding is
 
 Each occurrence says how it was seen, first in its `additionalContext`:
@@ -249,6 +297,29 @@ For example, these are the `cryptoProperties` of an AES-128-GCM finding.
 
 The CycloneDX serial number includes the published levels and OIDs. A different
 value changes the serial number used by BOM-Link.
+
+## What TLS and SSH offer by default
+
+The `oyzu-cbom:offers-by-default` property gives the upstream groups for one
+library version at one location. Its value is a JSON object. The
+`version-from` field names the file that supplied the version, and `source`
+links to the maker's release documentation or source. When the table
+distinguishes them, `provider` or `role` identifies which list applies.
+The TLS record says whether that offer includes `X25519MLKEM768`.
+
+For an unchecked patch, `checked-release` identifies the older release of
+the same line that supplies the list. `program-choices` names Go functions
+that may set their own groups for some connections. `possible-program-choices`
+names functions where the reader saw only part of the assignment.
+`program-choices-omitted` counts additional functions outside the display limit.
+Wide Go struct copies can carry a group list into a `tls.Config` without
+a recognizable slice write.
+OpenSSH settings such as `KexAlgorithms` in `/etc/ssh/ssh_config` can change its offer.
+
+The `oyzu-cbom:key-exchange-default` property covers other cases, including
+unknown releases, feature-dependent orders and libraries supplied by the
+machine. These properties describe a library's offer. The peer and any
+distribution or runtime policy determine what gets used.
 
 ## Password stretching
 

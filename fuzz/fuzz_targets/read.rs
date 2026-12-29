@@ -7,6 +7,7 @@ mod seeds;
 
 use libfuzzer_sys::fuzz_target;
 use oyzu_cbom::{
+    compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
     join, sarif, text, walk,
@@ -44,6 +45,7 @@ extern "C" fn getrandom(buffer: *mut u8, length: usize, _flags: u32) -> isize {
 }
 
 struct Target {
+    comparison: bool,
     /// The name of a file, and whether it is of a checkout.
     names: Vec<(String, bool)>,
     /// The names for a checkout, where the target reads two files.
@@ -58,6 +60,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let layers = target["name"] == "containers";
     if target["pairs"].is_array() {
         return Target {
+            comparison: false,
             names: names.into_iter().map(|name| (name, false)).collect(),
             pairs: Some(source),
             layers,
@@ -66,6 +69,7 @@ static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let names = names.into_iter().map(|name| (name, false));
     let source = source.into_iter().map(|name| (name, true));
     Target {
+        comparison: target["name"] == "compare",
         names: names.chain(source).collect(),
         pairs: None,
         layers,
@@ -146,6 +150,18 @@ fn all_printable(value: &Value) {
 /// and three for the length of the checkout, which comes first.
 fn answer(data: &[u8]) -> Option<[String; 3]> {
     let (first, rest) = data.split_first()?;
+    if TARGET.comparison {
+        let result = compare::parse(rest).and_then(|bill| {
+            let empty = serde_json::json!({"bomFormat":"CycloneDX", "specVersion":"1.7"});
+            let same = compare::compare(&bill, &bill)?;
+            Ok([
+                same.json().to_string(),
+                compare::compare(&bill, &empty)?.json().to_string(),
+                same.text(true),
+            ])
+        });
+        return Some(result.unwrap_or_else(|error| [error, String::new(), String::new()]));
+    }
     let (name, is_source) = &TARGET.names[usize::from(*first) % TARGET.names.len()];
     let Some(sources) = &TARGET.pairs else {
         return Some(documents(&[read(rest, name, *is_source, false)]));
