@@ -2169,6 +2169,9 @@ the lists under the table say what is known to go wrong.
          - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
          \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
          \x20 in properties. See [the output formats](docs/output.md).\n\
+         - Offline merge joins libraries by exact package URL or digest. Names alone\n\
+         \x20 do not identify a component. Signed input, conflicting identities and inputs\n\
+         \x20 over the [document limits](docs/output.md#joining-inventories) are rejected.\n\
          - Wi-Fi inventory covers explicit ciphers and authentication in\n\
          \x20 `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,\n\
          \x20 iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,\n\

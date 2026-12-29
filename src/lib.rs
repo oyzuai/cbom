@@ -23,6 +23,7 @@ pub mod html;
 mod image;
 pub mod join;
 mod links;
+pub mod merge;
 mod packed;
 mod phar;
 pub mod rules;

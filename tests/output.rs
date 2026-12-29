@@ -593,3 +593,123 @@ fn legacy_properties_preserve_newer_fields() {
         json!([{"name":"suite"}])
     );
 }
+
+#[test]
+fn merge_preserves_identity_evidence_and_incomplete_coverage() {
+    let demo = Demo::new("merge");
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .current_dir(&demo.0)
+            .arg("merge")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let mut sbom = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,
+      "metadata":{"component":{"type":"application","name":"app","bom-ref":"root"}},
+      "components":[{"bom-ref":"common","type":"library","name":"lib","purl":"pkg:cargo/lib@1","licenses":[{"license":{"id":"MIT"}}]},
+      {"bom-ref":"different","type":"library","name":"lib"}],
+      "dependencies":[{"ref":"root","dependsOn":["common","different"]}]});
+    fs::write(demo.0.join("app"), sbom.to_string()).unwrap();
+    assert_eq!(run(&["app", "app"]), sbom);
+    for file in ["a", "b"] {
+        let cbom = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,
+      "components":[{"bom-ref":"root","type":"library","name":"lib","purl":"pkg:cargo/lib@1"},
+      {"bom-ref":"common","type":"cryptographic-asset","name":"SHA-256","cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"primitive":"hash"}},"evidence":{"occurrences":[{"location":file}]},"properties":[{"name":"oyzu-cbom:occurrence-usedforsecurity","value":json!({"occurrence":0,"value":false}).to_string()}]}],
+      "dependencies":[{"ref":"root","provides":["common"]}],
+      "compositions":[{"aggregate":"incomplete","dependencies":["root"]}]});
+        fs::write(demo.0.join(file), cbom.to_string()).unwrap();
+    }
+    let out = run(&["a", "b", "app"]);
+    assert_eq!(out, run(&["app", "b", "a", "a"]));
+    let parts = out["components"].as_array().unwrap();
+    assert_eq!(parts.len(), 3, "{out}");
+    let lib = parts.iter().find(|c| c.get("purl").is_some()).unwrap();
+    assert_eq!(lib["licenses"][0]["license"]["id"], "MIT");
+    let alg = parts
+        .iter()
+        .find(|c| c.get("cryptoProperties").is_some())
+        .unwrap();
+    assert_eq!(alg["evidence"]["occurrences"].as_array().unwrap().len(), 2);
+    for (i, prop) in alg["properties"].as_array().unwrap().iter().enumerate() {
+        let data: Value = serde_json::from_str(prop["value"].as_str().unwrap()).unwrap();
+        assert_eq!(data["occurrence"], i);
+    }
+    assert_eq!(alg["properties"].as_array().unwrap().len(), 2);
+    let schema = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(format!("tests/schemas/{name}.schema.json")).unwrap())
+            .unwrap()
+    };
+    let mut registry = jsonschema::Registry::new();
+    for name in ["cryptography-defs", "spdx", "jsf-0.82"] {
+        registry = registry
+            .add(
+                format!("http://cyclonedx.org/schema/{name}.schema.json"),
+                schema(name),
+            )
+            .unwrap();
+    }
+    let registry = registry.prepare().unwrap();
+    let validator = jsonschema::options()
+        .with_registry(&registry)
+        .build(&schema("bom-1.7"))
+        .unwrap();
+    validator.validate(&out).unwrap();
+    let edges = out["dependencies"].as_array().unwrap();
+    assert!(edges
+        .iter()
+        .any(|d| d["ref"] == lib["bom-ref"] && d["provides"][0] == alg["bom-ref"]));
+    assert_eq!(out["compositions"][0]["dependencies"][0], lib["bom-ref"]);
+    assert_eq!(out["compositions"][0]["aggregate"], "incomplete");
+    let hash = json!([{"alg":"SHA-256","content":"a".repeat(64)}]);
+    sbom["components"][0]["hashes"] = hash.clone();
+    fs::write(demo.0.join("app"), sbom.to_string()).unwrap();
+    let digest = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"type":"library","name":"other","hashes":hash}]});
+    fs::write(demo.0.join("digest"), digest.to_string()).unwrap();
+    assert_eq!(
+        run(&["digest", "app"])["components"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn merge_rejects_ambiguous_identity_and_unresolved_local_refs() {
+    let demo = Demo::new("merge-errors");
+    let rejects = |values: &[Value]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"));
+        command.current_dir(&demo.0).arg("merge");
+        for (i, value) in values.iter().enumerate() {
+            fs::write(demo.0.join(i.to_string()), value.to_string()).unwrap();
+            command.arg(i.to_string());
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE_MARKER"));
+    };
+    let doc = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"components":[{"bom-ref":"one","type":"library","name":"lib","purl":"pkg:cargo/lib@1","hashes":[{"alg":"SHA-256","content":"a".repeat(64)}]}]});
+    let mut other = doc.clone();
+    other["components"][0]["hashes"][0]["content"] = json!("b".repeat(64));
+    rejects(&[doc.clone(), other]);
+    let mut other = doc.clone();
+    other["components"][0]["type"] = json!("application");
+    rejects(&[doc.clone(), other]);
+    let mut other = doc.clone();
+    other["dependencies"] = json!([{"ref":"merged:1"}]);
+    rejects(&[other]);
+    let mut other = doc.clone();
+    other["signature"] = json!({"value":"PRIVATE_MARKER"});
+    rejects(&[other]);
+    let mut other = doc.clone();
+    other["components"] = json!([doc["components"][0], doc["components"][0]]);
+    rejects(&[other]);
+}

@@ -25,6 +25,31 @@ fn compare_rejects_oversized_and_deep_documents() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[test]
+fn merge_rejects_oversized_and_deep_documents() {
+    use std::process::Command;
+
+    let folder = folder("merge-limits");
+    let path = folder.join("merge-input-limits.cdx.json");
+    let input = std::fs::File::create(&path).unwrap();
+    input.set_len(1 << 30).unwrap();
+    drop(input);
+    let merge = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("merge")
+            .arg(&path)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(merge().contains("byte limit"));
+    std::fs::write(&path, "[".repeat(100_000)).unwrap();
+    assert!(merge().contains("recursion limit"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 mod limit;
 mod made;
 
