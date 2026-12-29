@@ -1159,6 +1159,16 @@
     ],
     "chart": [
       {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "3DES-CBC",
         "kind": "cipher",
         "evidence": "config"
@@ -1368,6 +1378,16 @@
     ],
     "nginx": [
       {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "ECDH",
         "kind": "key exchange",
         "evidence": "config"
@@ -1432,7 +1452,44 @@
         "evidence": "config"
       }
     ],
+    "stunnel": [
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-ffdhe2048",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      }
+    ],
     "openssl": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-521",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "ECDH",
         "kind": "key exchange",
@@ -2202,6 +2259,16 @@
     ],
     "apache": [
       {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "AES-192",
         "kind": "cipher",
         "evidence": "config"
@@ -2263,6 +2330,16 @@
       }
     ],
     "haproxy": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES-CBC-256",
         "kind": "cipher",
@@ -2643,6 +2720,16 @@
       }
     ],
     "envoy": [
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES-CBC-256",
         "kind": "cipher",
@@ -3584,6 +3671,11 @@
       }
     ],
     "java-servers": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES",
         "kind": "cipher",
@@ -6448,6 +6540,22 @@
       "unread": [
         "only as a group"
       ]
+    },
+    {
+      "artifact": "stunnel.conf",
+      "stack": "stunnel settings",
+      "shape": "Groups and cipher suites",
+      "planted": [
+        "stunnel"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stunnel-clean.conf",
+      "stack": "stunnel settings",
+      "shape": "Process settings",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "openssl.cnf",

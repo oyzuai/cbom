@@ -214,6 +214,12 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  The Caddyfile reader walks logical lines and directive blocks with a bounded
+  stack. It reads explicit site and HTTP transport TLS settings, certificate
+  key types, HTTPS upstreams and password hash schemes in the supported scopes
+  listed in [settings.md](settings.md#caddyfile). Coverage reasons record
+  unsupported block layouts, unresolved imports and named route invocations,
+  dynamic directives or TLS choices, and the TLS options it leaves open.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.
