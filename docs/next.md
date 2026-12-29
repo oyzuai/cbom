@@ -29,3 +29,5 @@ only called supported once planted artifacts show it.
 | 19 | Zig, Haskell, OCaml, Nim, Crystal, D, Ada, R, Julia, Solidity, COBOL, models and notebooks | Named as not read, or read in part as native code | Open |
 | 20 | Generators used for secrets in Java, Kotlin, C#, Go, C and C++. Zig's `DefaultPrng` is also open | Projects that generate credentials or give random values to cryptography libraries | Open |
 | 21 | Newer post-quantum and stateful algorithms and hybrid key exchange in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | People planning post-quantum migration | Java and Kotlin first. The other languages follow |
+
+The [optional live server check](servers.md) is a proposal. Implementation starts with TLS, then adds SSH.
