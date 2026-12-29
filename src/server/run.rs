@@ -229,24 +229,17 @@ pub(super) fn execute<T>(
                 let mut random = [0; 32];
                 getrandom::fill(&mut random).map_err(|_| Stop::Random)?;
                 let hello = Offer::new(id).hello(prepared.target.sni(), random);
+                let window =
+                    Window::new(limits, run_end, run_bytes, ip, ip_start, plan.byte_limit());
+                window.check_bytes(0, hello.len())?;
                 let earliest = last_attempt.map_or(ip_start, |end| end + PAUSE);
-                let ip_end = ip_start + limits.ip_time.saturating_sub(ip.time);
-                let wake = earliest.min(run_end).min(ip_end);
+                let wake = earliest.min(window.end);
                 thread::sleep(wake.saturating_duration_since(Instant::now()));
                 let dial_start = Instant::now();
-                let window = Window::new(
-                    limits,
-                    run_end,
-                    run_bytes,
-                    ip,
-                    ip_start,
-                    dial_start,
-                    plan.byte_limit(),
-                );
+                let window = window.start_attempt(dial_start, limits.attempt);
                 let remaining = window.remaining().inspect_err(|_| {
                     ip.time += dial_start - ip_start;
                 })?;
-                window.check_bytes(0, hello.len())?;
                 let connected = super::address::connect(pin, remaining);
                 let (answer, bytes) = match connected {
                     Ok(socket) => {

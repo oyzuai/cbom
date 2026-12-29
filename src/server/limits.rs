@@ -235,7 +235,7 @@ impl IpWork {
 
 #[derive(Clone, Copy)]
 pub(super) struct Window {
-    end: Instant,
+    pub(super) end: Instant,
     time_stop: Stop,
     bytes: usize,
     byte_stop: Stop,
@@ -248,7 +248,6 @@ impl Window {
         run_used: usize,
         ip: &IpWork,
         ip_start: Instant,
-        dial_start: Instant,
         offer_bytes: usize,
     ) -> Self {
         let (end, time_stop) = [
@@ -257,7 +256,6 @@ impl Window {
                 ip_start + limits.ip_time.saturating_sub(ip.time),
                 Stop::IpTime,
             ),
-            (dial_start + limits.attempt, Stop::Timeout),
         ]
         .into_iter()
         .min_by_key(|&(end, _)| end)
@@ -276,6 +274,15 @@ impl Window {
             bytes,
             byte_stop,
         }
+    }
+
+    pub(super) fn start_attempt(mut self, start: Instant, limit: Duration) -> Self {
+        let end = start + limit;
+        if end < self.end {
+            self.end = end;
+            self.time_stop = Stop::Timeout;
+        }
+        self
     }
 
     pub(super) fn remaining(self) -> Result<Duration, Stop> {
@@ -420,16 +427,19 @@ mod tests {
             (0, LARGE_OFFER, 100, Stop::IpBytes),
             (0, 50, 50, Stop::AttemptBytes),
         ] {
-            let window = Window::new(limits, now + limits.run, run_used, &ip, now, now, offer);
+            let window = Window::new(limits, now + limits.run, run_used, &ip, now, offer)
+                .start_attempt(now, limits.attempt);
             assert_eq!(window.time_stop, Stop::IpTime);
             assert_eq!(window.end, now + Duration::from_secs(1));
             assert_eq!(window.grant(bytes - 1, 2).unwrap().1, 1);
             assert_eq!(Stop::io(&window.grant(bytes, 1).unwrap_err()), reason);
         }
         let ip = IpWork::default();
-        let window = Window::new(limits, now, 0, &ip, now, now, LARGE_OFFER);
+        let window =
+            Window::new(limits, now, 0, &ip, now, LARGE_OFFER).start_attempt(now, limits.attempt);
         assert_eq!(window.remaining(), Err(Stop::RunTime));
-        let window = Window::new(limits, now + limits.run, 0, &ip, now, now, LARGE_OFFER);
+        let window = Window::new(limits, now + limits.run, 0, &ip, now, LARGE_OFFER)
+            .start_attempt(now, limits.attempt);
         assert_eq!(window.end, now + limits.attempt);
         assert_eq!(window.time_stop, Stop::Timeout);
     }
