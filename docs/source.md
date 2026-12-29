@@ -156,7 +156,8 @@ the cipher is made, or a key size that is a constant, is told alike in both.
   properties or constants through the types it knows. This includes fully qualified
   names, `global::`, declared `extern alias` roots, namespace and type aliases, and
   `using static`. This includes imports from another file's `global using` directives.
-  A type declared in the checkout takes precedence over a library type with the same name.
+  Name lookup follows the scope of the declaration or import. Project imports that
+  cannot be resolved leave coverage partial.
 - A known library import with no bound use in a file gives a reason, including when the
   file imports another package. A call with an ambiguous owner can still give a reason
   when other uses of the same library were bound. Both readers give one reason per known

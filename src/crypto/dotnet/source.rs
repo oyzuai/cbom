@@ -108,6 +108,10 @@ impl Files {
             self.deferred_bytes = 0;
         }
     }
+
+    pub(in crate::crypto) fn deferred_bytes(&self) -> usize {
+        self.deferred_bytes
+    }
 }
 
 struct Source {
@@ -274,19 +278,20 @@ pub(in crate::crypto) fn read(
     }
     if let Some(body) = &mut deferred {
         let room = MAX_DEFERRED - into.dotnet.deferred_bytes;
-        if room > 0 && body.length <= MAX_DEFERRED {
+        let overhead = size_of::<String>();
+        if room > overhead && body.length <= MAX_DEFERRED {
             let mut packed = Vec::new();
             let encoder =
                 flate2::read::DeflateEncoder::new(text.as_bytes(), flate2::Compression::fast());
             if encoder
-                .take(room as u64 + 1)
+                .take((room - overhead) as u64 + 1)
                 .read_to_end(&mut packed)
                 .is_ok()
-                && packed.len() <= room
-                && into.has_room(packed.len() + size_of::<String>())
+                && packed.len() + overhead <= room
+                && into.has_room(packed.len() + overhead)
             {
                 into.keep(packed.len());
-                into.dotnet.deferred_bytes += packed.len();
+                into.dotnet.deferred_bytes += packed.len() + overhead;
                 body.text = Some(packed.into_boxed_slice());
             }
         }
@@ -602,6 +607,7 @@ fn project_usings(
         .spend(text.len().saturating_mul(2))
         .ok_or(SPENT)?;
     let mut elements = Vec::new();
+    let mut imports = Vec::new();
     let mut item: Option<(usize, Item)> = None;
     for event in Xml::new(text) {
         file.budget.spend(16).ok_or(SPENT)?;
@@ -619,10 +625,15 @@ fn project_usings(
                 };
                 let conditional = value("Condition").is_some()
                     || name.eq_ignore_ascii_case("Choose")
+                    || name.eq_ignore_ascii_case("Target")
                     || elements.last().is_some_and(|&(_, conditional)| conditional);
                 elements.push((name, conditional));
                 if name.eq_ignore_ascii_case("Using") {
-                    if item.is_some() {
+                    if item.is_some()
+                        || ["Remove", "Update", "Exclude"]
+                            .iter()
+                            .any(|key| value(key).is_some())
+                    {
                         return Err(UNREAD);
                     }
                     if let Some(include) = value("Include") {
@@ -682,30 +693,35 @@ fn project_usings(
                     {
                         return Err(UNREAD);
                     } else {
-                        if !into.keep(folder.len() + 64) {
-                            return Err(MORE_PLACES);
-                        }
-                        let words = &mut into.dotnet.words;
-                        let written = Written {
-                            path: path
-                                .split('.')
-                                .map(|part| words.number(part.trim()))
-                                .collect(),
-                            ..Written::default()
-                        };
-                        let using = if !import.alias.is_empty() {
-                            Using::Alias(words.number(import.alias.trim()), written)
-                        } else if import.static_value.trim().eq_ignore_ascii_case("true") {
-                            Using::Static(written)
-                        } else {
-                            Using::Space(written)
-                        };
-                        into.dotnet.globals.push((folder.to_owned(), using));
+                        imports.push(import);
                     }
                 }
                 elements.pop();
             }
         }
+    }
+    for import in imports {
+        if !into.keep(folder.len() + 64) {
+            return Err(MORE_PLACES);
+        }
+        let words = &mut into.dotnet.words;
+        let written = Written {
+            path: import
+                .path
+                .trim()
+                .split('.')
+                .map(|part| words.number(part.trim()))
+                .collect(),
+            ..Written::default()
+        };
+        let using = if !import.alias.is_empty() {
+            Using::Alias(words.number(import.alias.trim()), written)
+        } else if import.static_value.trim().eq_ignore_ascii_case("true") {
+            Using::Static(written)
+        } else {
+            Using::Space(written)
+        };
+        into.dotnet.globals.push((folder.to_owned(), using));
     }
     Ok(())
 }
@@ -1477,18 +1493,7 @@ impl<'a> Follower<'a> {
         offset: u32,
     ) -> Option<(Node, Option<Word>)> {
         self.budget.spend(8)?;
-        let scoped_alias =
-            if depth < 4 && !self.files[file].basic && !self.unit(file).scoped_usings.is_empty() {
-                self.usings(file, offset)
-                    .find_map(|(namespace, using)| match using {
-                        Using::Alias(alias, written) if *alias == name && !namespace.is_empty() => {
-                            Some((self.space(ROOT, namespace)??, written))
-                        }
-                        _ => None,
-                    })
-            } else {
-                None
-            };
+        let scoped = !self.files[file].basic && !self.unit(file).scoped_usings.is_empty();
         let mut at = node;
         let mut catalog = None;
         loop {
@@ -1508,13 +1513,37 @@ impl<'a> Follower<'a> {
                     }
                 }
             }
-            if let Some((scope, written)) = scoped_alias {
-                if scope == at {
-                    return self.walk_binding(file, at, written, depth + 1);
-                }
-            }
             if at == ROOT {
                 break;
+            }
+            if scoped && depth < 4 && self.places[at as usize].kinds.is_empty() {
+                let scope = self.path_to(at)?;
+                let mut found = None;
+                let mut ambiguous = false;
+                for (namespace, using) in self.usings(file, offset) {
+                    if namespace != scope.as_slice() {
+                        continue;
+                    }
+                    if let Using::Alias(alias, written) = using {
+                        if *alias == name {
+                            return self.walk_binding(file, at, written, depth + 1);
+                        }
+                    }
+                    if depth == 0 {
+                        if let Some(target) =
+                            self.imported_type(file, at, using, name, count, depth)
+                        {
+                            ambiguous |= found.is_some_and(|previous| previous != target);
+                            found = Some(target);
+                        }
+                    }
+                }
+                if ambiguous {
+                    return None;
+                }
+                if found.is_some() {
+                    return found;
+                }
             }
             self.budget.spend(4)?;
             at = self.places[at as usize].up;
@@ -1535,39 +1564,52 @@ impl<'a> Follower<'a> {
             }
         }
         for (namespace, using) in self.usings(file, offset) {
-            let found = match using {
-                Using::Alias(alias, written) if *alias == name && depth < 4 => {
+            if scoped && !namespace.is_empty() {
+                continue;
+            }
+            if let Using::Alias(alias, written) = using {
+                if *alias == name && depth < 4 {
                     return self.import_target(file, namespace, written, depth + 1);
                 }
-                Using::Alias(..) => None,
-                Using::Space(written) if depth == 0 => self
-                    .import_target(file, namespace, written, depth + 1)
-                    .filter(|(space, _)| !self.is_type(*space))
-                    .and_then(|(space, reference)| {
-                        let node = self.below(space, name, count)?;
-                        (self.is_type(node) && (reference.is_none() || self.in_reference(node)))
-                            .then_some((node, reference))
-                    }),
-                Using::Space(_) => None,
-                Using::Basic(written) => self
-                    .space(node, &written.path)?
+            }
+            let found = if let Using::Basic(written) = using {
+                self.space(node, &written.path)?
                     .and_then(|space| self.below(space, name, count))
                     .filter(|found| self.files[file].basic || self.is_type(*found))
-                    .map(|node| (node, None)),
-                Using::Static(written) if depth < 4 => self
-                    .import_target(file, namespace, written, depth + 1)
-                    .and_then(|(owner, reference)| {
-                        let node = self.below(owner, name, count)?;
-                        (reference.is_none() || self.in_reference(node))
-                            .then_some((node, reference))
-                    }),
-                Using::Static(_) => None,
+                    .map(|node| (node, None))
+            } else {
+                self.space(ROOT, namespace)
+                    .flatten()
+                    .and_then(|owner| self.imported_type(file, owner, using, name, count, depth))
             };
             if found.is_some() {
                 return found;
             }
         }
         catalog.map(|node| (node, None))
+    }
+
+    fn imported_type(
+        &self,
+        file: usize,
+        scope: Node,
+        using: &Using,
+        name: Word,
+        count: usize,
+        depth: usize,
+    ) -> Option<(Node, Option<Word>)> {
+        let (written, is_static) = match using {
+            Using::Space(written) if depth == 0 => (written, false),
+            Using::Static(written) if depth < 4 => (written, true),
+            _ => return None,
+        };
+        let (owner, reference) = self.walk_binding(file, scope, written, depth + 1)?;
+        if is_static != self.is_type(owner) {
+            return None;
+        }
+        let node = self.below(owner, name, count)?;
+        (self.is_type(node) && (reference.is_none() || self.in_reference(node)))
+            .then_some((node, reference))
     }
 
     fn in_reference(&self, node: Node) -> bool {
@@ -4074,6 +4116,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 ..local.clone()
             };
         }
+        let basic = self.all.files[self.file].basic;
+        if !basic && self.inner.contains_key(&name) {
+            return Value::unknown();
+        }
         // Its own fields, and those of the types around it.
         let mut node = self.node;
         while node != ROOT && !self.all.places[node as usize].kinds.is_empty() {
@@ -4090,6 +4136,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 if self.has(known, name) {
                     return self.member_of(&Value::of(own), name, line);
                 }
+            }
+            if !basic && self.all.methods(node, name).is_some() {
+                return Value::unknown();
             }
             node = self.all.places[node as usize].up;
         }
@@ -4118,8 +4167,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let node = self.all.space(ROOT, namespace).flatten().unwrap_or(ROOT);
             let of = self.all.resolve(self.file, node, written);
             let has = match of.is {
-                Is::Known(known) => self.has(known, name),
-                Is::Own(node) => self.all.field(node, name).is_some(),
+                Is::Known(known) => {
+                    self.has(known, name)
+                        || !basic
+                            && API.types[known]
+                                .members
+                                .contains_key(self.all.words.text(name))
+                }
+                Is::Own(node) => {
+                    self.all.field(node, name).is_some()
+                        || !basic && self.all.methods.contains_key(&(node, name))
+                }
                 _ => false,
             };
             if has {
@@ -4718,6 +4776,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             all.with_arguments(Type::of(Is::Outside(DELEGATE)), [element.clone(), element]);
         let given = self.arguments_for(|_| Some(function.clone()));
         let noted = if external {
+            self.opened_by(on, text, &given, line);
             Text::Open
         } else {
             let noted = self.noted(on, text, &given, line);
@@ -4922,11 +4981,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         all.extend(&given.values);
         self.all.budget.spend(16)?;
-        let opened = addresses::opened_by(kind, name);
-        if let Some(opens) = opened.and_then(|index| all.get(index)) {
-            let kind = if kind.is_empty() { "HttpClient" } else { kind };
-            self.opens(&format!("{kind}.{name}"), &opens.from, line);
-        }
+        self.opened_by(on, name, given, line);
         if (kind, name) == ("Uri", "TryCreate") {
             let local = given.values.last().and_then(|value| value.local);
             if let Some(local) = local.and_then(|name| self.locals.get_mut(&name)) {
@@ -4988,6 +5043,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             from,
             ..Value::of(of)
         })
+    }
+
+    fn opened_by(&mut self, on: &Value, name: &str, given: &Given, line: u32) {
+        let kind = self.kind(&on.of);
+        if let Some(index) = addresses::opened_by(kind, name) {
+            let mut values = (!on.is_type).then_some(on).into_iter().chain(&given.values);
+            if let Some(value) = values.nth(index) {
+                let kind = if kind.is_empty() { "HttpClient" } else { kind };
+                self.opens(&format!("{kind}.{name}"), &value.from, line);
+            }
+        }
     }
 
     /// Something connects to this address.
