@@ -711,13 +711,14 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     }
     let has = |name| all.words.find(name).is_some();
     let basic_commands = all.sources.iter().any(|source| source.basic) && has("Shell");
+    let basic_interaction = basic_commands || has("CreateObject");
     let is_started = basic_commands || has("Diagnostics") && (has(PROCESS) || has(STARTS));
     for id in libraries::signing_constants() {
         all.words.number(id);
     }
     let mut places = vec![Place::default()];
     let mut below = HashMap::new();
-    if basic_commands || has("CreateObject") {
+    if basic_interaction {
         all.words.number(INTERACTION);
         let microsoft = place(&mut places, &mut below, ROOT, all.words.number("Microsoft"));
         place(
