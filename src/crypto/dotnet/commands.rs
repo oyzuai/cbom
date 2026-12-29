@@ -743,6 +743,10 @@ impl<'a> End<'a> {
             return false;
         }
         if let Text::Made(made) = list {
+            if let (How::Any, [known, Text::Open]) = (made.how, made.parts.as_slice()) {
+                self.words(known, words, depth + 1);
+                return false;
+            }
             if let How::Prefix(length) = made.how {
                 let mut retained = Vec::new();
                 if length > MAX_WORDS - words.len()
