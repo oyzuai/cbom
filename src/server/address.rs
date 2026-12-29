@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
     time::Duration,
 };
 
@@ -240,10 +240,100 @@ fn local_broadcasts() -> Option<BTreeSet<Ipv4Addr>> {
     Some(BTreeSet::new())
 }
 
+fn unsupported_lookup() -> io::Error {
+    io::ErrorKind::Unsupported.into()
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 pub(super) fn resolve(name: &str, port: u16, read_limit: usize) -> io::Result<Vec<SocketAddr>> {
-    (format!("{name}."), port)
-        .to_socket_addrs()
-        .map(|answers| answers.take(read_limit).collect())
+    use std::net::ToSocketAddrs;
+
+    let config = read_name_service_file("/etc/nsswitch.conf")?;
+    let hosts = read_name_service_file("/etc/hosts")?;
+    lookup_linux(&config, &hosts, name, port, read_limit, |absolute| {
+        let addresses = (absolute, port)
+            .to_socket_addrs()?
+            .take(read_limit)
+            .collect();
+        if config != read_name_service_file("/etc/nsswitch.conf")?
+            || hosts != read_name_service_file("/etc/hosts")?
+        {
+            return Err(unsupported_lookup());
+        }
+        Ok(addresses)
+    })
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn read_name_service_file(path: &str) -> io::Result<String> {
+    use std::io::Read;
+
+    const MAX_CONFIG: usize = 1 << 20;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_CONFIG as u64 + 1).read_to_string(&mut text))
+        .map_err(|_| unsupported_lookup())?;
+    if text.len() > MAX_CONFIG {
+        return Err(unsupported_lookup());
+    }
+    Ok(text)
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn lookup_linux(
+    config: &str,
+    hosts: &str,
+    name: &str,
+    port: u16,
+    read_limit: usize,
+    dns: impl FnOnce(&str) -> io::Result<Vec<SocketAddr>>,
+) -> io::Result<Vec<SocketAddr>> {
+    fn without_comment(line: &str) -> &str {
+        line.split_once('#').map_or(line, |(text, _)| text)
+    }
+
+    let mut orders = config.lines().map(without_comment).filter_map(|line| {
+        let (database, entries) = line.split_once(':')?;
+        (database.trim() == "hosts").then_some(entries)
+    });
+    let mut order = orders
+        .next()
+        .ok_or_else(unsupported_lookup)?
+        .split_ascii_whitespace();
+    let dns_enabled = match (order.next(), order.next(), order.next(), orders.next()) {
+        (Some("files"), None, None, None) => false,
+        (Some("files"), Some("dns"), None, None) => true,
+        _ => return Err(unsupported_lookup()),
+    };
+
+    let mut addresses = Vec::new();
+    for line in hosts.lines().map(without_comment) {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(address) = fields.next() else {
+            continue;
+        };
+        if fields.any(|alias| {
+            alias
+                .strip_suffix('.')
+                .unwrap_or(alias)
+                .eq_ignore_ascii_case(name)
+        }) {
+            let ip = address.parse().map_err(|_| unsupported_lookup())?;
+            addresses.push(SocketAddr::new(ip, port));
+            if addresses.len() == read_limit {
+                break;
+            }
+        }
+    }
+    if addresses.is_empty() && dns_enabled {
+        return dns(&format!("{name}."));
+    }
+    Ok(addresses)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub(super) fn resolve(_: &str, _: u16, _: usize) -> io::Result<Vec<SocketAddr>> {
+    Err(unsupported_lookup())
 }
 
 #[cfg(test)]

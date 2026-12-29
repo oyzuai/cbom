@@ -28,6 +28,17 @@ int getaddrinfo(const char *host, const char *service, const struct addrinfo *hi
 }
 EOF
 cc -shared -fPIC -Werror -o "$scratch/lookup.so" "$scratch/lookup.c"
+cat > "$scratch/lookup-control.c" <<'EOF'
+#include <netdb.h>
+
+int main(void) {
+    struct addrinfo *answer;
+    if (getaddrinfo("localhost", "443", 0, &answer) != 0) return 1;
+    freeaddrinfo(answer);
+    return 0;
+}
+EOF
+cc -Werror -o "$scratch/lookup-control" "$scratch/lookup-control.c"
 
 offline() {
     local expected=$1 status=0
@@ -71,9 +82,10 @@ offline 0 check "$scratch/new.json" --rules "$scratch/rules.jsonl" --format json
 grep -Fq '"offline-md5"' "$scratch/out"
 
 # Prove that the lookup detector catches a libc lookup, even in isolation.
+bash tests/server-netns.sh offline "$scratch/lookup-control"
 status=0
-bash tests/server-netns.sh offline /usr/bin/env "LD_PRELOAD=$scratch/lookup.so" "$binary" \
-    server --allow-private localhost:443 > "$scratch/control" 2> "$scratch/errors" || status=$?
+bash tests/server-netns.sh offline /usr/bin/env "LD_PRELOAD=$scratch/lookup.so" \
+    "$scratch/lookup-control" > "$scratch/control" 2> "$scratch/errors" || status=$?
 [[ "$status" == 73 ]]
 grep -Fx 'unexpected getaddrinfo' "$scratch/errors"
 

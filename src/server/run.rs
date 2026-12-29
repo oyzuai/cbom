@@ -122,9 +122,13 @@ fn lookup(
             Stop::LookupTimeout
         });
     }
-    let mut addresses = answer
-        .map_err(|_| Stop::LookupFailed)?
-        .map_err(|_| Stop::LookupFailed)?;
+    let mut addresses =
+        answer
+            .map_err(|_| Stop::LookupFailed)?
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::Unsupported => Stop::LookupPolicy,
+                _ => Stop::LookupFailed,
+            })?;
     addresses.truncate(limits.answers + 1);
     if addresses.is_empty() {
         return Err(Stop::LookupEmpty);

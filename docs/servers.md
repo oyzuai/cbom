@@ -50,9 +50,10 @@ each distinct DNS name once. Pass the port separately as a numeric service.
 Preserve the machine's hosts file and configured name-service order.
 DNS must query only the given name, with no search suffixes. The configured
 resolver can follow aliases for that name and use private DNS on a VPN.
-The TLS command passes an absolute name to the system resolver. The planned
-resolver policy will report `not reached` where it cannot guarantee both
-name-service order and exact-name DNS.
+The TLS command supports `hosts: files` and `hosts: files dns` on Linux with
+glibc. It checks the hosts file first and uses absolute names for DNS.
+Other name-service configurations report names as `not reached`. IP
+literals remain available on all supported platforms.
 The command uses direct sockets and ignores proxy settings.
 
 Give each lookup its own worker and one-shot channel for the result. Wait for one
