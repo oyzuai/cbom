@@ -2222,7 +2222,11 @@ impl<'a> Follower<'a> {
                         Some(Kind::Of(path, 0) | Kind::Class(path)) => {
                             (self.methods(path, about.name), path)
                         }
-                        Some(Kind::Unknown | Kind::Package(_)) => return Target::Anything,
+                        Some(Kind::Unknown | Kind::Package(_)) => {
+                            return self
+                                .outside_by_import(program, file, about.name)
+                                .map_or(Target::Anything, Target::Outside);
+                        }
                         _ => (found, nowhere),
                     }
                 }
@@ -2249,7 +2253,7 @@ impl<'a> Follower<'a> {
             let inherited = if about.made.is_none()
                 && !matches!(program.name(about.name), "<this>" | "<super>")
             {
-                match about
+                let inherited = match about
                     .on
                     .or(about.receiver)
                     .map(|on| known.kinds[on as usize])
@@ -2259,7 +2263,14 @@ impl<'a> Follower<'a> {
                     }
                     None => self.outside(program, at, about.name),
                     _ => None,
-                }
+                };
+                inherited.or_else(|| {
+                    if about.on.is_none() && about.receiver.is_some() {
+                        self.outside_by_import(program, file, about.name)
+                    } else {
+                        None
+                    }
+                })
             } else {
                 None
             };
@@ -2393,8 +2404,7 @@ impl<'a> Follower<'a> {
                 })
     }
 
-    /// Known arrays cannot be given where a primitive or String is required,
-    /// or the other way around. Other types may accept arrays.
+    /// Excludes arguments whose known types cannot fit the parameters.
     fn arguments_fit(
         &self,
         program: &mut Program,
@@ -2403,10 +2413,16 @@ impl<'a> Follower<'a> {
         method: At,
     ) -> bool {
         let unit = self.unit(file);
-        let arguments = unit.list(unit.calls[call as usize].arguments);
+        let called = &unit.calls[call as usize];
+        let arguments = unit.list(called.arguments);
         let about = self.all.method(method);
         let is_array = |id: &Id| matches!(known.kinds[*id as usize], Kind::Of(_, rank) if rank > 0);
-        if !about.parameters.iter().any(|kind| kind.arrays > 0) && !arguments.iter().any(is_array) {
+        let is_text = |id: &Id| matches!(known.kinds[*id as usize], Kind::Of(path, 0) if program.name(path) == "java/lang/String");
+        let check_text = called.receiver.is_some() && arguments.iter().any(is_text);
+        if !check_text
+            && !about.parameters.iter().any(|kind| kind.arrays > 0)
+            && !arguments.iter().any(is_array)
+        {
             return true;
         }
         if self.budget.spend(arguments.len()).is_none() {
@@ -2425,6 +2441,9 @@ impl<'a> Follower<'a> {
                     return true;
                 }
                 match (rank, expected.arrays) {
+                    (0, 0) if check_text && program.name(actual) == "java/lang/String" => self
+                        .resolve(program, (method.0, about.class), expected.name)
+                        .is_none_or(|path| !parse::PRIMITIVES.contains(&program.name(path))),
                     (0, 0) => true,
                     (0, _) => !is_scalar(program.name(actual)),
                     (_, 0) => self
