@@ -26,10 +26,14 @@ fn network_path(tokens: TokenStream, mut importing: bool) -> Option<String> {
                 let mut after = tokens.iter().skip(at + 1);
                 let qualified =
                     after.next().is_some_and(is_colon) && after.next().is_some_and(is_colon);
+                let member = qualified.then(|| after.next()).flatten();
+                if name == "net" && (importing || qualified) && !member.is_some_and(address_types) {
+                    return Some(id);
+                }
                 if (importing || qualified)
                     && matches!(
                         name,
-                        "net" | "socket2" | "reqwest" | "ureq" | "curl" | "hyper" | "WinSock"
+                        "socket2" | "reqwest" | "ureq" | "curl" | "hyper" | "WinSock"
                     )
                 {
                     return Some(id);
@@ -51,13 +55,12 @@ fn network_path(tokens: TokenStream, mut importing: bool) -> Option<String> {
                 }
                 if name == "process"
                     && (importing || qualified)
-                    && !(qualified
-                        && after.next().is_some_and(|token| {
-                            matches!(
-                                token.to_string().as_str(),
-                                "ExitCode" | "id" | "exit" | "geteuid"
-                            )
-                        }))
+                    && !member.is_some_and(|token| {
+                        matches!(
+                            token.to_string().as_str(),
+                            "ExitCode" | "id" | "exit" | "geteuid"
+                        )
+                    })
                 {
                     return Some(id);
                 }
@@ -67,6 +70,17 @@ fn network_path(tokens: TokenStream, mut importing: bool) -> Option<String> {
         }
     }
     None
+}
+
+fn address_types(token: &TokenTree) -> bool {
+    match token {
+        TokenTree::Ident(id) => matches!(id.to_string().as_str(), "IpAddr" | "Ipv4Addr" | "Ipv6Addr"),
+        TokenTree::Group(group) => group.stream().into_iter().all(|token| {
+            matches!(token, TokenTree::Punct(mark) if mark.as_char() == ',')
+                || matches!(token, TokenTree::Ident(id) if matches!(id.to_string().as_str(), "IpAddr" | "Ipv4Addr" | "Ipv6Addr"))
+        }),
+        _ => false,
+    }
 }
 
 fn is_colon(token: &TokenTree) -> bool {
@@ -143,6 +157,10 @@ fn the_offline_boundary_checks_catch_a_network_import_and_an_extra_crate() {
 fn an_offline_reader_can_name_the_command_it_parses() {
     let reader = "fn curl() {} fn parse() { curl(); let tag = \"curl\"; }";
     assert_eq!(network_token(reader.parse().unwrap()), None);
+    let addresses = "use std::net::{Ipv4Addr, Ipv6Addr};";
+    assert_eq!(network_token(addresses.parse().unwrap()), None);
+    let socket = "use std::net::{Ipv4Addr, TcpStream};";
+    assert!(network_token(socket.parse().unwrap()).is_some());
 }
 
 #[test]

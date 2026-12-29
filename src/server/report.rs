@@ -470,6 +470,57 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn tls12_report_keeps_the_signature_hash_and_unread_certificate_fields() {
+        let pem = include_str!("../../tests/chrome_role_data/explicit-other.pem");
+        let base64 = pem
+            .lines()
+            .filter(|line| !line.starts_with('-'))
+            .collect::<String>();
+        let der = crate::crypto::base64(base64.as_bytes()).unwrap();
+        let certificate = crate::crypto::server_certificate(&der).unwrap();
+        let target = super::super::address::Target::parse("127.0.0.1").unwrap();
+        let pin = super::super::address::AddressPolicy::new(true)
+            .pin(["127.0.0.1:443".parse().unwrap()], 443)
+            .unwrap()
+            .unwrap();
+        let report = Report {
+            targets: vec![TargetRun {
+                prepared: super::super::run::Prepared {
+                    target,
+                    pin: Ok(pin),
+                },
+                not_reached: None,
+                offers: vec![Probe {
+                    sent: true,
+                    got_certificate: true,
+                    value: Some(Reply {
+                        selected: Some(Selection {
+                            version: 0x0303,
+                            suite: 0xc02b,
+                            group: Some(29),
+                            signature: Some(0x0403),
+                        }),
+                        chain: vec![certificate],
+                        ..Reply::default()
+                    }),
+                    ..Probe::default()
+                }],
+            }],
+            timestamp: utc(UNIX_EPOCH),
+            no_legacy: true,
+            allow_private: true,
+        };
+        for written in [report.text(), report.bill().to_string()] {
+            assert!(written.contains("ecdsa_sha256"), "{written}");
+            assert!(!written.contains("ecdsa_secp256r1_sha256"), "{written}");
+            assert!(
+                written.contains("elliptic curve that is not known"),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
     fn timestamp_changes_only_the_time_in_both_formats() {
         let mut report = Report {
             targets: Vec::new(),
