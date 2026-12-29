@@ -2602,17 +2602,52 @@ impl<'a> Program<'a> {
     /// Where the value of a property is, and whether something else that isn't
     /// known can take its place.
     pub fn property(&self, open: u32, name: &[u8]) -> (Option<(u32, u32)>, bool) {
+        self.object_property(open, name, false)
+    }
+
+    pub fn tls_property(&self, open: u32, name: &[u8]) -> (Option<(u32, u32)>, bool) {
+        self.object_property(open, name, true)
+    }
+
+    fn object_property(&self, open: u32, name: &[u8], tls: bool) -> (Option<(u32, u32)>, bool) {
         let (mut found, mut others) = (None, false);
         for (start, end) in self.parts(open + 1, self.pair(open)) {
-            if self.text(start) == b"..." || self.is_open(start, b"[") {
+            let access = self.text(start) == b"get" || tls && self.text(start) == b"set";
+            let member = if access && self.is_open(start + 2, b"(") {
+                start + 1
+            } else {
+                start
+            };
+            if self.text(start) == b"..."
+                || self.is_open(start, b"[")
+                || access && self.is_open(start + 1, b"[")
+                || tls && (self.text(member) == b"\\" || self.text(member + 1) == b"\\")
+            {
                 others = true;
-            } else if self.member_name(start) == name {
+                continue;
+            }
+            let key = self.member_name(member);
+            let matches = if tls && self.kind(member) == Some(Kind::Text) && key.contains(&b'\\') {
+                let unsupported = key.windows(2).any(|pair| {
+                    pair[0] == b'\\' && (pair[1].is_ascii_digit() || !pair[1].is_ascii())
+                });
+                match (!unsupported).then(|| unescaped(key)).flatten() {
+                    Some(decoded) => decoded == name,
+                    None => {
+                        others = true;
+                        continue;
+                    }
+                }
+            } else {
+                key == name
+            };
+            if matches {
                 found = Some(if self.text(start + 1) == b":" {
                     (start + 2, end)
                 } else {
                     (start, end)
                 });
-                others = false;
+                others = tls && member != start;
             }
         }
         (found, others)

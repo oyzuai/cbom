@@ -62,7 +62,7 @@ pub(in crate::crypto) fn read(
 }
 
 fn signed(into: &mut Cryptography, file: &File, algorithm: Algorithm, symbol: &str) {
-    into.found(algorithm, None, place(file, symbol));
+    into.found(algorithm.for_signature(), None, place(file, symbol));
 }
 
 fn crx(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {

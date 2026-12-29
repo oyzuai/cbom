@@ -1,0 +1,12 @@
+{"id":"md5-signature","because":"MD5 is unsuitable where signatures require collision resistance (RFC 6151 §2).","algorithm":"MD5","use":"signature"}
+{"id":"sha1-signature","because":"Avoid SHA-1 for signatures. NIST SP 800-131A Rev. 2 §9 disallows most generation and allows legacy verification.","algorithm":"SHA-1","use":"signature"}
+{"id":"rc4","because":"Avoid RC4. RFC 7465 §2 prohibits its negotiation in TLS.","algorithm":"RC4"}
+{"id":"des","because":"NIST withdrew the single-DES standard FIPS 46-3 in 2005.","algorithm":"DES"}
+{"id":"3des","because":"Avoid 3DES. NIST SP 800-131A Rev. 2 §2 disallows encryption, with limited exceptions in other guidance.","algorithm":"3DES"}
+{"id":"short-rsa","because":"Use RSA moduli of at least 2048 bits (NIST SP 800-131A Rev. 2 §§3, 6).","algorithm":"RSA","min_bits":2048}
+{"id":"short-dh","because":"Use finite-field DH moduli of at least 2048 bits (RFC 9325 §4.5 for TLS).","algorithm":"DH","min_bits":2048}
+{"id":"ssl2","because":"RFC 6176 §3 prohibits SSL 2.0 negotiation.","protocol_version":"SSL 2.0"}
+{"id":"ssl3","because":"RFC 7568 §3 prohibits SSL 3.0.","protocol_version":"SSL 3.0"}
+{"id":"tls10","because":"RFC 8996 §4 prohibits TLS 1.0 negotiation.","protocol_version":"TLS 1.0"}
+{"id":"tls11","because":"RFC 8996 §5 prohibits TLS 1.1 negotiation.","protocol_version":"TLS 1.1"}
+{"id":"certificate-check","because":"Keep TLS certificate and peer identity checks enabled (RFC 9525 §§1.2, 6).","certificate_check":"off"}
