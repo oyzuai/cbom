@@ -947,7 +947,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             cipher: None,
             derived: None,
         };
-        let before = key_derivations.len();
+        let mut reads_derivation = false;
         if evidence == Evidence::OwnCall {
             for found in checks::found(&assembly, method, file.budget).ok_or(SPENT)? {
                 reader.unchecked(&found);
@@ -971,6 +971,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                             let at = (index, offset);
                             file.budget.spend(std::mem::size_of_val(&at)).ok_or(SPENT)?;
                             key_derivations.push(at);
+                            reads_derivation = true;
                         } else {
                             reader.unsure(member, "is not followed as a direct call");
                         }
@@ -981,9 +982,17 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     {
                         reader.unsure(member, "is not followed as a direct call");
                     }
+                    Some(member)
+                        if identity_password(member)
+                            && !matches!(method.code[offset], 0x28 | 0x6f | 0x73) =>
+                    {
+                        reader.unsure(member, "is not followed as a direct call");
+                    }
                     Some(member) => {
                         reader.member(member, number, bits, text.as_deref(), None);
                         if let Some(algorithm) = reader.derived.take() {
+                            reads_derivation |= member.namespace == CRYPTOGRAPHY
+                                && matches!(method.code[offset], 0x28 | 0x6f | 0x73);
                             let work = ((index, offset), token, algorithm);
                             file.budget
                                 .spend(std::mem::size_of_val(&work))
@@ -1029,14 +1038,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 _ => None,
             };
         }
-        if key_derivations.len() == before && identity_password_method(&assembly, method) {
-            let mut place = reader.place.clone();
-            place.symbol = format!("PasswordHasher.{}", method.name);
-            reader.into.found_with_work(
-                named("PBKDF2").expect("known password derivation"),
-                None,
-                place,
-                Box::new([("iterations", WorkValue::AtRuntime)]),
+        if !reads_derivation && identity_password_method(&assembly, method) {
+            reader.into.missed(
+                file.path,
+                "has an Identity password implementation without a derivation the reader can follow",
             );
         }
     }
@@ -1276,6 +1281,13 @@ fn key_derivation(member: &Member) -> bool {
         && member.name == "Pbkdf2"
 }
 
+fn identity_password(member: &Member) -> bool {
+    let (space, kind, method) = (&*member.namespace, &*member.kind, &*member.name);
+    identity_type(space, kind, b"PasswordHasher`1")
+        && matches!(method, ".ctor" | "HashPassword" | "VerifyHashedPassword")
+        || identity_type(space, kind, b"PasswordHasherOptions") && method == "set_IterationCount"
+}
+
 fn framework_password(member: &Member) -> Option<Algorithm> {
     let (space, kind, method) = (&*member.namespace, &*member.kind, &*member.name);
     if bcrypt_type(space, kind)
@@ -1286,10 +1298,7 @@ fn framework_password(member: &Member) -> Option<Algorithm> {
             ))
     {
         named("bcrypt")
-    } else if identity_type(space, kind, b"PasswordHasher`1")
-        && matches!(method, ".ctor" | "HashPassword" | "VerifyHashedPassword")
-        || identity_type(space, kind, b"PasswordHasherOptions") && method == "set_IterationCount"
-    {
+    } else if identity_password(member) {
         named("PBKDF2")
     } else {
         None
@@ -1298,7 +1307,7 @@ fn framework_password(member: &Member) -> Option<Algorithm> {
 
 fn is_password_call(member: &Member) -> bool {
     bcrypt_password(member)
-        || (!bcrypt_type(&member.namespace, &member.kind) && framework_password(member).is_some())
+        || identity_password(member)
         || member.namespace == CRYPTOGRAPHY
             && member.kind == "Rfc2898DeriveBytes"
             && matches!(member.name.as_str(), ".ctor" | "Pbkdf2")
@@ -1391,6 +1400,7 @@ impl Reader<'_> {
     ) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
         let tail = name.strip_prefix("get_").unwrap_or(name);
+        let framework = framework_password(member);
         let known = match (namespace, kind) {
             (_, "NamedCurves") => {
                 self.curve = super::algorithms::curve(tail);
@@ -1502,7 +1512,7 @@ impl Reader<'_> {
             (space, _) if space.starts_with(BOUNCY_CASTLE) => {
                 bouncy_castle(kind).map(|(algorithm, _)| algorithm)
             }
-            _ => framework_password(member),
+            _ => framework,
         };
         let Some(algorithm) = known else {
             if bcrypt_type(namespace, kind) {
@@ -1517,9 +1527,10 @@ impl Reader<'_> {
             return;
         };
         let makes = matches!(name, "Create" | ".ctor");
-        let digest = match (kind, name) {
-            ("HashAlgorithmName", _) => None,
-            _ => self.digest.take(),
+        let digest = if kind == "HashAlgorithmName" || framework.is_some() {
+            None
+        } else {
+            self.digest.take()
         };
         let parameter = match algorithm.name {
             // There was no other for a long time.
@@ -1528,7 +1539,7 @@ impl Reader<'_> {
             {
                 Some("SHA-1")
             }
-            "HKDF" | "PBKDF2" if framework_password(member).is_none() => digest,
+            "HKDF" | "PBKDF2" => digest,
             "ECDSA" | "ECDH" => self.curve.take(),
             "RSA" | "DSA" if makes => number.and_then(size),
             _ => None,

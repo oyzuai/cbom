@@ -49,6 +49,19 @@ System.Type
  GetType(string,?,?)System.Type
  GetType(string,?,?,bool)System.Type
  GetType(string,?,?,bool,bool)System.Type
+ get_Assembly()System.Reflection.Assembly
+System.Reflection.Assembly
+ GetType()System.Type
+ GetType(string)System.Type
+ GetType(string,bool)System.Type
+ GetType(string,bool,bool)System.Type
+ GetExecutingAssembly()System.Reflection.Assembly
+ GetCallingAssembly()System.Reflection.Assembly
+ GetEntryAssembly()System.Reflection.Assembly
+ Load(string)System.Reflection.Assembly
+ Load(?)System.Reflection.Assembly
+ LoadFrom(string)System.Reflection.Assembly
+ LoadFile(string)System.Reflection.Assembly
 Microsoft.AspNetCore.Builder.WebApplication
  CreateBuilder()Microsoft.AspNetCore.Builder.WebApplicationBuilder
  CreateBuilder(string[])Microsoft.AspNetCore.Builder.WebApplicationBuilder
@@ -153,7 +166,7 @@ pub(super) static API: LazyLock<Api> = LazyLock::new(|| {
             api.by_path.insert(whole(path), api.types.len());
             // Source says `PasswordHasher<User>` for "PasswordHasher`1".
             let written = name.split('`').next().unwrap_or(name);
-            if path != "System.Type" {
+            if !matches!(path, "System.Type" | "System.Reflection.Assembly") {
                 api.telling.insert(written);
             }
             api.types.push(Type {

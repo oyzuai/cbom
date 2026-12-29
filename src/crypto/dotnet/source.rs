@@ -79,8 +79,9 @@ pub(in crate::crypto) struct Files {
     sources: Vec<Source>,
     /// Project folders and the Web SDK imports they supply.
     projects: BTreeMap<String, u8>,
-    /// The Web SDK imports left by a folder's Directory.Build.targets.
+    /// The Web SDK imports left by the folder's inherited project settings.
     directory_targets: BTreeMap<String, u8>,
+    directory_props: BTreeMap<String, u8>,
     /// What holds for all files below a folder.
     globals: Vec<(String, Using)>,
     basic_names: basic::Names,
@@ -93,6 +94,7 @@ impl Files {
             && self.sources.is_empty()
             && self.projects.is_empty()
             && self.directory_targets.is_empty()
+            && self.directory_props.is_empty()
             && self.globals.is_empty()
             && self.basic_names.is_pristine()
             && self.basic_projects.is_empty()
@@ -104,6 +106,7 @@ impl Files {
             sources,
             projects,
             directory_targets,
+            directory_props,
             globals,
             basic_names,
             basic_projects,
@@ -120,6 +123,7 @@ impl Files {
         for (folders, entries) in [
             (&mut self.projects, projects),
             (&mut self.directory_targets, directory_targets),
+            (&mut self.directory_props, directory_props),
         ] {
             for (folder, imports) in entries {
                 folders
@@ -498,15 +502,21 @@ fn read_basic_project(
 pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
     let text = std::str::from_utf8(file.bytes).ok();
     let folder = folder(file.path);
-    let is_project = file.name().ends_with(".csproj");
-    if (is_project || file.name() == "Directory.Build.targets") && into.keep(folder.len()) {
+    use settings::WebImportFile;
+    let kind = match file.name() {
+        name if name.ends_with(".csproj") => Some(WebImportFile::Project),
+        "Directory.Build.targets" => Some(WebImportFile::Targets),
+        "Directory.Build.props" => Some(WebImportFile::Props),
+        _ => None,
+    };
+    if let Some(kind) = kind.filter(|_| into.keep(folder.len())) {
         let imports = text
-            .and_then(|text| settings::web_implicit_usings(text, file.budget, is_project))
+            .and_then(|text| settings::web_implicit_usings(text, file.budget, kind))
             .unwrap_or_default();
-        let folders = if is_project {
-            &mut into.dotnet.projects
-        } else {
-            &mut into.dotnet.directory_targets
+        let folders = match kind {
+            WebImportFile::Project => &mut into.dotnet.projects,
+            WebImportFile::Targets => &mut into.dotnet.directory_targets,
+            WebImportFile::Props => &mut into.dotnet.directory_props,
         };
         folders
             .entry(folder.to_owned())
@@ -824,6 +834,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     follower.declare(
         &all.projects,
         &all.directory_targets,
+        &all.directory_props,
         &all.globals,
         &web_usings,
         &all.basic_projects,
@@ -954,6 +965,7 @@ impl<'a> Follower<'a> {
         &mut self,
         projects: &BTreeMap<String, u8>,
         directory_targets: &BTreeMap<String, u8>,
+        directory_props: &BTreeMap<String, u8>,
         globals: &'a [(String, Using)],
         web_usings: &'a [Using],
         basic_projects: &'a BTreeMap<String, BasicProject>,
@@ -1017,14 +1029,14 @@ impl<'a> Follower<'a> {
             }
             let project_folder = project(&source.path);
             if let Some(&imports) = projects.get(&project_folder) {
-                let mut folders = std::iter::successors(Some(project_folder.as_str()), |path| {
-                    (!path.is_empty()).then(|| folder(path))
-                });
-                let imports = imports
-                    & folders
-                        .find_map(|path| directory_targets.get(path))
-                        .copied()
-                        .unwrap_or(u8::MAX);
+                let inherited = |files: &BTreeMap<String, u8>| {
+                    std::iter::successors(Some(project_folder.as_str()), |path| {
+                        (!path.is_empty()).then(|| folder(path))
+                    })
+                    .find_map(|path| files.get(path).copied())
+                    .unwrap_or(u8::MAX)
+                };
+                let imports = imports & inherited(directory_targets) & inherited(directory_props);
                 usings.extend(
                     web_usings.iter().enumerate().filter_map(|(index, import)| {
                         (imports & (1 << index) != 0).then_some(import)
@@ -3050,7 +3062,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     self.bcrypt_reference();
                 }
                 self.at = close + 1;
-                Value::unknown()
+                Value::of(given_back("System.Type"))
             }
             What::Name(SIZEOF | NAMEOF) if self.ahead(1) == What::Sign(b'(') => {
                 self.at += 1;
@@ -4530,7 +4542,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             if super::bcrypt_type(ty.space, ty.name) {
                 self.all.has_bcrypt.set(true);
             }
-            if (&*ty.path, name) == ("System.Type", "GetType") {
+            if name == "GetType"
+                && matches!(&*ty.path, "System.Type" | "System.Reflection.Assembly")
+            {
                 if let Some(first) = given.values.first() {
                     let text = first
                         .text

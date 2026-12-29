@@ -7,13 +7,21 @@ pub(in crate::crypto) const DEPENDENCY_INJECTION: &str = "Microsoft.Extensions.D
 pub(in crate::crypto) const WEB_USINGS: [&str; 2] =
     ["Microsoft.AspNetCore.Builder", DEPENDENCY_INJECTION];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::crypto) enum WebImportFile {
+    Project,
+    Props,
+    Targets,
+}
+
 /// A bit for each Web SDK import that remains available.
 pub(in crate::crypto) fn web_implicit_usings(
     text: &str,
     budget: &crate::Budget,
-    project: bool,
+    kind: WebImportFile,
 ) -> Option<u8> {
     budget.spend(1 + text.len() / 4)?;
+    let project = kind == WebImportFile::Project;
     let mut imports = (1 << WEB_USINGS.len()) - 1;
     let mut depth = 0;
     let mut web = false;
@@ -38,14 +46,25 @@ pub(in crate::crypto) fn web_implicit_usings(
                     }
                     (1, _) => return None,
                     (2, "PropertyGroup") => group = attributes.is_empty(),
-                    (_, name) if name.eq_ignore_ascii_case("ImplicitUsings") => {
+                    (_, name)
+                        if name.eq_ignore_ascii_case("DirectoryBuildTargetsPath")
+                            || name.eq_ignore_ascii_case("DirectoryBuildPropsPath") =>
+                    {
+                        return None;
+                    }
+                    (_, name)
+                        if kind != WebImportFile::Props
+                            && name.eq_ignore_ascii_case("ImplicitUsings") =>
+                    {
                         if !project || depth != 3 || !group || !attributes.is_empty() {
                             return None;
                         }
                         property = true;
                         enabled = false;
                     }
-                    (_, name) if name.eq_ignore_ascii_case("Using") => {
+                    (_, name)
+                        if kind != WebImportFile::Props && name.eq_ignore_ascii_case("Using") =>
+                    {
                         for removal in attributes
                             .iter()
                             .filter(|a| a.name.eq_ignore_ascii_case("Remove"))
