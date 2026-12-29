@@ -465,6 +465,15 @@ fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String])
 }
 
 #[test]
+fn upstream_pq_does_not_repeat_unchecked_version_text() {
+    let bad = "1.".repeat(50_000);
+    let manifest = format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>{bad}PRIVATE_MARKER</version></dependency></dependencies></project>");
+    let answer = is_cheap_source("pom.xml", manifest.as_bytes());
+    assert!(!answer.contains("oyzu-cbom:upstream-pq"));
+    assert!(!answer.contains("PRIVATE_MARKER"));
+}
+
+#[test]
 fn packages_that_a_project_needs_are_no_settings() {
     let packages = [
         (

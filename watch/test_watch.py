@@ -35,6 +35,11 @@ def file(*reasons):
 
 
 class Releases(unittest.TestCase):
+    def test_pq_watch_reports_unreviewed_releases(self):
+        with mock.patch("builtins.print") as tell:
+            watch.pq_to_check({"openssl": ["3.5.0", "99.0.0"], "java": ["24+36"]})
+        tell.assert_called_once_with("OpenSSL 99.0.0: no reviewed post-quantum availability row")
+
     def test_defaults_watch_only_reports_a_release_without_a_row(self):
         with mock.patch.object(releases, "tags", return_value=["10_0_P2", "9_9_P1", "10_1_P1"]):
             self.assertEqual(releases.unverified_default("OpenSSH", [{"versions": ["10.0p2"]}]), "10.1p1")

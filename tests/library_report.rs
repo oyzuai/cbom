@@ -159,6 +159,30 @@ fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
 }
 
 #[test]
+fn upstream_pq_needs_a_reviewed_project_version() {
+    for version in ["1.79", "1.79-SNAPSHOT", "1.79.9999", "1.78"] {
+        let manifest = format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>{version}</version></dependency></dependencies></project>");
+        let output = report(&[("pom.xml", manifest.as_bytes())], true);
+        let library = libraries(&output).next().unwrap();
+        let property = library["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "oyzu-cbom:upstream-pq");
+        if version == "1.79" {
+            let detail: Value =
+                serde_json::from_str(property.unwrap()["value"].as_str().unwrap()).unwrap();
+            assert_eq!(detail["first"]["ML-KEM"], "1.79");
+            assert!(detail["defaults"].as_object().unwrap().is_empty());
+            assert!(detail["sources"][0].as_str().unwrap().contains("bcgit"));
+        } else {
+            assert!(property.is_none(), "{output}");
+        }
+        assert!(dependency(&output, &library["bom-ref"])["provides"].is_null());
+    }
+}
+
+#[test]
 fn a_range_in_a_declaration_is_not_a_package_url_version() {
     let output = report(
         &[(

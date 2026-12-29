@@ -2,6 +2,7 @@
 
 mod locks;
 mod manifests;
+mod pq;
 mod toml;
 mod workspace;
 
@@ -954,6 +955,7 @@ impl Inventory {
                             .push(json!({"name": "oyzu-cbom:version-from", "value": package.from}));
                     }
                 }
+                pq::annotate(claim, &mut component);
                 json!({
                     "component": component,
                     "provides": assets,
@@ -1357,7 +1359,7 @@ pub(super) fn native(into: &mut Cryptography, file: &File) {
 mod tests {
     use super::*;
 
-    fn claim(kind: Kind, package: &str, version: &str, origin: Origin) -> Claim {
+    pub(super) fn claim(kind: Kind, package: &str, version: &str, origin: Origin) -> Claim {
         Claim {
             kind,
             package: package.to_owned(),

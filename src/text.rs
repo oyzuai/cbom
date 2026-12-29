@@ -75,6 +75,49 @@ impl Report {
             self.coverage("  Note: ", note);
         }
 
+        for library in record["details"]["libraries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let component = &library["component"];
+            for item in component["properties"].as_array().into_iter().flatten() {
+                if item["name"] != "oyzu-cbom:upstream-pq" {
+                    continue;
+                }
+                let Some(detail) = item["value"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                else {
+                    continue;
+                };
+                self.line(
+                    &format!(
+                        "  Upstream {} {}",
+                        detail["project"].as_str().unwrap_or_default(),
+                        component["version"].as_str().unwrap_or_default()
+                    ),
+                    false,
+                );
+                for (key, label) in [("first", "Available"), ("defaults", "Enabled by default")] {
+                    if let Some(facts) = detail[key].as_object() {
+                        for (feature, since) in facts {
+                            if let Some(since) = since.as_str() {
+                                self.line(&format!("    {label} since {since}: {feature}"), false);
+                            }
+                        }
+                    }
+                }
+                if let Some(scope) = detail["scope"].as_str() {
+                    self.line(&format!("    {scope}"), false);
+                }
+                self.line(
+                    "    Build options and distribution backports can change availability.",
+                    false,
+                );
+            }
+        }
+
         let tls = findings(answer).find(|finding| finding["name"] == "TLS");
         if let Some(tls) = tls {
             let check = tls["certificate_check"].as_str();
