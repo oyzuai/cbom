@@ -573,7 +573,7 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         return Err("is more Python in one file than is read".into());
     }
     file.budget.spend(text.len()).ok_or(crate::SPENT)?;
-    let tokens = lexer::tokens(text).map_err(|_| DAMAGED)?;
+    let tokens = time_read("lex", || lexer::tokens(text)).map_err(|_| DAMAGED)?;
     use super::linux_kernel::source_code as kernel;
     if kernel::interested(text.as_bytes()) {
         let tokens = tokens.iter().map(|token| {
@@ -597,7 +597,7 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
     };
     let names = &mut into.python.names;
     let before = names.size + into.python.loose.len() * 2 * size_of::<Sym>();
-    let body = parser::parse(text, &tokens, names).map_err(|_| DAMAGED)?;
+    let body = time_read("parse", || parser::parse(text, &tokens, names)).map_err(|_| DAMAGED)?;
     let hides = |word: &str| {
         // A name can be `hashlib` and have none of its letters.
         !word.is_ascii() && spelled(word) != word
@@ -657,7 +657,7 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         puts: Vec::new(),
         sets: Vec::new(),
     };
-    let module = Builder::new(module, names, light).file(body);
+    let module = time_read("lower", || Builder::new(module, names, light).file(body));
     let after = into.python.names.size + into.python.loose.len() * 2 * size_of::<Sym>();
     let size = module.size() + new * folders::SIZE + after - before;
     if !into.keep(size) {
@@ -746,8 +746,22 @@ pub(super) fn finish(into: &mut Cryptography) {
             );
         }
     }
-    let program = Program::new(&modules, &folders, &mut later.names, later.loose);
-    ask::everything(into, program, &of_library);
+    let program = time_read("index", || {
+        Program::new(&modules, &folders, &mut later.names, later.loose)
+    });
+    time_read("resolve", || ask::everything(into, program, &of_library));
+}
+
+fn time_read<T>(stage: &str, work: impl FnOnce() -> T) -> T {
+    static ENABLED: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("CBOM_MEASURE_PYTHON_TEST").is_some());
+    if !*ENABLED {
+        return work();
+    }
+    let start = std::time::Instant::now();
+    let result = work();
+    eprintln!("cbom-python-time {stage} {}", start.elapsed().as_micros());
+    result
 }
 
 /// The folders that packages are installed to.

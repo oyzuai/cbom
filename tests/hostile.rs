@@ -3269,16 +3269,26 @@ fn a_small_python_program_cannot_take_forever() {
         ),
     ];
     // Each needs most of a second or two, so they share the processors.
+    let times = ScanTimes::default();
+    let wall = Instant::now();
     std::thread::scope(|scope| {
         for some in programs.chunks(5) {
+            let times = &times;
             scope.spawn(move || {
                 for (what, program) in some {
-                    let said = is_cheap("a.py", program.as_bytes());
+                    let said = is_cheap_as("a.py", program.as_bytes(), false, Some(times));
                     assert!(said.contains("a.py"), "{what}: {said}");
                 }
             });
         }
     });
+    let wall = wall.elapsed();
+    let mut stderr = std::io::stderr().lock();
+    use std::io::Write;
+    writeln!(stderr, "Python test wall time: {wall:?}").unwrap();
+    for (stage, (total, max)) in times.into_inner().unwrap() {
+        writeln!(stderr, "Python {stage}: {total} us total, {max} us max").unwrap();
+    }
 }
 
 #[test]
@@ -4177,15 +4187,17 @@ fn many_sums_of_a_long_list_end_somewhere() {
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
-    is_cheap_as(name, bytes, false)
+    is_cheap_as(name, bytes, false, None)
 }
 
 /// The same for a checkout.
 fn is_cheap_source(name: &str, bytes: &[u8]) -> String {
-    is_cheap_as(name, bytes, true)
+    is_cheap_as(name, bytes, true, None)
 }
 
-fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
+type ScanTimes = std::sync::Mutex<std::collections::BTreeMap<String, (u128, u128)>>;
+
+fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool, times: Option<&ScanTimes>) -> String {
     // Tests run beside each other, in one process or in many, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -4210,9 +4222,33 @@ fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     } else {
         command.arg(&path);
     }
+    if times.is_some() {
+        command.env("CBOM_MEASURE_PYTHON_TEST", "1");
+    }
     let ran = command.output();
     let (ran, took) = (ran.unwrap(), start.elapsed());
-    let said = String::from_utf8(ran.stderr).unwrap();
+    let mut said = String::from_utf8(ran.stderr).unwrap();
+    if let Some(times) = times {
+        let mut times = times.lock().unwrap();
+        let mut add = |stage, micros| {
+            let (total, max) = times.entry(stage).or_default();
+            *total += micros;
+            *max = (*max).max(micros);
+        };
+        add("scan".into(), took.as_micros());
+        said = said
+            .split_inclusive('\n')
+            .filter(|line| {
+                if let Some(record) = line.trim().strip_prefix("cbom-python-time ") {
+                    let (stage, micros) = record.split_once(' ').unwrap();
+                    add(stage.into(), micros.parse().unwrap());
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+    }
     assert!(ran.status.success(), "{name}: {said}");
     assert!(took < limit::seconds(30), "{name}: {took:?}");
     let size = fs::metadata(&out).unwrap().len();
