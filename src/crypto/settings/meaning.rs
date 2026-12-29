@@ -9,7 +9,8 @@ use super::{
     super::{
         algorithms::{curve, size, ssh, tls, Algorithm},
         checks::{self, Checks},
-        Cryptography, Evidence, File, Finding, Occurrence, WorkParameters, WorkValue, NO_SETTINGS,
+        Cryptography, Evidence, File, Finding, Occurrence, TlsVersions, WorkParameters, WorkValue,
+        NO_SETTINGS,
     },
     java,
     names::{self, Algorithms, Word},
@@ -40,7 +41,7 @@ pub(super) const OFFERED: &str = "names cryptography that is only used if the ot
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
 /// The longest list of ciphers that anyone writes is far shorter.
-const MAX_VALUE: usize = 16 << 10;
+pub(super) const MAX_VALUE: usize = 16 << 10;
 /// How much of a setting's name is shown.
 const MAX_SHOWN: usize = 200;
 
@@ -86,6 +87,20 @@ pub(super) struct Setting<'a> {
 
 pub(super) fn alone<'a>(_: &[&str]) -> Option<&'a str> {
     None
+}
+
+pub(super) fn ssl_protocol_version(word: &str, openssl: bool) -> Option<&'static str> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "sslv2" if !openssl => "SSL 2.0",
+        "sslv3" => "SSL 3.0",
+        "tlsv1" => "1.0",
+        "tlsv1.1" => "1.1",
+        "tlsv1.2" => "1.2",
+        "tlsv1.3" => "1.3",
+        "dtlsv1" if openssl => "DTLS 1.0",
+        "dtlsv1.2" if openssl => "DTLS 1.2",
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -407,7 +422,12 @@ impl Reader<'_, '_> {
 
     pub(super) fn set(&mut self, algorithms: &[Algorithm], symbol: &str, line: u32) {
         for algorithm in algorithms {
-            self.found(*algorithm, None, symbol, line, Evidence::Config);
+            if matches!(algorithm.name, "PBES1" | "PBES2") {
+                let place = self.place(symbol, line, Evidence::Config);
+                self.into.found_password_scheme(*algorithm, place);
+            } else {
+                self.found(*algorithm, None, symbol, line, Evidence::Config);
+            }
         }
     }
 
@@ -433,32 +453,42 @@ impl Reader<'_, '_> {
         self.into.found(tls(), None, place);
     }
 
-    pub(super) fn go_curves(&mut self, name: &str, value: &str, shown: &str, line: u32) -> bool {
-        let low = low(name);
-        if is_prose(&low) || is_secret(&low) {
-            return false;
-        }
-        let value = value.trim().trim_matches(['\'', '"']).trim();
-        let mut words = value
-            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ':'))
-            .filter(|word| !word.is_empty());
-        if words.next().and_then(names::go_curve).is_none()
-            || !words.all(|word| names::go_curve(word).is_some())
-        {
-            return false;
-        }
-        super::tls_groups::offers(self, value, shown, line);
-        true
-    }
-
-    pub(super) fn at_setting(&mut self, context: String, read: impl FnOnce(&mut Self)) {
+    pub(super) fn at_setting<T>(
+        &mut self,
+        context: String,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let full = match &self.caller {
             Some(caller) => format!("{context} in {caller}"),
             None => context,
         };
         let outer = self.caller.replace(full);
-        read(self);
+        let told = read(self);
         self.caller = outer;
+        told
+    }
+
+    pub(super) fn tls_versions(
+        &mut self,
+        symbol: &str,
+        line: u32,
+        versions: TlsVersions,
+    ) -> &mut Finding {
+        let place = self.place(symbol, line, Evidence::Config);
+        self.into.found_versions(place, versions)
+    }
+
+    pub(super) fn openssl_bound(&mut self, symbol: &str, line: u32, value: &str, minimum: bool) {
+        if let Some(version) = ssl_protocol_version(value, true) {
+            self.tls_versions(symbol, line, TlsVersions::bound(version, minimum))
+                .versions
+                .insert(version);
+        } else if value.eq_ignore_ascii_case("None") {
+            self.tls(symbol, line);
+        } else {
+            self.missed(symbol, line, if is_open(value) { CHOSEN } else { UNKNOWN });
+            self.tls_versions(symbol, line, TlsVersions::Conflict);
+        }
     }
 
     pub(super) fn named_group(
@@ -477,34 +507,48 @@ impl Reader<'_, '_> {
     }
 
     /// `name` is that of a setting or a command, never a value.
-    pub(super) fn missed(&mut self, name: &str, line: u32, reason: &str) {
-        self.missed_in(name, line, reason, false);
+    pub(super) fn missed(&mut self, name: &str, line: u32, reason: impl Into<Cow<'static, str>>) {
+        self.missed_in(name, line, reason.into(), false);
     }
 
-    pub(super) fn missed_at(&mut self, name: &str, line: u32, reason: &str) {
-        self.missed_in(name, line, reason, true);
+    pub(super) fn missed_at(
+        &mut self,
+        name: &str,
+        line: u32,
+        reason: impl Into<Cow<'static, str>>,
+    ) {
+        self.missed_in(name, line, reason.into(), true);
     }
 
-    fn missed_in(&mut self, name: &str, line: u32, reason: &str, distinct: bool) {
-        self.said += 1;
-        if let Some((limit, count)) = &mut self.reason_limit {
-            *count += 1;
-            if *count > *limit {
-                return;
-            }
+    fn missed_in(&mut self, name: &str, line: u32, reason: Cow<'static, str>, distinct: bool) {
+        if !self.reserve_reason() {
+            return;
         }
-        let line = self.at(line);
-        let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
-        let place = match &*name {
-            "" if line == 0 => self.file.path.to_owned(),
-            name if line == 0 => format!("{} ({name})", self.file.path),
-            "" => format!("{}:{line}", self.file.path),
-            name => format!("{}:{line} ({name})", self.file.path),
-        };
+        let place = self.reason_place(name, line);
         if distinct || self.reason_limit.is_some() {
             self.into.missed_at(&place, reason);
         } else {
             self.into.missed(&place, reason);
+        }
+    }
+
+    pub(super) fn reserve_reason(&mut self) -> bool {
+        self.said += 1;
+        if let Some((limit, count)) = &mut self.reason_limit {
+            *count += 1;
+            return *count <= *limit;
+        }
+        true
+    }
+
+    pub(super) fn reason_place(&self, name: &str, line: u32) -> String {
+        let line = self.at(line);
+        let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
+        match &*name {
+            "" if line == 0 => self.file.path.to_owned(),
+            name if line == 0 => format!("{} ({name})", self.file.path),
+            "" => format!("{}:{line}", self.file.path),
+            name => format!("{}:{line} ({name})", self.file.path),
         }
     }
 
@@ -639,9 +683,7 @@ impl Reader<'_, '_> {
             && (!specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
-            if !self.go_curves(name, value, &path.shown(name), line) {
-                self.unnamed(path, name, &leaf, value, line);
-            }
+            self.unnamed(path, name, &leaf, value, line);
             return;
         }
         let shown = path.shown(name);
@@ -817,9 +859,6 @@ impl Reader<'_, '_> {
             of: setting,
         };
         if self.by_own_name(&one) || self.by_name(&one) {
-            return;
-        }
-        if self.go_curves(setting.name, value, setting.shown, setting.line) {
             return;
         }
         // Any program that takes such a name means the algorithm.
@@ -1098,7 +1137,7 @@ impl Reader<'_, '_> {
         }
         let tls = self.found(tls(), None, shown, line, evidence);
         tls.suites.extend(suites);
-        for reason in &list.missed {
+        for &reason in &list.missed {
             self.missed(shown, line, reason);
         }
     }
@@ -1108,7 +1147,7 @@ impl Reader<'_, '_> {
     }
 
     pub(super) fn groups_of(&mut self, value: &str, shown: &str, line: u32) {
-        super::tls_groups::offers(self, value, shown, line);
+        super::tls_groups::offers(self, value, shown, line, false);
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`
@@ -1148,7 +1187,22 @@ impl Reader<'_, '_> {
         let Setting { shown, line, .. } = *one.of;
         // `TLS 1.2` is one, too.
         if let Some(version) = names::version(one.value, true) {
-            self.tls(shown, line).versions.insert(version);
+            let facts = match one.low {
+                "minprotocol"
+                | "minprotocolversion"
+                | "minimumprotocolversion"
+                | "tlsminversion"
+                | "sslminversion" => TlsVersions::bound(version, true),
+                "maxprotocol"
+                | "maxprotocolversion"
+                | "maximumprotocolversion"
+                | "tlsmaxversion"
+                | "sslmaxversion" => TlsVersions::bound(version, false),
+                _ => TlsVersions::Unseen,
+            };
+            self.tls_versions(shown, line, facts)
+                .versions
+                .insert(version);
             return true;
         }
         let mut is_left = false;

@@ -112,7 +112,7 @@ pub(in crate::crypto) fn read(
 }
 
 fn signed(into: &mut Cryptography, file: &File, algorithm: Algorithm, symbol: &str) {
-    into.found(algorithm, None, place(file, symbol));
+    into.found(algorithm.for_signature(), None, place(file, symbol));
 }
 
 fn crx(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
@@ -451,7 +451,7 @@ mod tests {
             };
             let mut into = Cryptography::new([]);
             let result = super::read(&mut into, &file, Format::Pkcs7);
-            let said: Vec<_> = into.unread.keys().cloned().collect();
+            let said: Vec<_> = into.unread.entries.keys().cloned().collect();
             (result, said)
         };
         let enough = (0..100 * bytes.len()).find(|work| read(*work).0.is_ok());

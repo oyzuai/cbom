@@ -24,6 +24,7 @@ pub mod join;
 mod links;
 mod packed;
 mod phar;
+pub mod rules;
 pub mod sarif;
 pub mod text;
 mod unpack;
@@ -34,7 +35,7 @@ use serde_json::Value;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// What this tool calls itself in everything it writes.
@@ -63,6 +64,9 @@ pub struct Budget {
     file: Cell<u64>,
     scan: Remaining,
     pub(crate) xpi_manifest: RefCell<Option<String>>,
+    pub(crate) disk_file: RefCell<Option<PathBuf>>,
+    aot_file: Cell<u64>,
+    aot: Option<Remaining>,
 }
 
 use std::sync::{
@@ -197,6 +201,7 @@ impl Remaining {
 /// Each file may take this much for each of its bytes, and a little to start.
 const WORK_PER_BYTE: u64 = 32;
 const WORK_PER_FILE: u64 = 16 << 20;
+const AOT_WORK: u64 = 2 << 30;
 
 pub const SPENT: &str = "asks for too much work, so not all of it was read";
 
@@ -206,15 +211,23 @@ impl Budget {
             file: Cell::new(0),
             scan: Remaining::new(scan, None),
             xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
+            aot_file: Cell::new(0),
+            aot: None,
         }
     }
 
     fn parallel(scan: u64, limits: Arc<Reached>) -> Self {
         Self {
-            file: Cell::new(0),
-            scan: Remaining::new(scan, Some(limits)),
-            xpi_manifest: RefCell::default(),
+            scan: Remaining::new(scan, Some(limits.clone())),
+            ..Self::new(scan)
         }
+        .with_aot(scan, limits)
+    }
+
+    fn with_aot(mut self, scan: u64, limits: Arc<Reached>) -> Self {
+        self.aot = Some(Remaining::new(scan.min(AOT_WORK), Some(limits)));
+        self
     }
 
     fn fork(&self) -> Self {
@@ -222,6 +235,9 @@ impl Budget {
             file: Cell::new(0),
             scan: self.scan.fork(),
             xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
+            aot_file: Cell::new(0),
+            aot: self.aot.as_ref().map(Remaining::fork),
         }
     }
 
@@ -229,9 +245,34 @@ impl Budget {
     fn of(work: usize) -> Self {
         Self {
             file: Cell::new(work as u64),
-            scan: Remaining::new(work as u64, None),
-            xpi_manifest: RefCell::default(),
+            aot_file: Cell::new(work as u64),
+            ..Self::new(work as u64)
         }
+    }
+
+    fn begin_aot(&self, work: usize) {
+        self.aot_file.set(work as u64);
+    }
+
+    fn spend_aot(&self, work: usize) -> Option<()> {
+        let work = work as u64;
+        let before = self.aot_file.get();
+        self.aot_file.set(before.saturating_sub(work));
+        if before <= work {
+            return None;
+        }
+        self.charge_aot(work)
+    }
+
+    fn charge_aot(&self, work: u64) -> Option<()> {
+        match &self.aot {
+            Some(aot) if work != 0 => (aot.take(work)? > 0).then_some(()),
+            _ => Some(()),
+        }
+    }
+
+    fn aot_spent(&self) -> u64 {
+        self.aot.as_ref().map_or(0, Remaining::spent)
     }
 
     fn begin(&self, bytes: usize) {
@@ -346,6 +387,10 @@ pub trait Detector {
     }
     /// The walk couldn't open this one.
     fn unread(&mut self, path: &str, reason: &str);
+    /// The walk couldn't open this one and has a fixed reason.
+    fn unread_fixed(&mut self, path: &str, reason: &'static str) {
+        self.unread(path, reason);
+    }
     fn finish(&mut self) -> Outcome;
     /// Supplemental results that are not findings of the detector.
     fn details(&mut self) -> Value {

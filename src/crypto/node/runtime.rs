@@ -64,9 +64,6 @@ fn version(program: &[u8]) -> Option<Version> {
 /// Whether a program is a Node.js, or has one in it, with OpenSSL built in. Where it
 /// takes the one of the system, that one decides what is offered.
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
-    if into.nodes.len() >= MOST {
-        return;
-    }
     let Some(version) = version(file.bytes) else {
         return;
     };
@@ -75,8 +72,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
     // What has BoringSSL calls that `OpenSSL 1.1.1 (compatible; BoringSSL)`.
     let has_openssl = AhoCorasick::new([mark(&THREE), mark(&FOUR)]);
     if has_openssl.is_ok_and(|names| names.is_match(file.bytes)) {
-        let path = || file.path.to_owned();
-        into.nodes.entry(version).or_insert_with(path);
+        if into.nodes.len() < MOST || into.nodes.contains_key(&version) {
+            let path = || file.path.to_owned();
+            into.nodes.entry(version).or_insert_with(path);
+        } else {
+            into.missed(file.path, "is one Node.js more than are looked at");
+        }
     }
 }
 

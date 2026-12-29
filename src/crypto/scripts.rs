@@ -491,7 +491,11 @@ fn report(
     function: Option<&'static str>,
     place: Occurrence,
 ) {
-    // A digest in a signature only digests.
+    let algorithm = if matches!(function, Some("sign" | "verify")) {
+        algorithm.for_signature()
+    } else {
+        algorithm
+    };
     let own = algorithm.only_function();
     into.found(algorithm, own.or(function), place);
 }
@@ -786,7 +790,7 @@ fn code(
         });
         kernel::look(into, file, tokens, usize::from(language == Language::Perl))?;
     }
-    for reason in &code.missed {
+    for &reason in &code.missed {
         into.missed(path, reason);
     }
     if is_page {

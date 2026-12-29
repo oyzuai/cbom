@@ -1,10 +1,16 @@
 //! The settings of nginx: a name, values, and `;` or a block in braces.
 
 use super::{
-    super::{checks::Checks, Evidence},
-    meaning::{alone, low, names_any, Reader, Setting, BROKEN, OPEN, UNKNOWN},
-    names,
+    super::{checks::Checks, Evidence, TlsVersions},
+    meaning::{
+        alone, is_open, low, names_any, ssl_protocol_version, Reader, Setting, BROKEN, CHOSEN,
+        LEFT, OPEN, TOO_MUCH, UNKNOWN,
+    },
+    names, tls_groups,
 };
+
+const MAX_DEPTH: usize = 200;
+const MAX_GROUP_SETTINGS: usize = 1 << 16;
 
 /// Whether a text is one, by its blocks or what it says of TLS. Where its name
 /// says so too, including others is enough.
@@ -70,9 +76,13 @@ const OTHERS: &[&str] = &[
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut words: Vec<String> = Vec::new();
-    let (mut line, mut start) = (1, 1);
+    let mut line = 1;
+    let mut start = (1, 0);
+    let mut last_version_line = None;
     let (mut row_at, mut column) = (0, 1);
-    let mut deep = 0_usize;
+    let mut blocks = vec![0];
+    let mut next_block = 0;
+    let mut groups = Groups::default();
     let mut letters = text.char_indices().peekable();
     while let Some((at, letter)) = letters.next() {
         match letter {
@@ -86,24 +96,38 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 let name = words.first().map_or("", String::as_str);
                 if letter == '{' && name.ends_with("_by_lua_block") {
                     // Where the code ends can only be told by reading it.
-                    return reader.missed(
+                    return groups.stop(
+                        reader,
                         name,
                         line,
                         "has Lua in it, which is not read yet, and neither is what follows",
                     );
                 }
-                directive(reader, &words, start, column);
+                let block = *blocks.last().expect("root block");
+                if letter != ';' || !groups.read(&words, start.0, column, block, blocks.len()) {
+                    directive(reader, &words, start, column, &mut last_version_line);
+                } else if groups.settings.len() == MAX_GROUP_SETTINGS {
+                    return groups.stop(reader, "", start.0, TOO_MUCH);
+                }
                 words.clear();
                 match letter {
-                    '{' => deep += 1,
-                    '}' if deep == 0 => return reader.missed("", line, BROKEN),
-                    '}' => deep -= 1,
+                    '{' if blocks.len() == MAX_DEPTH => {
+                        return groups.stop(reader, "", line, TOO_MUCH);
+                    }
+                    '{' => {
+                        next_block += 1;
+                        blocks.push(next_block);
+                    }
+                    '}' if blocks.len() == 1 => return groups.stop(reader, "", line, BROKEN),
+                    '}' => {
+                        blocks.pop();
+                    }
                     _ => {}
                 }
             }
             _ => {
                 if words.is_empty() {
-                    start = line;
+                    start = (line, at);
                     column = at - row_at + 1;
                 }
                 let mut word = String::new();
@@ -140,17 +164,153 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     letters.next();
                 }
                 if !closed {
-                    return reader.missed("", start, BROKEN);
+                    return groups.stop(reader, "", start.0, BROKEN);
                 }
                 words.push(variables(&word));
                 debug_assert!(at < text.len());
             }
         }
     }
-    if !words.is_empty() || deep > 0 {
-        directive(reader, &words, start, column);
-        reader.missed("", line, BROKEN);
+    if !words.is_empty() || blocks.len() > 1 {
+        directive(reader, &words, start, column, &mut last_version_line);
+        return groups.stop(reader, "", line, BROKEN);
     }
+    groups.tell(reader, true);
+}
+
+const UPSTREAM_SSL: &[&str] = &["proxy_ssl", "grpc_ssl", "uwsgi_ssl", "zone_sync_ssl"];
+
+fn ssl_name(name: &str) -> (&str, Option<usize>) {
+    let upstream = UPSTREAM_SSL
+        .iter()
+        .position(|start| name.starts_with(start));
+    let base = upstream.map_or(name, |at| &name[UPSTREAM_SSL[at].len() - 3..]);
+    (base, upstream)
+}
+
+#[derive(Default)]
+struct Groups {
+    settings: Vec<GroupSetting>,
+    depths: [usize; 5],
+    command_depths: [usize; 5],
+    inherited: [bool; 5],
+    includes: bool,
+}
+
+struct GroupSetting {
+    block: usize,
+    family: usize,
+    depth: usize,
+    command: bool,
+    valid: bool,
+    name: String,
+    value: String,
+    line: u32,
+    column: usize,
+}
+
+impl Groups {
+    fn read(
+        &mut self,
+        words: &[String],
+        line: u32,
+        column: usize,
+        block: usize,
+        depth: usize,
+    ) -> bool {
+        let Some((name, values)) = words.split_first() else {
+            return false;
+        };
+        let (base, upstream) = ssl_name(name);
+        let family = upstream.map_or(0, |at| at + 1);
+        if base == "include" {
+            self.includes |= !own_include(&values.join(" "));
+        }
+        if base == "ssl_conf_command" {
+            self.command_depths[family] = self.command_depths[family].max(depth);
+        }
+        let (name, values, command) = match (base, values.split_first()) {
+            ("ssl_ecdh_curve", _) => (name, values, false),
+            ("ssl_conf_command", Some((name, values))) if tls_groups::is_openssl_command(name) => {
+                (name, values, true)
+            }
+            _ => return false,
+        };
+        self.inherited[family] |= self.depths[family] != 0 && self.depths[family] != depth;
+        self.depths[family] = depth;
+        self.settings.push(GroupSetting {
+            block,
+            family,
+            depth,
+            command,
+            valid: values.len() == 1,
+            name: name.clone(),
+            value: values.join(" "),
+            line,
+            column,
+        });
+        true
+    }
+
+    fn stop(self, reader: &mut Reader, name: &str, line: u32, reason: &'static str) {
+        self.tell(reader, false);
+        reader.missed(name, line, reason);
+    }
+
+    fn tell(mut self, reader: &mut Reader, complete: bool) {
+        self.settings
+            .sort_by_key(|setting| (setting.block, setting.family, setting.command));
+        for settings in self
+            .settings
+            .chunk_by(|a, b| a.block == b.block && a.family == b.family)
+        {
+            let (last, earlier) = settings.split_last().expect("nonempty block settings");
+            let duplicates = settings.get(1).is_some_and(|setting| !setting.command);
+            let uncertain = self.includes
+                || self.inherited[last.family]
+                || last.command && last.depth < self.command_depths[last.family];
+            if duplicates {
+                reader.missed(&last.name, last.line, BROKEN);
+            } else if uncertain {
+                reader.missed(
+                    &last.name,
+                    last.line,
+                    "leaves nginx groups to the surrounding configuration",
+                );
+            }
+            let mut valid = true;
+            for setting in earlier {
+                valid &= setting.tell(reader, false);
+            }
+            last.tell(reader, complete && valid && !duplicates && !uncertain);
+        }
+    }
+}
+
+impl GroupSetting {
+    fn tell(&self, reader: &mut Reader, selected: bool) -> bool {
+        reader.at_setting(format!("column {}", self.column), |reader| {
+            if !self.valid {
+                reader.missed(&self.name, self.line, BROKEN);
+                false
+            } else if !self.command && self.value == "auto" {
+                reader.group_setting(&self.name, self.line);
+                if selected {
+                    reader.missed(&self.name, self.line, LEFT);
+                }
+                true
+            } else if selected {
+                tls_groups::offers(reader, &self.value, &self.name, self.line, true);
+                true
+            } else {
+                tls_groups::openssl_inventory(reader, &self.value, &self.name, self.line)
+            }
+        })
+    }
+}
+
+fn own_include(value: &str) -> bool {
+    OWN_FILES.contains(&value.rsplit('/').next().unwrap_or(value))
 }
 
 /// The word with a mark for each variable, which nginx only knows when it runs.
@@ -170,14 +330,18 @@ fn variables(word: &str) -> String {
     out
 }
 
-fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
+fn directive(
+    reader: &mut Reader,
+    words: &[String],
+    (line, offset): (u32, usize),
+    column: usize,
+    last_version_line: &mut Option<u32>,
+) {
     let Some((name, values)) = words.split_first() else {
         return;
     };
     // The same settings exist for the connections to other servers.
-    let own = ["proxy_ssl", "grpc_ssl", "uwsgi_ssl", "zone_sync_ssl"];
-    let own = own.iter().find(|start| name.starts_with(*start));
-    let base = own.map_or(name.as_str(), |start| &name[start.len() - 3..]);
+    let (base, own) = ssl_name(name);
     let value = values.join(" ");
     let mut setting = |name: &str, value: &str| {
         let setting = Setting {
@@ -200,15 +364,53 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
     };
     match base {
         "include" => {
-            let file = value.rsplit('/').next().unwrap_or(&value);
-            if !OWN_FILES.contains(&file) {
+            if !own_include(&value) {
                 reader.includes(&value, line);
             }
         }
-        "ssl_protocols" | "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
+        "ssl_protocols" => {
+            let mut list = Vec::new();
+            let mut complete = !values.is_empty();
+            for word in values {
+                match ssl_protocol_version(word, false) {
+                    Some(version) => list.push(version),
+                    _ => {
+                        complete = false;
+                        reader.missed(name, line, if is_open(word) { CHOSEN } else { UNKNOWN });
+                    }
+                }
+            }
+            if values.is_empty() {
+                reader.missed(name, line, BROKEN);
+            }
+            let facts = if complete {
+                TlsVersions::list(list.iter().copied())
+            } else {
+                TlsVersions::Conflict
+            };
+            let symbol = version_symbol(name, reader.at(line), offset, last_version_line);
+            reader
+                .tls_versions(&symbol, line, facts)
+                .versions
+                .extend(list);
+        }
+        "ssl_ciphers" => setting(name, &value),
+        "ssl_ecdh_curve" => reader.missed(name, line, BROKEN),
         "ssl_conf_command" => {
-            if let Some((command, value)) = values.split_first() {
-                setting(command, &value.join(" "));
+            if let Some((command, args)) = values.split_first() {
+                let command_name = command.to_ascii_lowercase();
+                if tls_groups::is_openssl_command(command) {
+                    reader.missed(command, line, BROKEN);
+                } else if matches!(command_name.as_str(), "minprotocol" | "maxprotocol") {
+                    let value = if let [arg] = args { arg.as_str() } else { "" };
+                    let symbol =
+                        version_symbol(command, reader.at(line), offset, last_version_line);
+                    reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
+                } else {
+                    setting(command, &args.join(" "));
+                }
+            } else {
+                reader.missed(name, line, BROKEN);
             }
         }
         "ssl_certificate" | "ssl_certificate_key" => {
@@ -241,6 +443,9 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
         "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("off") => {
             reader.checked(Checks::Off, name, line, Evidence::Config);
         }
+        "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("on") => {
+            reader.checked(Checks::On, name, line, Evidence::Config);
+        }
         "secure_link_md5" => {
             for md5 in names::algorithms("MD5").unwrap_or_default() {
                 reader.found(md5, None, name, line, Evidence::Config);
@@ -249,7 +454,6 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
         // They say how it is used, and not what.
         _ if base == "ssl" || HOW.iter().any(|start| base.starts_with(start)) => {}
         _ if OTHERS.contains(&base) => {}
-        _ if reader.go_curves(name, &value, name, line) => {}
         _ => {
             let is_named =
                 |value: &String| names_any(value) && !super::meaning::is_place(&low(name), value);
@@ -257,6 +461,14 @@ fn directive(reader: &mut Reader, words: &[String], line: u32, column: usize) {
                 reader.missed(name, line, UNKNOWN);
             }
         }
+    }
+}
+
+fn version_symbol(name: &str, line: u32, offset: usize, last_line: &mut Option<u32>) -> String {
+    if last_line.replace(line) == Some(line) {
+        format!("{name} (byte {offset})")
+    } else {
+        name.to_owned()
     }
 }
 

@@ -147,10 +147,32 @@ fn oid(content: &[u8]) -> Option<String> {
 }
 
 fn bits(number: &[u8]) -> Option<&'static str> {
+    size(bit_length(number)?)
+}
+
+pub(super) fn bit_length(number: &[u8]) -> Option<i32> {
     let zeros = number.iter().take_while(|byte| **byte == 0).count();
     let number = &number[zeros..];
     let first = number.first()?;
-    size(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+    Some(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+}
+
+/// An RSA public key in PKCS #1 or SubjectPublicKeyInfo form.
+pub(super) fn rsa_public_bits(bytes: &[u8]) -> Option<i32> {
+    let mut fields = Der(Der(bytes).only(SEQUENCE)?);
+    if let Some(header) = fields.optional(SEQUENCE) {
+        let mut header = Der(header);
+        if oid(header.of(OID)?)?.as_str() != "1.2.840.113549.1.1.1"
+            || !(header.0.is_empty() || header.0 == [5, 0])
+        {
+            return None;
+        }
+        let public = fields.only(BITS)?.strip_prefix(&[0])?;
+        fields = Der(Der(public).only(SEQUENCE)?);
+    }
+    let modulus = fields.of(INTEGER)?;
+    bit_length(fields.only(INTEGER)?)?;
+    bit_length(modulus)
 }
 
 /// A curve by its number.
@@ -627,20 +649,42 @@ fn sec1_key(key: &mut Der, parameters: &[u8]) -> Option<Fingerprint> {
 }
 
 /// A private key behind a password.
-fn encrypted_key(der: &[u8]) -> Option<Algorithm> {
+fn encrypted_key(der: &[u8]) -> Option<[Option<Algorithm>; 3]> {
     let mut key = Der(der).sequence()?;
     let id = key.sequence()?.of(OID).and_then(oid)?;
     key.of(OCTETS)?;
     scheme(&id)
 }
 
-fn scheme(id: &str) -> Option<Algorithm> {
-    match id {
-        "1.2.840.113549.1.5.13" => named("PBES2"),
-        _ if id.starts_with("1.2.840.113549.1.5.") => named("PBES1"),
-        _ if id.starts_with("1.2.840.113549.1.12.1.") => named("PBES1"),
-        _ => None,
-    }
+fn scheme(id: &str) -> Option<[Option<Algorithm>; 3]> {
+    let (hash, cipher, bits) = match id {
+        "1.2.840.113549.1.5.13" => return Some([named("PBES2"), None, None]),
+        // PKCS #5 (RFC 8018, A.3) and PKCS #12 (RFC 7292, C).
+        "1.2.840.113549.1.5.1" => ("MD2", "DES-CBC", None),
+        "1.2.840.113549.1.5.3" => ("MD5", "DES-CBC", None),
+        "1.2.840.113549.1.5.4" => ("MD2", "RC2-CBC", None),
+        "1.2.840.113549.1.5.6" => ("MD5", "RC2-CBC", None),
+        "1.2.840.113549.1.5.10" => ("SHA-1", "DES-CBC", None),
+        "1.2.840.113549.1.5.11" => ("SHA-1", "RC2-CBC", None),
+        "1.2.840.113549.1.12.1.1" => ("SHA-1", "RC4", Some("128")),
+        "1.2.840.113549.1.12.1.2" => ("SHA-1", "RC4", Some("40")),
+        "1.2.840.113549.1.12.1.3" => ("SHA-1", "3DES-CBC", None),
+        "1.2.840.113549.1.12.1.4" => ("SHA-1", "3DES-CBC", None),
+        "1.2.840.113549.1.12.1.5" => ("SHA-1", "RC2-CBC", Some("128")),
+        "1.2.840.113549.1.12.1.6" => ("SHA-1", "RC2-CBC", Some("40")),
+        _ if id.starts_with("1.2.840.113549.1.5.") || id.starts_with("1.2.840.113549.1.12.1.") => {
+            return Some([None; 3]);
+        }
+        _ => return None,
+    };
+    let (base, mode) = cipher
+        .strip_suffix("-CBC")
+        .map_or((cipher, ""), |base| (base, "cbc"));
+    Some([
+        named("PBES1"),
+        named(hash),
+        named(base).map(|algorithm| algorithm.in_mode(mode).with(bits)),
+    ])
 }
 
 fn place(file: &File, symbol: &str) -> Occurrence {
@@ -753,7 +797,10 @@ fn save_key(
         }
         key.encrypted |= encrypted;
         key.clear |= !encrypted;
-        if !key.places.add(at, Checks::Unseen, &mut into.kept) {
+        if !key
+            .places
+            .add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet)
+        {
             into.missed(path, MORE_PLACES);
         }
     }
@@ -866,8 +913,19 @@ fn known_key(
     }
 }
 
-fn locked_key(into: &mut Cryptography, file: &File, scheme: Algorithm, position: Position) {
-    into.found(scheme, None, place(file, "private-key"));
+fn locked_key(
+    into: &mut Cryptography,
+    file: &File,
+    scheme: [Option<Algorithm>; 3],
+    position: Position,
+) {
+    let [scheme, hash, cipher] = scheme;
+    if let Some(algorithm) = scheme {
+        into.found_password_scheme(algorithm, place(file, "private-key"));
+    }
+    for algorithm in [hash, cipher].into_iter().flatten() {
+        into.found(algorithm, None, place(file, "private-key"));
+    }
     key(into, file, "Encrypted", "private-key", true, None, position);
     into.missed(file.path, "has a private key behind a password");
 }
@@ -928,7 +986,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
     match &certificate.signature {
         Ok(algorithms) => {
             for algorithm in algorithms {
-                into.found(*algorithm, None, at.clone());
+                into.found(algorithm.for_signature(), None, at.clone());
             }
         }
         Err(id) => unknown(into, file, id),
@@ -937,7 +995,7 @@ pub(super) fn certificate(into: &mut Cryptography, file: &File, der: &[u8]) -> b
         .certificates
         .entry(fingerprint)
         .or_insert_with(|| (certificate, Places::default()));
-    if !places.add(at, Checks::Unseen, &mut into.kept) {
+    if !places.add(at, Checks::Unseen, &mut into.kept, &mut into.dotnet) {
         into.missed(file.path, MORE_PLACES);
     }
     true

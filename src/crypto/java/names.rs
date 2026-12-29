@@ -122,7 +122,7 @@ pub(super) fn says_enough(part: &str) -> bool {
 }
 
 /// What a name means to the class that is asked for it. A signature names two.
-pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
+pub(in crate::crypto) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
     let upper = name.to_ascii_uppercase();
     let one = |name: &str| named(name).into_iter().collect::<Vec<_>>();
     if matches!(
@@ -189,7 +189,10 @@ pub(super) fn meaning(on: &str, name: &str) -> Vec<Algorithm> {
         "Tink" => tink_template(name).into_iter().collect(),
         "MessageDigest" | "Digest" => hash(name).into_iter().collect(),
         "SSLContext" if upper.starts_with("TLS") || upper.starts_with("SSL") => vec![tls()],
-        "Signature" => signature(&upper),
+        "Signature" => signature(&upper)
+            .into_iter()
+            .map(Algorithm::for_signature)
+            .collect(),
         "NamedGroup" => match curve(name) {
             Some(parameter) => named("ECDH")
                 .map(|algorithm| algorithm.with(Some(parameter)))
@@ -364,17 +367,86 @@ pub(super) fn tink_template(name: &str) -> Option<Algorithm> {
     named(known).map(|algorithm| algorithm.with(bits))
 }
 
+fn pbe_cipher_name(upper: &str) -> &str {
+    let suffix = if upper.contains("RC4") {
+        "/ECB/NOPADDING"
+    } else {
+        "/CBC/PKCS5PADDING"
+    };
+    upper.strip_suffix(suffix).unwrap_or(upper)
+}
+
+pub(super) fn standard_pbes2(on: &str, name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let algorithm = if on == "Cipher" {
+        pbe_cipher_name(&upper)
+    } else {
+        &upper
+    };
+    algorithm
+        .strip_prefix("PBEWITHHMAC")
+        .and_then(|parts| parts.split_once("AND"))
+        .is_some_and(|(hash, cipher)| {
+            matches!(
+                hash,
+                "SHA1" | "SHA224" | "SHA256" | "SHA384" | "SHA512" | "SHA512/224" | "SHA512/256"
+            ) && matches!(cipher, "AES_128" | "AES_256")
+        })
+}
+
 fn password(upper: &str) -> Vec<Algorithm> {
     // PBEWithHmacSHA256AndAES_128 is the second scheme of PKCS #5.
-    let scheme = if upper.contains("HMAC") {
+    let scheme = if upper.starts_with("PBEWITHHMAC") {
         "PBES2"
     } else {
         "PBES1"
     };
-    named(scheme).into_iter().collect()
+    let named_parts = upper
+        .strip_prefix("PBEWITH")
+        .and_then(|tail| tail.split_once("AND"));
+    let parts = match named_parts {
+        Some((hash_name @ ("MD2" | "MD5" | "SHA1"), "DES" | "DES-CBC")) => [
+            hash(hash_name),
+            named("DES").map(|cipher| cipher.in_mode("cbc")),
+        ],
+        Some((hash_name @ ("MD2" | "MD5" | "SHA1"), "RC2" | "RC2-CBC")) => [
+            hash(hash_name),
+            named("RC2").map(|cipher| cipher.in_mode("cbc")),
+        ],
+        Some((
+            "SHA" | "SHA1",
+            "DESEDE" | "TRIPLEDES" | "2KEYTRIPLEDES" | "3KEYTRIPLEDES" | "2-KEYTRIPLEDES-CBC"
+            | "3-KEYTRIPLEDES-CBC",
+        )) => [
+            hash("SHA-1"),
+            named("3DES").map(|cipher| cipher.in_mode("cbc")),
+        ],
+        Some(("SHA" | "SHA1", cipher)) => {
+            let cipher = match cipher {
+                "RC4_40" | "40BITRC4" => named("RC4").map(|cipher| cipher.with(Some("40"))),
+                "RC4_128" | "128BITRC4" => named("RC4").map(|cipher| cipher.with(Some("128"))),
+                "RC2_40" | "40BITRC2" | "40BITRC2-CBC" => {
+                    named("RC2").map(|cipher| cipher.in_mode("cbc").with(Some("40")))
+                }
+                "RC2_128" | "128BITRC2" | "128BITRC2-CBC" => {
+                    named("RC2").map(|cipher| cipher.in_mode("cbc").with(Some("128")))
+                }
+                _ => None,
+            };
+            [cipher.and_then(|_| hash("SHA-1")), cipher]
+        }
+        _ => [None, None],
+    };
+    named(scheme)
+        .into_iter()
+        .chain(parts.into_iter().flatten())
+        .collect()
 }
 
 fn cipher(upper: &str) -> Vec<Algorithm> {
+    if upper.starts_with("PBE") {
+        return password(pbe_cipher_name(upper));
+    }
     let mut parts = upper.split('/');
     let (name, mode) = (parts.next().unwrap_or_default(), parts.next());
     let padding = parts.next().unwrap_or_default();
@@ -408,7 +480,6 @@ fn cipher(upper: &str) -> Vec<Algorithm> {
         ("RSA", _) if padding == "PKCS1PADDING" => "RSAES-PKCS1",
         ("RSA", _) => "RSA",
         ("CHACHA20-POLY1305", _) => "ChaCha20-Poly1305",
-        (other, _) if other.starts_with("PBE") => return password(other),
         (other, mode) => {
             let mode = mode.map(|mode| mode.trim_end_matches(char::is_numeric).to_lowercase());
             return meaning("", other)
@@ -430,8 +501,16 @@ fn cipher(upper: &str) -> Vec<Algorithm> {
 
 /// The padding a cipher is asked for, in the words of CycloneDX.
 pub(super) fn padding(name: &str) -> Option<&'static str> {
-    let padding = name.split('/').nth(2)?.to_ascii_uppercase();
-    Some(match padding.as_str() {
+    let upper = name.to_ascii_uppercase();
+    let padding = if upper.starts_with("PBE") {
+        upper
+            .strip_prefix(pbe_cipher_name(&upper))?
+            .rsplit_once('/')?
+            .1
+    } else {
+        upper.split('/').nth(2)?
+    };
+    Some(match padding {
         "NOPADDING" => "raw",
         // What Java calls PKCS5 is PKCS7 for ciphers with larger blocks.
         "PKCS5PADDING" | "PKCS7PADDING" => "pkcs7",

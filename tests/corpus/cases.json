@@ -1,5 +1,39 @@
 {
   "planted": {
+    "aot-dotnet-linux": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-384", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-512", "kind": "digest", "evidence": "linked"}
+    ],
+    "aot-layout": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "aot-dotnet-runtime": [
+      {"name": "SHA-1", "kind": "digest", "evidence": "linked"}
+    ],
+    "aot-library-name": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "library-name"}
+    ],
+    "dnssec": [
+      {"name": "RSASSA-PKCS1-1024", "kind": "signature", "evidence": "config"},
+      {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "config"},
+      {"name": "ECDSA-P-256", "kind": "signature", "evidence": "config"},
+      {"name": "Ed25519", "kind": "signature", "evidence": "config"},
+      {"name": "SHA-1", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-384", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-512", "kind": "digest", "evidence": "config"},
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
+    ],
+    "bind-tsig": [
+      {"name": "HMAC-MD5", "kind": "digest", "evidence": "config"},
+      {"name": "HMAC-MD5 secret key", "kind": "private key", "evidence": "config"}
+    ],
     "cipher-marks": [
       {"name": "ChaCha20", "kind": "cipher", "evidence": "linked"},
       {"name": "Salsa20", "kind": "cipher", "evidence": "linked"},
@@ -28,6 +62,9 @@
     ],
     "real-jvm-des": [{"name": "DES-ECB", "kind": "cipher"}],
     "real-jvm-p192": [{"name": "EC-P-192", "kind": "signature"}],
+    "dotnet-library-calls": [
+      {"name": "bcrypt", "kind": "password"}
+    ],
     "java-library-calls": [
       {"name": "bcrypt", "kind": "password"},
       {"name": "SHA-256", "kind": "digest"},
@@ -3790,6 +3827,34 @@
   },
   "cases": [
     {
+      "artifact": "db.dnssec-example",
+      "stack": "DNSSEC",
+      "shape": "Zone",
+      "planted": ["dnssec"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-dns.zone",
+      "stack": "DNSSEC",
+      "shape": "Unsigned zone",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-dnssec.conf",
+      "stack": "DNSSEC",
+      "shape": "BIND key",
+      "planted": ["bind-tsig"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-dnssec.conf",
+      "stack": "DNSSEC",
+      "shape": "BIND without keys",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
       "artifact": "linux-kernel-source.tar",
       "stack": "Linux kernel cryptography",
       "shape": "C, C++, Rust, Go and Python sources using AF_ALG",
@@ -4251,6 +4316,34 @@
         "names cryptography, and a variable or template chooses which when it is used",
         "runs a command that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "dotnet-library-calls.zip",
+      "stack": "C#",
+      "shape": "Aliased, static-imported and qualified calls of external libraries",
+      "planted": ["dotnet-library-calls"],
+      "coverage": "partial",
+      "source": true,
+      "unread": [
+        "uses an unknown cryptography library: Example.Unlisted.Jwt",
+        "uses an unknown cryptography library: Example.Vendor.Cryptography.Tool",
+        "uses Sodium.Utilities, whose cryptography is not known"
+      ]
+    },
+    {
+      "artifact": "dotnet-library-calls.dll",
+      "stack": "Third-party .NET cryptography calls",
+      "shape": "Compiler-built assembly calling the BCrypt package",
+      "planted": ["dotnet-library-calls"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "dotnet-library-clean.zip",
+      "stack": "C#",
+      "shape": "A checkout calls its own type in a cryptography-named namespace",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "java-newer-algorithms.zip",
@@ -5702,7 +5795,8 @@
       "planted": [
         "node"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5715,7 +5809,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5747,7 +5842,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       },
@@ -7475,6 +7571,81 @@
         "SHA-256": "What the signature uses",
         "SHA-512": "What the signature uses"
       }
+    },
+    {
+      "artifact": "aot-layout-dotnet-linux",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with no sections",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-windows.exe",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT PE layout model with a CNG import and a frozen string",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "aot-layout-graal-linux",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with no sections",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-windows.exe",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM PE layout model with a heap section",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "names a cryptography package in its GraalVM SBOM"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-clean",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-clean",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": ".NET 10.0.1 Native AOT, Linux x86-64",
+      "planted": ["aot-dotnet-linux"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own", "can load"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-clean.zst",
+      "stack": "Compiled ahead",
+      "shape": "Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64",
+      "planted": ["aot-dotnet-runtime"],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "graal-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM 25.0.1 Native Image with SBOM, Linux x86-64",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "has code of its own", "can load cryptography when it runs"]
     },
     {"artifact": "secret-generators-planted.zip", "stack": "Generators used for secrets", "shape": "Source ZIP", "planted": ["secret-generator-mt@example.py", "secret-generator-math@example.js", "secret-generator-math@example.ts", "secret-generator-mt@example.php", "secret-generator-mt@example.rb"], "coverage": "covered"},
     {"artifact": "secret-generators-clean.zip", "stack": "Generators used for secrets", "shape": "Clean source ZIP", "planted": [], "coverage": "covered"}
