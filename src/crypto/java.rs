@@ -353,8 +353,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         Evidence::OwnCall
     };
     runtime::compiled(into, file);
-    let mut reader = Reading::new(file, &class, evidence, None);
+    let password = PasswordFacts::default();
+    let mut reader = Reading::new(file, &class, evidence, None, &password);
     reader.declare(&mut into.java.program);
+    let mut recipes = None;
     let mut complete = class.bindings_valid().ok_or(SPENT)?;
     if !complete {
         into.missed(file.path, dispatch::DYNAMIC);
@@ -364,16 +366,18 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let Some(code) = &method.code else { continue };
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
             Some(flow) => {
-                if reader.recipes.get().is_none() {
+                if recipes.is_none() {
                     file.budget.spend(flow.calls.len()).ok_or(SPENT)?;
                     if flow.calls.values().any(|call| reader.needs_recipes(call)) {
-                        reader.recipes.get_or_init(|| reader.recipes());
+                        recipes = Some(reader.recipes());
                     }
                 }
                 legacy.see(&class, method, &flow).ok_or(SPENT)?;
                 let calls = dispatch::Calls::read(into, file, &class, method, &flow, &mut legacy)
                     .ok_or(SPENT)?;
                 let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
+                let mut reader = Reading::new(file, &class, evidence, None, &password);
+                reader.recipes = recipes.as_deref().unwrap_or_default();
                 reader.method = method.name;
                 let ways = |stops: &[u32]| ways_past(stops, code, file.budget);
                 reader.unchecked(into, method, code, &flow, ways);
@@ -386,7 +390,6 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         }
     }
     legacy.finish(into, file).ok_or(SPENT)?;
-    reader.method = "";
     let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);
@@ -613,7 +616,8 @@ fn read_classes(
             false => Evidence::OwnCall,
         };
         class.named.handles = std::mem::take(&mut handles);
-        let mut reader = Reading::new(file, &class, evidence, libraries);
+        let password = PasswordFacts::default();
+        let mut reader = Reading::new(file, &class, evidence, libraries, &password);
         reader.declare(&mut into.java.program);
         let mut names = dex::Names::new(libraries);
         let mut complete = true;
@@ -643,7 +647,7 @@ fn read_classes(
         class.named.texts = names.texts.into_iter().collect();
         class.named.classes = names.classes.into_iter().collect();
         class.named.constants = names.constants.into_iter().collect();
-        let mut reader = Reading::new(file, &class, evidence, libraries);
+        let mut reader = Reading::new(file, &class, evidence, libraries, &password);
         reader.choices(into);
         reader.classes(into);
         reader.written_out(into, &table).ok_or(SPENT)?;
@@ -689,7 +693,8 @@ pub(super) fn choices_outside<'a>(
     texts: impl Iterator<Item = &'a str>,
 ) {
     let class = Class::outside(file.budget);
-    let reader = Reading::new(file, &class, Evidence::LibraryName, None);
+    let password = PasswordFacts::default();
+    let reader = Reading::new(file, &class, Evidence::LibraryName, None, &password);
     for text in texts.filter(|text| text.len() < 64) {
         if !reader.choice(into, text) {
             return;
@@ -1381,6 +1386,12 @@ fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
     })
 }
 
+#[derive(Default)]
+struct PasswordFacts {
+    factories: OnceCell<BTreeMap<String, Option<Algorithm>>>,
+    open_prf: OnceCell<bool>,
+}
+
 /// Reads one class.
 struct Reading<'a, 'b> {
     file: &'b File<'b>,
@@ -1393,9 +1404,8 @@ struct Reading<'a, 'b> {
     /// How many texts are being put together out of each other.
     depth: Cell<usize>,
     /// The parts of the class's texts that have marks for others in them.
-    recipes: OnceCell<Vec<&'a str>>,
-    password_factories: OnceCell<BTreeMap<&'a str, Option<Algorithm>>>,
-    open_password_prf: OnceCell<bool>,
+    recipes: &'b [&'a str],
+    password: &'b PasswordFacts,
 }
 
 /// Texts that are put together out of others that are put together are followed
@@ -1464,6 +1474,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         class: &'b Class<'a>,
         evidence: Evidence,
         libraries: Option<&'b Libraries<'b>>,
+        password: &'b PasswordFacts,
     ) -> Self {
         Self {
             libraries,
@@ -1472,9 +1483,8 @@ impl<'a, 'b> Reading<'a, 'b> {
             evidence,
             method: "",
             depth: Cell::new(0),
-            recipes: OnceCell::new(),
-            password_factories: OnceCell::new(),
-            open_password_prf: OnceCell::new(),
+            recipes: &[],
+            password,
         }
     }
 
@@ -2012,7 +2022,7 @@ impl<'a, 'b> Reading<'a, 'b> {
             if let Some(parts) = self.own_parts(call) {
                 return Some(parts);
             }
-            let recipes = self.recipes.get().map_or(&[][..], Vec::as_slice);
+            let recipes = self.recipes;
             // Whoever has nothing left to spend says so by itself.
             let is_paid = self.file.budget.spend(recipes.len()).is_some();
             return Some(recipes.iter().copied().filter(|_| is_paid).collect());
@@ -2255,7 +2265,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
     }
 
-    fn factory_fields(&self) -> BTreeMap<&'a str, Option<Algorithm>> {
+    fn factory_fields(&self) -> BTreeMap<String, Option<Algorithm>> {
         let mut fields = BTreeMap::new();
         if self.class.constants.is_empty() {
             return fields;
@@ -2291,7 +2301,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 {
                     let algorithm = self.factory_algorithm(&flow, value, false, 3);
                     fields
-                        .entry(*field)
+                        .entry((*field).to_owned())
                         .and_modify(|prior| {
                             if *prior != algorithm {
                                 *prior = None;
@@ -2321,9 +2331,10 @@ impl<'a, 'b> Reading<'a, 'b> {
                 if *kind != "Ljavax/crypto/SecretKeyFactory;" {
                     return None;
                 }
-                self.password_factories
+                self.password
+                    .factories
                     .get_or_init(|| self.factory_fields())
-                    .get(field)
+                    .get(*field)
                     .copied()
                     .flatten()
             }
@@ -2365,7 +2376,7 @@ impl<'a, 'b> Reading<'a, 'b> {
     }
 
     fn class_changes_password_prf(&self) -> bool {
-        *self.open_password_prf.get_or_init(|| {
+        *self.password.open_prf.get_or_init(|| {
             let budget = self.file.budget;
             if budget.spend(self.class.constants.len()).is_none() {
                 return true;
