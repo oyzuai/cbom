@@ -459,7 +459,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     let mut names = names.into_iter().filter(|entry| entry.has_content);
     let mut first = 0;
-    'folders: for (index, files) in streams.files.iter().enumerate() {
+    for (index, files) in streams.files.iter().enumerate() {
         // Each folder starts at its own packed offset. Keep consuming its names
         // after a failure so the next folder still gets the right files.
         let failed = |out: &mut dyn Out| -> io::Result<_> {
@@ -485,7 +485,13 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                 Err(reason) => out.missed("(file without a name)", reason),
             }
         }
+        // Rewind only for the first oversized 7z in each solid stream.
+        // Restarting separately for every sibling could cost quadratic work.
+        let mut replayed = false;
+        let mut offset = 0u64;
         for size in files {
+            let prefix = offset;
+            offset = offset.checked_add(*size).ok_or_else(damaged)?;
             let (name, is_link) = names.next().map_or_else(
                 || ("(file without a name)".into(), false),
                 |entry| (entry.name, entry.is_link),
@@ -500,12 +506,14 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             let mut file = Exactly(stream, *size);
             let read = if is_link {
                 super::link(&name, &mut file, out)
-            } else if files.len() == 1 && *size >= START && *size > out.whole_limit() {
+            } else if !replayed && *size >= START && *size > out.whole_limit() {
                 let mut head = [0; START as usize];
                 if let Err(error) = file.read_exact(&mut head) {
                     Err(error)
                 } else if head.starts_with(MARK) {
+                    replayed = true;
                     let replay = Replay {
+                        prefix,
                         head,
                         size: *size,
                         file: RefCell::new(&mut file),
@@ -517,8 +525,11 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                             meter: meter.clone(),
                         },
                     };
-                    if !out.replay_seven(&name, &replay) {
-                        continue 'folders;
+                    if !out.replay_seven(&name, &replay, prefix) {
+                        // There is no budget to reach the following siblings.
+                        // Still consume their names before the next folder.
+                        content = Err("is after a file past the read limit");
+                        continue;
                     }
                     Ok(())
                 } else {
@@ -630,9 +641,10 @@ fn opened<'a>(
 /// for the files. Reserve all three before following any of its offsets.
 pub const PASSES: u64 = 3;
 
-/// A single-file folder starts at a known decoder boundary. Keep the header
-/// handy, then rewind by replacing the decoder, never keeping two dictionaries.
+/// Rewind from the start of the solid folder, discarding earlier siblings
+/// without keeping a second dictionary or exposing them to the inner reader.
 struct Replay<'a, 'b, 'c> {
+    prefix: u64,
     head: [u8; START as usize],
     size: u64,
     file: RefCell<&'c mut Exactly<&'b mut Content<'a>>>,
@@ -661,7 +673,12 @@ impl Disk for Replay<'_, '_, '_> {
             self.passes.set(self.passes.get() + 1);
             let last = self.make.folder.last()?;
             *file.0 = Box::new(Plain(io::empty()));
-            *file.0 = self.make.step(last)?.map_err(|_| damaged())?;
+            let mut stream = self.make.step(last)?.map_err(|_| damaged())?;
+            self.make
+                .meter
+                .pay(usize::try_from(self.prefix).map_err(|_| damaged())?)?;
+            io::copy(&mut Exactly(&mut stream, self.prefix), &mut io::sink())?;
+            *file.0 = stream;
             file.1 = self.size;
         }
         let skip = at - (self.size - file.1);
