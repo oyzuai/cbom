@@ -7,7 +7,7 @@
 
 use super::{
     super::{
-        algorithms::{curve, ffdhe, size, ssh, tls, Algorithm},
+        algorithms::{curve, size, ssh, tls, Algorithm},
         checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, TlsVersions, WorkParameters, WorkValue,
         NO_SETTINGS,
@@ -41,7 +41,7 @@ pub(super) const OFFERED: &str = "names cryptography that is only used if the ot
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
 /// The longest list of ciphers that anyone writes is far shorter.
-const MAX_VALUE: usize = 16 << 10;
+pub(super) const MAX_VALUE: usize = 16 << 10;
 /// How much of a setting's name is shown.
 const MAX_SHOWN: usize = 200;
 
@@ -117,6 +117,10 @@ impl<'a> SettingPath<'a> {
             tls: self.tls || is_tls(name),
             named: self.named || is_crypto(name),
         }
+    }
+
+    pub(super) fn selects_groups(self, name: &str) -> bool {
+        super::tls_groups::selector(&low(name), self.tls)
     }
 
     pub(super) fn shown(self, name: &str) -> String {
@@ -350,6 +354,8 @@ pub(super) struct Reader<'a, 'f> {
     pub installed: bool,
     /// How much was said so far.
     pub said: usize,
+    /// An optional limit and count for the current settings text.
+    pub reason_limit: Option<(usize, usize)>,
 }
 
 impl Reader<'_, '_> {
@@ -429,6 +435,39 @@ impl Reader<'_, '_> {
         self.found(tls(), None, symbol, line, Evidence::Config)
     }
 
+    pub(super) fn group_setting(&mut self, symbol: &str, line: u32) {
+        let mut place = self.place(symbol, line, Evidence::Config);
+        place.limit_text();
+        if self.into.findings.get(&tls()).is_some_and(|finding| {
+            finding
+                .places
+                .all
+                .contains_key(&(place.clone(), Box::default()))
+        }) {
+            self.missed(
+                symbol,
+                line,
+                "has groups from more than one setting at this location",
+            );
+        }
+        self.into.found(tls(), None, place);
+    }
+
+    pub(super) fn at_setting<T>(
+        &mut self,
+        context: String,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let full = match &self.caller {
+            Some(caller) => format!("{context} in {caller}"),
+            None => context,
+        };
+        let outer = self.caller.replace(full);
+        let told = read(self);
+        self.caller = outer;
+        told
+    }
+
     pub(super) fn tls_versions(
         &mut self,
         symbol: &str,
@@ -462,23 +501,55 @@ impl Reader<'_, '_> {
         self.found(tls(), None, symbol, line, evidence)
             .set_groups
             .insert(group);
-        if let Some(dh) = ffdhe(group) {
-            self.found(dh, None, symbol, line, evidence);
+        if let Some(algorithm) = super::tls_groups::agreement(group) {
+            self.found(algorithm, None, symbol, line, evidence);
         }
     }
 
     /// `name` is that of a setting or a command, never a value.
     pub(super) fn missed(&mut self, name: &str, line: u32, reason: impl Into<Cow<'static, str>>) {
+        self.missed_in(name, line, reason.into(), false);
+    }
+
+    pub(super) fn missed_at(
+        &mut self,
+        name: &str,
+        line: u32,
+        reason: impl Into<Cow<'static, str>>,
+    ) {
+        self.missed_in(name, line, reason.into(), true);
+    }
+
+    fn missed_in(&mut self, name: &str, line: u32, reason: Cow<'static, str>, distinct: bool) {
+        if !self.reserve_reason() {
+            return;
+        }
+        let place = self.reason_place(name, line);
+        if distinct || self.reason_limit.is_some() {
+            self.into.missed_at(&place, reason);
+        } else {
+            self.into.missed(&place, reason);
+        }
+    }
+
+    pub(super) fn reserve_reason(&mut self) -> bool {
         self.said += 1;
+        if let Some((limit, count)) = &mut self.reason_limit {
+            *count += 1;
+            return *count <= *limit;
+        }
+        true
+    }
+
+    pub(super) fn reason_place(&self, name: &str, line: u32) -> String {
         let line = self.at(line);
         let name = shortened(name, MAX_SHOWN).replace([OPEN, OPEN_NAMED], "?");
-        let place = match &*name {
+        match &*name {
             "" if line == 0 => self.file.path.to_owned(),
             name if line == 0 => format!("{} ({name})", self.file.path),
             "" => format!("{}:{line}", self.file.path),
             name => format!("{}:{line} ({name})", self.file.path),
-        };
-        self.into.missed(&place, reason);
+        }
     }
 
     /// What a setting asks for. Whatever it is, it was read after this.
@@ -595,6 +666,7 @@ impl Reader<'_, '_> {
             || is_crypto(name)
             || chooses(name)
             || checks::is_setting(&leaf)
+            || super::tls_groups::selector(&leaf, path.tls)
             || path.tls
                 && matches!(
                     leaf.as_str(),
@@ -605,8 +677,6 @@ impl Reader<'_, '_> {
                         | "version"
                         | "versions"
                         | "enabled"
-                        | "groups"
-                        | "curves"
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
         if !purpose
@@ -740,8 +810,13 @@ impl Reader<'_, '_> {
         }
         // Names are looked up in tables, which takes more than reading them.
         let work = value.len().saturating_mul(16);
+        let tls = setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]);
         if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
-            if generic || names_any(setting.name) || names_any(value) {
+            if generic
+                || super::tls_groups::selector(&low, tls)
+                || names_any(setting.name)
+                || names_any(value)
+            {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
             }
             return;
@@ -779,7 +854,7 @@ impl Reader<'_, '_> {
         let one = One {
             low: &low,
             value,
-            tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
+            tls,
             is_any: mode != SettingMode::Known,
             of: setting,
         };
@@ -977,14 +1052,7 @@ impl Reader<'_, '_> {
             "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
         ) {
             self.ciphers(one);
-        } else if ends(&[
-            "ecdhcurve",
-            "ecdhcurves",
-            "curvepreferences",
-            "tlsgroups",
-            "sslgroups",
-        ]) || one.tls && (low.ends_with("curves") || low == "groups")
-        {
+        } else if super::tls_groups::selector(low, one.tls) {
             self.groups(one);
         } else if ends(&["signaturealgorithms", "sigalgs"]) {
             self.schemes(one);
@@ -1079,21 +1147,7 @@ impl Reader<'_, '_> {
     }
 
     pub(super) fn groups_of(&mut self, value: &str, shown: &str, line: u32) {
-        self.tls(shown, line);
-        for word in value.split([':', ',', ' ', '/']) {
-            // Newer ones mark what may be missing, and what to send first.
-            let word = word.trim_start_matches(['?', '*']);
-            if word.is_empty() || word.starts_with('-') {
-                continue;
-            }
-            match names::group(word) {
-                Some(group) => self.named_group(group, shown, line, Evidence::Config),
-                None if matches!(&*word.to_ascii_lowercase(), "auto" | "default") => {
-                    self.missed(shown, line, LEFT);
-                }
-                None => self.missed(shown, line, reason(word)),
-            }
-        }
+        super::tls_groups::offers(self, value, shown, line, false);
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`

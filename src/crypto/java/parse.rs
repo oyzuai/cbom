@@ -2007,6 +2007,7 @@ impl<'a> Parser<'a, '_> {
 
     fn lambda(&mut self) -> Result<Id> {
         let asked = self.is_asked()?;
+        let lambdas = self.lambdas;
         self.lambdas += 1;
         let before = std::mem::take(&mut self.yields);
         let read = self.scoped(|parser| {
@@ -2061,7 +2062,7 @@ impl<'a> Parser<'a, '_> {
             Ok(())
         });
         self.yields = before;
-        self.lambdas -= 1;
+        self.lambdas = lambdas;
         read?;
         Ok(self.node(Node::Function))
     }
