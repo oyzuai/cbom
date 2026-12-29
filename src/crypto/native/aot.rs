@@ -825,7 +825,7 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
         .unread
         .entries
         .keys()
-        .any(|reason| reason.contains("shims whose algorithms")));
+        .any(|(reason, _)| reason.contains("shims whose algorithms")));
 
     for export in [
         "CryptoNative_EvpDigestOneShot",
@@ -844,7 +844,7 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
             into.unread
                 .entries
                 .keys()
-                .any(|reason| reason.contains("shims whose algorithms")),
+                .any(|(reason, _)| reason.contains("shims whose algorithms")),
             "{export}"
         );
         names.calls.remove(export);
