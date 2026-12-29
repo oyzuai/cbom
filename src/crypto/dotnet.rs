@@ -3,17 +3,21 @@
 
 mod addresses;
 mod api;
+mod basic;
 mod checks;
 mod commands;
 mod declare;
 mod derives;
 mod libraries;
 mod numbers;
+mod pages;
 mod runtime;
 mod source;
 mod tokens;
 
-pub(super) use source::{follow as finish, project, read as source, Files};
+pub(super) use source::{
+    basic_project, follow as finish, project, read as source, DotnetSource, Files,
+};
 
 use addresses::Shape;
 
@@ -905,7 +909,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         file.budget.spend(kind.symbol.len()).ok_or(SPENT)?;
         // Nothing shows that anything uses it.
         let place = Occurrence {
-            evidence: Evidence::LibraryName,
+            evidence: if super::marks::presence_only(name) {
+                Evidence::Linked
+            } else {
+                Evidence::LibraryName
+            },
             location: file.path.to_owned(),
             line: None,
             symbol,

@@ -168,6 +168,9 @@ pub(super) struct Program<'p> {
     pub(super) changed: HashSet<(u32, At)>,
     /// Where names are made that can't be told, by file and line.
     pub made: BTreeSet<(u32, u32)>,
+    /// Modules that a file asks for by a name that Python has too, where a file
+    /// here could be meant as well.
+    pub unclear: BTreeSet<(u32, Sym)>,
     pub(super) children: HashMap<(u32, u32), Vec<(u32, u32)>>,
     pub(super) depth: u32,
     pub steps: u64,
@@ -224,6 +227,7 @@ impl<'p> Program<'p> {
             wholes: HashMap::new(),
             changed: HashSet::new(),
             made: BTreeSet::new(),
+            unclear: BTreeSet::new(),
             imported: HashMap::new(),
             known: HashMap::new(),
             open: HashMap::new(),
@@ -1585,7 +1589,8 @@ impl<'p> Program<'p> {
         match of {
             Term::Library { path, from } => {
                 let path = self.names.text(path);
-                if path.len() + self.names.text(name).len() > MAX_PATH {
+                let is_there = libraries::can_have(path, self.names.text(name));
+                if !is_there || path.len() + self.names.text(name).len() > MAX_PATH {
                     return out.push(Term::Open);
                 }
                 let path = format!("{path}.{}", self.names.text(name));
@@ -1814,6 +1819,7 @@ impl<'p> Program<'p> {
     /// name the one that is closest.
     fn find(&mut self, module: u32, path: Sym) -> Option<u32> {
         let path = self.names.text(path).to_owned();
+        let is_of_python = libraries::is_of_python(&path);
         let is_library = libraries::is_known(&path) || libraries::is_basic(&path);
         let parts: Vec<_> = path.split('.').map(|part| self.names.of(part)).collect();
         let candidates = match parts[..] {
@@ -1824,7 +1830,7 @@ impl<'p> Program<'p> {
         let candidates = candidates.cloned()?;
         let here = self.modules[module as usize].place;
         let folders = self.folders;
-        let mut best: Option<(u32, u32)> = None;
+        let mut best: Option<(u32, u32, u32)> = None;
         for number in candidates.iter() {
             let there = &self.modules[*number as usize];
             let mut root = there.place;
@@ -1846,7 +1852,11 @@ impl<'p> Program<'p> {
             if self.steps == 0 {
                 break;
             }
-            if is_library {
+            if is_of_python {
+                if common < folders.depth(root) || !self.comes_first(here, *number, root, first) {
+                    continue;
+                }
+            } else if is_library {
                 // The library itself is what is meant, unless the program has a
                 // file of that name where Python looks first.
                 let is_inside = || {
@@ -1857,11 +1867,64 @@ impl<'p> Program<'p> {
                     continue;
                 }
             }
-            if best.is_none_or(|(known, _)| common > known) {
-                best = Some((common, *number));
+            if best.is_none_or(|(known, ..)| common > known) {
+                best = Some((common, *number, root));
             }
         }
-        best.map(|(_, number)| number)
+        let (_, found, root) = best?;
+        if is_of_python && !self.has_python(root) {
+            self.unclear.insert((module, parts[0]));
+        }
+        Some(found)
+    }
+
+    /// Whether a file could be meant by a name that Python has a module for.
+    /// Python looks in the folder of the program first, then in its own files,
+    /// and last in what was installed.
+    fn comes_first(&mut self, here: u32, number: u32, root: u32, first: u32) -> bool {
+        let folders = self.folders;
+        let name = self.names.text(folders.name(first)).to_owned();
+        let name = name.as_str();
+        // A folder without a file of its own comes last.
+        if libraries::is_always_of_python(name) || self.files[first as usize].is_none() {
+            return false;
+        }
+        if self.has_python(root) {
+            // Of these, Python has a folder, and its files ask for each other.
+            let (common, _) = folders.shared(here, first);
+            return matches!(name, "asyncio" | "http" | "importlib" | "urllib" | "xmlrpc")
+                && common == folders.depth(first);
+        }
+        !self.modules[number as usize].installed && !self.is_in_wheel(root)
+    }
+
+    /// Whether the folder has the files of Python itself. They never come in a
+    /// package.
+    fn has_python(&mut self, root: u32) -> bool {
+        let folder = self.names.text(self.folders.name(root));
+        if matches!(folder, "site-packages" | "dist-packages") || self.is_in_wheel(root) {
+            return false;
+        }
+        ["os", "posixpath"].iter().all(|name| {
+            let name = self.names.of(name);
+            let file = self.folders.inner(root, name);
+            file.is_some_and(|file| self.files[file as usize].is_some())
+        })
+    }
+
+    /// Whether it is installed before it runs: a wheel is only a package.
+    fn is_in_wheel(&mut self, mut folder: u32) -> bool {
+        while folder != 0 {
+            self.steps = self.steps.saturating_sub(1);
+            let name = self.names.text(self.folders.name(folder));
+            // The archive that it is in.
+            if let Some(archive) = name.strip_suffix('!') {
+                let kind = archive.rsplit_once('.').map(|(_, kind)| kind);
+                return kind.is_some_and(|kind| kind.eq_ignore_ascii_case("whl"));
+            }
+            folder = self.folders.around(folder);
+        }
+        false
     }
 }
 

@@ -9,10 +9,14 @@
 mod apple;
 mod calls;
 mod lines;
+mod linux_kernel;
 mod loaded;
 mod names;
+mod openssh;
+pub(super) mod openssl;
 pub(super) mod source;
 mod swift;
+mod system;
 pub(super) mod wasm;
 
 pub(super) use apple::{encrypted, signed};
@@ -28,8 +32,8 @@ use names::{implementation, runs_on, spelled, windows, Known};
 use object::{
     elf, macho,
     read::macho::{FatArch, MachOFatFile32, MachOFatFile64},
-    Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, SectionFlags, SectionKind,
-    SegmentFlags, SymbolKind,
+    Object, ObjectKind, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
+    RelocationFlags, RelocationTarget, SectionFlags, SectionKind, SegmentFlags, SymbolKind,
 };
 pub(super) use source::by_argument;
 use std::{
@@ -56,6 +60,7 @@ const MAX_PROCESSORS: usize = 32;
 /// The same for the libraries it needs.
 const MAX_NEEDS: usize = 4_096;
 const MAX_NAMED: usize = 12;
+const TOMCRYPT_LIBRARIES: &[&str] = &["libtomcrypt", "tomcrypt"];
 
 /// What waits until all files are known.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -67,13 +72,21 @@ pub(super) struct Later {
     /// The libraries that were read, by their file names and by the names they
     /// give themselves.
     has: BTreeSet<String>,
+    openssl: openssl::Inventory,
+    source: source::Later,
 }
 
 impl Later {
-    pub(super) fn absorb(&mut self, other: Self) -> usize {
-        let Self { needs, has } = other;
+    pub(super) fn absorb(&mut self, other: Self) -> Option<usize> {
+        let Self {
+            needs,
+            has,
+            openssl,
+            source,
+        } = other;
+        self.openssl.absorb(openssl)?;
         self.has.extend(has);
-        let mut duplicate = 0;
+        let mut duplicate = self.source.absorb(source);
         for (name, path) in needs {
             match self.needs.entry(name) {
                 std::collections::btree_map::Entry::Occupied(known) => {
@@ -84,7 +97,7 @@ impl Later {
                 }
             }
         }
-        duplicate
+        Some(duplicate)
     }
 }
 
@@ -111,6 +124,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     }
     let object = object::File::parse(file.bytes).map_err(|_| Cow::from(BROKEN))?;
     super::libraries::native(into, file);
+    openssh::read(into, file, &object);
     let code = Contents::of(&object);
     if code == Contents::Missing && is_for_debuggers(&object) {
         return Ok(());
@@ -152,26 +166,30 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     Ok(())
 }
 
-fn is_fat(bytes: &[u8]) -> bool {
+pub(super) fn is_fat(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe]) || bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbf])
 }
 
-/// A file of macOS can have the same program for several processors.
-fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> crate::Look {
+/// The programs in a file of macOS that has one for each of several processors.
+pub(super) fn processors(bytes: &[u8]) -> Option<Vec<&[u8]>> {
     fn parts<'a, Arch: FatArch>(bytes: &'a [u8], all: &[Arch]) -> Option<Vec<&'a [u8]>> {
         let parts = all.iter().map(|part| part.data(bytes).ok());
         parts.take(MAX_PROCESSORS + 1).collect()
     }
-    let parts = match file.bytes[3] {
-        0xbe => MachOFatFile32::parse(file.bytes)
+    let parts = match bytes.get(3)? {
+        0xbe => MachOFatFile32::parse(bytes)
             .ok()
-            .and_then(|fat| parts(file.bytes, fat.arches())),
-        _ => MachOFatFile64::parse(file.bytes)
+            .and_then(|fat| parts(bytes, fat.arches())),
+        _ => MachOFatFile64::parse(bytes)
             .ok()
-            .and_then(|fat| parts(file.bytes, fat.arches())),
+            .and_then(|fat| parts(bytes, fat.arches())),
     };
-    let parts = parts.filter(|parts| (1..=MAX_PROCESSORS).contains(&parts.len()));
-    for bytes in parts.ok_or(BROKEN)? {
+    parts.filter(|parts| (1..=MAX_PROCESSORS).contains(&parts.len()))
+}
+
+/// A file of macOS can have the same program for several processors.
+fn each_processor(file: &File, mut each: impl FnMut(&File) -> crate::Look) -> crate::Look {
+    for bytes in processors(file.bytes).ok_or(BROKEN)? {
         file.budget.spend(bytes.len()).ok_or(crate::SPENT)?;
         if is_fat(bytes) {
             return Err(BROKEN.into());
@@ -266,6 +284,10 @@ struct Names {
     /// The libraries it needs, and how it calls itself.
     needs: Vec<String>,
     itself: Option<String>,
+    /// ELF copies these imported descriptor objects to addresses in the program.
+    descriptors: BTreeMap<u64, String>,
+    /// The library named by the import, if it is one of the system libraries.
+    owners: BTreeMap<String, Option<system::Library>>,
 }
 
 impl Names {
@@ -279,6 +301,8 @@ impl Names {
             is_unclear: false,
             needs: Vec::new(),
             itself: None,
+            descriptors: BTreeMap::new(),
+            owners: BTreeMap::new(),
         };
         let apple = object.format() == object::BinaryFormat::MachO;
         let plain = |name: &str| -> String {
@@ -363,10 +387,84 @@ impl Names {
             }
             names.needs = found.into_iter().filter(|name| !name.is_empty()).collect();
         }
+        if object.format() != object::BinaryFormat::Pe
+            && names
+                .needs
+                .iter()
+                .any(|name| system::Library::of(name).is_some())
+        {
+            file.budget.spend(file.bytes.len()).ok_or(WORK)?;
+            let imports = object.imports();
+            names.is_unclear |= imports.is_err();
+            for import in imports.into_iter().flatten() {
+                let Ok(import) = import else {
+                    names.is_unclear = true;
+                    break;
+                };
+                let library = import.library();
+                if library.is_empty() {
+                    continue;
+                }
+                let imported = import.name();
+                let Some(name) = imported.name() else {
+                    continue;
+                };
+                file.budget
+                    .spend(name.len() + library.len() + 32)
+                    .ok_or(WORK)?;
+                let name = String::from_utf8_lossy(name);
+                let owner = system::Library::of(&String::from_utf8_lossy(library));
+                names.owners.insert(plain(&name), owner);
+            }
+        }
         let offered = std::mem::take(&mut names.offers);
         names.has.retain(|name, _| !offered.contains(name));
         names.offers = offered;
+        if names
+            .needs
+            .iter()
+            .any(|name| is_one_of(name, TOMCRYPT_LIBRARIES))
+        {
+            names.descriptor_copies(object, file).ok_or(WORK)?;
+        }
         Ok(names)
+    }
+
+    fn descriptor_copies(&mut self, object: &object::File, file: &File) -> Option<()> {
+        if object.format() != object::BinaryFormat::Elf {
+            return Some(());
+        }
+        let copy = match object.architecture() {
+            object::Architecture::I386 => elf::R_386_COPY,
+            object::Architecture::X86_64 => elf::R_X86_64_COPY,
+            object::Architecture::Arm => elf::R_ARM_COPY,
+            object::Architecture::Aarch64 => elf::R_AARCH64_COPY,
+            _ => return Some(()),
+        };
+        let Some(table) = object.dynamic_symbol_table() else {
+            return Some(());
+        };
+        for (address, relocation) in object.dynamic_relocations().into_iter().flatten() {
+            file.budget.spend(32)?;
+            if relocation.flags() != (RelocationFlags::Elf { r_type: copy }) {
+                continue;
+            }
+            let RelocationTarget::Symbol(index) = relocation.target() else {
+                self.is_unclear = true;
+                continue;
+            };
+            let Ok(symbol) = table.symbol_by_index(index) else {
+                self.is_unclear = true;
+                continue;
+            };
+            let name = calls::name(&symbol, file.bytes.len(), file.budget)?;
+            if name.len() <= 64 && name.ends_with("_desc") {
+                let name = super::name(name);
+                self.calls.insert(name.clone());
+                self.descriptors.insert(address, name);
+            }
+        }
+        Some(())
     }
 
     /// A function that a program for Windows takes from this library.
@@ -379,16 +477,18 @@ impl Names {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
-            let name = String::from_utf8_lossy(name);
+            let name = String::from_utf8_lossy(name).into_owned();
             if calls::windows_loader_library(library.as_bytes()) {
                 self.loaders.extend(
                     WINDOWS_LOADS
                         .iter()
                         .map(|&(loader, ..)| loader)
-                        .filter(|loader| *loader == name.as_ref()),
+                        .filter(|loader| *loader == name),
                 );
             }
-            self.calls.insert(name.into_owned());
+            self.owners
+                .insert(name.clone(), system::Library::of(library));
+            self.calls.insert(name);
         } else if is_known(library) {
             self.by_number.insert(library.to_ascii_lowercase());
         }
@@ -410,6 +510,27 @@ fn is_dependency(path: &str, is_library: bool) -> bool {
         && !inner.starts_with("usr/local/")
         && !is_package;
     is_library || of_system
+}
+
+#[derive(Default)]
+struct ImportNotes<'a> {
+    total: usize,
+    examples: Vec<(bool, &'a str, &'static str)>,
+}
+
+impl<'a> ImportNotes<'a> {
+    fn add(&mut self, name: &'a str, why: &'static str, limit: usize) {
+        self.total += 1;
+        let important = system::has_prefix(
+            name,
+            &[
+                "SEC_", "SGN_", "VFY_", "PK11", "SECKEY_", "HASH_", "SSL_", "DTLS_",
+            ],
+        );
+        self.examples.push((!important, name, why));
+        self.examples.sort_unstable();
+        self.examples.truncate(limit);
+    }
 }
 
 /// Everything that the names tell, and the fixed tables of what has no name. Those
@@ -465,13 +586,84 @@ fn found(
 
     // What it calls, in the order of the names.
     let own_names = names.has.keys().filter(|name| !swift::is_of_system(name));
-    let called: Vec<(&str, Meaning, Evidence)> = names
-        .calls
+    let needs = |libraries| names.needs.iter().any(|name| is_one_of(name, libraries));
+    let libraries: Vec<_> = names
+        .needs
         .iter()
-        .map(|name| (name, used))
-        .chain(own_names.map(|name| (name, Evidence::Linked)))
-        .filter_map(|(name, evidence)| Some((&**name, function(name)?, evidence)))
+        .filter_map(|name| system::Library::of(name))
         .collect();
+    let mut unassigned = ImportNotes::default();
+    let mut owned = ImportNotes::default();
+    let imports = names.calls.iter().filter_map(|name| {
+        use system::Library::{Softoken, TomCrypt, Xcrypt};
+        let name = name.as_str();
+        let named = names.owners.get(name).copied();
+        let owner = named.flatten();
+        let possible = if named.is_none() {
+            libraries
+                .iter()
+                .copied()
+                .find(|library| library.resembles(name))
+        } else {
+            None
+        };
+        let library = owner.or(possible);
+        if library.is_some_and(|library| library.harmless(name)) {
+            return Some((name, Meaning::Uses(Vec::new()), used));
+        }
+        let known = function(name).or_else(|| match library {
+            Some(TomCrypt) => system::tomcrypt(name),
+            Some(Softoken) => system::softoken(name),
+            Some(Xcrypt) if matches!(name, "setkey" | "setkey_r" | "encrypt" | "encrypt_r") => {
+                Some(Meaning::Uses(vec![(
+                    super::algorithms::named("DES")?,
+                    None,
+                )]))
+            }
+            _ => None,
+        });
+        if let Some(library) = library {
+            let reason = match &known {
+                Some(Meaning::Unread(why)) => Some(*why),
+                None => Some(library.unread()),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                if owner.is_some() {
+                    owned.add(name, reason, MAX_NAMED);
+                } else {
+                    unassigned.add(name, reason, 3);
+                }
+                return None;
+            }
+        }
+        known.map(|meaning| (name, meaning, used))
+    });
+    let called: Vec<(&str, Meaning, Evidence)> = imports
+        .chain(own_names.filter_map(|name| Some((&**name, function(name)?, Evidence::Linked))))
+        .collect();
+    for &(_, symbol, why) in &owned.examples {
+        into.missed(file.path, format!("{why}: {}", shown(symbol)));
+    }
+    if owned.total > owned.examples.len() {
+        into.missed(file.path, "has more imported names that are not read");
+    }
+    if unassigned.total != 0 {
+        let examples = unassigned
+            .examples
+            .iter()
+            .map(|&(_, symbol, why)| format!("{} ({why})", shown(symbol)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let plural = if unassigned.total == 1 { "" } else { "s" };
+        into.missed(
+            file.path,
+            format!(
+                "has {} import{plural} without a named library: {examples}",
+                unassigned.total
+            ),
+        );
+    }
     if names.calls.iter().any(|name| apple::connects(name)) {
         reasons.insert(apple::CONNECTS);
     }
@@ -492,6 +684,12 @@ fn found(
     }
     // A lookup that is kept for later can be called where that isn't seen.
     let mut keeps_lookups = false;
+    let socket = linux_kernel::socket_index(
+        object,
+        names,
+        &mut index,
+        called.len() + WINDOWS_LOADS.len(),
+    );
     let calls = code.as_ref().and_then(|code| {
         let slots = calls::slots(object, file.bytes, &index, file.budget)?;
         if is_windows && !names.loaders.is_empty() {
@@ -503,7 +701,15 @@ fn found(
             let address = names.has.get(*name).filter(|address| **address != 0)?;
             Some((*address, index))
         });
-        code.calls(&slots, starts.collect(), file.budget)
+        let mut starts: HashMap<_, _> = starts.collect();
+        if let Some(socket) = socket {
+            for (name, _) in index.iter().filter(|(_, number)| **number == socket) {
+                if let Some(address) = names.has.get(name).filter(|address| **address != 0) {
+                    starts.insert(*address, socket);
+                }
+            }
+        }
+        code.calls(&slots, starts, file.budget)
     });
     if code.is_some() && calls.is_none() {
         reasons.insert(WORK);
@@ -512,6 +718,14 @@ fn found(
     for call in calls.into_iter().flatten() {
         by_name.entry(call.wanted).or_default().push(call);
     }
+    if object.format() == object::BinaryFormat::Elf {
+        let calls = socket
+            .and_then(|index| by_name.remove(&index))
+            .unwrap_or_default();
+        if let Err(reason) = linux_kernel::read(into, file, object, &calls) {
+            reasons.insert(reason);
+        }
+    }
     let at: Vec<_> = by_name
         .iter()
         .filter(|(index, _)| **index < called.len())
@@ -519,6 +733,7 @@ fn found(
         .collect();
     let lines = lines::of(object, &at, file.budget);
     let mut chooses = false;
+    let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
         let calls = by_name.remove(&index).unwrap_or_default();
@@ -582,6 +797,19 @@ fn found(
                 }
             }
             Meaning::Control => {
+                let sets_groups = calls
+                    .iter()
+                    .any(|call| matches!(call.arguments[1], Some(Argument::Number(91 | 92))));
+                if sets_groups {
+                    group_control = Some(true);
+                } else if group_control != Some(true)
+                    && (calls.is_empty()
+                        || calls
+                            .iter()
+                            .any(|call| !matches!(call.arguments[1], Some(Argument::Number(_)))))
+                {
+                    group_control = None;
+                }
                 if calls.iter().all(|call| call.arguments[1].is_none()) {
                     reasons.insert(VERSIONS);
                 }
@@ -601,13 +829,24 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses = true;
+                chooses |= !by.is_system();
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
-                    let told = code
-                        .as_ref()
-                        .map(|code| chosen(code, &call.arguments, *argument, *by))
-                        .unwrap_or_default();
+                    let told = match by {
+                        By::Descriptor(registry) => argument_address(
+                            call.arguments
+                                .get(usize::from(*argument))
+                                .copied()
+                                .flatten(),
+                        )
+                        .and_then(|at| names.descriptors.get(&at))
+                        .map(|name| registry.descriptor(name))
+                        .unwrap_or_default(),
+                        _ => code
+                            .as_ref()
+                            .map(|code| chosen(code, &call.arguments, *argument, *by))
+                            .unwrap_or_default(),
+                    };
                     all_told &= !told.is_empty();
                     let told = match by {
                         // Its cipher can be known without its mode.
@@ -626,7 +865,7 @@ fn found(
                     let known = named(name).map(|one| (one, Some("keygen")));
                     uses(into, known.as_slice(), &callers);
                 } else if !all_told {
-                    reasons.insert(LATER);
+                    reasons.insert(system::selection_unread(*by));
                 }
             }
         }
@@ -648,12 +887,23 @@ fn found(
                 finding.versions.extend(version);
                 any = true;
             }
-            Some(Meaning::Chooses(..)) => {
-                chooses = true;
+            Some(Meaning::Chooses(_, by)) => {
+                chooses |= !by.is_system();
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
             _ => {}
+        }
+    }
+    for name in &names.offers {
+        let name_bytes = name.trim_start_matches('_').as_bytes();
+        if name_bytes == crate::mark(const { &crate::turned(b"scrypt") })
+            || name_bytes == crate::mark(const { &crate::turned(b"libscrypt_scrypt") })
+        {
+            if let Some(algorithm) = named("scrypt") {
+                own.push(algorithm);
+                into.found(algorithm, None, place(Evidence::Linked, name, &nobody));
+            }
         }
     }
     for name in names.offers.iter().chain(names.has.keys()) {
@@ -705,6 +955,7 @@ fn found(
     }
     // Its headers put the version into programs that only use the library, too.
     let uses_one = names.needs.iter().any(|name| is_known(name));
+    openssl::read(into, file, names, group_control);
     if !uses_one {
         super::node::runtime::read(into, file);
     }
@@ -718,6 +969,11 @@ fn found(
     }
     if names.is_unclear {
         reasons.insert(UNLISTED);
+    }
+    for &(libraries, reason) in system::DEFERRED {
+        if needs(libraries) {
+            reasons.insert(reason);
+        }
     }
     for reason in reasons {
         into.missed(file.path, reason);
@@ -733,13 +989,13 @@ fn found(
         let (libraries, is_told) =
             windows_loads(into, file, code.as_ref(), names, &mut by_name, called.len());
         if !is_told || keeps_lookups {
-            by_text(into, file, object, names, libraries);
+            by_text(into, file, object, names, libraries, rust.is_some());
         } else if !libraries.is_empty() {
             let libraries = libraries.into_iter().collect::<Vec<_>>().join(", ");
             into.missed(file.path, format!("can load {libraries} when it runs"));
         }
     } else if names.calls.iter().any(|name| LOADS.contains(&&**name)) {
-        by_text(into, file, object, names, BTreeSet::new());
+        by_text(into, file, object, names, BTreeSet::new(), rust.is_some());
     }
 }
 
@@ -755,6 +1011,23 @@ const LOADS: &[&str] = &[
     "dlsym",
     "dlvsym",
 ];
+
+/// Whether a text is only a part of what is there. Rust's compiler puts texts of 8, 16
+/// or 32 bytes next to each other with nothing in between, so `crypto_shorthash` and
+/// `HashAlgorithmNam` can look like one name. A name that is asked for has a zero behind
+/// it, and that counts, so it is longer and has no fixed place.
+fn is_joined(text: &str, address: u64) -> bool {
+    [8_u8, 16, 32].into_iter().any(|size| {
+        address.is_multiple_of(size.into())
+            && text
+                .split_at_checked(size.into())
+                .is_some_and(|(first, rest)| {
+                    names::is_whole(first)
+                        && !names::goes_on(first, rest)
+                        && (rest.is_empty() || !names::has_exact_name(text))
+                })
+    })
+}
 
 /// The imported function, its name argument, and whether it takes wide text.
 const WINDOWS_LOADS: &[(&str, usize, bool)] = &[
@@ -848,6 +1121,7 @@ fn by_text(
     object: &object::File,
     names: &Names,
     mut libraries: BTreeSet<String>,
+    is_rust: bool,
 ) {
     // One that offers cryptography has such texts for many reasons.
     let offers = names.offers.iter().any(|name| function(name).is_some());
@@ -858,10 +1132,11 @@ fn by_text(
         text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && text.contains(|c: char| c.is_ascii_lowercase())
             && spelled(text).is_empty()
-            && !runs_on(text)
     };
+    // Which function is meant can't be told, but that one is.
+    let mut is_cut = false;
     let mut functions = BTreeMap::new();
-    texts(object, file, |text| {
+    texts(object, file, |text, address| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
         // there for any reason.
@@ -869,6 +1144,9 @@ fn by_text(
         if offers || known || text.len() < 6 {
             return;
         }
+        // A linker can put texts without an end of their own behind each other, and
+        // the first of them is then no name. No library has one that is this long.
+        let is_long = text.len() > 64;
         let library = text.rsplit(['/', '\\']).next().unwrap_or(text);
         if library.contains('.') && is_known(library) {
             if !names
@@ -879,10 +1157,15 @@ fn by_text(
                 libraries.insert(library.to_owned());
             }
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
-            functions.insert(text.to_owned(), meaning);
+            if is_long || runs_on(text) || is_rust && address.is_some_and(|at| is_joined(text, at))
+            {
+                is_cut |= is_rust || runs_on(text);
+            } else {
+                functions.insert(text.to_owned(), meaning);
+            }
         }
     });
-    if functions.is_empty() && libraries.is_empty() {
+    if functions.is_empty() && libraries.is_empty() && !is_cut {
         return;
     }
     for (name, meaning) in &functions {
@@ -927,7 +1210,11 @@ fn unnamed(
         searched += range.len().min(file.bytes.len());
     }
     file.budget.spend(searched)?;
-    let mut found = by_marks(&marks::find(file.bytes, if arm { &code } else { &[] }));
+    let mut found = by_marks(&marks::find_with_names(
+        file.bytes,
+        if arm { &code } else { &[] },
+        own.iter().map(|algorithm| algorithm.name),
+    ));
     let aes = calls::aes(object, file.bytes, &code);
     if aes == calls::Aes::Encrypts {
         found.extend(named("AES"));
@@ -953,8 +1240,9 @@ fn by_marks(marks: &[marks::Mark]) -> BTreeSet<Algorithm> {
 fn not_told(found: &mut BTreeSet<Algorithm>, own: &[Algorithm]) {
     found.retain(|mark| {
         !own.iter().any(|one| {
-            // `ChaCha` is what ChaCha20 and ChaCha20-Poly1305 have in common.
-            let same = one.name.starts_with(mark.name) || one.family == Some(mark.name);
+            let same = one.name.starts_with(mark.name)
+                || one.family == Some(mark.name)
+                || (mark.name == marks::STREAM && marks::stream_family(one.name));
             let curve = one.parameter == mark.parameter;
             if mark.name == "EC" {
                 curve
@@ -991,6 +1279,20 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
             .and_then(|at| code.wide_text(at))
             .map(|text| windows(&text))
             .unwrap_or_default(),
+        By::BotanName => address
+            .and_then(|at| code.text(at))
+            .map(|text| system::botan_name(&text))
+            .unwrap_or_default(),
+        By::CryptSetting => address
+            .and_then(|at| code.text(at))
+            .map(|text| system::crypt_setting(&text))
+            .unwrap_or_default(),
+        By::Nss(table) => number.map_or_else(Vec::new, |number| system::nss_number(table, number)),
+        By::RegistryName(registry) => address
+            .and_then(|at| code.text(at))
+            .map(|text| registry.algorithm(&text))
+            .unwrap_or_default(),
+        By::BotanCppName | By::Descriptor(_) | By::Index(..) => Vec::new(),
         By::Curve => {
             let name = address.and_then(|at| code.text(at));
             let on = name.and_then(|name| curve(&name));
@@ -1042,7 +1344,7 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text| {
+    texts(object, file, |text, _| {
         if text.len() > 48 || found.contains_key(text) {
             return;
         }
@@ -1057,8 +1359,9 @@ fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>
     found
 }
 
-/// Each text in the data of a program, up to the length of a long name.
-fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
+/// Each text in the data of a program, up to the length of a long name, and the address
+/// of those in letters of one byte.
+fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str, Option<u64>)) {
     const MOST: usize = 128;
     let data = [
         SectionKind::ReadOnlyString,
@@ -1072,10 +1375,15 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
         if file.budget.spend(bytes.len()).is_none() {
             break;
         }
+        let mut next = section.address();
         for text in bytes.split(|byte| *byte == 0) {
+            let address = next;
+            next = next.wrapping_add(text.len() as u64 + 1);
             let begins = |first: &u8| first.is_ascii_alphanumeric() || *first == b'/';
             if (3..=MOST).contains(&text.len()) && text.first().is_some_and(begins) {
-                std::str::from_utf8(text).into_iter().for_each(&mut each);
+                if let Ok(text) = std::str::from_utf8(text) {
+                    each(text, Some(address));
+                }
             }
         }
         // Those of Windows, in letters of two bytes.
@@ -1084,7 +1392,7 @@ fn texts(object: &object::File, file: &File, mut each: impl FnMut(&str)) {
                 let is_plain = |letter: &[u8; 2]| letter[1] == 0 && letter[0].is_ascii_graphic();
                 if (2..=MOST).contains(&text.len()) && text.iter().all(is_plain) {
                     let text: String = text.iter().map(|letter| char::from(letter[0])).collect();
-                    each(&text);
+                    each(&text, None);
                 }
             }
         }
@@ -1163,7 +1471,14 @@ impl Cryptography {
 }
 
 pub(super) fn finish(into: &mut Cryptography) {
-    let Later { needs, has } = std::mem::take(&mut into.native);
+    source::finish(into);
+    let Later {
+        needs,
+        has,
+        openssl,
+        ..
+    } = std::mem::take(&mut into.native);
+    openssl.finish(into);
     let missing = |(name, _): &(&String, &String)| !has.contains(&name.to_ascii_lowercase());
     let missing: Vec<_> = needs.iter().filter(missing).collect();
     let Some((_, first)) = missing.first() else {
@@ -1191,7 +1506,6 @@ fn is_known(name: &str) -> bool {
         "bcrypt",
         "commoncrypto",
         "libargon2",
-        "libcrypt",
         "libcrypto",
         "libgcrypt",
         "libgnutls",
@@ -1201,7 +1515,6 @@ fn is_known(name: &str) -> bool {
         "libmbedx509",
         "libmd",
         "libnettle",
-        "libnss3",
         "liboqs",
         "libsecp256k1",
         "libsodium",
@@ -1209,10 +1522,13 @@ fn is_known(name: &str) -> bool {
         "libtls",
         "libwolfssl",
         "ncrypt",
-        "nss3",
         "security",
     ];
     is_one_of(name, NAMES)
+        || system::Library::of(name).is_some()
+        || system::DEFERRED
+            .iter()
+            .any(|(names, _)| is_one_of(name, names))
 }
 
 /// Libraries that are known to bring no cryptography.

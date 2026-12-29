@@ -8,7 +8,9 @@ hands each file once to every *detector*, with its bytes and its path from the
 artifact's name on (`app.war!/WEB-INF/lib/a.jar!/a/B.class`). It is the only part
 that unpacks, so it is the only part that has to keep the limits: the size of a
 file, everything read, everything in memory, the number of files and the depth.
-Reaching one is reported as something that wasn't read.
+Reaching one is reported as something that wasn't read. The walk visits folders
+from a list of paths still to visit. It reads eight archive levels by default,
+with a maximum of sixteen when a caller supplies a different limit.
 
 **What packages are made of** (`src/unpack.rs` and the files in `src/unpack/`) has a
 reader for each format. It gives the files in a package back to the walk, so every
@@ -132,6 +134,8 @@ it is, and has a reader for each:
   (`crypto/dotnet/derives.rs`). A program that it starts with `Process.Start` is put
   together where all addresses are known (`crypto/dotnet/commands.rs`), and goes to the
   reader for shell scripts.
+  C#, Visual Basic and ASP.NET page code use the same member reader through
+  [the .NET source resolver](source.md#how-visual-basic-and-aspnet-pages-are-read).
   [Third-party .NET library calls](dotnet-libraries.svg) share one member table with
   the [C# source reader](source.md#how-c-source-is-read). The assembly reader takes the
   owner from metadata. Source follows the names and types in the checkout before
@@ -208,6 +212,51 @@ it is, and has a reader for each:
   payload. Other encodings give the algorithm where the setting identifies it.
 - *Any other text* that names cryptography is reported as not read.
 
+![Source readers and ELF evidence lead to the same Linux Crypto API name parser](linux-kernel.svg)
+
+The Linux Crypto API takes algorithm names such as `cbc(aes)` and
+`authenc(hmac(sha256),cbc(aes))`. The parser in `crypto/linux_kernel.rs` reads the
+templates and their arguments together. It limits name length and nesting, and
+recognizes the usual names and driver spellings for the algorithms it knows.
+The findings keep the kernel name alongside the algorithm names used in the bill.
+
+- Source readers recognize `AF_ALG`, `PF_ALG` and `sockaddr_alg` in code, and
+  socket calls with family 38. The family can come from a constant, macro or
+  local assignment. Declarations in address-family tables, comments and quoted
+  text do not count as uses. Where the address is unresolved, the source is
+  reported as partially read.
+- C and C++ read named and positional `sockaddr_alg` initializers, literal
+  assignments and string copies into a named address. Calls to a helper that
+  supplies a Linux Crypto API type and name can indicate partial coverage.
+- Rust follows `libc::sockaddr_alg` and its imported aliases to struct literals
+  and explicit variable and parameter types. It reads literal field values,
+  slice copies and C string copies. It reads literal type and algorithm arguments
+  to nix's address constructor. Socket wrappers or field changes that need more
+  value flow are reported as partially read.
+- Go reads the `Type` and `Name` fields of `golang.org/x/sys/unix.SockaddrALG`
+  literals through the import that names the type. An address built in steps or
+  with a field the reader cannot resolve is reported as partially read.
+- Python follows the family given to `socket.socket` and the address tuple passed
+  to `bind` on the same socket. An unresolved address or a socket whose bind
+  could not be followed is reported as partially read.
+- ELF data can contain a populated `sockaddr_alg`. The reader checks the address
+  family and the positions of the type and name in the Linux UAPI layout. A call
+  to `socket` and separate strings naming a compatible type and algorithm also
+  count as evidence. Bare names require a socket call with the Linux Crypto API
+  family. If the call's family is unresolved, only parenthesized algorithm names
+  count. The finding says which evidence it used. A call with the Linux Crypto
+  API family and no readable name is reported as partially read.
+
+The kernel's CRC32C checksum does not produce a cryptography finding or an
+incomplete-read reason. A default RNG selected through `stdrng` is reported as
+chosen at runtime.
+
+Kernel module allocation calls and dm-crypt settings are outside this reader.
+The interface and names come from the [Linux UAPI header](https://github.com/torvalds/linux/blob/master/include/uapi/linux/if_alg.h),
+[userspace interface](https://docs.kernel.org/crypto/userspace-if.html),
+[Crypto API architecture](https://docs.kernel.org/crypto/architecture.html) and
+[Crypto API examples](https://docs.kernel.org/4.18/crypto/api-samples.html).
+
 ![A name is written in one class, goes through a field, a parameter and a method, and reaches the call that asks Java for it](java-names.svg)
 
 ### Java and Kotlin library calls
@@ -231,6 +280,13 @@ algorithm evidence.
 
 The fallback examines wildcard and alias imports as well as the resolved types
 of source expressions, including fully qualified receivers and constructors.
+For parameter fields it checks the declaring type and field regardless of
+capitalization. It reads qualified references, including fully qualified names,
+and names brought in by single or wildcard member imports. It also follows field
+access through values with a resolved type. This works whether the value is
+passed directly or saved in a variable. A field on a resolved type
+with an explicit field table is named as unread if the table omits it. A bare
+unlisted name needs a single wildcard member import that can supply the field.
 An explicit import belongs to the checkout when its type, alias or member is
 declared there. Simple type names can resolve through the current package or a
 wildcard import. Supertypes, type arguments, bounds, and class values in
@@ -246,6 +302,46 @@ outside the fallback.
 Compiled files can lose constant names through inlining. The bytecode reader
 only uses the names and arguments that remain.
 
+#### Newer Java and Kotlin algorithms
+
+![JCA names and resolved library members both reach the common algorithm table. Unknown parameter choices make the file partial.](java-newer-algorithms.svg)
+
+JCA factories use names written in calls, including through a changed import
+name. The JDK's `NamedParameterSpec` constants and Bouncy Castle's parameter
+constants use the declaring type and field. `SSLParameters.setNamedGroups` and
+the key factories use one finding for each hybrid, whose name lists both
+algorithms. Finding one hybrid does not add separate findings for its parts.
+
+Bouncy Castle's lightweight signer, key pair generator and encapsulation methods
+name the algorithm those classes implement. The parameter fields name the
+selected set. A stateful specification constructor whose arguments have not
+been interpreted gives the family and an unread reason. Unknown parameter names,
+unresolved values, and unlisted members of the tracked types give unread
+reasons. Reflective calls and provider lookups whose algorithm cannot be resolved
+also use the existing unread reporting. The scanner does not read JCA provider
+registration as a use, or infer which TLS group will be negotiated.
+
+The AndroidKeyStore provider uses the same key factories and parameter builder as
+other Android code. Looking up the keystore alone has no key algorithm.
+AndroidX Security Crypto 1.1.0 has one `EncryptedFile` scheme and one `MasterKey`
+key scheme. Their constants and corresponding builder calls give AES-GCM with
+a 256-bit key. Supplying a custom `KeyGenParameterSpec` leaves the master key
+choice open at that call. The two Kotlin extensions have named JVM facades.
+
+The registry keeps submission names such as `Kyber768` separate from their later
+standards. A finding gives the later name in `standardized_as` when there is a
+successor. The source-to-artifact join can match a bare submission name with
+one of its own parameter sets. The relationship describes the submission and
+standard. For example,
+Bouncy Castle 1.77's `KyberParameterSpec.kyber768` selected Kyber, while 1.82
+retains the deprecated field and backs it with ML-KEM parameters.
+
+The rows cite FIPS 203, 204 and 205 (August 2024), RFC 8391 (May 2018),
+RFC 8554 (April 2019), RFC 10024 (August 2026), the Falcon submission, and the
+Bouncy Castle 1.77 and 1.82 parameter APIs. The JDK service names were checked
+against the SUN and SunJCE provider classes in OpenJDK 26+35. A family is supplied
+only where CycloneDX 1.7 has a value for it.
+
 Java programs often write the name in one class and ask for it in another. While the
 classes are read, `crypto/java/program.rs` keeps which field, parameter and result
 gives its text to which other. At the end it goes through them until nothing new
@@ -257,6 +353,27 @@ A helper that asks any of Java's classes for the name it is given would mix them
 There a name is used for the class it belongs to: `HmacSHA256` is asked of `Mac`, not
 of `Cipher`. One that means something to several of them, as `RSA` does, is listed
 with all its meanings, and the class is reported as one where it is chosen.
+
+  The class reader also follows Scala objects, fields and captured lambda
+  arguments. String builders and `StringConcatFactory` can join known pieces of
+  a name. Groovy's `IndyInterface` and runtime adapters supply names of methods,
+  constructors and properties. The reader follows the pieces of a Groovy
+  interpolated string in order. Clojure's `Reflector` supplies a receiver, a
+  member name and sometimes an argument array. Resolved targets go to the
+  ordinary JVM call reader. A constructor or a JCA factory can identify the
+  receiver of a later call. With an unknown receiver, a name such as
+  `setEnabledProtocols` is enough to report a gap. An ordinary name such as
+  `get` needs a clue in its arguments or a class that has the method.
+  For reflection and runtime code loading, the reader uses the receiver type
+  or namespace. When the receiver type is erased, it looks for supporting
+  names and types in the same class.
+  Legacy Groovy call-site arrays with recognizable names are reported as unread.
+  A name that depends on a `StringContext` library call
+  or a Clojure var can also remain open. Scala, Groovy and Clojure source files are
+  reported as unread, including Clojure source shipped in a jar on its own.
+  Scala's `Source.fromURL` and process helpers, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are outside the address and command readers. A Scala
+  structural method lookup with a cryptographic name is reported as open.
 
 Java opens an address with TLS if it starts with `https:`, and names nothing of
 cryptography for that. `OPEN` in `crypto/java.rs` lists the calls that open one, in Java
@@ -305,6 +422,16 @@ Android has is read too:
 - An app has the libraries it uses among its own classes, with nothing that says
   which these are. Well-known ones are told by their names, and others are taken for
   the app's own.
+- Direct static, virtual, interface and special calls, including the Android
+  range forms, go through the bytecode reader with their owner and descriptor.
+  The lightweight Bouncy Castle scrypt and Salsa core calls require both.
+  An unresolved lightweight method reference, including one in an Android
+  method-handle table, is linked and leaves the scan partial. Virtual stream
+  operations whose implementation is unresolved are reported as unread.
+  A full Salsa round schedule made with typed `Integer.rotateLeft` calls is
+  linked evidence even when the shrinker has inlined the core. A key derivation
+  descriptor that still names scrypt parameters is linked evidence for scrypt.
+
 - An app can say how its connections are secured (`network-security-config`). That
   isn't understood yet, and is reported as not read.
 
@@ -322,6 +449,12 @@ properties in known option objects. Unresolved options stay open at the call.
 A library bundled into an app loses its name
 when it is made small, and then only its fixed numbers show it, such as the first
 ones of SHA-256. That is listed as weaker evidence than a call.
+
+[Cipher and hash marks](#cipher-and-hash-marks) also recognize common inline
+integer rotations and direct calls to short, locally defined helpers. JavaScript
+can write the complementary distance as a literal or as a subtraction in
+parentheses. A computed call or an unresolved helper can leave the shared cipher
+mark open. The reader reports partial coverage in that case.
 
 A source map beside a bundle or inside it (`crypto/node/map.rs`) leads each find to
 the file, line and function it was written in, and tells the program's own calls from
@@ -403,6 +536,9 @@ that chooses it when it runs. A library that isn't in the table is only seen whe
 own code is in the artifact. Compiled forms (`.luac`, `.mrb`, ionCube) and phar files
 packed with bzip2 are reported as not read.
 
+The Perl and Ruby readers read queued here-documents in order. An interpolated
+document goes back through the ordinary expression reader.
+
 ### Generators used for secrets
 
 ![How the readers report a generator used for a secret](secret-generators.svg)
@@ -476,6 +612,10 @@ at nothing in the artifact is open, as in Java.
   opens it (`connections.rs`). An address that isn't known is reported.
 - A project's own class named `AES` or method named `sha256` is not a library, because
   its name ends in the project. A name in a comment or a text is not a use.
+- A module that Python has too, such as `hashlib`, is looked for as Python does it. In
+  a wheel or an installed package it is Python's. In a program's own folder it depends
+  on how the program is started, so a file of that name is followed and reported as
+  not told.
 - A checkout and a wheel give the same finds: callers are spelled by the name a
   module is imported by, not by its path.
 - Compiled files (`.pyc`) aren't decompiled. One that says it was made from a source
@@ -494,6 +634,10 @@ the program's data are listed as only being there. Cryptography that a program b
 itself is known by the names of its functions, or by the numbers and tables that an
 algorithm can't do without (`crypto/marks.rs`). Some algorithms have none, and names
 can be anything, so a program with code of its own is always reported as read in part.
+Native programs use the same [cipher and hash marks](#cipher-and-hash-marks)
+as JavaScript. Repeated scalar 32-bit rotations in ARM64 can give the quarter
+round. Other instruction forms, including vector rounds, can leave it open.
+
 Libraries that a program needs and that aren't in the artifact are named, and so are
 those that it can load while it runs (`dlopen`, `LoadLibrary`). For a
 program for Windows, the reader follows the names that its code hands to `LoadLibrary`
@@ -533,7 +677,33 @@ reader does not check which of those files names the wrapper.
 same tables say what a function means, and constants such as `EVP_PKEY_RSA` still have
 their names. Which side of an `#ifdef` is built can't be known, so both are read, and
 each side starts with the braces that were open before it. Functions are named as in
-the program, `app::Auth::login`, so that the two can be matched.
+the program, `app::Auth::login`, so that the two can be matched. The source reader
+keeps up to 10,000 open brace scopes and reports when it reaches that limit.
+
+`native/system.rs` adds tables for the following system libraries:
+
+| Library | What is read | What is reported as unread |
+| --- | --- | --- |
+| LibTomCrypt | Native imports, including descriptor objects copied by the ELF loader. Source uses the library's headers to identify calls, descriptor addresses and members, and simple registry choices. | Unresolved registry values, including compiled indices, and operations that take the cipher from a context. |
+| Crypto++ | Qualified types, scoped `using` declarations, known types brought in by `using namespace`, and library classes in Itanium C++ symbols. Some templates identify the mode and cipher together. | Unknown types and modes, namespace and type aliases outside these forms, and modes supplied through another object. |
+| Botan | Qualified classes and source factory arguments. The C interface reads literal arguments in source and strings passed to imported functions in built code. | Unsupported types and calls, runtime names, and C++ `std::string` factory arguments in built code. |
+| NSS and softoken | OID tags, including signature OIDs, hash identifiers and PKCS#11 mechanisms. Source accepts published constant names or numeric values and recognizes PKCS#11 calls through the function list, including dereferenced calls. | Unknown tags and mechanisms, mechanism structures, and named operations whose algorithm cannot be read. |
+| Password hashing with `crypt` | Recognized setting prefixes for `crypt`, its reentrant variants and `crypt_gensalt`. | Runtime settings and unrecognized prefixes. |
+
+For system libraries the reader names unresolved imports. It uses the library
+recorded on each import when available. Imports without a recorded library are
+matched against the linked libraries and summarized in one note with at most
+three examples. Calls identified as coming from libssh,
+libssh2, s2n and Kerberos still say that their algorithms are not listed yet.
+
+The source reader follows quoted project headers inside one artifact after the
+walk has seen all its files. It recognizes library headers by their final path
+component, including in include directives that use a simple macro. Project
+function declarations and definitions apply throughout the artifact. Library
+headers provide context for names in their public API families. Without a header,
+the LibTomCrypt, libssh, and GSS-API checks use the names declared by their
+published headers. The include walk has file, depth and work limits. It reports
+a chain that hits a limit and resolves includes only within the artifact.
 
 ![The parts of an app for iPhones or Macs: its programs tell the calls they make, the constants, who signed them and whether an app store encrypted them. The list of settings is read by itself](apple.svg)
 
@@ -591,6 +761,38 @@ Many packages for JavaScript have the module inside a script: in base64, hex, a 
 of numbers, compressed, or as the bytes themselves. `crypto/node.rs` unpacks those, and
 a find names the script and its line. A script that runs a module and says nothing of
 where it comes from is reported.
+
+### Cipher and hash marks
+
+Programs and JavaScript use the same rules in `crypto/marks.rs`. A resolved call
+or an implementation name can identify an algorithm. Numbers and tables show
+what is linked, with the following order of evidence.
+
+1. SHA-2 rounds identify the SHA-2 family. Its initial words distinguish the
+   digest widths. SHA-512 rounds and SHA-512 initial words together identify
+   SHA-512 even when the same words also support BLAKE2b. The shorter SHA-2
+   digests have their own initial words.
+2. A BLAKE2 message permutation can identify BLAKE2 with a nearby initial
+   state. The word width gives BLAKE2b or BLAKE2s. In JavaScript, upper words
+   with the corresponding lower words count as a 64-bit initial state.
+   BLAKE2b can also be identified by its name and initial words. A full
+   integer initial state can name BLAKE2b as a fallback when SHA-512 rounds
+   are absent. Words assembled from ARM64 instruction pieces and words in
+   binary128 significands need the permutation or the name as well. For
+   those words the name can be in any letter case and part of a longer name.
+3. A quarter-round rotation schedule can identify ChaCha20 or Salsa20.
+   The 16- and 32-byte-key constants are shared and can be text, byte arrays
+   or four words in either byte order. A Salsa schedule alone resolves that
+   mark only when there is no ChaCha20 or scrypt evidence. Separate
+   implementations can have both complete schedules. The shared constant
+   and Poly1305's numbers name ChaCha20-Poly1305 when a ChaCha20 name,
+   an identified ChaCha finding or a ChaCha quarter-round schedule supplies
+   independent evidence, and no separate Salsa evidence is present. Without
+   that evidence, the unresolved constant gives `ChaCha20 or Salsa20` and
+   Poly1305's numbers give `Poly1305`. Known exports and formats such as `$7$` and
+   `$scrypt$` can identify scrypt. Its inner Salsa rotations alone do not.
+
+Marks in C and C++ source carry `source` evidence at the line of the constants.
 
 **Container images** (`src/image.rs`) are archives of layers, which lie on each other
 in the order that a document in the image gives. The walk remembers the paths in each
@@ -675,6 +877,30 @@ feature turns off. What another file hands on is not followed: the line that han
 on is a finding, or is reported when it could be any part of a crate. Algorithms that
 a project has its own code for are found by their constants, as in programs.
 
+![A Rust library call is resolved through imports and checked against its address or TLS setting](rust-tls.svg)
+
+Hyper's HTTPS connectors are known by their types. For Tonic, Tokio Tungstenite, SQLx,
+Lettre, Redis and rumqttc, `crypto/rust/source/tls.rs` recognizes client calls and TLS
+settings by their library paths. The reader uses types from parameters, local
+bindings, fields and function signatures in the same file. A method of the
+file's own type counts when the receiver has that type. The reader recognizes
+library-specific builder methods and generated Tonic clients. Direct calls,
+named imports, associated functions and generic arguments give the reader
+the library and the type. A literal URL supplies its scheme and options,
+including when a recognized Rust conversion turns it into a typed address.
+SQLx can negotiate TLS even in modes that allow plaintext. The certificate
+check shown for those modes applies when TLS is negotiated.
+
+Runtime addresses, TLS options, and custom verifiers are reported as unread where
+the call depends on them. Function items passed around, qualified trait calls, type
+aliases, wildcard imports, macro-selected names and cross-file re-exports are
+reported where the reader can identify the library.
+
+**Known limits.** Type information comes from the file being read. A builder
+supplied by another file has an unknown type here. The reader reports uncertainty
+when it recognizes a library client call or setting whose address or value depends
+on another file.
+
 ### BEAM modules
 
 ![A release or package goes through the archive walker. Each BEAM module goes from its tables and code to findings and unread calls.](beam.svg)
@@ -738,6 +964,77 @@ and upgrade metadata still leave an unread reason.
 **The documents** (`src/cyclonedx.rs`, `src/sarif.rs`) use the words and enums of
 their standards. What has no place there is a property with the tool's name in
 front, which is the extension both standards provide.
+
+## Key exchanges a library offers
+
+![An artifact identifies a library and version. The finding names the upstream offer and choices the reader can see.](library-defaults.svg)
+
+The [defaults table](../knowledge/key-exchange-defaults.json) records what the
+makers ship. A range lists every checked tag, with its first and last tag
+included. The listed files have the same Git blob IDs at every tag in that
+range. The source links point to the tag read for the row. For an unchecked
+release, the reader looks backward in the same release line and names the
+checked release it used. A new line or a release before its first checked
+version has no list. SunJSSE lines are major versions. Other lines use the
+major and minor versions.
+Distribution patches, policies on the machine, and choices made at runtime can
+change what a program offers. A library offers groups to its peer, which also
+has to agree on a group.
+
+The Go reader follows build information with either inline text or the string
+pointers used by older linkers. If the named section is missing it looks for
+the header in mapped program data. A Go TLS program with no readable version
+gets the earlier Go groups with that qualification. The module version
+identifies `x/crypto/ssh`, and the Go toolchain version controls the hybrid
+group in the releases that gate it at build time. Replaced modules have no
+upstream list. The SSH finding qualifies the list because it cannot follow the
+program's `Config.KeyExchanges`.
+
+Recognized GODEBUG settings filter the Go TLS list. In amd64 and arm64 code
+the reader looks for individual stores or paired stores to the three words
+of `CurvePreferences`. It checks the type in the function or a direct caller,
+and skips a slice whose length it can see is zero. It names group assignments
+and partial stores separately alongside the default and in the unread-parts
+report. Unread functions and unsupported processors leave the choice
+uncertain without a function name. The reader cannot trace the object across
+indirect calls, reflection, or arbitrary runtime code.
+
+For ELF programs that name `libssl.so.3`, the native reader looks for the
+library in the same directory. The version text can come from the library
+itself or from one sibling `libcrypto.so.3`. A Debian package's control
+record is another source for the version.
+When no `libssl.so.3` was read, the program uses that of the machine it runs
+on. The reader recognizes the group setter macros when the control code is
+known. It leaves the default out if a program passes an unread group choice.
+
+Java classes identify the Java API they use. Every bundled JDK's `release`
+file identifies its own SunJSSE list. With several JDKs, the finding says
+that it cannot tell which one runs the classes. A class that calls
+`SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
+property takes precedence. The reader also recognizes that property in
+`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
+reader or reports that the program's choice was not followed.
+
+For rustls, a crate path in the program gives the crate version, and linked
+crate evidence can identify ring or AWS-LC. The reader follows an implicit
+builder or a named built-in provider constructor passed to a builder in the
+same function. When names are missing, or a provider mutation or install
+leaves the choice open, a single identifiable provider still gets its
+upstream list with that qualification. The AWS-LC entries whose order depends
+on `prefer-post-quantum` describe both orders. An unknown version or an
+ambiguous provider gives no list.
+
+The OpenSSH reader uses the portable release banner in `ssh`, `sshd` or
+`sshd-session`. It uses the client or server list from that release and
+leaves it out when the corresponding settings name `KexAlgorithms`.
+The 8.0 and 8.1 rows describe builds with the full OpenSSL group set.
+OpenSSH 9.0 puts the NTRU Prime and X25519 hybrid first. The ML-KEM and
+X25519 hybrid joins the list in 9.9 and comes first in 10.0.
+
+The TLS or SSH finding names the version and the file that supplied it. For a
+verified release, the record also has the upstream group list and protocol
+versions. Go's hybrid TLS groups in the table are available with TLS 1.3.
+The SSH name `mlkem768x25519-sha256` is reported as spelled by SSH.
 
 ## Key identity
 
@@ -817,6 +1114,36 @@ in an image.
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
 
+## Comparing scans
+
+![Two bills are compared by call identity and by what each scan could read](compare.svg)
+
+`src/compare.rs` reads bounded CycloneDX JSON. Both `diff` and `scan --baseline`
+use the same comparison. Each CLI scan records a bounded list of unread files and
+directories as `oyzu-cbom:unread-path` properties on the artifact. The
+`oyzu-cbom:unread-paths` property says whether the list is complete. The scanner
+merges the paths from parallel image layers and preserves them in `--kept`.
+The scan records the reader version and puts the
+artifact and caller into each occurrence reference, leaving the human description
+in `additionalContext`.
+
+The comparison first groups occurrences by asset name and type, artifact and
+archive ancestry, caller and symbol. Single roots of the same kind pair across
+renames. The comparison removes package versions and image layer digests from
+paths. It pairs occurrences within a group by normalized path and counts repeated
+occurrences. Ambiguous paths shared by layers cannot prove a change. Lines and
+artifact digests are display data. A complete gap list can prove absence when
+neither the file nor a parent is listed. For older oyzu-cbom bills it uses the
+available coverage and caller text. For other tools it reads nested cryptographic assets
+by name and reports the limits of that comparison. See [Reading the output](output.md#comparing-scans)
+for the result states.
+
+Two things can still look gone when they were not read. A place can have a name from
+another file, such as the source name of a class from its outer class. If that file is
+unread, the place goes by another name. A disk with several APFS volumes names each
+volume in its paths and a disk with one does not, so the paths of the two differ. For
+the first, the warnings name the unread file.
+
 ## Choices
 
 - Built files are read instead of source code, because they are what runs: they
@@ -829,6 +1156,9 @@ another can refer to it.
 - What a reader does with a file is counted as work, for each file and for the whole
   scan, because a small file can ask for hours. The texts that are kept are counted
   too. Both count bytes and not time, so a slow machine gives the same answer.
+- Scope and expression limits also apply to syntax that adds no settings-tree
+  level. Terraform follows up to 128 nested delimiters. C# follows up to 32 levels
+  of generic arguments, whether written in a type or inferred from values.
 - The parsers for class files, Android's files, .NET metadata, DER, Go tables,
   packages, disks and file systems are written here.
   Each reads only the small part that is needed, and a general library would bring

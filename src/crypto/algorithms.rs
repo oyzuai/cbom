@@ -104,6 +104,40 @@ impl Algorithm {
         }
     }
 
+    /// The later standard derived from a submission, without changing its identity.
+    pub(super) fn standardized_as(self) -> Option<&'static str> {
+        Some(match self.name {
+            "Kyber" => "ML-KEM",
+            "Kyber512" => "ML-KEM-512",
+            "Kyber768" => "ML-KEM-768",
+            "Kyber1024" => "ML-KEM-1024",
+            "Dilithium" => "ML-DSA",
+            "Dilithium2" => "ML-DSA-44",
+            "Dilithium3" => "ML-DSA-65",
+            "Dilithium5" => "ML-DSA-87",
+            "Falcon" | "Falcon-512" | "Falcon-1024" => "FN-DSA",
+            "X25519 + Kyber768Draft00" => "X25519 + ML-KEM-768",
+            name if name.starts_with("SPHINCS+") => "SLH-DSA",
+            _ => return None,
+        })
+    }
+
+    pub(super) fn uses_named_parameters(self) -> bool {
+        Self::has_named_parameters(self.name, self.primitive, self.family)
+            || self.name.contains(" + ")
+    }
+
+    fn has_named_parameters(name: &str, primitive: Option<&str>, family: Option<&str>) -> bool {
+        primitive == Some("kem")
+            || matches!(
+                family,
+                Some("ML-DSA" | "SLH-DSA" | "Falcon" | "XMSS" | "LMS")
+            )
+            || name == "FN-DSA"
+            || name.starts_with("Dilithium")
+            || name.starts_with("SPHINCS+")
+    }
+
     pub(super) fn is_generator(self) -> bool {
         matches!(self, MT19937 | MATH_RANDOM)
     }
@@ -232,6 +266,22 @@ type Row = (
     Option<&'static str>,
 );
 
+const fn signature_row(
+    name: &'static str,
+    family: Option<&'static str>,
+    parameter: Option<&'static str>,
+) -> Row {
+    (name, "signature", family, parameter)
+}
+
+const fn kem_row(
+    name: &'static str,
+    family: Option<&'static str>,
+    parameter: Option<&'static str>,
+) -> Row {
+    (name, "kem", family, parameter)
+}
+
 const ALGORITHMS: &[Row] = &[
     ("3DES", "block-cipher", Some("3DES"), None),
     // What .NET calls MACTripleDES.
@@ -278,6 +328,7 @@ const ALGORITHMS: &[Row] = &[
     ("Camellia", "block-cipher", Some("CAMELLIA"), None),
     // With any number of rounds: random numbers are often made with fewer.
     ("ChaCha", "stream-cipher", Some("ChaCha"), None),
+    (super::marks::STREAM, "stream-cipher", None, None),
     ("ChaCha20", "stream-cipher", Some("ChaCha20"), None),
     ("ChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
     // CycloneDX has no family for it.
@@ -287,6 +338,8 @@ const ALGORITHMS: &[Row] = &[
     // Of Windows, which chooses the algorithms.
     ("DPAPI", "other", None, None),
     ("DRBG", "drbg", None, None),
+    ("GHASH", "mac", None, None),
+    ("Jitterentropy RNG", "other", None, None),
     ("DSA", "signature", Some("DSA"), None),
     ("EC", "other", None, None),
     ("ECDH", "key-agree", Some("ECDH"), None),
@@ -337,10 +390,12 @@ const ALGORITHMS: &[Row] = &[
     ("MD2", "hash", Some("MD2"), None),
     ("MD4", "hash", Some("MD4"), None),
     ("MD5", "hash", Some("MD5"), None),
+    // FIPS 204 (August 2024), table 1.
     ("ML-DSA", "signature", Some("ML-DSA"), None),
     ("ML-DSA-44", "signature", Some("ML-DSA"), Some("44")),
     ("ML-DSA-65", "signature", Some("ML-DSA"), Some("65")),
     ("ML-DSA-87", "signature", Some("ML-DSA"), Some("87")),
+    // FIPS 203 (August 2024), table 2.
     ("ML-KEM", "kem", Some("ML-KEM"), None),
     ("ML-KEM-1024", "kem", Some("ML-KEM"), Some("1024")),
     ("ML-KEM-512", "kem", Some("ML-KEM"), Some("512")),
@@ -390,6 +445,7 @@ const ALGORITHMS: &[Row] = &[
     ("cSHAKE128", "xof", Some("SHA-3"), Some("128")),
     ("cSHAKE256", "xof", Some("SHA-3"), Some("256")),
     ("SipHash", "mac", Some("SipHash"), None),
+    // FIPS 205 (August 2024), table 2.
     ("SLH-DSA", "signature", Some("SLH-DSA"), None),
     ("SM2", "other", Some("SM2"), None),
     ("SM3", "hash", Some("SM3"), None),
@@ -397,7 +453,8 @@ const ALGORITHMS: &[Row] = &[
     ("Keccak-256", "hash", Some("SHA-3"), None),
     ("Serpent", "block-cipher", Some("Serpent"), None),
     ("CAST6", "block-cipher", Some("CAST6"), None),
-    ("Kyber", "kem", Some("ML-KEM"), None),
+    // CRYSTALS-Kyber v3.02 (2021), before FIPS 203.
+    ("Kyber", "kem", None, None),
     ("XSalsa20-Poly1305", "ae", Some("Salsa20"), None),
     ("XSalsa20", "stream-cipher", Some("Salsa20"), None),
     ("XChaCha20", "stream-cipher", Some("ChaCha20"), None),
@@ -416,9 +473,385 @@ const ALGORITHMS: &[Row] = &[
     // The first encryption of zip files, which is broken.
     ("ZipCrypto", "stream-cipher", None, None),
     ("bcrypt", "kdf", Some("bcrypt"), None),
+    ("md5crypt", "kdf", Some("md5crypt"), None),
+    ("sha256crypt", "kdf", Some("sha256crypt"), None),
+    ("sha512crypt", "kdf", Some("sha512crypt"), None),
+    ("yescrypt", "kdf", Some("yescrypt"), None),
     ("scrypt", "kdf", Some("scrypt"), None),
     // One half of the usual key exchange of SSH.
     ("sntrup761", "kem", None, None),
+    // FIPS 205 (August 2024), table 2. The base row is above.
+    signature_row("SLH-DSA-SHA2-128f", Some("SLH-DSA"), Some("SHA2-128f")),
+    signature_row("SLH-DSA-SHA2-128s", Some("SLH-DSA"), Some("SHA2-128s")),
+    signature_row("SLH-DSA-SHA2-192f", Some("SLH-DSA"), Some("SHA2-192f")),
+    signature_row("SLH-DSA-SHA2-192s", Some("SLH-DSA"), Some("SHA2-192s")),
+    signature_row("SLH-DSA-SHA2-256f", Some("SLH-DSA"), Some("SHA2-256f")),
+    signature_row("SLH-DSA-SHA2-256s", Some("SLH-DSA"), Some("SHA2-256s")),
+    signature_row("SLH-DSA-SHAKE-128f", Some("SLH-DSA"), Some("SHAKE-128f")),
+    signature_row("SLH-DSA-SHAKE-128s", Some("SLH-DSA"), Some("SHAKE-128s")),
+    signature_row("SLH-DSA-SHAKE-192f", Some("SLH-DSA"), Some("SHAKE-192f")),
+    signature_row("SLH-DSA-SHAKE-192s", Some("SLH-DSA"), Some("SHAKE-192s")),
+    signature_row("SLH-DSA-SHAKE-256f", Some("SLH-DSA"), Some("SHAKE-256f")),
+    signature_row("SLH-DSA-SHAKE-256s", Some("SLH-DSA"), Some("SHAKE-256s")),
+    // NIST round 3 submissions: Kyber v3.02 (2021), Dilithium v3.1 (2021),
+    // and SPHINCS+ v3.1 (2022). Their successors are FIPS 203, 204, and 205.
+    kem_row("Kyber512", None, Some("512")),
+    kem_row("Kyber768", None, Some("768")),
+    kem_row("Kyber1024", None, Some("1024")),
+    signature_row("Dilithium", None, None),
+    signature_row("Dilithium2", None, Some("2")),
+    signature_row("Dilithium3", None, Some("3")),
+    signature_row("Dilithium5", None, Some("5")),
+    signature_row("SPHINCS+", None, None),
+    signature_row("SPHINCS+-SHA2-128f-simple", None, Some("SHA2-128f-simple")),
+    signature_row("SPHINCS+-SHA2-128f-robust", None, Some("SHA2-128f-robust")),
+    signature_row("SPHINCS+-SHA2-128s-simple", None, Some("SHA2-128s-simple")),
+    signature_row("SPHINCS+-SHA2-128s-robust", None, Some("SHA2-128s-robust")),
+    signature_row("SPHINCS+-SHA2-192f-simple", None, Some("SHA2-192f-simple")),
+    signature_row("SPHINCS+-SHA2-192f-robust", None, Some("SHA2-192f-robust")),
+    signature_row("SPHINCS+-SHA2-192s-simple", None, Some("SHA2-192s-simple")),
+    signature_row("SPHINCS+-SHA2-192s-robust", None, Some("SHA2-192s-robust")),
+    signature_row("SPHINCS+-SHA2-256f-simple", None, Some("SHA2-256f-simple")),
+    signature_row("SPHINCS+-SHA2-256f-robust", None, Some("SHA2-256f-robust")),
+    signature_row("SPHINCS+-SHA2-256s-simple", None, Some("SHA2-256s-simple")),
+    signature_row("SPHINCS+-SHA2-256s-robust", None, Some("SHA2-256s-robust")),
+    signature_row(
+        "SPHINCS+-SHAKE-128f-simple",
+        None,
+        Some("SHAKE-128f-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-128f-robust",
+        None,
+        Some("SHAKE-128f-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-128s-simple",
+        None,
+        Some("SHAKE-128s-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-128s-robust",
+        None,
+        Some("SHAKE-128s-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-192f-simple",
+        None,
+        Some("SHAKE-192f-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-192f-robust",
+        None,
+        Some("SHAKE-192f-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-192s-simple",
+        None,
+        Some("SHAKE-192s-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-192s-robust",
+        None,
+        Some("SHAKE-192s-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-256f-simple",
+        None,
+        Some("SHAKE-256f-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-256f-robust",
+        None,
+        Some("SHAKE-256f-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-256s-simple",
+        None,
+        Some("SHAKE-256s-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-SHAKE-256s-robust",
+        None,
+        Some("SHAKE-256s-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-128f-simple",
+        None,
+        Some("Haraka-128f-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-128f-robust",
+        None,
+        Some("Haraka-128f-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-128s-simple",
+        None,
+        Some("Haraka-128s-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-128s-robust",
+        None,
+        Some("Haraka-128s-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-192f-simple",
+        None,
+        Some("Haraka-192f-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-192f-robust",
+        None,
+        Some("Haraka-192f-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-192s-simple",
+        None,
+        Some("Haraka-192s-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-192s-robust",
+        None,
+        Some("Haraka-192s-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-256f-simple",
+        None,
+        Some("Haraka-256f-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-256f-robust",
+        None,
+        Some("Haraka-256f-robust"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-256s-simple",
+        None,
+        Some("Haraka-256s-simple"),
+    ),
+    signature_row(
+        "SPHINCS+-Haraka-256s-robust",
+        None,
+        Some("Haraka-256s-robust"),
+    ),
+    // Falcon round 3 specification (2020). FN-DSA is the NIST name for
+    // the standard derived from Falcon (NIST IR 8545, March 2025).
+    signature_row("Falcon", Some("Falcon"), None),
+    signature_row("Falcon-512", Some("Falcon"), Some("512")),
+    signature_row("Falcon-1024", Some("Falcon"), Some("1024")),
+    signature_row("FN-DSA", None, None),
+    // RFC 8391 (May 2018), sections 5.3 and 5.4.
+    signature_row("XMSS", Some("XMSS"), None),
+    signature_row("XMSSMT", Some("XMSS"), None),
+    signature_row("XMSS-SHA2_10_256", Some("XMSS"), Some("SHA2_10_256")),
+    signature_row("XMSS-SHA2_16_256", Some("XMSS"), Some("SHA2_16_256")),
+    signature_row("XMSS-SHA2_20_256", Some("XMSS"), Some("SHA2_20_256")),
+    signature_row("XMSSMT-SHA2_20/2_256", Some("XMSS"), Some("SHA2_20/2_256")),
+    signature_row("XMSSMT-SHA2_20/4_256", Some("XMSS"), Some("SHA2_20/4_256")),
+    signature_row("XMSSMT-SHA2_40/2_256", Some("XMSS"), Some("SHA2_40/2_256")),
+    signature_row("XMSSMT-SHA2_40/4_256", Some("XMSS"), Some("SHA2_40/4_256")),
+    signature_row("XMSSMT-SHA2_40/8_256", Some("XMSS"), Some("SHA2_40/8_256")),
+    signature_row("XMSSMT-SHA2_60/3_256", Some("XMSS"), Some("SHA2_60/3_256")),
+    signature_row("XMSSMT-SHA2_60/6_256", Some("XMSS"), Some("SHA2_60/6_256")),
+    signature_row(
+        "XMSSMT-SHA2_60/12_256",
+        Some("XMSS"),
+        Some("SHA2_60/12_256"),
+    ),
+    signature_row("XMSS-SHA2_10_512", Some("XMSS"), Some("SHA2_10_512")),
+    signature_row("XMSS-SHA2_16_512", Some("XMSS"), Some("SHA2_16_512")),
+    signature_row("XMSS-SHA2_20_512", Some("XMSS"), Some("SHA2_20_512")),
+    signature_row("XMSSMT-SHA2_20/2_512", Some("XMSS"), Some("SHA2_20/2_512")),
+    signature_row("XMSSMT-SHA2_20/4_512", Some("XMSS"), Some("SHA2_20/4_512")),
+    signature_row("XMSSMT-SHA2_40/2_512", Some("XMSS"), Some("SHA2_40/2_512")),
+    signature_row("XMSSMT-SHA2_40/4_512", Some("XMSS"), Some("SHA2_40/4_512")),
+    signature_row("XMSSMT-SHA2_40/8_512", Some("XMSS"), Some("SHA2_40/8_512")),
+    signature_row("XMSSMT-SHA2_60/3_512", Some("XMSS"), Some("SHA2_60/3_512")),
+    signature_row("XMSSMT-SHA2_60/6_512", Some("XMSS"), Some("SHA2_60/6_512")),
+    signature_row(
+        "XMSSMT-SHA2_60/12_512",
+        Some("XMSS"),
+        Some("SHA2_60/12_512"),
+    ),
+    signature_row("XMSS-SHAKE_10_256", Some("XMSS"), Some("SHAKE_10_256")),
+    signature_row("XMSS-SHAKE_16_256", Some("XMSS"), Some("SHAKE_16_256")),
+    signature_row("XMSS-SHAKE_20_256", Some("XMSS"), Some("SHAKE_20_256")),
+    signature_row(
+        "XMSSMT-SHAKE_20/2_256",
+        Some("XMSS"),
+        Some("SHAKE_20/2_256"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_20/4_256",
+        Some("XMSS"),
+        Some("SHAKE_20/4_256"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_40/2_256",
+        Some("XMSS"),
+        Some("SHAKE_40/2_256"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_40/4_256",
+        Some("XMSS"),
+        Some("SHAKE_40/4_256"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_40/8_256",
+        Some("XMSS"),
+        Some("SHAKE_40/8_256"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_60/3_256",
+        Some("XMSS"),
+        Some("SHAKE_60/3_256"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_60/6_256",
+        Some("XMSS"),
+        Some("SHAKE_60/6_256"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_60/12_256",
+        Some("XMSS"),
+        Some("SHAKE_60/12_256"),
+    ),
+    signature_row("XMSS-SHAKE_10_512", Some("XMSS"), Some("SHAKE_10_512")),
+    signature_row("XMSS-SHAKE_16_512", Some("XMSS"), Some("SHAKE_16_512")),
+    signature_row("XMSS-SHAKE_20_512", Some("XMSS"), Some("SHAKE_20_512")),
+    signature_row(
+        "XMSSMT-SHAKE_20/2_512",
+        Some("XMSS"),
+        Some("SHAKE_20/2_512"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_20/4_512",
+        Some("XMSS"),
+        Some("SHAKE_20/4_512"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_40/2_512",
+        Some("XMSS"),
+        Some("SHAKE_40/2_512"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_40/4_512",
+        Some("XMSS"),
+        Some("SHAKE_40/4_512"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_40/8_512",
+        Some("XMSS"),
+        Some("SHAKE_40/8_512"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_60/3_512",
+        Some("XMSS"),
+        Some("SHAKE_60/3_512"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_60/6_512",
+        Some("XMSS"),
+        Some("SHAKE_60/6_512"),
+    ),
+    signature_row(
+        "XMSSMT-SHAKE_60/12_512",
+        Some("XMSS"),
+        Some("SHAKE_60/12_512"),
+    ),
+    // RFC 8554 (April 2019). HSS uses a hierarchy of LMS keys.
+    signature_row("LMS", Some("LMS"), None),
+    signature_row("HSS", Some("LMS"), None),
+    // Bouncy Castle 1.82, HQCParameterSpec and BIKEParameterSpec.
+    kem_row("HQC", Some("HQC"), None),
+    kem_row("HQC-128", Some("HQC"), Some("128")),
+    kem_row("HQC-192", Some("HQC"), Some("192")),
+    kem_row("HQC-256", Some("HQC"), Some("256")),
+    kem_row("BIKE", Some("BIKE"), None),
+    kem_row("BIKE-128", Some("BIKE"), Some("128")),
+    kem_row("BIKE-192", Some("BIKE"), Some("192")),
+    kem_row("BIKE-256", Some("BIKE"), Some("256")),
+    // Bouncy Castle 1.82, FrodoParameterSpec.
+    kem_row("FrodoKEM", Some("FrodoKEM"), None),
+    kem_row("FrodoKEM-640-AES", Some("FrodoKEM"), Some("640-AES")),
+    kem_row("FrodoKEM-640-SHAKE", Some("FrodoKEM"), Some("640-SHAKE")),
+    kem_row("FrodoKEM-976-AES", Some("FrodoKEM"), Some("976-AES")),
+    kem_row("FrodoKEM-976-SHAKE", Some("FrodoKEM"), Some("976-SHAKE")),
+    kem_row("FrodoKEM-1344-AES", Some("FrodoKEM"), Some("1344-AES")),
+    kem_row("FrodoKEM-1344-SHAKE", Some("FrodoKEM"), Some("1344-SHAKE")),
+    // Bouncy Castle 1.82, CMCEParameterSpec (round 3).
+    kem_row("Classic-McEliece", Some("Classic-McEliece"), None),
+    kem_row(
+        "Classic-McEliece-348864",
+        Some("Classic-McEliece"),
+        Some("348864"),
+    ),
+    kem_row(
+        "Classic-McEliece-348864f",
+        Some("Classic-McEliece"),
+        Some("348864f"),
+    ),
+    kem_row(
+        "Classic-McEliece-460896",
+        Some("Classic-McEliece"),
+        Some("460896"),
+    ),
+    kem_row(
+        "Classic-McEliece-460896f",
+        Some("Classic-McEliece"),
+        Some("460896f"),
+    ),
+    kem_row(
+        "Classic-McEliece-6688128",
+        Some("Classic-McEliece"),
+        Some("6688128"),
+    ),
+    kem_row(
+        "Classic-McEliece-6688128f",
+        Some("Classic-McEliece"),
+        Some("6688128f"),
+    ),
+    kem_row(
+        "Classic-McEliece-6960119",
+        Some("Classic-McEliece"),
+        Some("6960119"),
+    ),
+    kem_row(
+        "Classic-McEliece-6960119f",
+        Some("Classic-McEliece"),
+        Some("6960119f"),
+    ),
+    kem_row(
+        "Classic-McEliece-8192128",
+        Some("Classic-McEliece"),
+        Some("8192128"),
+    ),
+    kem_row(
+        "Classic-McEliece-8192128f",
+        Some("Classic-McEliece"),
+        Some("8192128f"),
+    ),
+    // Bouncy Castle 1.82, NTRULPRimeParameterSpec and SNTRUPrimeParameterSpec.
+    kem_row("NTRU Prime", None, None),
+    kem_row("NTRU LPRime", None, None),
+    kem_row("ntrulpr653", None, Some("ntrulpr653")),
+    kem_row("ntrulpr761", None, Some("ntrulpr761")),
+    kem_row("ntrulpr857", None, Some("ntrulpr857")),
+    kem_row("ntrulpr953", None, Some("ntrulpr953")),
+    kem_row("ntrulpr1013", None, Some("ntrulpr1013")),
+    kem_row("ntrulpr1277", None, Some("ntrulpr1277")),
+    kem_row("sntrup653", None, Some("sntrup653")),
+    kem_row("sntrup857", None, Some("sntrup857")),
+    kem_row("sntrup953", None, Some("sntrup953")),
+    kem_row("sntrup1013", None, Some("sntrup1013")),
+    kem_row("sntrup1277", None, Some("sntrup1277")),
+    // RFC 10024 (2026), defining the three TLS groups as pairs.
+    ("X25519 + ML-KEM-768", "key-agree", None, None),
+    ("secp256r1 + ML-KEM-768", "key-agree", None, None),
+    ("secp384r1 + ML-KEM-1024", "key-agree", None, None),
+    // IETF draft-tls-westerbaan-xyber768d00-03 (September 2023).
+    ("X25519 + Kyber768Draft00", "key-agree", None, None),
 ];
 
 const MODES: &[(&str, &str)] = &[
@@ -464,6 +897,15 @@ pub(super) fn named(name: &str) -> Option<Algorithm> {
             .map(|(_, mode)| *mode),
         ..Algorithm::new(name, primitive, family, parameter)
     })
+}
+
+/// Newer parameter-set names from APIs that compare names without case.
+pub(super) fn newer_name(name: &str) -> Option<Algorithm> {
+    let &(name, primitive, family, parameter) = ALGORITHMS.iter().find(|row| {
+        row.0.eq_ignore_ascii_case(name)
+            && Algorithm::has_named_parameters(row.0, Some(row.1), row.2)
+    })?;
+    Some(Algorithm::new(name, primitive, family, parameter))
 }
 
 /// The key sizes that are in use.

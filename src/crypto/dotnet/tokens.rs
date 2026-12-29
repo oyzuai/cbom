@@ -47,7 +47,7 @@ words! {
     UNSAFE "unsafe" USING "using" VAR "var" VIRTUAL "virtual" VOID "void" VOLATILE "volatile"
     WHEN "when" WHERE "where" WHILE "while" WITH "with" YIELD "yield" BREAK "break"
     CONTINUE "continue" AND "and" OR "or" BY "by" JOIN "join" ORDERBY "orderby" GROUP "group"
-    INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove"
+    INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove" RAISE "raise"
     BOOL "bool" STRING "string" INT "int" BYTE "byte" OBJECT "object" CHAR "char" INVOKE "Invoke"
     ALIAS "alias" EXTENSION "extension" ASSEMBLY "assembly" CTOR ".ctor"
     LONG "\0"
@@ -89,6 +89,7 @@ fn is_reserved(word: Word) -> bool {
             | SET
             | ADD
             | REMOVE
+            | RAISE
             | INVOKE
             | ALIAS
             | EXTENSION
@@ -146,13 +147,17 @@ impl Words {
         let number = Word::try_from(self.texts.len()).expect("fewer names than fit in memory");
         self.kept += text.len() + 96;
         let trusts = checks::trusts(text);
+        self.telling.push(Self::tells(text));
         let text: Arc<str> = text.into();
         self.texts.push(text.clone());
-        self.telling
-            .push(api::is_telling(&text) || super::implements(&text).is_some() || trusts);
         self.trusts |= trusts;
         self.numbers.insert(text, number);
         number
+    }
+
+    /// Whether something by this name is of interest.
+    pub fn tells(text: &str) -> bool {
+        api::is_telling(text) || super::implements(text).is_some() || checks::trusts(text)
     }
 
     /// The number of a name that is known, without making it one.
@@ -275,12 +280,40 @@ pub(super) fn tokens(
         marks: Vec::new(),
         words,
     };
-    scanner.run(None, 0)?;
+    scanner.run(None, 0, None)?;
     let Scanner { out, marks, .. } = scanner;
     if marks.is_empty() {
         return Ok((out, None));
     }
     together(&out, &marks, words, budget)
+}
+
+/// Read Razor code up to its closing bracket. Literals and comments may contain
+/// that bracket, so use the same lexer as for a C# file.
+pub(super) fn fenced(
+    text: &str,
+    line: u32,
+    end: u8,
+    words: &mut Words,
+    budget: &Budget,
+) -> Result<(usize, Vec<Token>, Option<&'static str>), &'static str> {
+    let mut scanner = Scanner {
+        text,
+        bytes: text.as_bytes(),
+        at: 0,
+        line,
+        out: Vec::new(),
+        marks: Vec::new(),
+        words,
+    };
+    scanner.run(None, 0, Some((end, budget)))?;
+    let Scanner { at, out, marks, .. } = scanner;
+    let (out, left_out) = if marks.is_empty() {
+        (out, None)
+    } else {
+        together(&out, &marks, words, budget)?
+    };
+    Ok((at, out, left_out))
 }
 
 /// Leaves out what can't stand beside the other choices, all but the one that
@@ -412,13 +445,25 @@ impl<'a> Scanner<'a, '_> {
 
     /// Up to the end, or inside of a text up to as many brackets as end the
     /// code in it.
-    fn run(&mut self, inner: Option<usize>, depth: usize) -> Result<(), &'static str> {
+    fn run(
+        &mut self,
+        inner: Option<usize>,
+        depth: usize,
+        fence: Option<(u8, &Budget)>,
+    ) -> Result<(), &'static str> {
         if depth > MAX_INNER {
             return Err(NOT_WHOLE);
         }
         let mut open = 0_usize;
         let mut is_first = self.at == 0;
         while let Some(&byte) = self.bytes.get(self.at) {
+            if let Some((closing, budget)) = fence {
+                budget.spend(1).ok_or(crate::SPENT)?;
+                if open == 0 && byte == closing {
+                    self.at += 1;
+                    return Ok(());
+                }
+            }
             let line = self.line;
             match byte {
                 b'\n' => {
@@ -527,6 +572,7 @@ impl<'a> Scanner<'a, '_> {
         }
         match inner {
             Some(_) => Err(NOT_WHOLE),
+            None if fence.is_some() => Err(NOT_WHOLE),
             None => Ok(()),
         }
     }
@@ -680,7 +726,7 @@ impl<'a> Scanner<'a, '_> {
                     is_list = true;
                     from = value.len();
                     self.push(What::Sign(b','), self.line)?;
-                    self.run(Some(if raw.is_some() { holes } else { 1 }), depth + 1)?;
+                    self.run(Some(if raw.is_some() { holes } else { 1 }), depth + 1, None)?;
                 }
                 continue;
             }

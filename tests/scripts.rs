@@ -602,3 +602,24 @@ fn a_place_that_no_table_has_is_not_known() {
     assert!(names(&answer).contains(&"SHA-1"));
     assert!(!unread(&answer).contains("broke this tool"), "{answer}");
 }
+
+#[test]
+fn a_php_constant_can_have_its_name_in_double_quotes() {
+    has(
+        "a.php",
+        "<?php\ndefine(\"ALG\", \"md5\");\ndefine('OTHER', 'sha1');\necho hash(ALG, $a), hash(OTHER, $a);",
+        &["MD5", "SHA-1"],
+    );
+}
+
+#[test]
+fn a_php_constant_can_have_its_name_in_a_heredoc() {
+    for text in [
+        "define(<<<X\nALG\nX, \"md5\");\necho hash(ALG, $a);",
+        "define(<<<X\n  ALG\n  X, \"md5\");\necho hash(ALG, $a);",
+        "define(<<<\"X\"\r\nALG\r\nX, \"md5\");\r\necho hash(ALG, $a);",
+        "define(<<<X\nX, \"sha512\");\necho hash(\"md5\", $a);",
+    ] {
+        has("a.php", &format!("<?php\n{text}"), &["MD5"]);
+    }
+}

@@ -1,19 +1,24 @@
 {
   "Languages": [
-    {"name": "Go", "forms": "Programs, source ZIPs", "artifact": "Go", "source": "Go"},
+    {"name": "Go", "forms": "Programs, source ZIPs, TLS defaults from build information", "artifact": "Go", "source": "Go"},
     {"name": "Java", "forms": "Classes, jar, war, ear, source ZIPs", "artifact": "Java", "source": "Java"},
     {"name": "Kotlin", "forms": "The same as Java's", "artifact": "Kotlin", "source": "Kotlin"},
-    {"name": "Scala, Groovy, Clojure", "forms": "The same as Java's, but not tested", "artifact": null, "source": true},
+    {"name": "Scala", "forms": "Jars with JVM classes", "artifact": "Scala", "source": true},
+    {"name": "Groovy", "forms": "Jars with JVM classes, including the two call-site formats", "artifact": "Groovy", "source": true},
+    {"name": "Clojure", "forms": "Jars with ahead-of-time JVM classes", "artifact": "Clojure", "source": true},
     {"name": "C#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "C#"},
     {"name": "Third-party .NET cryptography calls", "forms": "Assembly references", "artifact": "Third-party .NET cryptography calls", "source": "C#"},
-    {"name": "F#, Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "F#"},
+    {"name": "F#", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "F#"},
+    {"name": "Visual Basic", "forms": "Assemblies, NuGet packages, single-file programs", "artifact": ".NET", "source": "Visual Basic and ASP.NET pages"},
     {"name": "Classic .NET Framework, C#", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "C#"},
-    {"name": "Classic .NET Framework, Visual Basic and ASP.NET pages", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "Visual Basic"},
+    {"name": "Classic .NET Framework, Visual Basic", "forms": "Assemblies, programs", "artifact": ".NET Framework", "source": "Visual Basic and ASP.NET pages"},
+    {"name": "ASP.NET Web Forms and Razor", "forms": "Pages, controls, handlers, views and components", "artifact": "ASP.NET Web Forms", "source": "Visual Basic and ASP.NET pages"},
     {"name": ".NET and Java compiled ahead (Native AOT, GraalVM)", "forms": "Native programs", "artifact": null, "source": false},
-    {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, source ZIPs, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
+    {"name": "JavaScript, TypeScript", "forms": "npm packages, bundles, minified browser scripts, source ZIPs, Electron, Deno and Bun programs", "artifact": "Node.js", "source": true},
     {"name": "Python", "forms": "Wheels, sdists, zipapps, source ZIPs, PyInstaller programs", "artifact": "Python", "source": "Python"},
-    {"name": "Rust", "forms": "Programs, libraries, crates", "artifact": "Rust", "source": true},
+    {"name": "Rust", "forms": "Programs, libraries, crates, TLS provider selection", "artifact": "Rust", "source": "Rust"},
     {"name": "C, C++", "forms": "Programs, libraries, archives, source ZIPs", "artifact": "C and C++", "source": true},
+    {"name": "Linux kernel cryptography", "forms": "ELF programs", "artifact": null, "source": "Linux kernel cryptography"},
     {"name": "Swift, Objective-C", "forms": "Programs, libraries, frameworks", "artifact": "iOS", "source": true},
     {"name": "Zig", "forms": "Programs, libraries", "artifact": null, "source": true},
     {"name": "PHP", "forms": "Composer packages, phar, apps", "artifact": "PHP", "source": true},
@@ -31,7 +36,16 @@
     {"name": "PowerShell, batch files", "forms": "Scripts, registry exports", "artifact": "Windows scripts", "source": "Windows scripts"},
     {"name": "SQL", "forms": "-", "artifact": null, "source": "SQL"}
   ],
+  "System libraries": [
+    {"name": "LibTomCrypt, Crypto++, Botan, NSS", "forms": "Native imports, C and C++ source", "artifact": "System cryptography libraries", "source": "System cryptography libraries"},
+    {"name": "libxcrypt, libssh, libssh2, s2n, Kerberos", "forms": "Native imports, C and C++ source", "artifact": null, "source": true}
+  ],
+  "Newer cryptography": [
+    {"name": "Post-quantum and stateful algorithms in Java and Kotlin", "forms": "Classes and jars", "artifact": null, "source": "Newer algorithms in Java and Kotlin"},
+    {"name": "Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust", "forms": "See Languages", "artifact": null, "source": true}
+  ],
   "Packages and apps": [
+    {"name": "Scan comparison fixtures", "forms": "ZIP, Debian, wheels and container images with shell scripts", "artifact": "Shell archives", "source": false},
     {"name": "Bouncy Castle package attribution", "forms": "Standalone JARs, Spring Boot library JARs and NuGet assemblies", "artifact": null, "source": false},
     {"name": "Container images", "forms": "Docker and OCI archives", "artifact": "Container image", "source": false},
     {"name": "Linux packages", "forms": "deb, rpm, apk, Arch", "artifact": "Linux packages", "source": false},
@@ -59,6 +73,8 @@
     {"name": "Dockerfiles", "forms": "-", "artifact": null, "source": "Dockerfiles"},
     {"name": "Build and CI files", "forms": "-", "artifact": null, "source": true},
     {"name": "Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
+    {"name": "Plain settings of other programs", "forms": "Assignments and sections", "artifact": "Plain settings", "source": "Plain settings"},
+    {"name": "TOML settings of other programs", "forms": "Tables and arrays", "artifact": "TOML settings", "source": "TOML settings"},
     {"name": "Settings of the classic .NET Framework", "forms": "web.config, app.config, machine.config", "artifact": ".NET Framework settings", "source": ".NET Framework settings"},
     {"name": "Settings of Java, Spring, Kafka and Tomcat", "forms": "Properties, java.security, server.xml, context.xml, web.xml", "artifact": "Java settings", "source": "Java settings"},
     {"name": "Settings of Jetty, WildFly, JBoss EAP and Liberty", "forms": "XML, start.d, scripts for jboss-cli", "artifact": "Java server settings", "source": "Java server settings"},

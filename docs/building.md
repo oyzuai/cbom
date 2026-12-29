@@ -28,7 +28,7 @@ same commit gives the same files, byte for byte. The workflow
 and all have to give the same answers for the planted artifacts.
 
 `release/notices.py` gathers the licences of everything that is linked in, and a release
-carries them. All of them allow any use.
+carries them. All of them allow any use. Each pull request is checked for that too.
 
 `tests/corpus/build.sh` makes the planted artifacts anew. The private keys among them were
 made for these tests and are used nowhere else.

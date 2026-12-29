@@ -6,6 +6,9 @@
 //!
 //! `UPDATE_COVERAGE=1 cargo test --test corpus` writes the file anew.
 
+#[path = "corpus/dotnet_pages.rs"]
+mod dotnet_pages;
+
 use oyzu_cbom::{
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
@@ -364,6 +367,36 @@ fn every_artifact_has_a_case() {
     }
 }
 
+#[test]
+fn rust_library_tls_at_its_calls() {
+    let answer = scan("rust-library-tls-planted.zip", true);
+    let places: BTreeSet<_> = findings(&answer)
+        .iter()
+        .filter(|finding| finding["name"] == "TLS")
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| {
+            (
+                place["line"].as_u64().unwrap(),
+                place["certificate_check"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        places,
+        BTreeSet::from([
+            (9, None),
+            (10, None),
+            (11, None),
+            (12, None),
+            (13, Some("off")),
+            (14, None),
+            (16, Some("hostname-off")),
+            (18, Some("off")),
+            (20, None),
+        ])
+    );
+}
+
 /// The answers for a checkout and what was built from it, joined.
 fn join(joined: &Joined) -> (Value, Value) {
     let read = |path: PathBuf, name: &str, detector: Cryptography| {
@@ -635,40 +668,51 @@ fn tls_of_java_goes_by_its_runtime() {
             "{} {} {}",
             record["state"], record["reason"], record["parts"]
         );
-        (tls.unwrap()["groups"].to_string(), said)
+        let tls = tls.unwrap();
+        (
+            tls["groups"].to_string(),
+            said,
+            tls["key_exchange_defaults"][0].clone(),
+        )
     };
     let hybrid = "X25519MLKEM768";
-    let (groups, said) = answer(None);
+    let (groups, said, defaults) = answer(None);
     assert_eq!(groups, "null");
     assert!(said.contains("which isn't in here"), "{said}");
-    let (groups, said) = answer(Some("25.0.5.1"));
+    assert_eq!(defaults["status"], "that of the machine it runs on");
+    let (groups, said, defaults) = answer(Some("25.0.5.1"));
     assert!(
         groups.contains(hybrid) && groups.contains("ffdhe8192"),
         "{groups}"
     );
     assert_eq!(said, "\"covered\" null null");
-    let (groups, _) = answer(Some("25.0.4"));
+    assert_eq!(defaults["version"], "25.0.5.1");
+    assert_eq!(defaults["version-source"], "JDK release file");
+    assert_eq!(defaults["x25519mlkem768"], true);
+    let (groups, _, defaults) = answer(Some("25.0.4"));
     assert!(
         groups.contains("X25519") && !groups.contains(hybrid),
         "{groups}"
     );
-    let (_, said) = answer(Some("27.0.9"));
+    assert_eq!(defaults["x25519mlkem768"], false);
+    let (_, said, _) = answer(Some("27.0.9"));
     assert!(
         said.starts_with("\"covered\"") && said.contains("is Java 27.0.9, and"),
         "{said}"
     );
-    let (_, said) = answer(Some("26.0.5"));
+    let (_, said, _) = answer(Some("26.0.5"));
     assert!(
         said.starts_with("\"covered\"") && said.contains("is Java 26.0.5, and that line"),
         "{said}"
     );
-    let (groups, said) = answer(Some("99"));
-    assert!(groups.contains(hybrid), "{groups}");
+    let (groups, said, defaults) = answer(Some("99"));
+    assert_eq!(groups, "null");
+    assert_eq!(defaults["status"], "default isn't known");
     assert!(
         said.starts_with("\"partial\"") && said.contains("is Java 99, and"),
         "{said}"
     );
-    let (groups, said) = answer(Some("1.8.0_512"));
+    let (groups, said, _) = answer(Some("1.8.0_512"));
     assert_eq!(groups, "null");
     assert!(said.contains("what Java 8 offers isn't known"), "{said}");
 }
@@ -822,6 +866,345 @@ fn java_source(text: &str, name: &str) -> Value {
 }
 
 #[test]
+fn a_java_hybrid_is_one_finding_even_at_an_aliased_call() {
+    for (source, file, name) in [
+        (
+            "import javax.crypto.KEM; class A { Object make() { return KEM.getInstance(\"X25519MLKEM768\"); } }",
+            "A.java",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "import javax.crypto.KEM as Encapsulator\nfun make() = Encapsulator.getInstance(\"SecP256r1MLKEM768\")",
+            "A.kt",
+            "secp256r1 + ML-KEM-768",
+        ),
+        (
+            "import javax.net.ssl.SSLParameters;
+             class A { void set(SSLParameters p) {
+                 p.setNamedGroups(new String[]{\"SecP384r1MLKEM1024\"});
+             } }",
+            "A.java",
+            "secp384r1 + ML-KEM-1024",
+        ),
+    ] {
+        let answer = java_source(source, file);
+        let found = findings(&answer);
+        assert_eq!(found.len(), 1, "{answer}");
+        assert_eq!(found[0]["name"], name, "{answer}");
+        assert_eq!(found[0]["occurrences"].as_array().unwrap().len(), 1, "{answer}");
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    }
+}
+
+#[test]
+fn a_legacy_java_name_keeps_its_identity_and_names_its_successor() {
+    let answer = java_source(
+        "import java.security.KeyPairGenerator;
+         class A { Object f() { return KeyPairGenerator.getInstance(\"Kyber768\", \"BCPQC\"); } }",
+        "A.java",
+    );
+    let found = findings(&answer);
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "Kyber768", "{answer}");
+    assert_eq!(found[0]["standardized_as"], "ML-KEM-768", "{answer}");
+}
+
+#[test]
+fn review_library_parameter_fields_are_reported() {
+    for (sample, source, expected) in [
+        (
+            "kyberkpg/A.java",
+            r#"import org.bouncycastle.pqc.jcajce.spec.KyberParameterSpec; import java.security.*; class A { void f() throws Exception { KeyPairGenerator g = KeyPairGenerator.getInstance("Kyber","BCPQC"); g.initialize(KyberParameterSpec.kyber768, new SecureRandom()); } }"#,
+            &["Kyber", "Kyber768"][..],
+        ),
+        (
+            "starimport/A.java",
+            r#"import org.bouncycastle.pqc.jcajce.spec.*; import java.security.*; class A { void f() throws Exception { KeyPairGenerator g = KeyPairGenerator.getInstance("Falcon","BCPQC"); g.initialize(FalconParameterSpec.falcon_512); } }"#,
+            &["Falcon", "Falcon-512"][..],
+        ),
+        (
+            "constonly/A.java",
+            r#"import org.bouncycastle.pqc.jcajce.spec.KyberParameterSpec; class A { Object a = KyberParameterSpec.kyber768; }"#,
+            &["Kyber768"][..],
+        ),
+        (
+            "sphincs/A.java",
+            r#"import org.bouncycastle.pqc.jcajce.spec.SPHINCSPlusParameterSpec; class A { void f(java.security.KeyPairGenerator g) throws Exception { g.initialize(SPHINCSPlusParameterSpec.sha2_128f); } }"#,
+            &["SPHINCS+-SHA2-128f-simple"][..],
+        ),
+        (
+            "bcmldsa/A.java",
+            r#"import org.bouncycastle.jcajce.spec.MLDSAParameterSpec; import java.security.*; class A { void f(KeyPairGenerator g) throws Exception { g.initialize(MLDSAParameterSpec.ml_dsa_65); } }"#,
+            &["ML-DSA-65"][..],
+        ),
+    ] {
+        let answer = java_source(source, sample);
+        let found: BTreeSet<_> = findings(&answer)
+            .iter()
+            .map(|item| text(&item["name"]))
+            .collect();
+        assert_eq!(
+            found,
+            expected.iter().copied().collect(),
+            "{sample}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn a_keystore_type_does_not_select_an_algorithm() {
+    for (sample, source) in [
+        (
+            "ksdefault/A.java",
+            r#"import java.security.*; class A { void f() throws Exception { KeyStore.getInstance(KeyStore.getDefaultType()); } }"#,
+        ),
+        (
+            "ksother/A.java",
+            r#"import java.security.*; class A { void f() throws Exception { KeyStore.getInstance("KeychainStore"); KeyStore.getInstance("CaseExactJKS"); KeyStore.getInstance("pkcs12"); } }"#,
+        ),
+        (
+            "ksvar/A.java",
+            r#"import java.security.*; class A { void f(String t) throws Exception { KeyStore.getInstance(t); KeyStore.getInstance("PKCS12-DEF"); KeyStore.getInstance("BCPKCS12");} }"#,
+        ),
+        (
+            "ksandroid/A.java",
+            r#"import java.security.*; class A { void f() throws Exception { KeyStore.getInstance("AndroidKeyStore"); } }"#,
+        ),
+    ] {
+        let answer = java_source(source, sample);
+        assert!(findings(&answer).is_empty(), "{sample}: {answer}");
+        assert_eq!(
+            answer["detectors"][0]["state"], "covered",
+            "{sample}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn the_review_s_jvm_calls_keep_their_findings_and_unread_reasons() {
+    let java = java_source(
+        r#"import java.security.*; class A { void f() throws Exception { KeyPairGenerator g = KeyPairGenerator.getInstance("XMSS"); Signature.getInstance("SHA256withXMSS"); Signature.getInstance("SHA512withXMSSMT-SHA512"); Signature.getInstance("LMS"); Signature.getInstance("HSS/LMS"); KeyFactory.getInstance("SPHINCSPlus"); Signature.getInstance("FN-DSA-512");} }"#,
+        "names/A.java",
+    );
+
+    let found =
+        |answer: &Value, name: &str| findings(answer).iter().any(|item| item["name"] == name);
+    for name in ["XMSS", "XMSSMT", "LMS", "SPHINCS+"] {
+        assert!(found(&java, name), "{java}");
+    }
+    assert_eq!(java["detectors"][0]["state"], "partial", "{java}");
+    assert!(
+        java["detectors"][0]["parts"]
+            .to_string()
+            .contains("FN-DSA-512"),
+        "{java}"
+    );
+    let kotlin = java_source(
+        r#"import androidx.security.crypto.*
+fun f(c: android.content.Context) { val k = MasterKey.Builder(c).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(); EncryptedSharedPreferences.create(c, "a", k, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM); EncryptedFile.Builder(c, java.io.File("x"), k, EncryptedFile.FileEncryptionScheme.AES256_GCM_HKDF_4KB).build().openFileInput() }"#,
+        "androidx/A.kt",
+    );
+
+    assert!(found(&kotlin, "AES-GCM-256"), "{kotlin}");
+    assert_eq!(kotlin["detectors"][0]["state"], "partial", "{kotlin}");
+    assert!(
+        kotlin["detectors"][0]["parts"]
+            .to_string()
+            .contains("androidx.security.crypto"),
+        "{kotlin}"
+    );
+}
+
+#[test]
+fn a_java_legacy_family_joins_the_set_in_a_built_finding() {
+    let mut source = java_source(
+        r#"import java.security.*;
+class L { void f(String[] a) throws Exception { KeyPairGenerator.getInstance("Kyber"); } }"#,
+        "src/L.java",
+    );
+
+    let mut built = json!({
+        "detectors": [{"name": "cryptography", "state": "covered"}],
+        "findings": {"cryptography": [{
+            "kind": "algorithm", "name": "Kyber768", "primitive": "kem", "parameter": "768",
+            "occurrences": [{
+                "evidence": "own-call", "location": "app.jar!/L.class", "line": 2,
+                "caller": "L.f", "symbol": "KyberParameterSpec.kyber768"
+            }]
+        }]}
+    });
+    oyzu_cbom::join::join(&mut source, &mut [("app.jar".to_owned(), &mut built)]);
+    assert_eq!(findings(&source)[0]["ships"], json!({"yes": 1}), "{source}");
+    assert_eq!(findings(&built)[0]["ships"], json!({"yes": 1}), "{built}");
+}
+
+#[test]
+fn java_and_kotlin_resolve_parameter_fields_where_they_are_used() {
+    let owner = "org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec";
+    for (file, import, expression) in [
+        (
+            "A.java",
+            format!("import {owner};"),
+            "FalconParameterSpec.falcon_512",
+        ),
+        (
+            "A.java",
+            "import org.bouncycastle.pqc.jcajce.spec.*;".to_owned(),
+            "FalconParameterSpec.falcon_512",
+        ),
+        (
+            "A.java",
+            format!("import static {owner}.falcon_512;"),
+            "falcon_512",
+        ),
+        ("A.java", format!("import static {owner}.*;"), "falcon_512"),
+        (
+            "A.java",
+            String::new(),
+            "org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec.falcon_512",
+        ),
+        (
+            "A.kt",
+            format!("import {owner}"),
+            "FalconParameterSpec.falcon_512",
+        ),
+        (
+            "A.kt",
+            "import org.bouncycastle.pqc.jcajce.spec.*".to_owned(),
+            "FalconParameterSpec.falcon_512",
+        ),
+        (
+            "A.kt",
+            format!("import {owner}.falcon_512 as selection"),
+            "selection",
+        ),
+        ("A.kt", format!("import {owner}.*"), "falcon_512"),
+        (
+            "A.kt",
+            String::new(),
+            "org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec.falcon_512",
+        ),
+    ] {
+        // Check a field as a bare argument and as the value kept in a variable.
+        let source = if file.ends_with(".java") {
+            format!(
+                "{import}
+class A {{
+    void use(Object value) {{}}
+    void f() {{
+        use({expression});
+        Object held = {expression};
+        use(held);
+    }}
+}}"
+            )
+        } else {
+            format!(
+                "{import}
+fun use(value: Any) {{}}
+fun f() {{
+    use({expression})
+    val held = {expression}
+    use(held)
+}}"
+            )
+        };
+        let answer = java_source(&source, file);
+        let found = findings(&answer);
+        assert_eq!(found.len(), 1, "{source}\n{answer}");
+        assert_eq!(found[0]["name"], "Falcon-512", "{source}\n{answer}");
+        assert_eq!(
+            found[0]["occurrences"].as_array().unwrap().len(),
+            2,
+            "{source}\n{answer}"
+        );
+        let record = &answer["detectors"][0];
+        if import.contains(".spec.*") {
+            // The package wildcard already reports the unlisted package at import time.
+            let imports_only = java_source(&format!("{import}\nclass A {{}}"), file);
+            assert_eq!(
+                record["parts"], imports_only["detectors"][0]["parts"],
+                "{source}\n{answer}"
+            );
+        } else {
+            assert_eq!(record["state"], "covered", "{source}\n{answer}");
+        }
+    }
+}
+
+#[test]
+fn java_and_kotlin_name_unlisted_parameter_fields() {
+    let owner = "org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec";
+    for (file, source) in [
+        (
+            "A.java",
+            format!("import {owner}; class A {{ Object p = FalconParameterSpec.other; }}"),
+        ),
+        (
+            "A.java",
+            format!("import static {owner}.other; class A {{ Object p = other; }}"),
+        ),
+        (
+            "A.java",
+            format!("import static {owner}.*; class A {{ Object p = other; }}"),
+        ),
+        ("A.java", format!("class A {{ Object p = {owner}.other; }}")),
+        (
+            "A.kt",
+            format!("import {owner}\nval p = FalconParameterSpec.other"),
+        ),
+        (
+            "A.kt",
+            format!("import {owner}.other as selection\nval p = selection"),
+        ),
+        ("A.kt", format!("import {owner}.*\nval p = other")),
+        ("A.kt", format!("val p = {owner}.other")),
+    ] {
+        let answer = java_source(&source, file);
+        assert!(findings(&answer).is_empty(), "{source}\n{answer}");
+        assert_eq!(
+            answer["detectors"][0]["state"], "partial",
+            "{source}\n{answer}"
+        );
+        let parts = answer["detectors"][0]["parts"].to_string();
+        assert!(
+            parts.contains("FalconParameterSpec.other"),
+            "{source}\n{answer}"
+        );
+    }
+}
+
+#[test]
+fn a_published_bouncy_castle_prehash_field_is_named_when_unlisted() {
+    let answer = java_source(
+        "import org.bouncycastle.jcajce.spec.MLDSAParameterSpec as Params
+         val choice = Params.ml_dsa_65_with_sha512",
+        "Choice.kt",
+    );
+    assert!(findings(&answer).is_empty(), "{answer}");
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    let parts = answer["detectors"][0]["parts"].to_string();
+    assert!(
+        parts.contains("MLDSAParameterSpec.ml_dsa_65_with_sha512"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn small_fields_of_local_java_and_kotlin_types_are_ordinary_code() {
+    for (file, source) in [
+        ("A.java", r#"import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec; class A { static class FalconParameterSpec { static int falcon_512 = 1; } int p = FalconParameterSpec.falcon_512; }"#),
+        ("A.java", r#"import static org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec.*; class Other { static int small = 1; } class A { int other = 2; int p = Other.small + other + java.lang.Integer.MAX_VALUE; }"#),
+        ("A.kt", "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec\nclass A { object FalconParameterSpec { val falcon_512 = 1 }; val p = FalconParameterSpec.falcon_512 }"),
+        ("A.kt", "import org.bouncycastle.pqc.jcajce.spec.FalconParameterSpec.*\nobject Other { val small = 1 }\nval other = 2\nval p = Other.small + other + java.lang.Integer.MAX_VALUE"),
+    ] {
+        let answer = java_source(source, file);
+        assert!(findings(&answer).is_empty(), "{source}\n{answer}");
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{source}\n{answer}");
+    }
+}
+
+#[test]
 fn a_known_library_is_told_where_it_is_called() {
     let source = include_str!("corpus/src/java/known/ex/Known.java");
     let expected = uses(source);
@@ -829,6 +1212,7 @@ fn a_known_library_is_told_where_it_is_called() {
     for (text, names) in [
         ("class A { Object a = org.apache.commons.codec.digest.DigestUtils.md5Hex(b); }", "MD5"),
         ("import static com.google.common.hash.Hashing.*; class A { Object a = sha256(); }", "SHA-256"),
+        ("import static org.apache.commons.codec.digest.MessageDigestAlgorithms.SHA_256; class A { Object a = SHA_256; }", "SHA-256"),
         ("import com.google.common.hash.*; class A { Object a = Hashing.crc32() + Hashing.md5(); }", "MD5"),
         // Another one by that name, and a constant of one's own.
         ("import org.shop.DigestUtils; class A { Object a = DigestUtils.md5Hex(b); }", ""),
@@ -1040,7 +1424,7 @@ fn csharp_code_of_an_algorithm_is_known_by_its_numbers() {
         ("ulong[] a = { 0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 16840607885511220156 };", "SHA-512"),
         ("int[] a = { unchecked((int)0xd76aa478), -389564586, 606105819, -1044525330 };", "MD5"),
         ("int[] a = { 1 - 680876936, 1 - 389564586, 606105819, 1 - 1044525330 };", "MD5"),
-        ("string a = $\"expand 32-byte k{b}\";", "ChaCha"),
+        ("string a = $\"expand 32-byte k{b}\";", "ChaCha20 or Salsa20"),
         ("int[] a = { 680876936, 389564586, 606105819, 1044525330 };", ""),
     ] {
         let found = found_by_line(&read(&format!("class A {{ {text} }}")));
@@ -1737,7 +2121,8 @@ the lists under the table say what is known to go wrong.
          \n\
          - C and C++ source that connects with a library that brings TLS itself is only listed\n\
          \x20 as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for\n\
-         \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).\n\
+         \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS\n\
+         \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).\n\
          - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,\n\
          \x20 mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written\n\
          \x20 (#46). A client with OpenSSL that never asks for the check has none either, and that\n\
@@ -1764,6 +2149,14 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
+         \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
+         - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\
+         \x20 call. The indices into those arrays are not followed. Ordinary dynamic method\n\
+         \x20 names need a relevant argument or a class reference when the receiver is unknown.\n\
+         - Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and\n\
+         \x20 `clojure.java.shell/sh`, are not read as address or command uses yet. Known\n\
+         \x20 cryptographic names in Scala structural method lookups are reported as open.\n\
          - Files packed inside a program, such as Go's `embed` or assemblies in the\n\
          \x20 resources of a .NET assembly, are not opened. A zip in one is reported.\n\
          - A tar that ends exactly between two of its files looks like a whole one,\n\

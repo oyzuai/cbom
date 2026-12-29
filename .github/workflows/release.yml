@@ -238,6 +238,7 @@ jobs:
           sparse-checkout: |
             action/release.txt
             release/check.sh
+            release/notes.md
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -256,8 +257,11 @@ jobs:
         run: |
           release/check.sh files oyzu-cbom.sigstore.json
           version=$(head -n 1 action/release.txt)
+          # What is new is written for this version, and not left from the last one.
+          [ "$(head -n 1 release/notes.md)" = "<!-- $version -->" ]
           mv oyzu-cbom.sigstore.json "files/oyzu-cbom-$version.sigstore.json"
           text="What it reads and what it doesn't yet is in [COVERAGE.md](https://github.com/$GH_REPO/blob/v$version/COVERAGE.md).
           Everything here is signed: [how to verify a download](https://github.com/$GH_REPO/blob/v$version/release/README.md#verify-a-download)."
+          { tail -n +2 release/notes.md; printf '\n%s\n' "$text"; } >notes.md
           # `check.sh` let nothing else into the folder.
-          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "oyzu-cbom $version" --notes "$text" files/*
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "oyzu-cbom $version" --notes-file notes.md files/*
