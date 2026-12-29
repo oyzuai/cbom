@@ -1709,6 +1709,8 @@ fn cloud_tls_gateway_policies_use_only_their_own_endpoint() {
     );
     for text in [
         domain("EDGE, REGIONAL","TLS_1_2"),
+        domain("EDGE","TLS_1_2").replace("::DomainName","::DomainNameV2"),
+        domain("REGIONAL","TLS_1_2").replace("EndpointConfiguration:","OtherConfiguration:"),
         domain("!Ref Kind","TLS_1_2"),
         domain("EDGE","TLS_1_2").replace("::DomainName","::RestApi"),
         domain("EDGE","TLS_1_2").replace("::DomainName","::Other"),

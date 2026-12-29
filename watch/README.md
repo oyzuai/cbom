@@ -115,7 +115,12 @@ table text and cell boundaries on each provider page with the dated fingerprints
 in `knowledge/cloud-tls.txt`. A change or a failed fetch emits a warning. Review
 the provider tables before replacing a fingerprint or changing the inventory.
 Rows below each source contain the exact name, protocol versions, IANA suites,
-and advertised groups separated by pipes. A dash means the provider table does
+and advertised groups separated by pipes. API Gateway rows for TLS_1_0 and
+TLS_1_2 append `@REGIONAL` or `@EDGE` to distinguish the two tables on the
+[AWS policy page](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-security-policies-list.html).
+These suffixes are internal lookup keys. The Regional table also covers private
+endpoints. The edge TLS_1_2 row applies to custom domain names only.
+A dash means the provider table does
 not specify groups per policy. The CloudFront marker identifies service-wide
 groups listed outside the policy table. The watch includes the lists on that
 page and their TLS 1.3 restriction. No network access is used during a scan.

@@ -373,12 +373,49 @@ impl Tree {
         off
     }
 
+    /// Match only a resource's own EndpointConfiguration.Types list.
+    fn gateway_owner(&self, leaf: &Leaf) -> Option<usize> {
+        let types = &self.levels[leaf.level];
+        let config = &self.levels[types.up];
+        let owner = &self.levels[config.up];
+        let kind = self.things[owner.thing].kind.as_str();
+        match (kind, &*owner.name, &*config.name, &*types.name, &*leaf.name) {
+            (
+                "AWS::ApiGateway::DomainName"
+                | "AWS::ApiGateway::RestApi"
+                | "AWS::ApiGateway::DomainNameV2",
+                "Properties",
+                "EndpointConfiguration",
+                "Types",
+                "Types",
+            )
+            | (
+                "aws_api_gateway_domain_name" | "aws_api_gateway_rest_api",
+                "",
+                "endpoint_configuration",
+                "types",
+                "types",
+            ) => Some(config.up),
+            _ => None,
+        }
+    }
+
     /// Tells what all the settings mean.
     pub(super) fn tell(&self, reader: &mut Reader) {
         let outer = reader.caller.clone();
         // Only what can say more about a setting beside it.
+        let mut endpoints = HashMap::new();
         let mut beside: HashMap<(usize, String), Cow<str>> = HashMap::new();
         for leaf in &self.leaves {
+            if matches!(&*leaf.name, "Types" | "types") {
+                if let Some(owner) = self.gateway_owner(leaf) {
+                    // Multiple declarations or list items leave the choice unknown.
+                    endpoints
+                        .entry(owner)
+                        .and_modify(|e| *e = "")
+                        .or_insert(leaf.value.as_str());
+                }
+            }
             let low = low(&leaf.name);
             if BESIDE.iter().any(|names| names.contains(&&*low))
                 || FILES.contains(&&*low)
@@ -463,6 +500,13 @@ impl Tree {
                         let value = beside.get(&(level, name.to_owned()));
                         value.map(|value| &**value)
                     };
+                    if matches!(&*leaf.name, "SecurityPolicy" | "security_policy")
+                        && endpoints
+                            .get(&leaf.level)
+                            .is_some_and(|e| super::cloud::gateway(reader, &setting, e))
+                    {
+                        continue;
+                    }
                     let script = self.script(leaf, &within);
                     if super::tls_groups::selector(&low(setting.name), level.tls)
                         && script.is_none()
