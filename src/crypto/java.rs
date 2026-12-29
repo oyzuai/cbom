@@ -44,7 +44,7 @@ use names::{asked_of, choice, meaning, padding, says_enough, tink_template};
 use program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH};
 use std::{
     borrow::Cow,
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet, HashSet},
     rc::Rc,
 };
