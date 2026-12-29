@@ -227,6 +227,7 @@ struct Group<'a> {
     source: bool,
     caller: &'a str,
     symbol: &'a str,
+    declared_non_security: bool,
 }
 
 struct Place<'a> {
@@ -378,11 +379,28 @@ impl<'a> Scan<'a> {
                 scan.truncated.insert((kind, algorithm));
             }
             let mut any = false;
-            for occurrence in component["evidence"]["occurrences"]
+            let occurrences = component["evidence"]["occurrences"]
                 .as_array()
-                .into_iter()
-                .flatten()
-            {
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut declared = BTreeSet::new();
+            for property in properties(component, "occurrence-usedforsecurity") {
+                #[derive(serde::Deserialize)]
+                struct Declaration {
+                    occurrence: usize,
+                    value: bool,
+                }
+                pay(&budget, 512 + property.len())?;
+                let fact: Declaration = serde_json::from_str(property)
+                    .map_err(|_| "invalid usedforsecurity property")?;
+                if fact.value
+                    || fact.occurrence >= occurrences.len()
+                    || !declared.insert(fact.occurrence)
+                {
+                    return Err("invalid usedforsecurity declaration".to_owned());
+                }
+            }
+            for (index, occurrence) in occurrences.iter().enumerate() {
                 any = true;
                 let reference = occurrence["bom-ref"].as_str();
                 let path = occurrence["location"].as_str().unwrap_or_default();
@@ -448,6 +466,7 @@ impl<'a> Scan<'a> {
                     source: root.key.source,
                     caller,
                     symbol,
+                    declared_non_security: declared.contains(&index),
                 };
                 scan.groups.entry(group).or_default().push(Place {
                     root: id,
@@ -725,6 +744,9 @@ impl Report {
                 {
                     let _ = write!(out, " from {}", label(caller));
                 }
+                if change["usedforsecurity"] == false {
+                    out.push_str(" (author declares usedforsecurity=False)");
+                }
                 if let Some(reason) = change["reason"].as_str() {
                     let _ = write!(out, " ({})", plain(reason));
                 }
@@ -753,6 +775,9 @@ impl Report {
             "kind":printable(group.kind), "artifact":printable(&group.artifact),
             "source":group.source, "caller":printable(group.caller),
             "symbol":printable(group.symbol), "location":printable(place.raw), "line":place.line});
+        if group.declared_non_security {
+            change["usedforsecurity"] = json!(false);
+        }
         if let Some(reason) = reason {
             change["reason"] = json!(reason);
         }

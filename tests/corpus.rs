@@ -2218,6 +2218,10 @@ the lists under the table say what is known to go wrong.
          - Connections go by lists of libraries and programs. One that isn't in them is\n\
          \x20 only reported if it is given an address with `https:` in a usual way. What\n\
          \x20 package managers and other programs connect to by themselves is not told.\n\
+         - Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors\n\
+         \x20 and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration\n\
+         \x20 at each call, including a known `**` dictionary. Variables used as flags,\n\
+         \x20 ambiguous dictionaries and runtime choices give no declaration.\n\
          - That the check of certificates is off is told in Go, Java, C#, Python, JavaScript,\n\
          \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
          \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\

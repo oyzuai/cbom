@@ -158,8 +158,12 @@ impl Program<'_> {
     pub(super) fn address(&mut self, call: (u32, u32), place: Place) -> Vec<Address> {
         let (module, number) = call;
         let args = &self.modules[module as usize].calls[number as usize].args;
-        let is_spread = args.iter().any(|(pass, _)| *pass == Pass::Spread);
-        let mut places = args.iter().take_while(|(pass, _)| *pass != Pass::Spread);
+        let is_spread = args
+            .iter()
+            .any(|(pass, _)| matches!(pass, Pass::Spread | Pass::Keywords));
+        let mut places = args
+            .iter()
+            .take_while(|(pass, _)| !matches!(pass, Pass::Spread | Pass::Keywords));
         let at = places
             .by_ref()
             .filter(|(pass, _)| *pass == Pass::Place)

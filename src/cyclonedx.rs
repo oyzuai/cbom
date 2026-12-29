@@ -731,7 +731,14 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                 .unwrap_or_default();
             for place in hidden {
                 let mut summary = Map::new();
-                for key in ["evidence", "ships", "certificate_check", "uses", "versions"] {
+                for key in [
+                    "evidence",
+                    "ships",
+                    "certificate_check",
+                    "uses",
+                    "versions",
+                    "usedforsecurity",
+                ] {
                     if let Some(value) = place.get(key).filter(|value| !value.is_null()) {
                         summary.insert(key.to_owned(), value.clone());
                     }
@@ -803,6 +810,10 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                     let value = json!({"occurrence": occurrences.len(), "value": word});
                     properties.push(property(field, &value.to_string()));
                 }
+            }
+            if place["usedforsecurity"] == false {
+                let value = json!({"occurrence": occurrences.len(), "value": false});
+                properties.push(property("occurrence-usedforsecurity", &value.to_string()));
             }
             if let Some(parameters) = place["password_stretching"].as_object() {
                 let value = json!({"occurrence": occurrences.len(), "parameters": parameters});

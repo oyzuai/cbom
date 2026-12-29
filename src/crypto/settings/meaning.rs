@@ -515,10 +515,10 @@ impl Reader<'_, '_> {
         let mut place = self.place(symbol, line, Evidence::Config);
         place.limit_text();
         if self.into.findings.get(&tls()).is_some_and(|finding| {
-            finding
-                .places
-                .all
-                .contains_key(&(place.clone(), Box::default()))
+            finding.places.all.contains_key(&(
+                place.clone(),
+                crate::crypto::CallParameters::Work(Box::default()),
+            ))
         }) {
             self.missed(
                 symbol,

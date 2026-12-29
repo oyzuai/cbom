@@ -25,6 +25,48 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap()
 }
 
+#[test]
+fn only_explicit_false_marks_a_hash_as_declared_non_security() {
+    let answer = scan(
+        "a.py",
+        b"import hashlib
+flag = False
+hashlib.md5(b'', usedforsecurity=False)
+hashlib.md5(b'', usedforsecurity=True)
+hashlib.md5(b'', usedforsecurity=flag)
+hashlib.md5()
+hashlib.new('md5', **{'usedforsecurity': False})
+hashlib.md5(usedforsecurity=False); hashlib.md5()
+opts = {'name': 'md5', 'usedforsecurity': False}
+hashlib.new(**opts)
+hashlib.md5(**{'usedforsecurity': flag})
+hashlib.md5(*{'usedforsecurity': False})
+hashlib.md5(**{'usedforsecurity': False, 'usedforsecurity': True})
+hashlib.md5(usedforsecurity=False).digest()
+",
+    );
+    let md5 = findings(&answer)
+        .iter()
+        .find(|f| f["name"] == "MD5")
+        .unwrap();
+    let calls: Vec<_> = md5["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["evidence"] == "own-call")
+        .collect();
+    assert_eq!(calls.len(), 12, "{answer}");
+    let mut marked = Vec::new();
+    for place in calls {
+        if let Some(flag) = place.get("usedforsecurity") {
+            assert_eq!(flag, false);
+            marked.push(place["line"].as_u64().unwrap());
+        }
+    }
+    marked.sort_unstable();
+    assert_eq!(marked, [3, 7, 8, 10, 14], "{answer}");
+}
+
 /// Everything that is said to be used.
 fn used(answer: &Value) -> BTreeSet<&str> {
     let all = findings(answer).iter().filter(|finding| {

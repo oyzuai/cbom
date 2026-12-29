@@ -322,7 +322,7 @@ impl Places {
         let mut duplicate = 0;
         for (place, facts) in all {
             if let Some(known) = self.all.get_mut(&place) {
-                duplicate += Self::size(&place.0, &place.1);
+                duplicate += Self::size(&place.0, place.1.work());
                 known.merge(facts);
             } else {
                 self.all.insert(place, facts);
