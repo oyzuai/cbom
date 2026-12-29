@@ -6,7 +6,9 @@
 
 use crate::turned;
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
+use object::{Object, ObjectSection};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, HashMap},
     ops::Range,
     sync::LazyLock,
@@ -904,6 +906,7 @@ fn search(
         Instructions::Wasm => groups,
     };
     let mut tracker = Tracker::new();
+    let debug_info = OnceCell::new();
     for found in SEARCH.texts.find_overlapping_iter(bytes) {
         let part = SEARCH.parts[found.pattern().as_usize()];
         if SIGNS[part.0].0 == ScryptShort && found.len() != bytes.len() {
@@ -913,6 +916,18 @@ fn search(
             let after = bytes.get(found.end()..found.end() + 3).unwrap_or_default();
             let text = |bytes: &[u8]| bytes.len() == 3 && bytes.iter().all(u8::is_ascii_graphic);
             if !text(before) && !text(after) {
+                continue;
+            }
+            // DWARF offsets can also have printable bytes on either side.
+            let debug = debug_info.get_or_init(|| {
+                object::File::parse(bytes)
+                    .ok()?
+                    .section_by_name(".debug_info")?
+                    .file_range()
+            });
+            if debug.is_some_and(|(start, len)| {
+                (start..start.saturating_add(len)).contains(&(found.start() as u64))
+            }) {
                 continue;
             }
         }
