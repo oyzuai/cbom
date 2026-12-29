@@ -15,6 +15,7 @@ use object::{BinaryFormat, Object, ObjectSection, ObjectSegment};
 use serde::Deserialize;
 use std::{collections::BTreeSet, io::Read, ops::Range, sync::LazyLock};
 
+static HEAP_NAME: [u8; 8] = turned(b".svm_hea");
 static RUNTIME: LazyLock<AhoCorasick> = LazyLock::new(|| {
     static RTR: [u8; 4] = turned(b"RTR\0");
     static JAVA_VERSION: [u8; 36] = turned(b"com.oracle.svm.core.VM.Java.Version\0");
@@ -23,6 +24,7 @@ static RUNTIME: LazyLock<AhoCorasick> = LazyLock::new(|| {
         &mark(&RTR)[..],
         &mark(&JAVA_VERSION)[..],
         &mark(&TARGET_PLATFORM)[..],
+        &mark(&HEAP_NAME)[..],
     ])
     .expect("fixed runtime marks")
 });
@@ -50,23 +52,21 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
     let mut runtimes = Runtimes::default();
     if !matches!(object.format(), BinaryFormat::Elf | BinaryFormat::Pe)
         || !object.is_little_endian()
+        || !RUNTIME.is_match(file.bytes)
     {
         return Ok(runtimes);
     }
-    let budget = Budget::of(file.bytes.len().saturating_mul(3).saturating_add(4096));
-    let file = &File {
-        budget: &budget,
-        ..*file
-    };
+    file.budget
+        .begin_aot(file.bytes.len().saturating_mul(3).saturating_add(4096));
     let (mut version, mut platform) = (false, false);
     for segment in object.segments() {
-        file.budget.spend(32).ok_or(SPENT)?;
+        file.budget.spend_aot(32).ok_or(SPENT)?;
         let Ok(bytes) = segment.data() else {
             continue;
         };
-        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
         for hit in RUNTIME.find_iter(bytes) {
-            file.budget.spend(16).ok_or(SPENT)?;
+            file.budget.spend_aot(16).ok_or(SPENT)?;
             match hit.pattern().as_usize() {
                 0 => {
                     let found = module(&bytes[hit.start()..], object.is_64(), file)?;
@@ -87,8 +87,7 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
     }
     // Older images can still name their heap even if they lack these properties.
     // Look for the spelling before following the section-name table.
-    static HEAP_NAME: [u8; 8] = turned(b".svm_hea");
-    file.budget.spend(file.bytes.len()).ok_or(SPENT)?;
+    file.budget.spend_aot(file.bytes.len()).ok_or(SPENT)?;
     if contains(file.bytes, &mark(&HEAP_NAME)) {
         runtimes.graal = section(object, file, is_heap)?.is_some();
     }
@@ -110,7 +109,7 @@ fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Dotnet>, &'sta
     let Some(table) = bytes.get(16..16 + count * row) else {
         return Ok(None);
     };
-    file.budget.spend(table.len()).ok_or(SPENT)?;
+    file.budget.spend_aot(table.len()).ok_or(SPENT)?;
     let mut previous = 0;
     let mut manager = false;
     let mut frozen = None;
@@ -155,7 +154,7 @@ fn section<'a>(
     for section in object.sections() {
         let name = section.name();
         file.budget
-            .spend(32 + name.map_or(file.bytes.len(), str::len))
+            .spend_aot(32 + name.map_or(file.bytes.len(), str::len))
             .ok_or(SPENT)?;
         if name.is_ok_and(&accept) {
             return Ok(Some(section.data().unwrap_or_default()));
@@ -171,7 +170,7 @@ fn data_at<'a>(
     length: usize,
 ) -> Result<Option<&'a [u8]>, &'static str> {
     for segment in object.segments() {
-        file.budget.spend(32).ok_or(SPENT)?;
+        file.budget.spend_aot(32).ok_or(SPENT)?;
         let Some(at) = address.checked_sub(segment.address()) else {
             continue;
         };
@@ -200,11 +199,8 @@ pub(super) fn read(
     if runtimes.dotnet.is_none() && !runtimes.graal {
         return Ok(());
     }
-    let budget = Budget::of(file.bytes.len().saturating_mul(8).saturating_add(8 << 20));
-    let file = &File {
-        budget: &budget,
-        ..*file
-    };
+    file.budget
+        .begin_aot(file.bytes.len().saturating_mul(8).saturating_add(8 << 20));
     let mut found = BTreeSet::new();
     if let Some(dotnet) = runtimes.dotnet {
         into.missed(
@@ -305,22 +301,22 @@ fn shims(
         .chain(&names.offers)
         .chain(names.has.keys())
     {
-        file.budget.spend(16).ok_or(SPENT)?;
+        file.budget.spend_aot(16).ok_or(SPENT)?;
         add(name);
     }
     let search = AhoCorasick::new([prefix]).expect("fixed shim prefix");
     for segment in object.segments() {
-        file.budget.spend(32).ok_or(SPENT)?;
+        file.budget.spend_aot(32).ok_or(SPENT)?;
         let Ok(bytes) = segment.data() else {
             continue;
         };
-        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
         for hit in search.find_iter(bytes) {
             // NativeFormat writes short string lengths as a byte with its low bit clear.
             let Some(&size) = hit.start().checked_sub(1).and_then(|at| bytes.get(at)) else {
                 continue;
             };
-            file.budget.spend(64).ok_or(SPENT)?;
+            file.budget.spend_aot(64).ok_or(SPENT)?;
             let len = usize::from(size / 2);
             if size & 1 == 0 && (prefix.len() + 1..=64).contains(&len) {
                 if let Some(name) = bytes
@@ -360,7 +356,10 @@ fn shim(suffix: &str) -> Option<Algorithm> {
         | "SlhDsaSignPure"
         | "SlhDsaVerifyPreEncoded"
         | "SlhDsaVerifyPure" => return named("SLH-DSA"),
-        "GetX509Thumbprint" => return hash("SHA-1"),
+        "GetX509Thumbprint"
+        | "X509BuildOcspRequest"
+        | "X509ChainBuildOcspRequest"
+        | "X509IssuerNameHash" => return hash("SHA-1"),
         "Pbkdf2" => return named("PBKDF2"),
         "EvpPKeyCreateRsa" | "RsaDecrypt" | "RsaEncrypt" | "RsaGenerateKey" | "RsaSignHash"
         | "RsaVerifyHash" => return named("RSA"),
@@ -481,7 +480,12 @@ fn support_shim(suffix: &str) -> bool {
         });
         return !matches!(
             suffix,
-            "GetX509Thumbprint" | "X509VerifyCert" | "X509ChainVerifyOcsp"
+            "GetX509Thumbprint"
+                | "X509BuildOcspRequest"
+                | "X509ChainBuildOcspRequest"
+                | "X509IssuerNameHash"
+                | "X509VerifyCert"
+                | "X509ChainVerifyOcsp"
         ) && EXPORTS.contains(suffix);
     }
     matches!(
@@ -691,10 +695,10 @@ fn cng(
     bytes: &[u8],
     found: &mut BTreeSet<(Algorithm, String)>,
 ) -> Result<(), &'static str> {
-    file.budget.spend(bytes.len()).ok_or(SPENT)?;
+    file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
     let mut seen = [false; WINDOWS_NAMES.len()];
     for hit in CNG.find_iter(bytes) {
-        file.budget.spend(16).ok_or(SPENT)?;
+        file.budget.spend_aot(16).ok_or(SPENT)?;
         seen[hit.pattern().as_usize()] = true;
     }
     for ((name, _), seen) in WINDOWS_NAMES.iter().zip(seen) {
@@ -823,9 +827,9 @@ fn heap(
 ) -> Result<(), &'static str> {
     let mut seen = BTreeSet::new();
     let mut read = |bytes: &[u8]| {
-        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
         for hit in JAVA.find_iter(bytes) {
-            file.budget.spend(64).ok_or(SPENT)?;
+            file.budget.spend_aot(64).ok_or(SPENT)?;
             // The name lives in a compact Java string's byte array.
             let Some(at) = hit.start().checked_sub(4) else {
                 continue;
@@ -852,7 +856,7 @@ fn heap(
         Ok(())
     };
     for segment in object.segments() {
-        file.budget.spend(32).ok_or(SPENT)?;
+        file.budget.spend_aot(32).ok_or(SPENT)?;
         if let Ok(bytes) = segment.data() {
             read(bytes)?;
         }
@@ -944,7 +948,7 @@ impl Sbom {
         let bytes = data
             .filter(|bytes| bytes.len() <= MAX_COMPRESSED)
             .ok_or(UNREAD)?;
-        file.budget.spend(bytes.len()).ok_or(SPENT)?;
+        file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
         let mut gzip = GzDecoder::new(bytes);
         let mut json = Vec::new();
         let mut chunk = [0; 8192];
@@ -953,7 +957,7 @@ impl Sbom {
             if count == 0 {
                 break;
             }
-            file.budget.spend(count).ok_or(SPENT)?;
+            file.budget.spend_aot(count).ok_or(SPENT)?;
             if json.len() + count > 4 << 20 {
                 return Err(UNREAD.into());
             }
@@ -989,7 +993,7 @@ struct Component {
 }
 
 impl Component {
-    fn has_crypto(&self, budget: &crate::Budget) -> Result<bool, &'static str> {
+    fn has_crypto(&self, budget: &Budget) -> Result<bool, &'static str> {
         let group = self.group.as_deref();
         let purl = self
             .purl
@@ -998,7 +1002,7 @@ impl Component {
             .and_then(|path| path.split_once('/'))
             .filter(|(_, name)| !name.is_empty());
         for group in group.into_iter().chain(purl.map(|(group, _)| group)) {
-            budget.spend(group.len()).ok_or(SPENT)?;
+            budget.spend_aot(group.len()).ok_or(SPENT)?;
             if group == "org.openjsse"
                 || crate::crypto::java::LIBRARIES.iter().any(|known| {
                     group.len() + 1 == known.len()
@@ -1015,9 +1019,9 @@ impl Component {
     }
 }
 
-fn contains_crypto(components: &[Component], budget: &crate::Budget) -> Result<bool, &'static str> {
+fn contains_crypto(components: &[Component], budget: &Budget) -> Result<bool, &'static str> {
     for component in components {
-        budget.spend(16).ok_or(SPENT)?;
+        budget.spend_aot(16).ok_or(SPENT)?;
         if component.has_crypto(budget)? {
             return Ok(true);
         }
@@ -1025,7 +1029,7 @@ fn contains_crypto(components: &[Component], budget: &crate::Budget) -> Result<b
     Ok(false)
 }
 
-fn sbom_has_crypto(json: &[u8], budget: &crate::Budget) -> Result<bool, &'static str> {
+fn sbom_has_crypto(json: &[u8], budget: &Budget) -> Result<bool, &'static str> {
     const UNREAD: &str = "has a GraalVM SBOM that could not be read";
     let bom: Bill = serde_json::from_slice(json).map_err(|_| UNREAD)?;
     if bom.format != "CycloneDX" {

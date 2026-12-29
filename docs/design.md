@@ -645,8 +645,8 @@ loads it reads. Where a program still has what a debugger needs,
 **.NET and Java compiled ahead.** A Native AOT or GraalVM Native Image program
 is a native executable. The assembly and class readers cannot follow its
 application calls. The reader keeps every ordinary finding and adds what the
-compiled runtime shows as `linked` evidence. It names the application calls it
-cannot read. Linux and Windows programs can supply evidence from both runtimes.
+compiled runtime shows as `linked` evidence. It reports that it cannot follow
+application calls. Linux and Windows programs can supply evidence from both runtimes.
 Mach-O programs of either kind get the general native-code note.
 
 These are observations from published x86-64 binaries, read as data. The counts
@@ -664,7 +664,8 @@ refer to the named evidence in the table, rather than to application calls.
   Known OpenSSL shims say which algorithm they provide in their function symbols
   or length-prefixed metadata names. These include digest and cipher selectors,
   RSA, DSA, EC, ECDSA, ECDH, HMAC, HKDF, SP800-108 counter-mode HMAC,
-  ML-DSA, SLH-DSA, TLS and the SHA-1 X.509 thumbprint. The reader reports generic
+  ML-DSA, SLH-DSA, TLS and SHA-1 for X.509 thumbprints, issuer-name hashes and
+  OCSP certificate IDs. The reader reports generic
   EVP digest, cipher, MAC and KEM operations as unread when their algorithm
   depends on an argument, context, key or managed binding. Known support shims
   for data, diagnostics and resource lifetime do not add an unread report.
