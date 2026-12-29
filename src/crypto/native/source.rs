@@ -1381,11 +1381,17 @@ impl<'a> Reader<'a, '_> {
         let Word(word) = self.all[at].kind else {
             return Some(());
         };
-        if self.clients.receiver(word) && caller.is_some() {
-            self.client_receiver(at, self.cpp_depth);
-        }
         let next = self.all.get(at + 1).map(|token| &token.kind);
         let previous = |back| at.checked_sub(back).map(|index| &self.all[index].kind);
+        // Braced member initializers can leave a constructor body unnamed.
+        // An explicit allocation still binds the socket within these braces.
+        let allocated_socket = runs
+            && self.cpp_depth != 0
+            && word == "QSslSocket"
+            && previous(1) == Some(&Word("new"));
+        if self.clients.receiver(word) && (caller.is_some() || allocated_socket) {
+            self.client_receiver(at, self.cpp_depth);
+        }
         let qualified = next == Some(&Sign(b':'))
             && self
                 .all
