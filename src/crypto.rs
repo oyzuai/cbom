@@ -19,6 +19,7 @@ pub(crate) use algorithms::{rule_catalog, rule_curve, Algorithm as RuleAlgorithm
 mod android;
 mod beam;
 mod checks;
+mod checksums;
 mod dart;
 mod derivations;
 mod dns;
@@ -1626,6 +1627,9 @@ impl Cryptography {
             Kind::Text => {
                 let name = file.name().to_ascii_lowercase();
                 let name = name.strip_suffix(".gz").unwrap_or(&name);
+                if checksums::manifest(self, file)? {
+                    return Ok(());
+                }
                 if !scripts::package(self, file, name) && !java::runtime::read(self, file) {
                     plist::text(self, file);
                     settings::read(self, file, &marks);
@@ -1717,6 +1721,10 @@ impl Detector for Cryptography {
             self.missed(file.path, NO_ROOM);
         }
         look
+    }
+
+    fn checksum(&mut self, path: &str, algorithm: &str, purpose: &str) {
+        checksums::record(self, path, algorithm, purpose, None);
     }
 
     fn unread(&mut self, path: &str, reason: &str) {

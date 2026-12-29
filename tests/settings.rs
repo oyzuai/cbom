@@ -1394,7 +1394,8 @@ fn settings_that_are_not_there_are_said() {
         if other.is_empty() {
             continue;
         }
-        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("includes{index}"));
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("includes{index}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         for (path, text) in [(name, &*text), (other, "# nothing\n")] {
             let path = folder.join(path);
@@ -1403,6 +1404,7 @@ fn settings_that_are_not_there_are_said() {
         }
         let mut detector = Cryptography::new([]);
         let both = walk::artifact(&folder, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(folder).unwrap();
         assert!(!unread(&both).contains(GONE), "{text}: {}", unread(&both));
     }
     let said = unread(&scan("nginx.conf", &nginx("mime.types")));
@@ -2528,4 +2530,66 @@ fn what_iis_has_of_its_own_is_read() {
         assert!(said.contains(reason), "{text}: {said}");
         assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
     }
+}
+
+#[test]
+fn wifi_settings_report_only_explicit_algorithms() {
+    for (file, text, expected) in [
+        ("wpa_supplicant.conf", "network={\n proto=RSN\n pairwise=CCMP TKIP\n group=GCMP-256\n key_mgmt=SAE\n psk=\"PRIVATE_MARKER\"\n}\n", &[("AES-CCM-128", 3), ("RC4", 3), ("AES-GCM-256", 4), ("SAE", 5)][..]),
+        ("hostapd.conf", "wpa=2\nwpa_pairwise=TKIP\nrsn_pairwise=CCMP\nwpa_key_mgmt=OWE\nieee80211w=2\nwpa_passphrase=PRIVATE_MARKER\n", &[("RC4", 2), ("AES-CCM-128", 3), ("OWE", 4)]),
+        ("work.nmconnection", "[wifi-security]\nkey-mgmt=wpa-eap\npairwise=ccmp;\ngroup=tkip;\n[802-1x]\npassword=PRIVATE_MARKER\n", &[("TLS", 2), ("AES-CCM-128", 3), ("RC4", 4)]),
+        ("work.8021x", "[Security]\nEAP-Method=PEAP\nEAP-Password=PRIVATE_MARKER\n", &[("TLS", 2)]),
+        ("profile.xml", "<WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\n<MSM><security><authEncryption>\n<authentication>WPA3SAE</authentication>\n<encryption>AES</encryption>\n</authEncryption><sharedKey><keyMaterial>PRIVATE_MARKER</keyMaterial></sharedKey></security></MSM></WLANProfile>", &[("SAE", 3), ("AES-CCM-128", 4)]),
+        ("hostapd.conf", "wep_key0=PRIVATE_MARKER\n", &[("RC4", 1)]),
+    ] {
+        let answer = scan(file, text);
+        for &(name, line) in expected {
+            assert!(places(&answer, name).iter().any(|(_, at)| *at == line), "{file} {name}: {answer}");
+        }
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+    for (file, text) in [
+        ("home.psk", "[Security]\nPassphrase=PRIVATE_MARKER\n"),
+        ("hostapd.conf", "wpa=0\nieee80211w=0\n"),
+        ("wpa_supplicant.conf", "network={\nkey_mgmt=NONE\n}\n"),
+        ("open.nmconnection", "[wifi-security]\nkey-mgmt=none\n"),
+        ("open.xml", "<WLANProfile><MSM><security><authEncryption><authentication>open</authentication><encryption>none</encryption></authEncryption></security></MSM></WLANProfile>"),
+    ] {
+        let answer = scan(file, text);
+        assert!(names(&answer).is_empty(), "{file}: {answer}");
+        assert!(unread(&answer) == "null" || unread(&answer) == "[]", "{file}: {answer}");
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+    let bad = "pairwise=CCMP PRIVATE_MARKER\npassword=PRIVATE_MARKER";
+    let answer = scan("wpa_supplicant.conf", bad);
+    assert!(unread(&answer).contains("pairwise"), "{answer}");
+    assert!(!written("wpa_supplicant.conf", bad).contains("PRIVATE_MARKER"));
+}
+
+#[test]
+fn wifi_windows_profile_uses_the_explicit_encryption() {
+    let profile = |cipher: &str| {
+        format!(
+            "<?xml version=\"1.0\"?>\r\n<WLANProfile><MSM><security><authEncryption>\r\n\
+         <authentication>WPA2PSK</authentication>\r\n<encryption>{cipher}</encryption>\r\n\
+         <useOneX>false</useOneX></authEncryption></security></MSM></WLANProfile>"
+        )
+    };
+    let text = profile("AES");
+    let bytes: Vec<_> = std::iter::once(0xfeff)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let answer = walk::bytes(
+        &bytes,
+        "net.xml",
+        &mut [&mut Cryptography::new([])],
+        Limits::default(),
+    );
+    assert_eq!(names(&answer), ["AES-CCM-128"], "{answer}");
+    assert_eq!(places(&answer, "AES-CCM-128"), [("encryption".into(), 4)]);
+    let bad = profile("PRIVATE_MARKER");
+    let answer = scan("net.xml", &bad);
+    assert!(unread(&answer).contains("encryption"), "{answer}");
+    assert!(!written("net.xml", &bad).contains("PRIVATE_MARKER"));
 }

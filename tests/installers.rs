@@ -96,6 +96,36 @@ fn program() -> Vec<u8> {
 }
 
 #[test]
+fn a_program_and_its_archive_count_as_one_level() {
+    use oyzu_cbom::{
+        crypto::Cryptography,
+        walk::{self, Limits},
+    };
+    let mut nested = CERTIFICATE.to_vec();
+    for _ in 0..4 {
+        // A stored copy would let the certificate reader see the PEM in the
+        // executable itself before the archive is opened.
+        let archive = one(&[3, 4, 1, 8], &deflated(&nested), nested.len() as u64);
+        nested = [program(), archive].concat();
+    }
+    let at_depth = |depth| {
+        let limits = Limits {
+            depth,
+            ..Limits::default()
+        };
+        walk::bytes(&nested, "a.exe", &mut [&mut Cryptography::new([])], limits)
+    };
+    let all = at_depth(4);
+    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
+    let limited = at_depth(3);
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+}
+
+#[test]
 fn what_cannot_be_read_is_named() {
     const PACKED: &str = "is compressed in a way that is not read yet";
     is_reported("ppmd.7z", &image("ppmd.7z"), PACKED);
@@ -350,7 +380,12 @@ fn msi(texts: &[&[u8]], tables: &[Table]) -> Vec<u8> {
         let name = number(table);
         let mut content = Vec::new();
         for (index, (column, kind, value)) in cells.iter().enumerate() {
-            let row = [name, index as u16 | 0x8000, number(column), kind | 0x8000];
+            let row = [
+                name,
+                (index as u16 + 1) | 0x8000,
+                number(column),
+                kind | 0x8000,
+            ];
             for (to, value) in columns.iter_mut().zip(row) {
                 to.extend(value.to_le_bytes());
             }
@@ -379,6 +414,28 @@ fn msi(texts: &[&[u8]], tables: &[Table]) -> Vec<u8> {
 
 const TEXT: u16 = 0xd00;
 const NUMBER: u16 = 0x502;
+
+#[test]
+fn installer_tables_show_unexpected_numbers() {
+    let table = |value| msi(&[], &[("Media", 8, &[("DiskId", NUMBER, value)])]);
+    let normal = scan("a.msi", &table(0x8001));
+    assert!(!unread(&normal).contains("(tables)/"), "{normal}");
+    // Disk numbers start at one. This value represents minus one.
+    is_reported("a.msi", &table(0x7fff), "(tables)/Media");
+    let installer = scan("a.msi", &built("planted.msi"));
+    assert!(!unread(&installer).contains("(tables)/"), "{installer}");
+
+    // An unused table can still have a row in _Columns. Its column number
+    // must be between 1 and 32 even if the table has no data stream.
+    let definitions = [1_u16, 0x8021, 2, 0x8502].map(u16::to_le_bytes);
+    let pool = [0_u8, 0, 0, 0, 5, 0, 1, 0, 6, 0, 1, 0];
+    let bad = ole(&[
+        ("\u{4840}_Columns", definitions.as_flattened()),
+        ("\u{4840}_StringPool", &pool),
+        ("\u{4840}_StringData", b"MediaDiskId"),
+    ]);
+    is_reported("a.msi", &bad, "(tables)/_Columns");
+}
 
 #[test]
 fn small_tables_cannot_ask_for_much() {
@@ -529,6 +586,122 @@ fn an_archive_cannot_hide_a_file_behind_a_stream() {
     assert!(!unread(&scan("a.7z", &filled)).contains("(behind"));
 }
 
+#[test]
+fn a_nested_seven_larger_than_memory_is_replayed() {
+    use oyzu_cbom::{
+        crypto::Cryptography,
+        walk::{self, Limits},
+    };
+    // A solid folder, with the directory in a separate stream near the end.
+    let chunk = 64 << 10;
+    let mut body = vec![0; 64 * chunk];
+    body.extend(CERTIFICATE);
+    let size = long(body.len() as u64);
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &size,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &size,
+        &[0, 8, 13, 65, 9],
+        &long(chunk as u64).repeat(64),
+        &[0, 0, 5, 65, 0, 0],
+    ]
+    .concat();
+    let length = long(list.len() as u64);
+    let directory = [
+        &[23, 6][..],
+        &size,
+        &[1, 9],
+        &length,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &length,
+        &[0, 0],
+    ]
+    .concat();
+    body.extend(list);
+    let inner = seven(&body, &directory);
+    let outer = one(&[3, 4, 1, 8], &deflated(&inner), inner.len() as u64);
+    let scan_with = |total| {
+        let limits = Limits {
+            file: chunk as u64,
+            held: 4 << 20,
+            total,
+            ..Limits::default()
+        };
+        walk::bytes(
+            &outer,
+            "outer.7z",
+            &mut [&mut Cryptography::new([])],
+            limits,
+        )
+    };
+    let all = scan_with(32 << 20);
+    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
+    assert!(!unread(&all).contains("too large"), "{all}");
+    let limited = scan_with(8 << 20);
+    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+}
+
+#[test]
+fn a_damaged_folder_does_not_hide_the_next_one() {
+    let size = long(CERTIFICATE.len() as u64);
+    let all = [b"x", CERTIFICATE].concat();
+    // A short copy stream, then a decoder with missing settings. Both fail
+    // before the second file of the first folder can be read.
+    for step in [&[1, 0][..], &[1, 0x21]] {
+        let list = [
+            &[1, 4, 6, 0, 2, 9, 1][..],
+            &size,
+            &[0, 7, 11, 2, 0, 1],
+            step,
+            &[1, 1, 0, 12, 5],
+            &size,
+            &[0, 8, 13, 2, 1, 9, 3, 0, 0, 5, 3, 0, 0],
+        ];
+        let archive = seven(&all, &list.concat());
+        is_reported("a.7z", &archive, "(folder 1)");
+        is_reported(
+            "a.7z",
+            &archive,
+            "2 times, such as in a.7z!/(file 1): is in a damaged folder",
+        );
+        is_shown("a.7z", &archive, "a.7z!/(file 3)");
+
+        // Also force the inner archive to be read by replaying the outer
+        // decoder. A failure must leave it positioned for the next folder.
+        use oyzu_cbom::{
+            crypto::Cryptography,
+            walk::{self, Limits},
+        };
+        let packed = one(&[3, 4, 1, 8], &deflated(&archive), archive.len() as u64);
+        let limits = Limits {
+            file: CERTIFICATE.len() as u64,
+            ..Limits::default()
+        };
+        assert!(packed.len() < CERTIFICATE.len() && CERTIFICATE.len() < archive.len());
+        let answer = walk::bytes(
+            &packed,
+            "outer.7z",
+            &mut [&mut Cryptography::new([])],
+            limits,
+        );
+        assert!(
+            unread(&answer).contains("(folder 1): is damaged"),
+            "{answer}"
+        );
+        assert!(
+            answer["findings"]
+                .to_string()
+                .contains("outer.7z!/(file without a name)!/(file 3)"),
+            "{answer}"
+        );
+    }
+}
+
 /// The rest of a damaged file is skipped, and some decoders never end when they are
 /// asked again after they failed.
 #[test]
@@ -598,6 +771,31 @@ fn cabinet(how: u16, blocks: &[(&[u8], usize)], name: &str, kept: [&[u8]; 2]) ->
     all.extend((blocks.len() as u16).to_le_bytes());
     all.extend(how.to_le_bytes());
     [&all[..], kept[0], &entry, &content].concat()
+}
+
+#[test]
+fn a_wrong_cabinet_checksum_does_not_hide_the_files() {
+    let mut cab = image("zip.cab");
+    let start = u32::from_le_bytes(cab[36..40].try_into().unwrap()) as usize;
+    assert_ne!(&cab[start..start + 4], &[0; 4]);
+    assert!(!unread(&scan("a.cab", &cab)).contains("checksum"));
+    cab[start] ^= 1;
+    is_reported("a.cab", &cab, "(folder 1, block 1): has a wrong checksum");
+    is_shown("a.cab", &cab, "cert.pem");
+    cab[start..start + 4].fill(0);
+    assert!(!unread(&scan("a.cab", &cab)).contains("checksum"));
+    is_shown("a.cab", &cab, "cert.pem");
+}
+
+#[test]
+fn cabinet_checksums_include_reserved_bytes_and_a_short_last_word() {
+    let mut cab = cabinet(0, &[(b"hello", 5)], "a.txt", [&[], b"AB"]);
+    let start = cab.len() - 15;
+    let sum = 0x0005_0005_u32 ^ 0x4142 ^ 0x6c6c_6568 ^ 0x6f;
+    cab[start..start + 4].copy_from_slice(&sum.to_le_bytes());
+    assert!(!unread(&scan("a.cab", &cab)).contains("checksum"));
+    cab[start + 8] ^= 1;
+    is_reported("a.cab", &cab, "wrong checksum");
 }
 
 #[test]
@@ -827,6 +1025,98 @@ fn whose() -> Vec<u8> {
     base64(&lines)
 }
 
+/// A PKCS #7 message with separate file and signer digests. The signature
+/// bytes serve only to exercise the format; the scanner does not verify them.
+fn authenticode(length: usize) -> Vec<u8> {
+    let sequence = |parts: &[&[u8]]| part(0x30, &parts.concat());
+    let algorithm = |last| sequence(&[&part(6, &[0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, last])]);
+    let data = sequence(&[&part(6, b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x0f")]);
+    let digest = sequence(&[&algorithm(3), &part(4, &vec![7; length])]);
+    let content = sequence(&[
+        &part(6, b"\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04"),
+        &part(0xa0, &sequence(&[&data, &digest])),
+    ]);
+    let rsa = sequence(&[&part(6, b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01")]);
+    let version = part(2, &[1]);
+    let signer = sequence(&[
+        &version,
+        &sequence(&[&part(0x30, &[]), &version]),
+        &algorithm(2),
+        &rsa,
+        &part(4, &[7; 256]),
+    ]);
+    signed(&sequence(&[
+        &version,
+        &part(0x31, &algorithm(2)),
+        &content,
+        &part(0xa0, &whose()),
+        &part(0x31, &signer),
+    ]))
+}
+
+#[test]
+fn windows_signatures_list_certificates_and_algorithms() {
+    let sign = |mut bytes: Vec<u8>, signature: &[u8]| {
+        let start = u32::from_le_bytes(*bytes[60..].first_chunk().unwrap()) as usize;
+        let at = start + 24 + if bytes[start + 25] == 2 { 144 } else { 128 };
+        let length = signature.len() + 8;
+        let directory =
+            [bytes.len() as u32, length.next_multiple_of(8) as u32].map(u32::to_le_bytes);
+        bytes[at..at + 8].copy_from_slice(directory.as_flattened());
+        bytes.extend((length as u32).to_le_bytes());
+        bytes.extend([0, 2, 2, 0]);
+        bytes.extend(signature);
+        bytes.resize(bytes.len() + length.next_multiple_of(8) - length, 0);
+        bytes
+    };
+    // A self-extracting program can carry both an archive and a signature.
+    // Only a separate, unexplained trailer should cause an attachment report.
+    let archive = one(
+        &[3, 4, 1, 8],
+        &deflated(CERTIFICATE),
+        CERTIFICATE.len() as u64,
+    );
+    let mut installer = [program(), archive].concat();
+    installer.resize(installer.len().next_multiple_of(8), 0);
+    let mut installer = sign(installer, &authenticode(64));
+    let answer = scan("a.exe", &installer);
+    let findings = answer["findings"].to_string();
+    assert!(findings.contains("Authenticode file digest"), "{answer}");
+    assert!(
+        findings.contains("a.exe!/(file without a name)"),
+        "{answer}"
+    );
+    let reason = "unknown attachment behind the program";
+    assert!(!unread(&answer).contains(reason), "{answer}");
+    installer.extend(b"trailing data");
+    is_reported("a.exe", &installer, reason);
+
+    let exe = |signature: &[u8]| sign(program(), signature);
+    let msi = |signature: &[u8]| ole(&[("\u{5}DigitalSignature", signature)]);
+    for (name, make) in [
+        ("a.exe", &exe as &dyn Fn(&[u8]) -> Vec<u8>),
+        ("a.msi", &msi),
+    ] {
+        let answer = scan(name, &make(&authenticode(64)));
+        let findings = answer["findings"].to_string();
+        for expected in [
+            "rsa.example",
+            "SHA-512",
+            "SHA-384",
+            "RSASSA-PKCS1",
+            "Authenticode file digest",
+            "PKCS #7 signer",
+        ] {
+            assert!(findings.contains(expected), "{expected}: {answer}");
+        }
+        is_reported(
+            name,
+            &make(&authenticode(63)),
+            "Authenticode digest that could not be read",
+        );
+    }
+}
+
 #[test]
 fn a_signature_of_an_installer_cannot_hide_anything() {
     let msi = |signature: &[u8]| ole(&[("\u{5}DigitalSignature", signature)]);
@@ -1020,4 +1310,44 @@ fn a_program_cannot_hide_what_is_attached() {
     is_shown("a.exe", &gzip, "a.exe!/(behind the end)");
     let other = [&program[..], b"\x01\x02\x03 something else"].concat();
     is_reported("a.exe", &other, "a.exe!/(behind the end)");
+}
+
+#[test]
+fn unknown_bytes_behind_a_program_are_reported() {
+    let mut pe = vec![0; 512];
+    pe[..2].copy_from_slice(b"MZ");
+    pe[60] = 64;
+    pe[64..72].copy_from_slice(b"PE\0\0\x64\x86\x01\0");
+    pe[84] = 240;
+    pe[86] = 2;
+    pe[88..90].copy_from_slice(&0x20b_u16.to_le_bytes());
+    pe[148..152].copy_from_slice(&512_u32.to_le_bytes());
+    pe[328..333].copy_from_slice(b".data");
+    let mac = [0xfeed_facf_u32, 0x0100_000c, 0, 2, 0, 0, 0, 0].map(u32::to_le_bytes);
+    let elf = made::elf(&[0x1000], b"contents");
+    let reason = "unknown attachment behind the program";
+    for (name, mut program) in [
+        ("a.exe", pe),
+        ("linux", elf),
+        ("mac", mac.as_flattened().to_vec()),
+    ] {
+        program.extend([0; 16]);
+        assert!(!unread(&scan(name, &program)).contains(reason));
+        let gzip = [&program[..], &made::gzip(CERTIFICATE)].concat();
+        is_shown(name, &gzip, "(behind the end)");
+        assert!(!unread(&scan(name, &gzip)).contains(reason));
+        program.extend(b"EVP_aes_128_ecb");
+        is_reported(name, &program, reason);
+    }
+}
+
+#[test]
+fn installation_settings_end_before_the_archive() {
+    let mut bytes = built("planted-7z.exe");
+    let at = bytes
+        .windows(6)
+        .position(|w| w == b"7z\xbc\xaf\x27\x1c")
+        .unwrap();
+    bytes.splice(at..at, b"something else".iter().copied());
+    is_reported("a.exe", &bytes, "unknown attachment behind the program");
 }

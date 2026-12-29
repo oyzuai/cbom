@@ -383,6 +383,7 @@ name = "oyzu-cbom"
 version = "0.2.0"
 dependencies = [
  "aho-corasick",
+ "base64ct",
  "bzip2",
  "eccoxide",
  "flate2",
@@ -405,6 +406,7 @@ dependencies = [
  "sha1",
  "sha2",
  "syn 2.0.119",
+ "twox-hash",
  "unicode-normalization",
  "zip",
 ]

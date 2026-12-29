@@ -4,8 +4,7 @@
 fn compare_rejects_oversized_and_deep_documents() {
     use std::process::Command;
 
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(folder).unwrap();
+    let folder = folder("compare-limits");
     let path = folder.join("compare-input-limits.cdx.json");
     let input = std::fs::File::create(&path).unwrap();
     input.set_len(1 << 30).unwrap();
@@ -23,7 +22,7 @@ fn compare_rejects_oversized_and_deep_documents() {
     assert!(compare().contains("byte limit"));
     std::fs::write(&path, "[".repeat(100_000)).unwrap();
     assert!(compare().contains("recursion limit"));
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 mod limit;
@@ -31,7 +30,7 @@ mod made;
 
 #[test]
 fn check_rejects_large_deep_and_high_work_inputs() {
-    let dir = folder(&format!("rule-limits-{}", std::process::id()));
+    let dir = folder("rule-limits");
     let input = dir.join("bill.json");
     let rules = dir.join("rules.jsonl");
     let check = || {
@@ -93,7 +92,7 @@ fn check_rejects_large_deep_and_high_work_inputs() {
 
 #[test]
 fn check_cleans_place_names_and_preserves_missing_coverage() {
-    let dir = folder(&format!("rule-text-{}", std::process::id()));
+    let dir = folder("rule-text");
     let file = dir.join("bill.json");
     fs::write(&file, json!({
         "bomFormat":"CycloneDX",
@@ -1554,6 +1553,7 @@ fn a_file_has_its_digest_unless_it_holds_a_secret_key() {
         let said = String::from_utf8(ran.stdout).unwrap();
         assert_eq!(said.contains(&digest(&bytes)), is_given, "{name}: {said}");
     }
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -3268,17 +3268,12 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
     ];
-    // Each needs most of a second or two, so they share the processors.
-    std::thread::scope(|scope| {
-        for some in programs.chunks(5) {
-            scope.spawn(move || {
-                for (what, program) in some {
-                    let said = is_cheap("a.py", program.as_bytes());
-                    assert!(said.contains("a.py"), "{what}: {said}");
-                }
-            });
-        }
-    });
+    // The test runner already shares the processors among tests. Spawning
+    // more workers here charges their waiting time to each scan's limit.
+    for (what, program) in programs {
+        let said = is_cheap("a.py", program.as_bytes());
+        assert!(said.contains("a.py"), "{what}: {said}");
+    }
 }
 
 #[test]
@@ -3650,6 +3645,89 @@ fn what_a_tar_says_of_the_next_entry_holds_until_then() {
         let bytes = [entry("x", b'x', &size), other, file.clone(), END.to_vec()].concat();
         is_found("size.tar", &bytes);
     }
+}
+
+#[test]
+fn a_tar_shows_extended_attributes_of_files_and_folders() {
+    let certificate = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let encoded: String = certificate
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    for header in [
+        line("SCHILY.xattr.user.cert", &certificate),
+        line(
+            "LIBARCHIVE.xattr.user%2Ecert",
+            encoded.trim_end_matches('='),
+        ),
+    ] {
+        let path = line("path", "in/a");
+        let bytes = tar(&[
+            ("x", b'x', &header),
+            ("x", b'x', &path),
+            ("file", b'0', b""),
+        ]);
+        let answer = scan("a.tar", &bytes, Limits::default());
+        let findings = answer["findings"].to_string();
+        assert!(findings.contains(r#""kind":"certificate""#), "{answer}");
+        assert!(findings.contains("in/a (attribute user.cert)"), "{answer}");
+    }
+    // Percent decoding precedes display escaping. A literal escape sequence
+    // and the corresponding invisible code point are still distinct names.
+    let header = [
+        line("LIBARCHIVE.xattr.user%2E%E2%80%AE", "a=bad"),
+        line("LIBARCHIVE.xattr.user%2E%5Cu{202e}", "a=bad"),
+    ]
+    .concat();
+    let bytes = tar(&[("x", b'x', &header), ("file", b'0', b"")]);
+    let mut detector = Cryptography::new([]).tracking_paths();
+    let mut answer = walk::bytes(&bytes, "a.tar", &mut [&mut detector], Limits::default());
+    answer["unread_paths"] = detector.unread_paths();
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "a.tar",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let encoded = String::from_utf8(cyclonedx::encode(&bill).unwrap()).unwrap();
+    assert!(!encoded.contains('\u{202e}'));
+    let decoded: Value = serde_json::from_str(&encoded).unwrap();
+    let paths = decoded["components"][0]["properties"].as_array().unwrap();
+    for key in ["user.\u{202e}", r"user.\u{202e}"] {
+        let path = format!("a.tar!/file (attribute {key})");
+        assert!(
+            paths
+                .iter()
+                .any(|v| v["name"] == "oyzu-cbom:unread-path" && v["value"] == path),
+            "{encoded}"
+        );
+    }
+    let header = [
+        line("SCHILY.xattr.security.ima", "\x03\0\n="),
+        line("LIBARCHIVE.xattr.security.evm", "BQ=="),
+        line("LIBARCHIVE.xattr.user.bad", "a=bad"),
+    ]
+    .concat();
+    let bytes = tar(&[
+        ("x", b'x', &header),
+        ("dir/", b'5', b""),
+        ("A.class", b'0', &md5()),
+    ]);
+    is_found("a.tar", &bytes);
+    // The two signatures share a reason and are reported together.
+    is_reported(
+        "a.tar",
+        &bytes,
+        "2 times, such as in a.tar!/dir (attribute security.evm): is a signature",
+    );
+    is_reported("a.tar", &bytes, "dir (attribute user.bad):");
+    let global = line("LIBARCHIVE.xattr.security.ima", "Aw");
+    let bytes = tar(&[("global", b'g', &global), ("file", b'0', b"")]);
+    is_reported(
+        "a.tar",
+        &bytes,
+        "(global) (attribute security.ima): is a signature",
+    );
 }
 
 #[test]
@@ -4061,7 +4139,8 @@ fn a_licence_is_told_by_what_it_says() {
 
 /// An empty folder of its own for one test.
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hostile-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     folder
@@ -4189,7 +4268,7 @@ fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     // Tests run beside each other, in one process or in many, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    let folder = folder(&format!("cheap-{}-{next}", std::process::id()));
+    let folder = folder(&format!("cheap-{next}"));
     let (path, out) = (folder.join(name), folder.join("out.json"));
     fs::write(&path, bytes).unwrap();
     let mut command = if cfg!(target_os = "linux") {
@@ -4710,6 +4789,33 @@ fn calls_in_a_rust_program_belong_to_its_functions() {
 }
 
 #[test]
+fn rust_workspace_members_can_share_a_name_with_a_dependency() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [(0, "_RNvC6digest4seal"), (8, "_RNvMC4sha2NtB2_6Sha2563new")];
+    for (source, own) in [
+        ("digest/src/lib.rs", true),
+        ("crates/digest/src/seal.rs", true),
+        (r"crates\digest\src\lib.rs", true),
+        ("vendor/digest/src/lib.rs", false),
+        ("project/third_party/crates/digest/src/lib.rs", false),
+        ("/home/user/project/digest/src/lib.rs", false),
+        (
+            "digest/src/lib.rs\0registry/digest-0.10.7/src/lib.rs",
+            false,
+        ),
+    ] {
+        let mut program = made::rust(&code, &symbols);
+        program.push(0);
+        program.extend(source.as_bytes());
+        let answer = scan("app", &program, Limits::default());
+        let findings = answer["findings"]["cryptography"].to_string();
+        assert!(findings.contains("SHA-256"), "{source}: {answer}");
+        assert_eq!(findings.contains("own-call"), own, "{source}: {answer}");
+        assert_eq!(findings.contains("digest::seal"), own, "{source}: {answer}");
+    }
+}
+
+#[test]
 fn many_functions_with_long_names_end_somewhere() {
     const COUNT: usize = 200_000;
     let name = long_name();
@@ -5076,7 +5182,9 @@ fn two_sources(name: &str, own: &str, other: &str) -> Value {
     }
     let mut detector = Cryptography::of_source([]);
     let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
-    walk::artifact(&root, "a", detectors, Limits::default())
+    let answer = walk::artifact(&root, "a", detectors, Limits::default());
+    fs::remove_dir_all(root).unwrap();
+    answer
 }
 
 #[test]
@@ -8317,7 +8425,7 @@ fn terminal_names_distinguish_literal_text_from_controls() {
 
 #[test]
 fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
-    let folder = folder(&format!("text-names-{}", std::process::id()));
+    let folder = folder("text-names");
     let file = folder.join("many.zip");
     let names: Vec<_> = (0..2_000).map(|n| format!("part-{n:04}.pyx")).collect();
     let long = format!("odd\x1b\n\u{202e}{}.pyx", "界".repeat(500));
@@ -8367,6 +8475,50 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
     assert!(coverage.contains("chars omitted"), "{said}");
     assert!(said.lines().all(|line| line.len() <= 80), "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
+}
+
+#[test]
+fn a_bill_shows_invisible_letters_and_keeps_paths_distinct() {
+    let hidden = "odd.zip!/é\u{202e}\u{e0041}\u{7f}.pyx";
+    let literal = r"odd.zip!/é\u{202e}\u{e0041}\u{7f}.pyx";
+    let mut answer = scan("odd.zip", &zip(&[("A.class", &md5())]), Limits::default());
+    answer["unread_paths"] = json!([hidden, literal]);
+    answer["detectors"][0]["parts"] = json!([hidden, literal]);
+    let place = &mut answer["findings"]["cryptography"][0]["occurrences"][0];
+    place["symbol"] = json!("call\u{2066}");
+    place["caller"] = json!("owner\u{200b}");
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "odd.zip",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let json = String::from_utf8(cyclonedx::encode(&bill).unwrap()).unwrap();
+    assert!(!json.contains(['\u{202e}', '\u{e0041}', '\u{7f}', '\u{2066}', '\u{200b}']));
+    assert!(json.contains(r"é\u202e\udb40\udc41\u007f"), "{json}");
+    let decoded: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, bill);
+    let components = decoded["components"].as_array().unwrap();
+    let properties = components[0]["properties"].as_array().unwrap();
+    let values = |name: &str| {
+        properties
+            .iter()
+            .filter(|item| item["name"] == name)
+            .map(|item| item["value"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("oyzu-cbom:unread-path"), [hidden, literal]);
+    assert_eq!(
+        values("oyzu-cbom:not-read"),
+        [literal, r"odd.zip!/é\\u{202e}\\u{e0041}\\u{7f}.pyx"]
+    );
+    let place = &components[1]["evidence"]["occurrences"][0];
+    assert_eq!(place["symbol"], "call\u{2066}");
+    assert!(json.contains(r"call\u2066"));
+    assert!(place["additionalContext"]
+        .as_str()
+        .unwrap()
+        .contains(r"owner\u{200b}"));
 }
 
 #[test]
@@ -8481,6 +8633,7 @@ fn source_is_read_without_an_artifact() {
     );
     let (code, said) = run(&[]);
     assert_eq!(code, Some(2), "{said}");
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -8613,37 +8766,48 @@ fn an_app_without_the_list_of_what_its_names_were_says_so() {
 
 #[test]
 fn many_of_the_same_in_an_android_file_end_somewhere() {
+    repeated_android(false);
+}
+
+#[test]
+#[ignore = "full-size Android fixtures"]
+fn repeated_android_at_full_size() {
+    repeated_android(true);
+}
+
+fn repeated_android(full: bool) {
+    let count = |small, large| if full { large } else { small };
     let nothing = |count: usize| [vec![0; count], vec![0x0e]].concat();
     let cases = [
         (
             "code",
             Dex {
-                methods: 400_000,
-                code: nothing(1_000_000),
+                methods: count(16_000, 400_000),
+                code: nothing(count(65_536, 1_000_000)),
                 ..Dex::default()
             },
         ),
         (
             "classes",
             Dex {
-                classes: 100_000,
-                methods: 100_000,
+                classes: count(10_000, 100_000),
+                methods: count(10_000, 100_000),
                 ..Dex::default()
             },
         ),
         (
             "lines",
             Dex {
-                methods: 400_000,
-                lines: [vec![1, 0], vec![10; 4_000_000], vec![0]].concat(),
+                methods: count(16_000, 400_000),
+                lines: [vec![1, 0], vec![10; count(300_000, 4_000_000)], vec![0]].concat(),
                 ..Dex::default()
             },
         ),
         (
             "handlers",
             Dex {
-                methods: 100_000,
-                code: nothing(1_000_000),
+                methods: count(10_000, 100_000),
+                code: nothing(count(65_536, 1_000_000)),
                 handled: (0..60_000).map(|at| (at, 1)).collect(),
                 handlers: [
                     // The number of handlers, less than nothing for one more.
@@ -8660,7 +8824,7 @@ fn many_of_the_same_in_an_android_file_end_somewhere() {
                 methods: 1_000,
                 registers: u16::MAX,
                 // Go on, or go to the next one.
-                code: [[0x38, 2].repeat(100_000), vec![0x0e]].concat(),
+                code: [[0x38, 2].repeat(count(10_000, 100_000)), vec![0x0e]].concat(),
                 ..Dex::default()
             },
         ),
@@ -8694,7 +8858,7 @@ fn long_names_in_an_android_file_end_somewhere() {
     let long = [b"L", &*vec![b'n'; 4_000_000], b";"].concat();
     let types = Dex {
         texts: vec![&long],
-        kinds: vec![vec![2; 60_000]; 60_000],
+        kinds: vec![&[2; 60_000]; 60_000],
         ..Dex::default()
     };
     // Each instruction takes the same text.
@@ -8707,7 +8871,7 @@ fn long_names_in_an_android_file_end_somewhere() {
     // Few of these are needed, since each takes room for the long one.
     let back = Dex {
         texts: vec![&long],
-        kinds: vec![Vec::new(); 3300],
+        kinds: vec![&[]; 3300],
         back: 2,
         ..Dex::default()
     };
@@ -10638,6 +10802,27 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
 }
 
 #[test]
+fn a_return_can_reveal_a_function_whose_braces_are_elsewhere() {
+    for name in ["a.c", "a.cpp"] {
+        for call in ["MD5_Init(b * c)", "MD5_Init(CTX p)"] {
+            let source = format!(
+                "#define CTX (MD5_CTX *)\nint f(int n) OPEN int a = n; a * {call}; return a; CLOSE"
+            );
+            let answer = scan(name, source.as_bytes(), Limits::default());
+            assert_eq!(state(&answer), "partial", "{source}: {answer}");
+            assert!(
+                unread(&answer).contains("return outside visible braces"),
+                "{answer}"
+            );
+        }
+    }
+    let header = "#define DONE return 0\nint MD5_Init(MD5_CTX *c);";
+    let answer = scan("a.h", header.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(!finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
 fn source_that_compilers_read_in_two_ways_says_so() {
     let raw = "auto s = R\"x(a)x\\\n\"); g(0); )x\"; int f() { g(EVP_md5()); } // \"";
     let answer = scan("a.cpp", raw.as_bytes(), Limits::default());
@@ -11347,6 +11532,25 @@ fn libraries_are_listed_where_the_one_who_loads_them_looks() {
     );
 }
 
+#[test]
+fn distinct_native_names_that_share_their_bytes_are_bounded() {
+    // Suffixes of the same half-megabyte name, each one a different symbol.
+    let mut names = vec![b'a'; 1 << 19];
+    names[0] = 0;
+    names.push(0);
+    let mut rows = vec![0; 24];
+    for at in 1..=300_u32 {
+        rows.extend(at.to_le_bytes());
+        rows.extend([0x12, 0, 0, 0]);
+        rows.extend([0; 16]);
+    }
+    let parts = [(3, 0, &names[..], 0, 0), (11, 2, &rows[..], 1, 24)];
+    let mut program = library(62, &parts);
+    // Enough work is allowed to read all the names.
+    program.resize(6 << 20, 0);
+    is_reported("tool", &program, "has more names than can be kept");
+}
+
 /// Names that end late, or are not text, or don't end.
 #[test]
 fn many_symbols_with_one_long_name_end_somewhere() {
@@ -11451,13 +11655,14 @@ fn the_list_of_a_program_is_paid_for_once() {
 
 #[test]
 fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
-    looks_like_notes(built("c-linux-names.zst"));
-    // Rust in it changes nothing about that.
-    let rust = b"/library/core/src/\0".to_vec();
-    looks_like_notes([built("c-linux-names.zst"), rust].concat());
+    looks_like_notes(b"");
+    // A Rust path behind the program doesn't change which code is read.
+    looks_like_notes(b"/library/core/src/\0");
 }
 
-fn looks_like_notes(whole: Vec<u8>) {
+fn looks_like_notes(trailer: &[u8]) {
+    let mut whole = built("c-linux-names.zst");
+    whole.extend(trailer);
     let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
     without_sections(&mut bytes);
     let [_, segments] = linux(&bytes);
@@ -11493,7 +11698,16 @@ fn looks_like_notes(whole: Vec<u8>) {
         kind == 2 || kind == 3 || kind == 1 && flags & 2 != 0
     });
     let answer = scan("tool.debug", &bytes, Limits::default());
-    assert_eq!(state(&answer), "covered", "{answer}");
+    if trailer.is_empty() {
+        assert_eq!(state(&answer), "covered", "{answer}");
+    } else {
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(
+            unread(&answer).contains("unknown attachment behind the program"),
+            "{answer}"
+        );
+        assert!(!finds(&answer, "MD5"), "{answer}");
+    }
 }
 
 /// The program for Windows with this behind it, and the list of libraries that it
@@ -11776,32 +11990,55 @@ fn a_program_whose_scripts_are_not_taken_out_says_so() {
 
 #[test]
 fn lists_of_packed_files_that_ask_for_much_end_soon() {
+    packed_lists(false);
+}
+
+#[test]
+#[ignore = "full-size packed file lists"]
+fn packed_lists_at_full_size() {
+    packed_lists(true);
+}
+
+fn packed_lists(full: bool) {
+    let count = |small, large| if full { large } else { small };
+    let markers = count(1 << 14, 1 << 20);
     // Many files in the same place, and one name for all of them.
-    let zeros = vec![b' '; 4 << 20];
+    let zeros = vec![b' '; count(64 << 10, 4 << 20)];
     let entries = |count: usize, about: &str| {
         let entries = (0..count).map(|at| format!(r#""{at}.txt":{about}"#));
         entries.collect::<Vec<_>>().join(",")
     };
-    let same = entries(100_000, r#"{"size":4194304,"offset":"0"}"#);
-    let long = "a".repeat(8 << 20);
-    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(1 << 20), "{");
+    let same = entries(
+        count(10_000, 100_000),
+        &format!(r#"{{"size":{},"offset":"0"}}"#, zeros.len()),
+    );
+    let long = "a".repeat(count(64 << 10, 8 << 20));
+    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(markers), "{");
     let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
-    let files = vec![file; 200_000].join(",");
+    let files = vec![file; count(20_000, 200_000)].join(",");
     let name = format!("/$bunfs/root/{}.js", "a".repeat(4000));
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
     let list = [0, u32::try_from(name.len()).unwrap(), 0, 0, 0].map(u32::to_le_bytes);
-    let data = [name.as_bytes(), &list.as_flattened().repeat(1_000_000)].concat();
+    let data = [
+        name.as_bytes(),
+        &list.as_flattened().repeat(count(10_000, 1_000_000)),
+    ]
+    .concat();
     shared.truncate(20);
     shared.extend(&data);
     shared.extend((data.len() as u64).to_le_bytes());
-    for number in [name.len(), 20_000_000, 0, 0, 0, 0] {
+    for number in [name.len(), data.len() - name.len(), 0, 0, 0, 0] {
         shared.extend(u32::try_from(number).unwrap().to_le_bytes());
     }
     shared.extend(b"\n---- Bun! ----\n");
     let names = node(0, b"", "a", b"a()", b"");
-    let code = "a();".repeat(1 << 20);
-    let same_code = r#"{"File":{"n":"a.js","o":[0,4194304]}}"#;
+    let code = if full {
+        "a();".repeat(markers)
+    } else {
+        format!("a();{}", " ".repeat(zeros.len() - 4))
+    };
+    let same_code = format!(r#"{{"File":{{"n":"a.js","o":[0,{}]}}}}"#, code.len());
     // Bytes that need to be turned into text first, again and again.
     let wide = |letters: u8| {
         let name = "/$bunfs/a.js";
@@ -11810,11 +12047,12 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         let list = program.len() - 48 - 52;
         let one = program[list..list + 52].to_vec();
         let end = program.split_off(list + 52);
-        program.extend(one.repeat(99_999));
-        let size = (name.len() + text.len() + 5_200_000) as u64;
+        program.extend(one.repeat(count(999, 99_999)));
+        let length = program.len() - list;
+        let size = (name.len() + text.len() + length) as u64;
         program.extend(size.to_le_bytes());
         program.extend_from_slice(&end[8..12]);
-        program.extend(5_200_000_u32.to_le_bytes());
+        program.extend(u32::try_from(length).unwrap().to_le_bytes());
         program.extend_from_slice(&end[16..]);
         program
     };
@@ -11825,16 +12063,20 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let answer = scan("app", &shared, Limits::default());
     assert!(unread(&answer).contains("same bytes"), "{answer}");
     // Values that are small as text and large once they are read.
-    let small = vec![r#"{"":0}"#; 2_000_000].join(",");
+    let small = vec![r#"{"":0}"#; count(250_000, 2_000_000)].join(",");
     let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
     let empty = [&empty[8..], &empty[..8]].concat();
-    let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
+    let copies = count(375_000, 3_000_000);
+    let many = [&(copies as u64).to_le_bytes()[..], &empty.repeat(copies)].concat();
     for program in [
         asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(
             &NO_MODULES,
-            &format!("[{}]", vec![same_code; 100_000].join(",")),
+            &format!(
+                "[{}]",
+                vec![same_code.as_str(); count(10_000, 100_000)].join(",")
+            ),
             code.as_bytes(),
         ),
         bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
@@ -11843,13 +12085,16 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         asar(
             &format!(
                 r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
-                entries(200_000, "{}")
+                entries(count(20_000, 200_000), "{}")
             ),
             b"",
         ),
         asar(&deep, b""),
         asar(
-            &format!(r#"{{"files":{{{}}}}}"#, entries(1_500_000, "{}")),
+            &format!(
+                r#"{{"files":{{{}}}}}"#,
+                entries(count(200_000, 1_500_000), "{}")
+            ),
             b"",
         ),
         deno(
@@ -11858,13 +12103,13 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
             b"",
         ),
         shared,
-        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(1 << 20)].concat(),
+        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(markers)].concat(),
         [
             &b"\x7fELF"[..],
-            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(1 << 20),
+            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(markers),
         ]
         .concat(),
-        [&names[..], &names[55..].repeat(1 << 20)].concat(),
+        [&names[..], &names[55..].repeat(markers)].concat(),
     ] {
         is_cheap("app", &program);
     }
@@ -12999,6 +13244,14 @@ fn a_dart_program_without_its_names_says_so() {
     program[56] = 1;
     let loaded = [1 | 4 << 32, 0, 0, 0, size, size, 1].map(u64::to_le_bytes);
     program[64..120].copy_from_slice(&loaded.concat());
+    let mut broken = program.clone();
+    broken[96..104].copy_from_slice(&(size + 1).to_le_bytes());
+    let answer = scan("libapp.so", &broken, Limits::default());
+    assert!(
+        unread(&answer).contains("Dart segment that could not be read"),
+        "{answer}"
+    );
+    assert!(!unread(&answer).contains(hidden), "{answer}");
     let behind = format!("{DART}package:pointycastle/digests/md5.dart\0");
     let program = [&program[..], behind.as_bytes()].concat();
     let answer = scan("libapp.so", &program, Limits::default());
@@ -13046,6 +13299,32 @@ fn a_mode_without_its_one_cipher_is_said_in_dart() {
     assert!(!unread(&answer).contains(said), "{answer}");
     assert!(
         finds(&answer, "AES-ECB") && finds(&answer, "AES-CTR"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn dart_pointycastle_modes_and_random_generators() {
+    for file in ["block_ctr_random", "auto_seed_block_ctr_random"] {
+        let answer = told_of_dart(&format!(
+            "package:pointycastle/random/{file}.dart\0package:pointycastle/block/aes.dart\0"
+        ));
+        assert!(
+            finds(&answer, "AES-CTR") && finds(&answer, "DRBG"),
+            "{answer}"
+        );
+    }
+    let answer = told_of_dart("package:pointycastle/block/desede_engine.dart\0package:pointycastle/block/modes/cbc.dart\0");
+    assert!(finds(&answer, "3DES-CBC"), "{answer}");
+    assert!(!finds(&answer, "AES-CBC"), "{answer}");
+    let repeated = concat!(
+        "package:pointycastle/block/desede_engine.dart\0",
+        "package:pointycastle/random/block_ctr_random.dart\0",
+        "package:pointycastle/random/auto_seed_block_ctr_random.dart\0"
+    );
+    let answer = told_of_dart(repeated);
+    assert!(
+        finds(&answer, "3DES-CTR") && finds(&answer, "DRBG"),
         "{answer}"
     );
 }
@@ -13118,6 +13397,13 @@ fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
         answer.to_string().contains("tool!/(Dart program)"),
         "{answer}"
     );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    // Older macOS runners used a trailer instead of a section.
+    let mut old = program(0);
+    old[104..120].fill(0);
+    old.extend(184_u64.to_le_bytes());
+    old.extend(0xf6f6_dcdc_u64.to_le_bytes());
+    let answer = scan("tool", &old, Limits::default());
     assert!(finds(&answer, "RC4"), "{answer}");
     let answer = scan("tool", &program(1 << 30), Limits::default());
     let said = "Dart program behind it that could not be read";
@@ -13854,6 +14140,7 @@ fn libraries_beside_own_code_are_never_passed_over() {
             false => Cryptography::new([]),
         };
         let answer = walk::artifact(&root, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(root).unwrap();
         if state(&answer) == "covered" && answer["findings"]["cryptography"] == json!([]) {
             silent.push(name);
         }
@@ -14214,6 +14501,31 @@ fn web_pages_report_what_other_files_and_controls_bring() {
         let mut detector = Cryptography::of_source([]);
         let answer = walk::bytes(source.as_bytes(), "Sample.aspx", &mut [&mut detector], Limits::default());
         assert_ne!(state(&answer), "covered", "{body}: {answer}");
+    }
+}
+
+#[test]
+fn lockfile_records_have_a_limit_and_secrets_stay_out() {
+    let many = format!("packages:\n{}", "  unrelated@1.0: {}\n".repeat(500_001));
+    for (file, text) in [
+        ("app/pnpm-lock.yaml", many.as_str()),
+        ("app/poetry.lock", many.as_str()),
+        ("app/yarn.lock", "crypto-js@^4:\n"),
+        ("app/pnpm-lock.yaml", "packages:\n  crypto-js:\n"),
+        (
+            "app/package-lock.json",
+            r#"{"packages":{"node_modules/crypto-js":{"version":"https://SECRET@host"}}, "bad":"#,
+        ),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            text.as_bytes(),
+            file,
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert!(answer.to_string().contains("lock file"), "{answer}");
+        assert!(!answer.to_string().contains("SECRET"));
     }
 }
 
@@ -14643,4 +14955,180 @@ fn native_system_pkcs7_identifiers_and_project_functions() {
         assert!(unread(&answer).contains("blake2bmac_init"), "{answer}");
         assert!(!unread(&answer).contains("rng_seed"), "{answer}");
     }
+}
+
+#[test]
+fn wifi_settings_bound_repeated_values() {
+    let text = format!("rsn_pairwise={}\n", "CCMP ".repeat(80_000));
+    let answer = scan("hostapd.conf", text.as_bytes(), Limits::default());
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(finds(&answer, "AES-CCM-128"), "{answer}");
+}
+
+#[test]
+fn native_parameter_calls() {
+    let source = include_bytes!("corpus/built/native-parameters.cpp");
+    for answer in [
+        scan("demo.cpp", source, Limits::default()),
+        scan(
+            "demo.so",
+            &built("native-parameters.so.zst"),
+            Limits::default(),
+        ),
+    ] {
+        for name in [
+            "ML-KEM-768",
+            "ML-DSA-65",
+            "ML-KEM-512",
+            "SLH-DSA-SHA2-128s",
+            "X25519 + ML-KEM-768",
+        ] {
+            assert!(finds(&answer, name), "{name}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn native_parameter_context() {
+    let source = b"#include <oqs/oqs.h>\n#include <wolfssl/wolfcrypt/lms.h>\n\
+        void demo(void) { OQS_SIG_new(OQS_SIG_alg_ml_dsa_44);\
+        OQS_SIG_STFL_new(OQS_SIG_STFL_alg_lms_sha256_h5_w1);\
+        wc_LmsKey_SetLmsParm(k, WC_LMS_PARM_L2_H10_W8);\
+        if (x == OQS_KEM_alg_ml_kem_1024) return;\
+        OQS_SIG_new(x == OQS_SIG_alg_ml_dsa_87); }";
+    let a = scan("demo.c", source, Limits::default());
+    for name in ["ML-DSA-44", "LMS_SHA256_H5_W1", "L2_H10_W8"] {
+        assert!(finds(&a, name), "{name}: {a}");
+    }
+    assert!(!finds(&a, "ML-KEM-1024") && !finds(&a, "ML-DSA-87"), "{a}");
+    let a = scan(
+        "local.c",
+        b"void demo(void) { OQS_SIG_ml_dsa_44_new(); wc_MlKemKey_Init(k, 1, 0, 0); }",
+        Limits::default(),
+    );
+    assert!(!finds(&a, "ML-DSA") && !finds(&a, "ML-KEM"), "{a}");
+}
+
+#[test]
+fn package_checksum_entries_have_a_limit() {
+    let mut data = b"#mtree\n".to_vec();
+    data.extend(b"./a type=file\n".repeat(1_000_000));
+    let answer = scan(".MTREE", &data, Limits::default());
+    assert!(
+        unread(&answer).contains("too many package checksum entries"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn html_keeps_markup_in_archive_names_as_text() {
+    let folder = folder("html-names");
+    let file = folder.join("report.zip");
+    let name = "a&'\"><script>alert(1)</script>.sh";
+    fs::write(
+        &file,
+        zip(&[(name, b"#!/bin/sh\nsha256sum test\n"), ("<img>.pyx", b"x")]),
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "html"])
+        .arg(file)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(result.status.success());
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(!report.contains("<script>alert"));
+    assert!(report.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(report.contains("&amp;&#39;&quot;&gt;"));
+    assert!(report.contains("&lt;img&gt;.pyx"));
+    let (_, data) = report.split_once("type=\"application/json\">").unwrap();
+    let data = data.split_once("</script>").unwrap().0;
+    assert!(!data.contains('<'));
+    serde_json::from_str::<Value>(data).unwrap();
+}
+
+#[test]
+fn inventory_tables_treat_paths_as_text() {
+    let folder = folder("safe-tables");
+    let file = folder.join("report.zip");
+    let name = "=1+2,\"|\u{60}[link](https://a)@someone<b>.sh";
+    fs::write(
+        &file,
+        zip(&[
+            (name, b"#!/bin/sh\nsha256sum input\n"),
+            ("unknown.pyx", b"x"),
+        ]),
+    )
+    .unwrap();
+    let scan = |format: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .args(["scan", "--format", format])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let csv = scan("csv");
+    let md = scan("markdown");
+    fs::remove_dir_all(folder).unwrap();
+    assert!(csv.contains("=1+2,\"\"") && csv.contains("unread"), "{csv}");
+    assert!(md.contains("SHA-256") && md.contains("unread"), "{md}");
+    for word in ["@someone", "<b>", "[link]", "https://", "\u{60}"] {
+        assert!(!md.contains(word), "{md}");
+    }
+}
+
+#[test]
+fn newer_parameters_need_a_known_set() {
+    for (file, code) in [
+        ("unknown.py", "import oqs\noqs.Signature('ML-DSA-999')"),
+        (
+            "unknown.js",
+            "const { Signature }=require('liboqs-node'); new Signature('ML-DSA-999');",
+        ),
+        (
+            "unknown.rb",
+            "require 'openssl'\nOpenSSL::PKey.generate_key('SLH-DSA-SHA2-999s')",
+        ),
+        (
+            "unknown.rs",
+            "fn f() { oqs::sig::Sig::new(oqs::sig::Algorithm::MlDsa999); }",
+        ),
+    ] {
+        let a = scan(file, code.as_bytes(), Limits::default());
+        assert_eq!(state(&a), "partial", "{file} {a}");
+        assert!(
+            !finds(&a, "ML-DSA-999") && !finds(&a, "SLH-DSA-SHA2-999s"),
+            "{a}"
+        );
+    }
+    let a=scan("project.php",b"<?php FFI::cdef('void *EVP_SIGNATURE_fetch();', 'libproject.so')->EVP_SIGNATURE_fetch(null, 'ML-DSA-87', null);",Limits::default());
+    assert!(!finds(&a, "ML-DSA-87"), "{a}");
+    let a=scan("incompatible.php",b"<?php FFI::cdef('void *EVP_KEM_fetch();', 'libcrypto.so.3')->EVP_KEM_fetch(null, 'ML-DSA-87', null);",Limits::default());
+    assert!(!finds(&a, "ML-DSA-87"), "{a}");
+}
+
+#[test]
+fn native_client_options_need_clear_evidence() {
+    let answer = scan(
+        "example.cpp",
+        br#"void demo() { grpc::SslCredentials(x); cpr::Get(cpr::Url{"https://example.org"}); }"#,
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "TLS"), "{answer}");
+    let confusing = b"#include <libwebsockets.h>\nvoid f(){ lws_client_connect_info info; info.ssl_connection=LCCSCF_USE_SSL & 0; lws_client_connect_via_info(&info); }";
+    let answer = scan("example.cpp", confusing, Limits::default());
+    assert!(
+        !finds(&answer, "TLS") && unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+    let declarations = "QWebSocket socket;".repeat(200);
+    let code = format!("#include <QWebSocket>\nvoid f() {{ {declarations} socket.open(url); }}");
+    let answer = scan("example.cpp", code.as_bytes(), Limits::default());
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
 }

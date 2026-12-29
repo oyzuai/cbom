@@ -289,7 +289,7 @@ pub(super) fn collect(into: &mut Cryptography, file: &File, all: &[Token]) -> Op
     Some(direct)
 }
 
-fn angle_path(tokens: &[Token]) -> Option<String> {
+pub(super) fn angle_path(tokens: &[Token]) -> Option<String> {
     let mut path = String::new();
     for token in tokens {
         match token.kind {
