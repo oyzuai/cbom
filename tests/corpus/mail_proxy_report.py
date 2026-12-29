@@ -1,6 +1,17 @@
 """Coverage and cryptographic evidence in a single-artifact scan."""
 
 
+from hashlib import sha256
+
+
+def validate_caddy_fixtures(names):
+    # Sorted filenames in caddytest/integration/caddyfile_adapt at Caddy v2.11.4.
+    expected = "4113e426b4407e04449cc333ae486aec4104e52c37b5043204d590b11bfe0df6"
+    names = sorted(names)
+    if len(names) != 221 or sha256("\n".join(names).encode("utf-8")).hexdigest() != expected:
+        raise ValueError("Caddy archive does not contain the v2.11.4 adapter fixture set")
+
+
 def read_report(bill):
     artifact = next(
         item for item in bill["components"]
@@ -22,6 +33,7 @@ def read_report(bill):
         for suite in item["cryptoProperties"].get("protocolProperties", {}).get("cipherSuites", []):
             if "name" in suite:
                 findings.add((name, "suite", suite["name"]))
+            findings.update((name, "group", group) for group in suite.get("tlsGroups", []))
         for place in item.get("evidence", {}).get("occurrences", []):
             occurrences.add((name, place.get("line"), place.get("symbol"), place.get("additionalContext")))
     return coverage, findings, occurrences

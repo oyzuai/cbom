@@ -4,6 +4,12 @@ from mail_proxy_report import coverage_reduced, read_report
 
 
 class MailProxyReportTests(unittest.TestCase):
+    def test_requires_caddy_fixtures(self):
+        from mail_proxy_report import validate_caddy_fixtures
+
+        with self.assertRaises(ValueError):
+            validate_caddy_fixtures([])
+
     def test_artifact_coverage_and_evidence(self):
         bill = {
             "metadata": {"tools": {"components": []}},
@@ -16,7 +22,12 @@ class MailProxyReportTests(unittest.TestCase):
                 {
                     "type": "cryptographic-asset",
                     "name": "TLS",
-                    "cryptoProperties": {"assetType": "protocol"},
+                    "cryptoProperties": {
+                        "assetType": "protocol",
+                        "protocolProperties": {
+                            "cipherSuites": [{"name": "TLS_AES_128_GCM_SHA256"}, {"tlsGroups": ["X25519"]}],
+                        },
+                    },
                     "evidence": {
                         "occurrences": [
                             {"line": 3, "symbol": "tls", "additionalContext": "config"}
@@ -27,7 +38,11 @@ class MailProxyReportTests(unittest.TestCase):
         }
         self.assertEqual(
             read_report(bill),
-            ("covered", {("TLS", "asset", "protocol")}, {("TLS", 3, "tls", "config")}),
+            (
+                "covered",
+                {("TLS", "asset", "protocol"), ("TLS", "group", "X25519"), ("TLS", "suite", "TLS_AES_128_GCM_SHA256")},
+                {("TLS", 3, "tls", "config")},
+            ),
         )
         self.assertTrue(coverage_reduced("covered", "partial"))
         self.assertTrue(coverage_reduced("partial", "not-covered"))

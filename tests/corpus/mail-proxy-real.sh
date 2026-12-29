@@ -4,7 +4,7 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
-base=${1:-74e4ed832e9d6506db3a2f01be27276e46873611}
+base=${1:-e72e0ab97c4e84ac51f49e2fbc2441af1e6077a1}
 mkdir -p "$root/.oyzu"
 work=$(mktemp -d "$root/.oyzu/mail-proxy-comparison.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -37,7 +37,7 @@ import sys
 import tarfile
 
 sys.path.insert(0, sys.argv[1])
-from mail_proxy_report import coverage_reduced, read_report
+from mail_proxy_report import coverage_reduced, read_report, validate_caddy_fixtures
 
 work, after = map(Path, sys.argv[2:])
 before = work / "before"
@@ -65,10 +65,19 @@ with tarfile.open(work / "stunnel.tar.gz") as source:
         inputs.append(save("stunnel", name, source.extractfile(prefix + member).read()))
 
 with tarfile.open(work / "caddy.tar.gz") as source:
-    for member in source:
-        if "/caddytest/integration/caddyfile_adapt/" in member.name and member.name.endswith(".caddyfiletest"):
-            content = re.split(rb"(?m)^----------\r?$", source.extractfile(member).read(), maxsplit=1)[0]
-            inputs.append(save("caddy", Path(member.name).stem + ".caddyfile", content))
+    adapter = "caddy-2.11.4/caddytest/integration/caddyfile_adapt/"
+    fixtures = [
+        member for member in source
+        if member.isfile() and member.name.startswith(adapter) and member.name.endswith(".caddyfiletest")
+    ]
+    try:
+        validate_caddy_fixtures(member.name.removeprefix(adapter) for member in fixtures)
+    except ValueError as error:
+        sys.exit(str(error))
+    for member in fixtures:
+        content = re.split(rb"(?m)^----------\r?$", source.extractfile(member).read(), maxsplit=1)[0]
+        inputs.append(save("caddy", Path(member.name).stem + ".caddyfile", content))
+
 
 def report(binary, path):
     scan = subprocess.run(
