@@ -64,6 +64,8 @@ impl Meter {
 pub trait Out {
     /// A file in it, with its name from the top of the package on.
     fn file(&mut self, name: &str, content: &mut dyn Read);
+    /// Unused space in a tree, which may hold entries that were moved or deleted.
+    fn remnants(&mut self, name: &str, content: &mut dyn Read);
     /// A file in it that can't be read, and why.
     fn missed(&mut self, name: &str, reason: &'static str);
     /// A folder, or something else that is there and has nothing to read.

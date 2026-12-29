@@ -187,6 +187,7 @@ fn number(bytes: &[u8], at: usize) -> usize {
 fn what_a_file_system_has_besides_files_is_shown() {
     const HEAD: usize = 1024;
     const BLOCK: usize = 4096;
+    let left = "may contain what is left of entries that were moved or deleted";
     let secret = &[7; 8];
     let find = |bytes: &[u8], what: &[u8]| {
         let found = bytes.windows(what.len()).position(|window| window == what);
@@ -217,6 +218,11 @@ fn what_a_file_system_has_besides_files_is_shown() {
         assert!(!before.contains(place), "{place}: {before}");
         is_reported("a.hfs", &changed(hfs.clone(), at, secret), place);
     }
+    let gap = changed(hfs.clone(), leaf + BLOCK - 2 * count - 2 - 8, secret);
+    is_reported("a.hfs", &gap, left);
+    let mixed = changed(gap, catalog + 60, secret);
+    assert!(!unread(&scan("a.hfs", &mixed)).contains(left));
+    is_reported("(catalog) (unused)", secret, "its format is not known");
     // One that says of itself that it has more than fits in it.
     let broken = changed(hfs.clone(), catalog + 10, &[7, 7]);
     is_reported("a.hfs", &broken, "(catalog) (unused)");
@@ -246,6 +252,8 @@ fn what_a_file_system_has_besides_files_is_shown() {
     let (count, table) = (short(leaf + 36), leaf + 56);
     let values = (0..count).map(|row| short(table + 8 * row + 4)).max();
     let free = leaf + BLOCK - values.unwrap() - 16;
+    let gap = summed(changed(apfs.clone(), free, secret), free);
+    is_reported("a.apfs", &gap, left);
     let text = |kind: u8| [&910_u64.to_le_bytes()[..7], &[kind << 4]].concat();
     for (at, to, place) in [
         (free, &secret[..], "(records) (unused)"),

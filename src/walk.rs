@@ -254,6 +254,7 @@ fn run_mode(
         retry: &retry,
         held: Held::new(pool, 0),
         doubts: 0,
+        remnants: None,
         files: 0,
         budget: Rc::new(if parallel {
             Budget::parallel(initial, retry.clone())
@@ -293,6 +294,8 @@ struct Walk<'a, 'b> {
     held: Held,
     /// The bits of what nothing can check, in all of it.
     doubts: u64,
+    /// At this depth only, the bytes came from gaps between tree entries.
+    remnants: Option<usize>,
     files: usize,
     budget: Rc<Budget>,
     /// Of the artifact, as far as it was opened.
@@ -389,6 +392,13 @@ impl unpack::Out for Files<'_, '_, '_> {
             Some(()) => self.walk.inner(self.path, name, None, content, self.depth),
             None => self.missed(name, SPENT),
         }
+    }
+
+    fn remnants(&mut self, name: &str, content: &mut dyn Read) {
+        // A file inside the unused space still gets its own reason.
+        let before = self.walk.remnants.replace(self.depth + 1);
+        self.file(name, content);
+        self.walk.remnants = before;
     }
 
     fn missed(&mut self, name: &str, reason: &'static str) {
@@ -897,7 +907,7 @@ impl Walk<'_, '_> {
         if let Some((_, zip)) = archive::crx(bytes) {
             if starts.iter().any(|start| zip.starts_with(start)) {
                 let header = within(path, "(signature)");
-                self.show(&header, &bytes[..bytes.len() - zip.len()]);
+                self.show(&header, &bytes[..bytes.len() - zip.len()], false);
                 self.whole(path, zip, depth);
                 return;
             }
@@ -960,7 +970,7 @@ impl Walk<'_, '_> {
         }
         // An AppImage has its files behind the program that starts it.
         let end = program::with_image(bytes).unwrap_or(bytes.len());
-        self.show(path, &bytes[..end]);
+        self.show(path, &bytes[..end], self.remnants == Some(depth));
         if end < bytes.len() {
             let mut files = Files::new(self, path, depth);
             unpack::Out::disk(&mut files, "", &&bytes[end..]);
@@ -987,7 +997,7 @@ impl Walk<'_, '_> {
     }
 
     /// A file for the detectors. None of them has read it unless it says so.
-    fn show(&mut self, path: &str, bytes: &[u8]) {
+    fn show(&mut self, path: &str, bytes: &[u8], remnants: bool) {
         let budget = &self.budget;
         self.detectors.each(|detector| {
             budget.begin(bytes.len());
@@ -1000,6 +1010,11 @@ impl Walk<'_, '_> {
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
             let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
+                let reason = if remnants && reason == crate::UNKNOWN {
+                    "may contain what is left of entries that were moved or deleted".into()
+                } else {
+                    reason
+                };
                 unread_at(path, reason)(detector);
             }
         });
@@ -1072,7 +1087,7 @@ impl Walk<'_, '_> {
         }
         if let Some(signature) = archive::signature(bytes, list) {
             known.push((signature.start, signature.end));
-            self.show(&format!("{path}!/(signature)"), &bytes[signature]);
+            self.show(&format!("{path}!/(signature)"), &bytes[signature], false);
         }
         if archive::has_more(bytes, start, known) {
             self.unread(path, MORE);
@@ -1412,6 +1427,7 @@ impl LayerJob {
             retry: &retry,
             held,
             doubts: 0,
+            remnants: None,
             files: 0,
             budget: Rc::new(budget),
             size: 0,

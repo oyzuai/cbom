@@ -41,6 +41,8 @@ pub const TOOL: &str = env!("CARGO_PKG_NAME");
 /// earlier answer still holds.
 pub const WALKER: &str = env!("READER");
 
+const UNKNOWN: &str = "its format is not known";
+
 /// One file of an artifact, with its whole contents.
 pub struct File<'a> {
     /// From the artifact's own name on: `app.jar!/com/example/Main.class`.
