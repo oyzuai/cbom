@@ -2041,24 +2041,17 @@ impl Reader<'_, '_> {
         if self.has_spread(found) {
             return (None, true);
         }
-        let Some(&(from, first_end)) = found.arguments.get(first) else {
+        let Some(&(from, _)) = found.arguments.get(first) else {
             return (None, false);
         };
         let &(_, end) = found.arguments.last().expect("the first option exists");
-        match self.program.ruby_symbol_option(from, end, key) {
-            (range, false) => (range, false),
-            (_, true) if first_end == end => {
-                let values = self.program.value_of(from, end);
-                if !values.open && !values.usual && values.known.len() == 1 {
-                    if let Some(Value::List(from, to)) = values.known.first() {
-                        let (range, open) = self.program.ruby_symbol_option(*from, *to, key);
-                        return (if open { None } else { range }, open);
-                    }
-                }
-                (None, true)
-            }
-            _ => (None, true),
-        }
+        let (from, end) = if self.program.is_open(from, b"{") && self.program.next(from) == end {
+            (from + 1, self.program.pair(from))
+        } else {
+            (from, end)
+        };
+        let (range, open) = self.program.ruby_symbol_option(from, end, key);
+        (if open { None } else { range }, open)
     }
 
     fn ruby_scrypt_cost(&self, from: u32, to: u32) -> Option<[u64; 3]> {

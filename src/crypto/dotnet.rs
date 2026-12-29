@@ -975,14 +975,15 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                             reader.unsure(member, "is not followed as a direct call");
                         }
                     }
+                    Some(member)
+                        if bcrypt_type(&member.namespace, &member.kind)
+                            && method.code[offset] != 0x28 =>
+                    {
+                        reader.unsure(member, "is not followed as a direct call");
+                    }
                     Some(member) => {
                         reader.member(member, number, bits, text.as_deref(), None);
-                        let found = reader.derived.take();
-                        if bcrypt_type(&member.namespace, &member.kind)
-                            && method.code[offset] != 0x28
-                        {
-                            reader.unsure(member, "is not followed as a direct call");
-                        } else if let Some(algorithm) = found {
+                        if let Some(algorithm) = reader.derived.take() {
                             let work = ((index, offset), token, algorithm);
                             file.budget
                                 .spend(std::mem::size_of_val(&work))

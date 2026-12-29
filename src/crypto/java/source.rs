@@ -4685,7 +4685,8 @@ impl<'a> Follower<'a> {
                         }
                         Node::This => {
                             let class = unit.methods[setter.method as usize].class;
-                            setters.instances.insert(unit.classes[class as usize].path);
+                            let class = unit.classes[class as usize].path;
+                            setters.instances.extend(self.line(class).iter().copied());
                         }
                         _ => return None,
                     }

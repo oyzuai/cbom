@@ -2581,8 +2581,11 @@ impl<'a, 'b> Reading<'a, 'b> {
                     && called == "<init>"
                     && (open_prf
                         || self.class_changes_password_prf()
-                        || matches!(call.arguments.first(),
-                        Some(Value::One(receiver)) if prf_receivers.contains(receiver)));
+                        || call.arguments.first().is_some_and(|value| match value {
+                            Value::One(Source::Parameter(0)) => true,
+                            Value::One(receiver) => prf_receivers.contains(receiver),
+                            _ => false,
+                        }));
                 encoder.reads(
                     into,
                     called,
