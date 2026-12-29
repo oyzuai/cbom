@@ -1182,9 +1182,10 @@ fn by_text(
                 libraries.insert(library.to_owned());
             }
         } else if let Some(meaning) = function(text).filter(|_| is_name(text)) {
-            if is_long || runs_on(text) || is_rust && address.is_some_and(|at| is_joined(text, at))
-            {
-                is_cut |= is_rust || runs_on(text);
+            let runs_on =
+                runs_on(text) || text.starts_with("X25519") && !names::has_exact_name(text);
+            if is_long || runs_on || is_rust && address.is_some_and(|at| is_joined(text, at)) {
+                is_cut |= is_rust || runs_on;
             } else {
                 functions.insert(text.to_owned(), meaning);
             }

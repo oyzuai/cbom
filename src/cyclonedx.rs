@@ -497,7 +497,14 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                 };
                 properties.push(property(key, &entry.to_string()));
             }
-            if let Some(from) = first["groups_from"].as_str() {
+            let sources: BTreeSet<_> = uses
+                .iter()
+                .flat_map(|(.., finding)| {
+                    ["groups_from", "runtime_groups_from"].map(|key| &finding[key])
+                })
+                .filter_map(Value::as_str)
+                .collect();
+            for from in sources {
                 properties.push(property("groups-from", from));
             }
             let kind = first["name"].as_str().unwrap_or_default().to_lowercase();
@@ -510,7 +517,17 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
                     .iter()
                     .map(|word| property("version-allowed", word)),
             );
-            let (groups, suites) = (all("groups"), all("suites"));
+            let mut groups = all("groups");
+            groups.extend(all("runtime_groups"));
+            let suites = all("suites");
+            let allowed: BTreeSet<_> = uses
+                .iter()
+                .filter(|(.., finding)| finding["groups_usage"] == "allowed")
+                .filter_map(|(.., finding)| finding["groups"].as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            properties.extend(allowed.iter().map(|group| property("group-allowed", group)));
             let mut listed: Vec<_> = suites.iter().map(|name| json!({"name": name})).collect();
             if !groups.is_empty() {
                 listed.push(json!({"tlsGroups": groups}));
@@ -888,4 +905,37 @@ fn curve(name: &str) -> Option<String> {
 
 pub(crate) fn property(name: &str, value: &str) -> Value {
     json!({"name": format!("{TOOL}:{name}"), "value": value})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_tls_groups_are_marked_in_a_bill_with_defaults() {
+        let defaults = json!({"findings": {"cryptography": [{
+            "kind": "protocol", "name": "TLS", "groups_from": "default", "groups": ["P-256"]
+        }]}});
+        let settings = json!({"findings": {"cryptography": [{
+            "kind": "protocol", "name": "TLS", "groups_from": "config", "groups_usage": "allowed",
+            "groups": ["X25519"]
+        }]}});
+        let artifacts =
+            [(&defaults, "application"), (&settings, "settings")].map(|(answer, name)| Artifact {
+                name,
+                sha256: None,
+                answer,
+                is_source: false,
+            });
+        let answer = bill(&artifacts);
+        let tls = answer["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "TLS")
+            .unwrap();
+        let properties = tls["properties"].as_array().unwrap();
+        assert!(properties.contains(&property("group-allowed", "X25519")));
+        assert!(!properties.contains(&property("group-allowed", "P-256")));
+    }
 }

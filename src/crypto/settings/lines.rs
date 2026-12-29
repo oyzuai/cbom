@@ -336,6 +336,186 @@ const COMMANDS: &[&str] = &[
     "signaturealgorithms",
 ];
 
+/// A TLS directive in a file whose reader already knows its program.
+pub(super) fn tls_setting(reader: &mut Reader, name: &str, shown: &str, value: &str, line: u32) {
+    let value = variables(value);
+    reader.setting(&Setting {
+        name,
+        shown,
+        value: &value,
+        line,
+        tls: true,
+        named: false,
+        kind: "",
+        beside: &alone,
+    });
+}
+
+pub(super) fn stunnel(reader: &mut Reader, text: &str) {
+    if reader.file.budget.spend(text.len()).is_none()
+        || text.lines().take(MAX_ROWS + 1).count() > MAX_ROWS
+    {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    let mut groups = Vec::new();
+    let mut curves = None;
+    let mut includes = false;
+    for (line, row) in (1..).zip(text.lines()) {
+        let row = row.trim();
+        if row.starts_with('[') && row.ends_with(']') {
+            groups.push(curves.take());
+            continue;
+        }
+        if row.is_empty() || row.starts_with([';', '#']) {
+            continue;
+        }
+        let Some((name, value)) = row.split_once('=') else {
+            if names_any(row) {
+                reader.missed("", line, OTHER_SETTINGS);
+            }
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        let known = low(name);
+        match known.as_str() {
+            // Its older name.
+            "curve" | "curves" => {
+                if let Some((value, name, line)) = curves.replace((value, name, line)) {
+                    super::tls_groups::group_inventory(reader, &variables(value), name, line);
+                }
+            }
+            "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin" | "sslversionmax" => {
+                tls_setting(reader, name, name, value, line);
+            }
+            "config" => match value.split_once(':') {
+                Some((command, value)) if COMMANDS.contains(&low(command).as_str()) => {
+                    let command = command.trim();
+                    let value = value.trim();
+                    if super::tls_groups::is_openssl_command(command) {
+                        super::tls_groups::openssl_inventory(reader, &variables(value), name, line);
+                    } else {
+                        tls_setting(reader, command, name, value, line);
+                    }
+                }
+                _ => reader.missed(name, line, UNKNOWN),
+            },
+            "include" => {
+                includes = true;
+                reader.missed_at(name, line, "includes an unresolved stunnel directory");
+            }
+            "verify" | "verifychain" | "verifypeer" | "requirecert" | "checkhost" | "checkip"
+            | "checkemail" | "cafile" | "capath" | "cert" | "key" | "psksecrets"
+            | "pskidentity" | "crlfile" | "crlpath" => {
+                reader.missed_at(name, line, UNKNOWN);
+            }
+            "options" if !value.is_empty() => reader.missed(name, line, UNKNOWN),
+            _ if names_any(name) => reader.missed(name, line, UNKNOWN),
+            _ => {}
+        }
+    }
+    groups.push(curves);
+    let inherits = groups.len() == 1 || groups[1..].iter().any(Option::is_none);
+    for (section, (value, name, line)) in groups
+        .into_iter()
+        .enumerate()
+        .filter_map(|(section, groups)| groups.map(|groups| (section, groups)))
+    {
+        if includes || section == 0 && !inherits {
+            super::tls_groups::openssl_inventory(reader, &variables(value), name, line);
+        } else {
+            super::tls_groups::offers(reader, &variables(value), name, line, true);
+        }
+    }
+}
+
+/// Postfix continues an assignment on lines that start with a space or tab.
+pub(super) fn postfix(reader: &mut Reader, text: &str) {
+    if reader.file.budget.spend(text.len()).is_none() {
+        return reader.missed("", 1, TOO_MUCH);
+    }
+    let mut assignment = None;
+    let mut value = String::new();
+    let mut last = BTreeMap::new();
+    for (line, row) in (1..).zip(text.lines()) {
+        if line as usize > MAX_ROWS {
+            // An unread row could override one already seen.
+            return reader.missed("", line, TOO_MUCH);
+        }
+        let part = row.trim();
+        if part.is_empty() || part.starts_with('#') {
+            continue;
+        }
+        if row.starts_with([' ', '\t']) && assignment.is_some() {
+            value.push(' ');
+            value.push_str(part);
+            continue;
+        }
+        if let Some((name, line)) = assignment.take() {
+            last.insert(name, (line, std::mem::take(&mut value)));
+        }
+        if let Some((name, part)) = part.split_once('=') {
+            assignment = Some((name.trim(), line));
+            value.push_str(part.trim());
+        } else if names_any(part) {
+            reader.missed("", line, OTHER_SETTINGS);
+        }
+    }
+    if let Some((name, line)) = assignment {
+        last.insert(name, (line, value));
+    }
+    let mut last: Vec<_> = last.into_iter().collect();
+    last.sort_unstable_by_key(|(_, (line, _))| *line);
+    for (name, (line, value)) in last {
+        postfix_setting(reader, name, &value, line);
+    }
+}
+
+fn postfix_setting(reader: &mut Reader, name: &str, value: &str, line: u32) {
+    match name {
+        "tls_eecdh_auto_curves"
+        | "tls_eecdh_strong_curve"
+        | "tls_eecdh_ultra_curve"
+        | "tls_ffdhe_auto_groups" => {
+            if value.is_empty() {
+                reader.missed(name, line, super::meaning::LEFT);
+            } else {
+                tls_setting(reader, "groups", name, value, line);
+            }
+        }
+        "tls_high_cipherlist"
+        | "tls_medium_cipherlist"
+        | "tls_low_cipherlist"
+        | "tls_export_cipherlist"
+        | "tls_null_cipherlist" => {
+            tls_setting(reader, name, name, value, line);
+        }
+        _ if ["smtp_tls_", "smtpd_tls_", "lmtp_tls_"]
+            .iter()
+            .any(|start| {
+                name.strip_prefix(start)
+                    .is_some_and(|rest| matches!(rest, "ciphers" | "mandatory_ciphers"))
+            }) =>
+        {
+            reader.missed(name, line, super::meaning::LEFT);
+        }
+        _ if ["smtp_tls_", "smtpd_tls_", "lmtp_tls_"]
+            .iter()
+            .any(|start| {
+                name.strip_prefix(start)
+                    .is_some_and(|rest| matches!(rest, "protocols" | "mandatory_protocols"))
+            }) =>
+        {
+            if value.contains(['!', '>', '<']) {
+                reader.missed(name, line, UNKNOWN);
+            } else {
+                tls_setting(reader, "protocols", name, value, line);
+            }
+        }
+        _ if names_any(name) || names_any(value) => reader.missed(name, line, UNKNOWN),
+        _ => {}
+    }
+}
+
 /// `[section]` and `name = value`, as OpenSSL and MySQL write them.
 pub(super) fn openssl(reader: &mut Reader, text: &str) {
     const MAX_SECTIONS: usize = 4096;
@@ -374,6 +554,8 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
     }
     let mut section = 0;
     let mut bounds: BTreeMap<usize, TlsBounds> = BTreeMap::new();
+    let mut groups = BTreeMap::new();
+    let default_section = sections.get("default").copied().unwrap_or(0);
     let mut included_at = None;
     for (line, row) in &rows {
         if limit == Some(*line) {
@@ -407,8 +589,37 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             continue;
         };
         let written_name = name.trim();
-        let name = command_name(written_name);
         let value = setting_value(uncommented(value));
+        let (group_section, command) = written_name.split_once("::").map_or_else(
+            || {
+                (
+                    Ok(if section == 0 {
+                        default_section
+                    } else {
+                        section
+                    }),
+                    written_name,
+                )
+            },
+            |(name, command)| {
+                let id = if name == "default" {
+                    Ok(default_section)
+                } else {
+                    sections.get(name).copied().ok_or(name)
+                };
+                (id, command)
+            },
+        );
+        let command = command.split_once('.').map_or(command, |(_, name)| name);
+        if super::tls_groups::is_openssl_command(command) {
+            if let Some((previous, name, line)) =
+                groups.insert(group_section, (value, command, *line))
+            {
+                super::tls_groups::group_inventory(reader, &variables(previous), name, line);
+            }
+            continue;
+        }
+        let name = command_name(written_name);
         if sections.contains_key(value) {
             continue;
         }
@@ -499,6 +710,21 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         }
         pair.tell(reader.into, limit.is_some());
     }
+    if let Some(line) = included_at.filter(|_| !groups.is_empty()) {
+        reader.missed_at(
+            ".include",
+            line,
+            "leaves the effective OpenSSL groups unresolved",
+        );
+    }
+    for (value, name, line) in groups.into_values() {
+        let value = variables(value);
+        if included_at.is_some() || limit.is_some() {
+            super::tls_groups::group_inventory(reader, &value, name, line);
+        } else {
+            super::tls_groups::offers(reader, &value, name, line, true);
+        }
+    }
 }
 
 fn command_name(name: &str) -> &str {
@@ -566,7 +792,7 @@ fn protocol_edits(value: &str, pair: &mut TlsBounds, line: u32, effective: bool)
 }
 
 /// The value without what is said about it behind a `#`.
-fn uncommented(value: &str) -> &str {
+pub(super) fn uncommented(value: &str) -> &str {
     let mut before = ' ';
     let end = value.char_indices().find(|(_, letter)| {
         let begins = *letter == '#' && matches!(before, ' ' | '\t');

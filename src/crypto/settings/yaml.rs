@@ -7,6 +7,7 @@ use super::{
     tree::{function, Thing, Tree},
 };
 use crate::Budget;
+use std::collections::BTreeMap;
 
 /// Brackets in brackets, which nobody writes this deep.
 const MAX_DEEP: u16 = 200;
@@ -28,6 +29,50 @@ struct Entry {
     own: Option<Option<usize>>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Properties<'t> {
+    function: Option<&'static str>,
+    anchor: Option<&'t str>,
+    tag: Option<&'t str>,
+}
+
+struct CheckedList {
+    field: bool,
+    line: u32,
+    sequence: bool,
+    malformed: bool,
+    supported_groups: bool,
+    items: usize,
+    texts: usize,
+    saved: Option<Vec<String>>,
+    cost: usize,
+}
+
+impl CheckedList {
+    fn new(field: bool, line: u32, anchored: bool) -> Self {
+        Self {
+            field,
+            line,
+            sequence: false,
+            malformed: false,
+            supported_groups: true,
+            items: 0,
+            texts: 0,
+            saved: anchored.then(Vec::new),
+            cost: 0,
+        }
+    }
+
+    fn text(&mut self, value: &str) {
+        self.texts += 1;
+        self.supported_groups &= super::tls_groups::envoy_groups_supported(value);
+        if let Some(saved) = &mut self.saved {
+            self.cost += value.len() + size_of::<String>();
+            saved.push(value.trim_end().to_owned());
+        }
+    }
+}
+
 struct Yaml<'t> {
     text: &'t str,
     at: usize,
@@ -36,10 +81,15 @@ struct Yaml<'t> {
     open: Vec<Entry>,
     /// The level of each document, and where its settings begin.
     documents: Vec<(usize, usize)>,
+    first_document: Option<usize>,
     /// Lines that a template fills.
     filled: Vec<u32>,
     /// Lines that are neither, which only templates have.
     odd: Vec<u32>,
+    lists: BTreeMap<usize, CheckedList>,
+    anchors: BTreeMap<&'t str, usize>,
+    envoy_scalars: Vec<(usize, u32)>,
+    non_text: Vec<(usize, usize)>,
     is_template: bool,
     budget: &'t Budget,
     /// Brackets in brackets.
@@ -73,6 +123,53 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     for line in yaml.odd {
         reader.missed("template", line, UNKNOWN);
     }
+    let types = yaml.tree.envoy_types();
+    let document = if matches!(
+        reader.file.name(),
+        "envoy.yaml" | "envoy.yml" | "envoy.json"
+    ) {
+        yaml.first_document
+    } else {
+        None
+    };
+    for (level, list) in yaml.lists {
+        if !list.field || !yaml.tree.envoy_field(level, &types, document) {
+            continue;
+        }
+        if list.malformed || !list.sequence || list.items != list.texts {
+            if list.malformed || !list.sequence {
+                yaml.tree.skip_level(level);
+            } else {
+                yaml.tree.keep_envoy_group_inventory(level);
+            }
+            reader.missed_at(
+                &yaml.tree.field_location(level),
+                list.line,
+                "has a TLS list that could not be read completely",
+            );
+        } else if !list.supported_groups && yaml.tree.keep_envoy_group_inventory(level) {
+            reader.missed_at(
+                &yaml.tree.field_location(level),
+                list.line,
+                "names groups that the TLS backend does not recognize",
+            );
+        }
+    }
+    for (level, line) in yaml.envoy_scalars {
+        if yaml.tree.envoy_field(level, &types, document) {
+            yaml.tree.skip_level(level);
+            reader.missed_at(
+                &yaml.tree.field_location(level),
+                line,
+                "must be a list of strings in Envoy TLS parameters",
+            );
+        }
+    }
+    for (field, item) in yaml.non_text {
+        if yaml.tree.envoy_field(field, &types, document) {
+            yaml.tree.skip_level(item);
+        }
+    }
     yaml.tree.documents(&yaml.documents);
     yaml.tree.cloudformation(&yaml.documents);
     yaml.tree.azure(&yaml.documents);
@@ -96,8 +193,13 @@ impl<'t> Yaml<'t> {
             tree: Tree::new(),
             open: Vec::new(),
             documents: Vec::new(),
+            first_document: None,
             filled: Vec::new(),
             odd: Vec::new(),
+            lists: BTreeMap::new(),
+            anchors: BTreeMap::new(),
+            envoy_scalars: Vec::new(),
+            non_text: Vec::new(),
             is_template,
             budget,
             deep: 0,
@@ -142,6 +244,7 @@ impl<'t> Yaml<'t> {
         let level = self.full(level)?;
         self.documents.push((level, self.tree.len()));
         self.open.clear();
+        self.anchors.clear();
         Ok(())
     }
 
@@ -180,6 +283,8 @@ impl<'t> Yaml<'t> {
 
     /// What begins at this column, to the end of its line or value.
     fn content(&mut self, mut column: usize) -> Read<()> {
+        let document = self.documents.last().expect("one was begun").0;
+        self.first_document.get_or_insert(document);
         while self.row() == "-" || self.row().starts_with("- ") {
             while self
                 .open
@@ -189,6 +294,10 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
+            if let Some(list) = self.lists.get_mut(&level) {
+                list.sequence = true;
+                list.items += 1;
+            }
             self.open.push(Entry {
                 indent: column,
                 level,
@@ -203,7 +312,7 @@ impl<'t> Yaml<'t> {
                 return Ok(());
             }
         }
-        let made = self.properties()?;
+        let properties = self.properties()?;
         let start = self.at;
         if self.row().starts_with("? ") {
             return self.broken();
@@ -213,16 +322,16 @@ impl<'t> Yaml<'t> {
                 self.open.pop();
             }
             let level = self.level()?;
-            return self.value(level, Some(&key), column, None);
+            return self.value(level, Some(&key), column, Properties::default());
         }
         self.at = start;
         let item = self.open.last().filter(|top| top.own.is_some());
         match item.map(|item| (item.level, item.indent)) {
-            Some((level, indent)) if indent < column => self.value(level, None, indent, made),
+            Some((level, indent)) if indent < column => self.value(level, None, indent, properties),
             // JSON begins without any name.
             _ if matches!(self.peek(), Some(b'{' | b'[')) && self.open.is_empty() => {
                 let level = self.documents.last().expect("one was begun").0;
-                self.flow(level, None)?;
+                self.flow(level, None, properties)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -236,7 +345,7 @@ impl<'t> Yaml<'t> {
                 else {
                     return self.broken();
                 };
-                self.flow(level, None)?;
+                self.flow(level, None, properties)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -254,7 +363,9 @@ impl<'t> Yaml<'t> {
             _ => {
                 let above = self.open.last().filter(|top| top.own.is_none());
                 match above.filter(|top| top.indent < column) {
-                    Some(&Entry { level, indent, .. }) => self.value(level, None, indent, made),
+                    Some(&Entry { level, indent, .. }) => {
+                        self.value(level, None, indent, properties)
+                    }
                     None => self.broken(),
                 }
             }
@@ -272,6 +383,11 @@ impl<'t> Yaml<'t> {
             Some(Some(own)) => Ok(*own),
             Some(own) => {
                 let made = self.tree.inside(top.level, None);
+                if let Some(level) =
+                    made.filter(|_| self.lists.get(&top.level).is_some_and(|list| list.field))
+                {
+                    self.non_text.push((top.level, level));
+                }
                 *own = made;
                 made.ok_or(Stop::TooMuch(self.line))
             }
@@ -280,17 +396,26 @@ impl<'t> Yaml<'t> {
 
     /// Goes past anchors and types. A function that makes the value is written
     /// like a type.
-    fn properties(&mut self) -> Read<Option<&'static str>> {
-        let mut made = None;
+    fn properties(&mut self) -> Read<Properties<'t>> {
+        let mut properties = Properties::default();
         while matches!(self.peek(), Some(b'&' | b'!')) {
             let row = self.row();
             self.full(self.budget.spend(row.len()))?;
-            let end = row.find([' ', ',', ']', '}']).unwrap_or(row.len());
-            made = made.or_else(|| function(&row[..end]));
+            let end = row
+                .find([' ', '\t', ',', '[', ']', '{', '}'])
+                .unwrap_or(row.len());
+            let token = &row[..end];
+            if let Some(anchor) = token.strip_prefix('&').filter(|name| !name.is_empty()) {
+                self.anchors.remove(anchor);
+                properties.anchor = Some(anchor);
+            } else {
+                properties.tag = Some(token);
+                properties.function = function(token);
+            }
             self.at += end;
-            self.at += self.row().len() - self.row().trim_start_matches(' ').len();
+            self.at += self.row().len() - self.row().trim_start_matches([' ', '\t']).len();
         }
-        Ok(made)
+        Ok(properties)
     }
 
     /// The key that begins here, and goes behind its colon. The place is not
@@ -334,35 +459,52 @@ impl<'t> Yaml<'t> {
         level: usize,
         key: Option<&str>,
         indent: usize,
-        made: Option<&'static str>,
+        before: Properties<'t>,
     ) -> Read<()> {
         self.at += self.row().len() - self.row().trim_start().len();
-        let made = made.or(self.properties()?);
-        let (level, key) = self.made(level, key, made)?;
+        let field = Tree::envoy_list(key);
+        let field_line = self.line;
+        let after = self.properties()?;
+        let properties = Properties {
+            function: before.function.or(after.function),
+            anchor: after.anchor.or(before.anchor),
+            tag: after.tag.or(before.tag),
+        };
+        let (level, key) = if field || self.lists.get(&level).is_some_and(|list| list.field) {
+            (level, key)
+        } else {
+            self.made(level, key, properties.function)?
+        };
         let row = self.row();
         let line = self.line;
         if is_comment(row) {
             // What it has follows in the next lines.
             if let Some(key) = key {
                 let made = self.tree.inside(level, Some(key));
-                let level = self.full(made)?;
+                let inner = self.full(made)?;
+                self.start_list(inner, field, field_line, properties);
+                if self.lists.get(&level).is_some_and(|list| list.field) {
+                    self.non_text.push((level, inner));
+                }
                 self.open.push(Entry {
                     indent,
-                    level,
+                    level: inner,
                     own: None,
                 });
             }
             self.next_line();
             return Ok(());
         }
-        let (value, line, flat) = match row.as_bytes()[0] {
+        let alias = uncommented(row).trim().strip_prefix('*');
+        let quoted = matches!(row.as_bytes()[0], b'"' | b'\'' | b'|' | b'>');
+        let (mut value, line, flat) = match row.as_bytes()[0] {
             b'|' | b'>' if is_header(row) => {
                 self.next_line();
                 let line = self.line;
                 (self.block(indent), line, false)
             }
             b'{' | b'[' => {
-                self.flow(level, key)?;
+                self.flow(level, key, properties)?;
                 if !is_empty(self.row().trim_start()) {
                     return self.broken();
                 }
@@ -392,6 +534,53 @@ impl<'t> Yaml<'t> {
             }
             _ => (self.plain(indent), line, false),
         };
+        if field {
+            let inner = self.tree.inside(level, key);
+            let inner = self.full(inner)?;
+            return self.field_value(inner, alias, value, field_line, flat);
+        }
+        let item = key.is_none()
+            && self
+                .open
+                .last()
+                .is_some_and(|item| item.own.is_some() && item.level == level);
+        if key.is_none()
+            && !item
+            && self
+                .lists
+                .get(&level)
+                .is_some_and(|list| list.field && !list.sequence)
+        {
+            let line = self.lists.remove(&level).map_or(line, |list| list.line);
+            return self.field_value(level, alias, value, line, flat);
+        }
+        let mut line = line;
+        let mut level = level;
+        if let Some(list) = self.lists.get_mut(&level) {
+            let readable = item && envoy_text(&value, quoted, properties.tag);
+            if readable {
+                let strip = row.starts_with(['|', '>'])
+                    && is_header(row)
+                    && row
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|header| header.contains('-'));
+                list.text(if strip {
+                    value.trim_end_matches('\n')
+                } else {
+                    &value
+                });
+                if list.field {
+                    value.truncate(value.trim_end().len());
+                    line = list.line;
+                }
+            } else if list.field {
+                list.items += usize::from(!item);
+                level = self.non_text_item(level)?;
+            } else if !item {
+                list.items += 1;
+            }
+        }
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
     }
@@ -539,29 +728,119 @@ impl<'t> Yaml<'t> {
         }
     }
 
+    fn start_list(&mut self, level: usize, field: bool, line: u32, properties: Properties<'t>) {
+        if field || properties.anchor.is_some() || self.lists.contains_key(&level) {
+            let list = self
+                .lists
+                .entry(level)
+                .or_insert_with(|| CheckedList::new(field, line, properties.anchor.is_some()));
+            if let Some(anchor) = properties.anchor {
+                self.anchors.insert(anchor, level);
+                list.saved.get_or_insert_with(Vec::new);
+            }
+            list.items += usize::from(properties.tag.is_some_and(|tag| tag != "!!seq"));
+        }
+    }
+
+    fn field_value(
+        &mut self,
+        level: usize,
+        alias: Option<&str>,
+        value: String,
+        line: u32,
+        flat: bool,
+    ) -> Read<()> {
+        let Some(alias) = alias else {
+            self.envoy_scalars.push((level, line));
+            let added = self.tree.add(level, None, value, line, flat);
+            return self.full(added);
+        };
+        let mut list = CheckedList::new(true, line, false);
+        list.sequence = true;
+        list.items = 1;
+        if let Some(found) = self
+            .anchors
+            .get(alias)
+            .and_then(|level| self.lists.get(level))
+            .filter(|list| list.sequence)
+        {
+            if let Some(words) = &found.saved {
+                self.full(self.budget.spend(found.cost))?;
+                list.malformed = found.malformed;
+                list.supported_groups = found.supported_groups;
+                list.items = found.items;
+                list.texts = found.texts;
+                for word in words {
+                    let added = self.tree.add(level, None, word.clone(), line, false);
+                    self.full(added)?;
+                }
+            }
+        }
+        if list.items != list.texts && list.texts == 0 {
+            let item = self.non_text_item(level)?;
+            let added = self.tree.add(item, None, OPEN.to_string(), line, false);
+            self.full(added)?;
+        }
+        self.lists.insert(level, list);
+        Ok(())
+    }
+
+    fn non_text_item(&mut self, field: usize) -> Read<usize> {
+        let item = self.tree.inside(field, None);
+        let item = self.full(item)?;
+        self.non_text.push((field, item));
+        Ok(item)
+    }
+
     /// `[a, b]` or `{a: b}` as the value of a key or an item.
-    fn flow(&mut self, level: usize, key: Option<&str>) -> Read<()> {
+    fn flow(&mut self, level: usize, key: Option<&str>, properties: Properties<'t>) -> Read<()> {
         let is_list = self.peek() == Some(b'[');
+        let deferred = key.is_none() && self.lists.get(&level).is_some_and(|list| !list.sequence);
         self.deep += 1;
         if self.deep > MAX_DEEP {
             return Err(Stop::TooMuch(self.line));
         }
         // A document itself has no name, and what is in it is right in it.
         let inner = match key {
+            None if deferred => Some(level),
             None if self.documents.last().is_some_and(|(top, _)| *top == level) => Some(level),
             _ => self.tree.inside(level, key),
         };
         let inner = self.full(inner)?;
+        let field = Tree::envoy_list(key);
+        if inner != level && self.lists.get(&level).is_some_and(|list| list.field) {
+            self.non_text.push((level, inner));
+        }
+        self.start_list(inner, field, self.line, properties);
+        if let Some(list) = self.lists.get_mut(&inner) {
+            list.sequence = is_list;
+        }
         self.at += 1;
+        let mut after_item = false;
         loop {
             self.gap();
             match self.peek() {
                 None => return self.broken(),
-                Some(b',') => self.at += 1,
+                Some(b',') => {
+                    if is_list && !after_item {
+                        if let Some(list) = self.lists.get_mut(&inner) {
+                            list.malformed = true;
+                        }
+                    }
+                    after_item = false;
+                    self.at += 1;
+                }
                 Some(b']') if is_list => break,
                 Some(b'}') if !is_list => break,
                 Some(b']' | b'}') => return self.broken(),
-                _ if is_list => self.part(inner, None)?,
+                _ if is_list => {
+                    if let Some(list) = self.lists.get_mut(&inner) {
+                        list.malformed |= after_item;
+                        list.items += 1;
+                    }
+                    after_item = true;
+                    self.part(inner, None)?;
+                }
                 Some(_) => {
                     let key = match self.peek() {
                         Some(quote @ (b'"' | b'\'')) => self.quoted(quote)?.0,
@@ -584,16 +863,26 @@ impl<'t> Yaml<'t> {
     }
 
     fn part(&mut self, level: usize, key: Option<&str>) -> Read<()> {
-        let made = match self.peek() {
-            Some(b'!') => self.properties()?,
-            _ => None,
+        let field = Tree::envoy_list(key);
+        let properties = self.properties()?;
+        let (level, key) = if field || self.lists.get(&level).is_some_and(|list| list.field) {
+            (level, key)
+        } else {
+            self.made(level, key, properties.function)?
         };
-        let (level, key) = self.made(level, key, made)?;
         let line = self.line;
+        let quoted = matches!(self.peek(), Some(b'"' | b'\''));
         let (value, flat) = match self.peek() {
-            Some(b'{' | b'[') => return self.flow(level, key),
+            Some(b'{' | b'[') => return self.flow(level, key, properties),
             Some(quote @ (b'"' | b'\'')) => self.quoted(quote)?,
-            Some(b',' | b'}' | b']') | None => return Ok(()),
+            Some(b',' | b'}' | b']') | None => {
+                if field {
+                    let inner = self.tree.inside(level, key);
+                    let inner = self.full(inner)?;
+                    self.start_list(inner, field, line, properties);
+                }
+                return Ok(());
+            }
             _ => {
                 let word = self.word(false);
                 if word.is_empty() {
@@ -602,6 +891,34 @@ impl<'t> Yaml<'t> {
                 (word, false)
             }
         };
+        if field {
+            let alias = if quoted {
+                None
+            } else {
+                value.strip_prefix('*')
+            };
+            let inner = self.tree.inside(level, key);
+            let inner = self.full(inner)?;
+            if let Some(alias) = alias {
+                return self.field_value(inner, Some(alias), String::new(), line, flat);
+            }
+            return self.field_value(inner, None, value, line, flat);
+        }
+        let mapping = self.rest().trim_start().starts_with(':');
+        let mut line = line;
+        let mut level = level;
+        if let Some(list) = self.lists.get_mut(&level) {
+            let readable = key.is_none() && !mapping && envoy_text(&value, quoted, properties.tag);
+            if readable {
+                list.text(&value);
+                if list.field {
+                    line = list.line;
+                }
+            } else if list.field {
+                list.items += usize::from(key.is_some());
+                level = self.non_text_item(level)?;
+            }
+        }
         let added = self.tree.add(level, key, value, line, flat);
         self.full(added)
     }
@@ -620,6 +937,41 @@ impl<'t> Yaml<'t> {
         self.at += word.len();
         word.trim().to_owned()
     }
+}
+
+fn envoy_text(value: &str, quoted: bool, tag: Option<&str>) -> bool {
+    if value.contains([OPEN, OPEN_NAMED]) {
+        return false;
+    }
+    if let Some(tag) = tag {
+        return tag == "!!str";
+    }
+    if quoted {
+        return true;
+    }
+    let value = value.trim();
+    if value.is_empty()
+        || value.starts_with(['*', '&', '!', ':'])
+        || value.ends_with(':')
+        || value
+            .as_bytes()
+            .windows(2)
+            .any(|part| part[0] == b':' && part[1].is_ascii_whitespace())
+    {
+        return false;
+    }
+    let scalar = value.to_ascii_lowercase();
+    let number = scalar.replace('_', "");
+    let unsigned = number.trim_start_matches(['-', '+']);
+    !matches!(unsigned, "true" | "false" | "~" | "null" | ".inf" | ".nan")
+        && number.parse::<f64>().is_err()
+        && ![("0x", 16), ("0o", 8), ("0b", 2)]
+            .iter()
+            .any(|(prefix, base)| {
+                unsigned.strip_prefix(prefix).is_some_and(|digits| {
+                    !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(*base))
+                })
+            })
 }
 
 /// Nothing but what a template puts there, or a comment.

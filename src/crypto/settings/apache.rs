@@ -13,6 +13,7 @@ use super::{
     },
     names::{self, Algorithms},
     template::{BRANCH_END, BRANCH_START},
+    tls_groups,
 };
 use std::borrow::Cow;
 
@@ -116,6 +117,8 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut scopes = vec![Some(ProtocolScope::default())];
     let mut branch_depth = 0;
     let mut incomplete = false;
+    let mut groups = None;
+    let mut ambiguous_groups = false;
     for (line, row) in joined(text) {
         let (row, templated) = template_row(&row, &mut branch_depth);
         let row = row.trim();
@@ -189,6 +192,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
         match &*known {
             "include" | "includeoptional" => {
+                ambiguous_groups = true;
                 let scope = scopes.iter_mut().rev().flatten().next().unwrap();
                 for (_, _, facts, _, _) in scope.directives.iter_mut().flatten() {
                     *facts = TlsVersions::Open(0);
@@ -202,6 +206,20 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 domain.get_or_insert(line);
             }
             "mdprivatekeys" => has_keys = true,
+            "sslopensslconfcmd" => {
+                if let Some((command, values)) = values.split_first() {
+                    if tls_groups::is_openssl_command(command) {
+                        ambiguous_groups |= templated;
+                        if let Some((previous, value, line)) =
+                            groups.replace((command.clone(), values.join(" "), line))
+                        {
+                            tls_groups::openssl_inventory(reader, &value, &previous, line);
+                            ambiguous_groups = true;
+                        }
+                        continue;
+                    }
+                }
+            }
             _ => {}
         }
         directive(reader, name, &known, values, line);
@@ -209,6 +227,14 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     incomplete |= scopes.len() > 1;
     for scope in scopes.into_iter().flatten() {
         scope.tell(reader, incomplete);
+    }
+    if let Some((command, value, line)) = groups {
+        if ambiguous_groups || incomplete {
+            tls_groups::openssl_inventory(reader, &value, &command, line);
+            reader.missed(&command, line, LEFT);
+        } else {
+            tls_groups::offers(reader, &value, &command, line, true);
+        }
     }
     // Another file can have the rest, so the defaults aren't taken for it.
     if let Some(line) = secret.filter(|_| !has_cipher) {
