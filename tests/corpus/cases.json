@@ -1337,6 +1337,20 @@
         "evidence": "config"
       }
     ],
+    "generic-lines": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      }
+    ],
+    "generic-toml": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      }
+    ],
     "openssl": [
       {
         "name": "ECDH",
@@ -5589,7 +5603,8 @@
       "planted": [
         "node"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5602,7 +5617,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5634,7 +5650,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       },
@@ -5811,7 +5828,6 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs",
-        "pyproject.toml",
         "needs the cryptography library Crypto, which",
         "needs the cryptography library argon2, which",
         "needs the cryptography library bcrypt, which",
@@ -6186,6 +6202,34 @@
       "unread": [
         "a variable or template chooses which"
       ]
+    },
+    {
+      "artifact": "planted-settings.conf",
+      "stack": "Plain settings",
+      "shape": "Assignments and sections",
+      "planted": ["generic-lines"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-settings.conf",
+      "stack": "Plain settings",
+      "shape": "Assignments without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-settings.toml",
+      "stack": "TOML settings",
+      "shape": "Tables and arrays",
+      "planted": ["generic-toml"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-settings.toml",
+      "stack": "TOML settings",
+      "shape": "Tables without cryptography",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "nginx.conf",

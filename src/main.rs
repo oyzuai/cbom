@@ -34,6 +34,7 @@ struct Options {
 enum Format {
     CycloneDx,
     Sarif,
+    Reports,
     Text,
     Json,
     Markdown,
@@ -45,12 +46,14 @@ fn usage() -> String {
 
 Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--output FILE] [ARTIFACT...]
        {TOOL} scan --rules RULES [--strict] [--format FORMAT] [ARTIFACT...]
+       {TOOL} scan --format reports --output NEW_FOLDER [--rules RULES] [ARTIFACT...]
        {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
        {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
 
 Scan writes cyclonedx, sarif or text. With --baseline it can also write json or
 markdown, and those and text then say what changed since OLD. Diff compares two
 CycloneDX files and writes text if no format is given.
+The reports format writes cbom.cdx.json and cbom.sarif in a new output folder.
 
 An artifact is a program, library, package, container image archive or folder.
 It is only read, never run. With --source, each find also says whether it is in
@@ -109,6 +112,7 @@ fn options() -> Result<Option<Options>, String> {
                 options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
                     Some("cyclonedx") if !diff => Format::CycloneDx,
                     Some("sarif") => Format::Sarif,
+                    Some("reports") if !diff && !check => Format::Reports,
                     Some("text") => Format::Text,
                     Some("json") => Format::Json,
                     Some("markdown") => Format::Markdown,
@@ -180,6 +184,11 @@ fn options() -> Result<Option<Options>, String> {
     if options.strict && options.rules.is_none() {
         return Err("--strict requires --rules".to_owned());
     }
+    if options.format == Some(Format::Reports)
+        && (options.output.is_none() || options.baseline.is_some())
+    {
+        return Err("--format reports requires --output with a new folder".to_owned());
+    }
     if diff && options.paths.len() != 2 {
         return Err("diff takes two CycloneDX files, OLD and NEW".to_owned());
     }
@@ -232,16 +241,16 @@ fn run(options: &Options) -> Result<u8, String> {
         let report = compare::compare(&old, &new)?;
         let bytes = match options.format.unwrap_or(Format::Text) {
             Format::Sarif => json_bytes(&sarif::diff(&report))?,
-            Format::CycloneDx | Format::Json => json_bytes(&report.json())?,
+            Format::CycloneDx | Format::Json | Format::Reports => json_bytes(&report.json())?,
             Format::Text => report.text(false).into_bytes(),
             Format::Markdown => report.text(true).into_bytes(),
         };
         write(options, &bytes)?;
         return Ok(0);
     }
-    let rules = options.rules.as_deref().map(Rules::load).transpose()?;
+    let rules = options.rules.as_deref().map(Rules::load).transpose();
     if options.check {
-        let rules = rules.as_ref().ok_or("check requires --rules")?;
+        let rules = rules?.ok_or("check requires --rules")?;
         let report = rules.check(&options.paths[0], options.strict)?;
         let bytes = if options.format == Some(Format::Json) {
             json_bytes(&report)?
@@ -265,6 +274,16 @@ fn run(options: &Options) -> Result<u8, String> {
     } else {
         Format::CycloneDx
     });
+    let reports = format == Format::Reports;
+    let mut gate_error = None;
+    let rules = match rules {
+        Ok(rules) => rules,
+        Err(error) if reports => {
+            gate_error = Some(error);
+            None
+        }
+        Err(error) => return Err(error),
+    };
     // A file that breaks a detector is reported as not read, like any other.
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -284,8 +303,11 @@ fn run(options: &Options) -> Result<u8, String> {
     if reused != 0 {
         eprintln!("{TOOL}: reused {reused} image layers from --kept");
     }
-    let mut bill = if baseline.is_some() || rules.is_some() || format == Format::CycloneDx {
-        cyclonedx::bill(&artifacts)
+    let mut bill = if baseline.is_some()
+        || rules.is_some()
+        || matches!(format, Format::CycloneDx | Format::Reports)
+    {
+        scan_bill(&artifacts, reused)
     } else {
         Value::Null
     };
@@ -301,16 +323,31 @@ fn run(options: &Options) -> Result<u8, String> {
             summary(&scan.name, &scan.answer);
         }
     }
-    let mut checked = rules
+    let checked = rules
         .as_ref()
         .map(|rules| match format {
-            Format::Sarif => rules.check_document_for_sarif(&bill, options.strict),
+            Format::Sarif | Format::Reports => {
+                rules.check_document_for_sarif(&bill, options.strict)
+            }
             _ => rules.check_document(&bill, options.strict),
         })
-        .transpose()?;
+        .transpose();
+    let mut checked = match checked {
+        Ok(checked) => checked,
+        Err(error) if reports => {
+            gate_error = Some(error);
+            None
+        }
+        Err(error) => return Err(error),
+    };
     let status = checked.as_ref().map_or(0, |report| report.status());
     if let Some(report) = checked.as_ref().filter(|_| format != Format::Json) {
         eprint!("{}", report.text());
+    }
+    if matches!(format, Format::CycloneDx | Format::Reports) {
+        if let Some(report) = &report {
+            report.annotate(&mut bill);
+        }
     }
     let bytes = match (format, &report) {
         (Format::Text | Format::Markdown, Some(report)) => {
@@ -329,10 +366,12 @@ fn run(options: &Options) -> Result<u8, String> {
                 && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
             text::report(&artifacts, colour).into_bytes()
         }
-        (Format::Sarif, _) => {
+        (Format::Sarif | Format::Reports, _) => {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
             let paths = artifacts.iter().zip(paths).collect::<Vec<_>>();
-            let mut document = if checked.is_some() {
+            let mut document = if let Some(error) = gate_error.as_deref() {
+                sarif::log_with_gate_error(&paths, error)
+            } else if checked.is_some() {
                 sarif::log_with_report(&paths, checked.as_mut())
             } else {
                 sarif::log_with_baseline(&paths, report.as_ref())
@@ -344,29 +383,40 @@ fn run(options: &Options) -> Result<u8, String> {
                     document["properties"]["oyzu-cbom:kept-ownership"] = json!("unchecked");
                 }
             }
-            json_bytes(&document)?
-        }
-        (Format::CycloneDx, _) => {
-            if let Some(report) = &report {
-                report.annotate(&mut bill);
+            let bytes = json_bytes(&document)?;
+            if reports {
+                let folder = options
+                    .output
+                    .as_deref()
+                    .ok_or("reports needs an output folder")?;
+                std::fs::create_dir(folder)
+                    .map_err(|error| format!("{}: {error}", path_text(folder)))?;
+                write_file(&folder.join("cbom.cdx.json"), &json_bytes(&bill)?)?;
+                write_file(&folder.join("cbom.sarif"), &bytes)?;
+                return gate_error.map_or(Ok(status), Err);
             }
-            if reused != 0 {
-                let properties =
-                    vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
-                #[cfg(windows)]
-                let properties = {
-                    let mut properties = properties;
-                    properties
-                        .push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
-                    properties
-                };
-                bill["properties"] = json!(properties);
-            }
-            json_bytes(&bill)?
+            bytes
         }
+        (Format::CycloneDx, _) => json_bytes(&bill)?,
     };
     write(options, &bytes)?;
     Ok(status)
+}
+
+fn scan_bill(artifacts: &[Artifact], reused: usize) -> Value {
+    let mut bill = cyclonedx::bill(artifacts);
+    if reused != 0 {
+        let properties =
+            vec![json!({"name": "oyzu-cbom:kept-layers", "value": reused.to_string()})];
+        #[cfg(windows)]
+        let properties = {
+            let mut properties = properties;
+            properties.push(json!({"name": "oyzu-cbom:kept-ownership", "value": "unchecked"}));
+            properties
+        };
+        bill["properties"] = json!(properties);
+    }
+    bill
 }
 
 fn json_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
@@ -377,13 +427,15 @@ fn json_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
 
 fn write(options: &Options, bytes: &[u8]) -> Result<(), String> {
     match &options.output {
-        Some(file) => {
-            std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", path_text(file)))
-        }
+        Some(file) => write_file(file, bytes),
         None => io::stdout()
             .write_all(bytes)
             .map_err(|error| error.to_string()),
     }
+}
+
+fn write_file(file: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(file, bytes).map_err(|error| format!("{}: {error}", path_text(file)))
 }
 
 fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
@@ -403,7 +455,9 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
         };
-        let track = options.baseline.is_some() || format == Format::CycloneDx;
+        let track = options.baseline.is_some()
+            || options.rules.is_some()
+            || matches!(format, Format::CycloneDx | Format::Reports);
         if track {
             detector = detector.tracking_paths();
         }
@@ -411,7 +465,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             detector = detector.naming_all();
         }
         let is_text = format == Format::Text && options.baseline.is_none();
-        if is_text {
+        if is_text && !track {
             detector = detector.shortening_coverage_paths();
         }
         let (mut answer, reused) = if is_source {
@@ -536,5 +590,46 @@ fn summary(name: &str, answer: &Value) {
             "  not read: {}",
             terminal_name(part.as_str().unwrap_or_default())
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_formats_scan_the_same_inventory_as_the_export() {
+        let options = Options {
+            diff: false,
+            check: false,
+            rules: Some("broken-today".into()),
+            strict: false,
+            paths: vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/made/rules/DigiCertGlobalRootCA.der")],
+            source: None,
+            kept: None,
+            baseline: None,
+            format: None,
+            output: None,
+        };
+        let bill = |format| {
+            let scanned = scan(&options, format).unwrap();
+            scan_bill(
+                &[Artifact {
+                    name: &scanned[0].name,
+                    sha256: scanned[0].answer["artifact_sha256"].as_str(),
+                    answer: &scanned[0].answer,
+                    is_source: false,
+                }],
+                2,
+            )
+        };
+        let exported = bill(Format::CycloneDx);
+        assert!(exported["metadata"]["properties"].is_array());
+        assert_eq!(exported["properties"][0]["name"], "oyzu-cbom:kept-layers");
+        assert_eq!(exported["properties"][0]["value"], "2");
+        for format in [Format::Json, Format::Sarif, Format::Reports, Format::Text] {
+            assert_eq!(bill(format), exported);
+        }
     }
 }

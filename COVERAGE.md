@@ -166,10 +166,10 @@ the lists under the table say what is known to go wrong.
 | Disk images and firmware | CD image (iso) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – | – |
 | Disk images and firmware | Disk of a virtual machine (qcow2), with FAT and ext4 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – | – |
 | Disk images and firmware | Disk of a virtual machine (vmdk), with ext2, FAT and SquashFS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – | – |
-| Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
-| Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
+| Node.js | npm package | In part, and it says so | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
+| Node.js | Program with its `node_modules` | In part, and it says so | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
-| Node.js | Bundle made by webpack, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
+| Node.js | Bundle made by webpack, minified | In part, and it says so | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Node.js | Web page with minified cipher signatures | Yes | 2 of 2 | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
 | Node.js | Web page with minified integer operations | Yes | – | – | – | – | – | – | – | – | – |
@@ -213,6 +213,10 @@ the lists under the table say what is known to go wrong.
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
 | Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – | – |
 | Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Plain settings | Assignments without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
@@ -504,6 +508,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
+| Plain settings of other programs | Assignments and sections | **Started** | **Started** |
+| TOML settings of other programs | Tables and arrays | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |

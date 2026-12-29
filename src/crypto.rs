@@ -298,7 +298,10 @@ impl TlsVersions {
             {
                 if min.is_some_and(|min| wanted < min) || max.is_some_and(|max| wanted > max) {
                     Some(false)
-                } else if min.is_some() || max == Some(wanted) {
+                } else if min == Some(wanted)
+                    || max == Some(wanted)
+                    || min.is_some() && max.is_some()
+                {
                     Some(true)
                 } else {
                     None
@@ -975,6 +978,20 @@ impl Cryptography {
         place: Occurrence,
     ) -> &mut Finding {
         self.found_in(algorithm, function, place, &BTreeSet::new())
+    }
+
+    fn found_password_scheme(&mut self, algorithm: Algorithm, place: Occurrence) -> &mut Finding {
+        self.add_place(
+            algorithm,
+            None,
+            place,
+            &BTreeSet::new(),
+            PlaceFacts {
+                uses: use_bit("password"),
+                ..PlaceFacts::default()
+            },
+            Box::default(),
+        )
     }
 
     /// TLS in a place that shows how it checks certificates.
@@ -1986,7 +2003,9 @@ fn kind(file: &File) -> Kind {
     let is_package = is_package || name.ends_with(".deps.json");
     let is_package = is_package || scripts::is_about(file.path, name);
     let is_text = is_text || settings::is_wide(file.path, bytes);
-    if let Some(format) = settings::format(file.path, bytes).filter(|_| is_text && !is_package) {
+    if let Some(format) = settings::format(file.path, bytes)
+        .filter(|format| (is_text || *format == settings::Format::Toml) && !is_package)
+    {
         return Kind::Settings(format);
     }
     if is_text && native::source::is_source(bytes, extension) {

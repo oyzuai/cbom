@@ -566,15 +566,18 @@ fn read_as(
     let mut reader = Reader {
         into,
         file,
+        source,
         values,
         all: &all,
-        nettle: source.contains("<nettle/"),
+        // The second is a header of Nettle's own, for those who name its folder elsewhere.
+        nettle: source.contains("<nettle/") || source.contains("\"dsa-compat.h\""),
         headers,
         local,
         changed,
         cpp_depth: 0,
         cpp_imports: Vec::new(),
         openssl: false,
+        version_line: None,
         reasons,
         ends: None,
         comparisons: None,
@@ -786,6 +789,7 @@ fn system_bindings<'a>(
 struct Reader<'a, 'b> {
     into: &'b mut Cryptography,
     file: &'b File<'b>,
+    source: &'a str,
     all: &'a [Token<'a>],
     values: Values<'a>,
     /// Its headers give short names to its functions.
@@ -796,6 +800,7 @@ struct Reader<'a, 'b> {
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
+    version_line: Option<u32>,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
@@ -1560,7 +1565,12 @@ impl<'a> Reader<'a, '_> {
                 "SSL_set_max_proto_version" | "SSL_CTX_set_max_proto_version" => Some(false),
                 _ => None,
             }
-            .filter(|_| self.openssl && plain && !self.local.contains(word));
+            .filter(|_| is_call && self.openssl && plain && !self.local.contains(word));
+            let mut occurrence = place(word);
+            if bound.is_some() && self.version_line.replace(line) == Some(line) {
+                let offset = word.as_ptr().addr() - self.source.as_ptr().addr();
+                occurrence.symbol.push_str(&format!(" (byte {offset})"));
+            }
             let single = values.len() == 1 && self.is_one(at + 1, 1)?;
             let mut known = false;
             for value in values {
@@ -1574,12 +1584,12 @@ impl<'a> Reader<'a, '_> {
                         .filter(|_| single)
                         .map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
                     known |= facts != TlsVersions::Unseen;
-                    let finding = self.into.found_versions(place(word), facts);
+                    let finding = self.into.found_versions(occurrence.clone(), facts);
                     finding.versions.insert(version);
                 }
             }
             if bound.is_some() && !known {
-                self.into.found(tls(), None, place(word));
+                self.into.found(tls(), None, occurrence);
                 self.reasons
                     .insert("sets a TLS version that could not be read");
             }

@@ -1131,10 +1131,10 @@ alongside unread parts and can set the exit code or raise a SARIF finding to `er
 
 | Source of TLS versions | Facts used by the gate | Where support stays open |
 | --- | --- | --- |
-| nginx | A complete `ssl_protocols` list of explicit versions. | Unread list members and values supplied by a template or include. |
-| Node | Bounds from a literal options object passed to a resolved TLS API. | Open or overwritten options, unresolved callees and defaults. |
+| nginx | Explicit versions in protocol lists and OpenSSL protocol bounds. | Unread list members and settings supplied by a template or include. |
+| Node | Bounds from literal options in known argument positions when the connection settings can be resolved. | Calls whose connection settings, callee or runtime defaults could not be resolved. |
 | Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
-| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. | Runtime values and version summaries whose role is unresolved. |
+| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. OpenSSL configuration uses its protocol literals. | Runtime values and version summaries whose role is unresolved. |
 
 Signature digests are recorded where the reader has both the operation and its
 digest. These are the forms the readers can follow:
