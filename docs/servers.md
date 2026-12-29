@@ -551,16 +551,23 @@ The example returns exit 5 and keeps all three entries in the CBOM.
 The tests start their own peers on `127.0.0.1` with `--allow-private`.
 An injected resolver exercises DNS answers without sending DNS queries.
 The [Linux comparison](../tests/corpus/server-tls-linux.sh) starts OpenSSL,
-nginx, and Go with access to loopback only. It compares early TLS evidence
-with local `openssl s_client` handshakes, including TLS 1.0 and 1.1,
-TLS 1.2 with CBC and GCM, and TLS 1.3. OpenSSH comparison belongs with the
-SSH implementation. [OpenSSL server options][opensslserver].
+nginx, and Go with access to loopback only. It checks selected versions and
+suites against local `openssl s_client` results, including TLS 1.0 and 1.1,
+TLS 1.2 with CBC and GCM, and TLS 1.3. Compare initial replies as evidence
+for the same offer only when the reference client can send a matching offer.
+OpenSSH comparison belongs with the SSH implementation.
+[OpenSSL server options][opensslserver].
 
 The [Linux offline check](../tests/server-offline.sh) traces the commands
 and compares file-scan output with the output from a network namespace.
 It tests its detectors with a loopback dial and a lookup stopped before the
 resolver can send anything. Windows and macOS run the source and dependency
 checks.
+
+For TLS 1.3 offers 2–4, use a loopback wire fixture. Capture a HelloRetryRequest
+from a real local TLS server for each offer. Verify the ClientHello bytes,
+including the empty `key_share` list. Replay the captured reply and check the
+reported version, suite, and group. Check that no second ClientHello is sent.
 
 | Risk | What stops it | Planned test |
 | --- | --- | --- |
