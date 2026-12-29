@@ -240,25 +240,15 @@ impl reply::Source for &mut Stream {
     }
 }
 
-fn ask(plan: Plan, target: &Target, stream: &mut Stream) -> Probe<Reply> {
+fn ask(plan: Plan, target: &Target, hello: &[u8], stream: &mut Stream) -> Probe<Reply> {
     let mut probe = Probe::default();
-    if let Err(stop) = stream.check_time() {
-        probe.stop = Some(stop);
-        return probe;
-    }
-    let mut random = [0; 32];
-    if getrandom::fill(&mut random).is_err() {
-        probe.stop = Some(Stop::Random);
-        return probe;
-    }
     let offer = Offer::new(plan.id);
     let name = target.sni();
-    let hello = offer.hello(name, random);
     if let Err(stop) = stream.check_write(hello.len()) {
         probe.stop = Some(stop);
         return probe;
     }
-    let sent = stream.write_all(&hello);
+    let sent = stream.write_all(hello);
     probe.sent = stream.written >= hello.len();
     if let Err(error) = sent {
         probe.stop = Some(Stop::io(&error));

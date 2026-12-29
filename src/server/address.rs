@@ -180,7 +180,7 @@ impl AddressPolicy {
                     return Err("forbidden address");
                 } else {
                     match segments[0] {
-                        0xfc00..=0xfdff => true,
+                        0xfc00..=0xfdff | 0xfec0..=0xfeff => true,
                         0x2000..=0x3fff => false,
                         _ => return Err("forbidden address"),
                     }

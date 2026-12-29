@@ -116,6 +116,7 @@ fn private_addresses_need_explicit_permission() {
     for target in [
         "127.0.0.1",
         "::1",
+        "fec0::1",
         "10.0.0.1",
         "172.16.0.1",
         "192.168.0.1",

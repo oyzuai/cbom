@@ -283,6 +283,13 @@ impl Window {
             .ok_or(self.time_stop)
     }
 
+    pub(super) fn check_bytes(self, used: usize, size: usize) -> Result<(), Stop> {
+        if size > self.bytes.saturating_sub(used) {
+            return Err(self.byte_stop);
+        }
+        Ok(())
+    }
+
     fn grant(self, used: usize, wanted: usize) -> io::Result<(Duration, usize)> {
         let time = self.remaining().map_err(io::Error::other)?;
         let bytes = self.bytes.saturating_sub(used).min(wanted);
@@ -316,10 +323,7 @@ impl Stream {
 
     pub(super) fn check_write(&self, size: usize) -> Result<(), Stop> {
         self.check_time()?;
-        if size > self.window.bytes.saturating_sub(self.used) {
-            return Err(self.window.byte_stop);
-        }
-        Ok(())
+        self.window.check_bytes(self.used, size)
     }
 
     fn finish(&mut self, io: io::Result<usize>, write: bool) -> io::Result<usize> {

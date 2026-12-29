@@ -9,6 +9,7 @@ use std::{
 
 use super::{
     address::{AddressPolicy, Checked, Host, Target},
+    hello::Offer,
     limits::{IpWork, Limits, Stop, Stream, Window, LARGE_OFFER, PAUSE, SMALL_OFFER},
 };
 
@@ -187,11 +188,10 @@ pub(super) fn execute<T>(
     limits: Limits,
     run_end: Instant,
     no_legacy: bool,
-    mut ask: impl FnMut(Plan, &Target, &mut Stream) -> Probe<T>,
+    mut ask: impl FnMut(Plan, &Target, &[u8], &mut Stream) -> Probe<T>,
 ) -> Vec<TargetRun<T>> {
     let mut ip_work = BTreeMap::<IpAddr, IpWork>::new();
     let mut run_bytes = 0;
-    let mut run_byte_limit = false;
     let mut last_attempt = None;
     let mut report = Vec::new();
     for prepared in targets {
@@ -212,7 +212,7 @@ pub(super) fn execute<T>(
                 if Instant::now() >= run_end {
                     return Err(Stop::RunTime);
                 }
-                if run_byte_limit || run_bytes >= limits.run_bytes {
+                if run_bytes >= limits.run_bytes {
                     return Err(Stop::RunBytes);
                 }
                 if usize::from(id) > limits.offers {
@@ -222,6 +222,9 @@ pub(super) fn execute<T>(
                 let ip = ip_work.entry(pin.socket().ip()).or_default();
                 ip.check(limits)?;
                 let ip_start = Instant::now();
+                let mut random = [0; 32];
+                getrandom::fill(&mut random).map_err(|_| Stop::Random)?;
+                let hello = Offer::new(id).hello(prepared.target.sni(), random);
                 let earliest = last_attempt.map_or(ip_start, |end| end + PAUSE);
                 let ip_end = ip_start + limits.ip_time.saturating_sub(ip.time);
                 let wake = earliest.min(run_end).min(ip_end);
@@ -239,12 +242,13 @@ pub(super) fn execute<T>(
                 let remaining = window.remaining().inspect_err(|_| {
                     ip.time += dial_start - ip_start;
                 })?;
+                window.check_bytes(0, hello.len())?;
                 let connected = super::address::connect(pin, remaining);
                 let (answer, bytes) = match connected {
                     Ok(socket) => {
                         reached = true;
                         let mut stream = Stream::new(socket, window);
-                        let answer = ask(plan, &prepared.target, &mut stream);
+                        let answer = ask(plan, &prepared.target, &hello, &mut stream);
                         let bytes = stream.used;
                         drop(stream);
                         (answer, bytes)
@@ -266,7 +270,6 @@ pub(super) fn execute<T>(
                 let end = Instant::now();
                 ip.record(end - ip_start, bytes, answer.stop);
                 run_bytes += bytes;
-                run_byte_limit = answer.stop == Some(Stop::RunBytes);
                 last_attempt = Some(end);
                 if answer.stop == Some(Stop::DialRefused) {
                     finished = answer.stop;
@@ -275,7 +278,9 @@ pub(super) fn execute<T>(
                 Ok(answer)
             })()
             .unwrap_or_else(|stop| {
-                finished = Some(stop);
+                if !matches!(stop, Stop::RunBytes | Stop::IpBytes | Stop::AttemptBytes) {
+                    finished = Some(stop);
+                }
                 Probe::skipped(stop)
             });
             if !reached && not_reached.is_none() {
