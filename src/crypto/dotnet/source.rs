@@ -936,10 +936,10 @@ impl Files {
             .filter(|(_, using)| interesting(using))
             .map(|(folder, _)| folder.as_str())
             .collect();
-        let mut declared = BTreeSet::new();
+        let mut declared_projects = BTreeSet::new();
         for source in &self.sources {
             if source.unit.globals.iter().any(interesting) {
-                declared.insert(project_folder(&self.projects, &source.path).to_owned());
+                declared_projects.insert(project_folder(&self.projects, &source.path).to_owned());
             }
         }
         for source in self
@@ -952,7 +952,7 @@ impl Files {
                 at = folder(at);
             }
             if !folders.contains(at)
-                && !declared.contains(project_folder(&self.projects, &source.path))
+                && !declared_projects.contains(project_folder(&self.projects, &source.path))
             {
                 if let Some(mut body) = source.deferred.take() {
                     into.kept -= body.discard();
