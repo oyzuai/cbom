@@ -1,7 +1,7 @@
 use oyzu_cbom::{
     compare,
     crypto::Cryptography,
-    cyclonedx::{self, Artifact},
+    cyclonedx::{self, encode as json_bytes, Artifact},
     join, path_text, printable,
     rules::Rules,
     sarif, terminal_name, text,
@@ -417,12 +417,6 @@ fn scan_bill(artifacts: &[Artifact], reused: usize) -> Value {
         bill["properties"] = json!(properties);
     }
     bill
-}
-
-fn json_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
-    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
-    bytes.push(b'\n');
-    Ok(bytes)
 }
 
 fn write(options: &Options, bytes: &[u8]) -> Result<(), String> {

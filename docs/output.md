@@ -48,6 +48,11 @@ For the full CycloneDX document, run the scan with --format cyclonedx.
 A scan of a script that uses more than five hashes continues the section with a
 line such as `Also there: SHA-384, SHA-512`.
 
+Invisible letters and characters that change text direction appear as numbers
+in names and unread messages. JSON uses Unicode escapes for the exact paths
+and references used by comparison tools. Parsing those fields restores the
+original characters.
+
 ## Comparing scans
 
 ```sh

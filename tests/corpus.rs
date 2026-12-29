@@ -2251,9 +2251,6 @@ the lists under the table say what is known to go wrong.
          \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
          \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
          \x20 them, though, which is more together (#115).\n\
-         - A name of a function, or a path that wasn't read, can have letters in the CycloneDX\n\
-         \x20 document that nobody sees or that turn the direction of a text (#59, #112). On the\n\
-         \x20 terminal and in SARIF they are written as numbers.\n\
          - A project's own Rust crate with the name of a well-known one, such as `digest`, is\n\
          \x20 taken for that one, so its calls are said to be a library's (#23).\n\
          - A program with very many long names takes 32 bytes of memory for each byte of its\n\

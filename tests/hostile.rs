@@ -8104,6 +8104,49 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
 }
 
 #[test]
+fn a_bill_shows_invisible_letters_and_keeps_paths_distinct() {
+    let hidden = "odd.zip!/é\u{202e}\u{e0041}\u{7f}.pyx";
+    let literal = r"odd.zip!/é\u{202e}\u{e0041}\u{7f}.pyx";
+    let mut answer = scan("odd.zip", &zip(&[("A.class", &md5())]), Limits::default());
+    answer["unread_paths"] = json!([hidden, literal]);
+    answer["detectors"][0]["parts"] = json!([hidden, literal]);
+    let place = &mut answer["findings"]["cryptography"][0]["occurrences"][0];
+    place["symbol"] = json!("call\u{2066}");
+    place["caller"] = json!("owner\u{200b}");
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "odd.zip",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let json = String::from_utf8(cyclonedx::encode(&bill).unwrap()).unwrap();
+    assert!(!json.contains(['\u{202e}', '\u{e0041}', '\u{7f}', '\u{2066}', '\u{200b}']));
+    assert!(json.contains(r"é\u202e\db40\udc41\u007f"), "{json}");
+    let decoded: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, bill);
+    let components = decoded["components"].as_array().unwrap();
+    let properties = components[0]["properties"].as_array().unwrap();
+    let values = |name: &str| {
+        properties
+            .iter()
+            .filter(|item| item["name"] == name)
+            .map(|item| item["value"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("oyzu-cbom:unread-path"), [hidden, literal]);
+    assert_eq!(
+        values("oyzu-cbom:not-read"),
+        [literal, r"odd.zip!/é\\u{202e}\\u{e0041}\\u{7f}.pyx"]
+    );
+    let place = &components[1]["evidence"]["occurrences"][0];
+    assert_eq!(place["symbol"], r"call\u{2066}");
+    assert!(place["additionalContext"]
+        .as_str()
+        .unwrap()
+        .contains(r"owner\u{200b}"));
+}
+
+#[test]
 fn names_stay_plain_text_in_sarif() {
     let name = "../../../a [b](https://example.com) {0}.swift";
     let answer = scan("odd.zip", &zip(&[(name, b"x")]), Limits::default());

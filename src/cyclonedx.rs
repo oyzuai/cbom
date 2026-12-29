@@ -80,20 +80,54 @@ impl<W: Write> Write for DocumentWriter<W> {
     }
 }
 
-fn write_document(document: &Value, output: impl Write) -> Result<(), String> {
-    let mut writer = DocumentWriter(output, DocumentLimit::default());
-    serde_json::to_writer_pretty(&mut writer, document).map_err(|error| error.to_string())?;
-    writer.write_all(b"\n").map_err(|error| error.to_string())
+/// Keep names that identify files or occurrences exact for comparisons. JSON
+/// escapes show their invisible letters without changing what a reader decodes.
+/// serde_json writes string fragments at UTF-8 character boundaries.
+struct Visible<W>(W);
+
+impl<W: Write> Write for Visible<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.iter().all(|&byte| byte < 0x7f) {
+            self.0.write_all(bytes)?;
+            return Ok(bytes.len());
+        }
+        let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+        let mut start = 0;
+        for (at, letter) in text.char_indices() {
+            if crate::is_unseen(letter) || matches!(letter, '\u{7f}'..='\u{9f}') {
+                self.0.write_all(&bytes[start..at])?;
+                for unit in letter.encode_utf16(&mut [0; 2]) {
+                    write!(self.0, "\\u{unit:04x}")?;
+                }
+                start = at + letter.len_utf8();
+            }
+        }
+        self.0.write_all(&bytes[start..])?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
-pub fn encode(document: &Value) -> Result<Vec<u8>, String> {
-    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
-    bytes.push(b'\n');
+fn write_document(document: &impl serde::Serialize, mut output: impl Write) -> Result<(), String> {
+    serde_json::to_writer_pretty(Visible(&mut output), document)
+        .map_err(|error| error.to_string())?;
+    output.write_all(b"\n").map_err(|error| error.to_string())
+}
+
+pub fn encode(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    write_document(document, &mut bytes)?;
     Ok(bytes)
 }
 
 pub(crate) fn validate_export(document: &Value) -> Result<(), String> {
-    write_document(document, io::sink())
+    write_document(
+        document,
+        DocumentWriter(io::sink(), DocumentLimit::default()),
+    )
 }
 
 /// One artifact with the answer of [`crate::walk::artifact`] for it.
@@ -370,13 +404,13 @@ pub fn coverage(record: &Value) -> Vec<Value> {
     out.extend(
         record["reason"]
             .as_str()
-            .map(|why| property("coverage-reason", why)),
+            .map(|why| property("coverage-reason", &crate::terminal_name(why))),
     );
     let parts = record["parts"].as_array().into_iter().flatten();
     out.extend(
         parts
             .filter_map(Value::as_str)
-            .map(|part| property("not-read", part)),
+            .map(|part| property("not-read", &crate::terminal_name(part))),
     );
     let covers = record["covers"].as_array().into_iter().flatten();
     out.extend(
@@ -647,8 +681,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if let Some(answer) = shipping(place) {
                 context = format!("{context}; {answer}");
             }
+            let symbol = place["symbol"].as_str().map(crate::printable);
             let mut occurrence = json!({"location": place["location"],
-                "symbol": place["symbol"], "additionalContext": context});
+                "symbol": symbol, "additionalContext": crate::printable(&context)});
             if artifact.answer.get("unread_paths").is_some() {
                 occurrence["bom-ref"] = json!(occurrence_ref(*root, index, id, place));
             }
