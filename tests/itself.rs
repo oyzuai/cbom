@@ -34,7 +34,7 @@ fn finds_in_itself_what_it_uses_and_nothing_else() {
     for name in ["SHA-1", "SHA-256", "SHA-512"] {
         assert!(found.contains(&name), "{found:?} {said}");
     }
-    assert!(found.iter().all(used), "{found:?} {said}");
+    assert!(found.iter().all(used), "{found:?} {said}\n{bill}");
 }
 
 /// The Windows runtime looks up functions by name. Other strings in the executable
