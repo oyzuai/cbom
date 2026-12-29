@@ -259,10 +259,39 @@ const SIGNS: &[(&str, u8)] = &[
 /// Where a part that not every build has starts or ends.
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {
-    /// Each says whether what follows it holds.
-    If(bool),
-    Else(bool),
+    If(Guard),
+    Else(Guard),
     End,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Guard {
+    default: bool,
+    fixed: Option<bool>,
+}
+
+struct Branches {
+    starts: Vec<(usize, Option<bool>)>,
+    chosen: Option<usize>,
+    left: Option<bool>,
+    inherited: bool,
+}
+
+impl Branches {
+    fn next(&mut self, start: usize, guard: Guard) {
+        self.chosen = self.chosen.or(guard.default.then_some(self.starts.len()));
+        let active = match (self.left, guard.fixed) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), fixed) => fixed,
+            _ => None,
+        };
+        self.starts.push((start, active));
+        self.left = match (self.left, guard.fixed) {
+            (Some(false), _) | (_, Some(true)) => Some(false),
+            (left, Some(false)) => left,
+            _ => None,
+        };
+    }
 }
 
 struct Scanner<'a, 'b> {
@@ -337,36 +366,66 @@ fn together(
 ) -> Result<(Vec<Token>, Option<&'static str>), &'static str> {
     let mut out: Vec<Token> = Vec::with_capacity(all.len());
     // For each `#if` around: where its choices start, and which of them holds.
-    let mut open: Vec<(Vec<usize>, Option<usize>)> = Vec::new();
+    let mut open: Vec<Branches> = Vec::new();
     let mut left_out = None;
     let mut from = 0;
     for (at, mark) in marks {
-        out.extend(all[from..*at].iter().map(|token| Token {
-            conditional: !open.is_empty(),
-            ..*token
-        }));
+        let conditional = open.last().is_some_and(|branch| {
+            branch.inherited
+                || branch
+                    .starts
+                    .last()
+                    .is_some_and(|&(_, active)| active != Some(true))
+        });
+        if from != *at {
+            out.extend(all[from..*at].iter().map(|token| Token {
+                conditional,
+                ..*token
+            }));
+        }
         from = *at;
         match mark {
             Mark::If(_) if open.len() >= MAX_BRANCHES => return Err(NOT_WHOLE),
-            Mark::If(holds) => open.push((vec![out.len()], holds.then_some(0))),
-            Mark::Else(holds) => {
-                let (starts, chosen) = open.last_mut().ok_or(NOT_WHOLE)?;
-                *chosen = chosen.or(holds.then_some(starts.len()));
-                starts.push(out.len());
+            Mark::If(guard) => {
+                let mut branch = Branches {
+                    starts: Vec::new(),
+                    chosen: None,
+                    left: Some(true),
+                    inherited: conditional,
+                };
+                branch.next(out.len(), *guard);
+                open.push(branch);
             }
+            Mark::Else(guard) => open.last_mut().ok_or(NOT_WHOLE)?.next(out.len(), *guard),
             Mark::End => {
-                let (mut starts, chosen) = open.pop().ok_or(NOT_WHOLE)?;
-                let first = starts[0];
+                let Branches {
+                    mut starts, chosen, ..
+                } = open.pop().ok_or(NOT_WHOLE)?;
+                let first = starts[0].0;
                 budget.spend(out.len() - first).ok_or(crate::SPENT)?;
                 let before = out[..first].last().map(|token| token.what);
-                starts.push(out.len());
-                let parts = || starts.windows(2).map(|ends| ends[0]..ends[1]);
-                if parts().all(|part| part.is_empty() || is_whole(before, &out[part])) {
+                starts.push((out.len(), None));
+                let parts = || {
+                    starts
+                        .windows(2)
+                        .map(|ends| (ends[0].0..ends[1].0, ends[0].1))
+                };
+                if parts().all(|(part, active)| {
+                    active == Some(false) || part.is_empty() || is_whole(before, &out[part])
+                }) {
+                    for (part, active) in parts().rev() {
+                        if active == Some(false) {
+                            out.drain(part);
+                        }
+                    }
                     continue;
                 }
-                let kept = chosen.and_then(|chosen| parts().nth(chosen));
-                let kept = kept.unwrap_or(first..first);
-                let mut others = out[first..kept.start].iter().chain(&out[kept.end..]);
+                let kept = chosen
+                    .and_then(|chosen| parts().nth(chosen))
+                    .map_or(first..first, |(part, _)| part);
+                let mut others = parts()
+                    .filter(|(part, active)| *active != Some(false) && *part != kept)
+                    .flat_map(|(part, _)| &out[part]);
                 if others
                     .any(|token| matches!(token.what, What::Name(word) if words.is_telling(word)))
                 {
@@ -595,16 +654,27 @@ impl<'a> Scanner<'a, '_> {
     fn directive(&mut self) -> Result<(), &'static str> {
         let (word, rest) = self.after_hash();
         let condition = rest.split("//").next().unwrap_or_default().trim();
-        let is_never = condition == "false";
+        let fixed = match condition {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
+        let guard = || Guard {
+            default: holds(condition),
+            fixed,
+        };
         let mark = match word {
-            "if" => Mark::If(holds(condition)),
-            "elif" => Mark::Else(holds(condition)),
-            "else" => Mark::Else(true),
+            "if" => Mark::If(guard()),
+            "elif" => Mark::Else(guard()),
+            "else" => Mark::Else(Guard {
+                default: true,
+                fixed: Some(true),
+            }),
             "endif" => Mark::End,
             _ => return Ok(()),
         };
         self.marks.push((self.out.len(), mark));
-        if word == "endif" || !is_never {
+        if !matches!(word, "if" | "elif") || fixed != Some(false) {
             return Ok(());
         }
         // On to the line that ends this part, which is read like any other.
