@@ -3723,6 +3723,13 @@
         "kind": "digest"
       }
     ],
+    "native-parameters": [
+      {"name": "ML-KEM-768", "kind": "key exchange"},
+      {"name": "ML-KEM-512", "kind": "key exchange"},
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "SLH-DSA-SHA2-128s", "kind": "signature"},
+      {"name": "X25519 + ML-KEM-768", "kind": "key exchange"}
+    ],
     "system-tomcrypt": [{"name": "SHA-256", "kind": "digest"}],
     "system-cryptopp": [{"name": "SHA-512", "kind": "digest"}],
     "system-botan": [{"name": "SHA-384", "kind": "digest"}],
@@ -6256,6 +6263,23 @@
         "c-source"
       ],
       "coverage": "covered"
+    },
+    {
+      "artifact": "native-parameters.so.zst",
+      "stack": "Newer algorithms in C and C++",
+      "shape": "Linux imports of liboqs, wolfSSL and OpenSSL",
+      "planted": ["native-parameters"],
+      "coverage": "partial",
+      "unread": ["has code of its own", "only some explicit TLS group names"]
+    },
+    {
+      "artifact": "native-parameters.cpp",
+      "stack": "Newer algorithms in C and C++",
+      "shape": "Direct calls with library headers",
+      "planted": ["native-parameters"],
+      "coverage": "partial",
+      "source": true,
+      "unread": ["only some explicit TLS group names"]
     },
     {
       "artifact": "system-tomcrypt.so.zst",

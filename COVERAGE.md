@@ -207,6 +207,8 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – | – |
 | C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – | – |
+| Newer algorithms in C and C++ | Linux imports of liboqs, wolfSSL and OpenSSL | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
+| Newer algorithms in C and C++ | Direct calls with library headers | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | System cryptography libraries | Library for Linux with LibTomCrypt | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | System cryptography libraries | Program for Linux with LibTomCrypt, whose descriptor is copied into it | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | System cryptography libraries | Library for Linux with Crypto++ | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
@@ -489,6 +491,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
+| C and C++ explicit parameters and hybrid groups | Imports and direct calls, no runtime choices | **Started** | **Started** |
 | Post-quantum and stateful algorithms in Java and Kotlin | Classes and jars | Not yet | **Started** |
 | Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | See Languages | Not yet | Not yet |
 

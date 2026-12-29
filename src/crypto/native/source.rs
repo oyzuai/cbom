@@ -579,6 +579,8 @@ fn read_as(
         cpp_imports: Vec::new(),
         qt_managers: Vec::new(),
         openssl: false,
+        oqs: false,
+        wolf: false,
         version_line: None,
         reasons,
         ends: None,
@@ -741,7 +743,9 @@ fn system_bindings<'a>(
         }
         if kind(at + 1) == Some(&Sign(b'('))
             && is_declared(all, at)
-            && (matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
+            && (word.starts_with("OQS_")
+                || word.starts_with("wc_")
+                || matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
                 || [
                     system::Library::TomCrypt,
                     system::Library::Ssh,
@@ -803,6 +807,8 @@ struct Reader<'a, 'b> {
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
+    oqs: bool,
+    wolf: bool,
     version_line: Option<u32>,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
@@ -835,7 +841,24 @@ impl<'a> Reader<'a, '_> {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
                     match *word {
-                        "include" => self.openssl |= openssl_header(&self.all[at + 1..]),
+                        "include" => {
+                            let tokens = &self.all[at + 1..];
+                            self.openssl |= openssl_header(tokens);
+                            let header = match tokens.first().map(|t| &t.kind) {
+                                Some(Text(path)) if path.len() <= 96 => Some(path.clone()),
+                                Some(Sign(b'<')) => tokens
+                                    .iter()
+                                    .take(12)
+                                    .position(|t| t.kind == Sign(b'>'))
+                                    .and_then(|end| headers::angle_path(&tokens[1..end])),
+                                _ => None,
+                            };
+                            if let Some(path) = header {
+                                self.oqs |= path.starts_with("oqs/") && path.ends_with(".h");
+                                self.wolf |=
+                                    path.starts_with("wolfssl/wolfcrypt/") && path.ends_with(".h");
+                            }
+                        }
                         "if" | "ifdef" | "ifndef" => {
                             let is_never = self.is_never(at);
                             sides.push(Sides {
@@ -1670,7 +1693,19 @@ impl<'a> Reader<'a, '_> {
             }
             return Some(());
         }
-        let known = function(word);
+        let direct = is_call && plain && !self.local.contains(word);
+        let known = if word.starts_with("OQS_") {
+            (direct && self.oqs).then(|| function(word)).flatten()
+        } else if direct && self.wolf && word.starts_with("wc_") {
+            super::names::parameters::wolf_call(word).or_else(|| function(word))
+        } else if direct
+            && self.openssl
+            && matches!(word, "SSL_CTX_set1_groups_list" | "SSL_set1_groups_list")
+        {
+            Some(Meaning::Chooses(1, By::Parameter("groups")))
+        } else {
+            function(word)
+        };
         if is_call
             && self.openssl
             && plain
@@ -1824,6 +1859,9 @@ impl<'a> Reader<'a, '_> {
                 let (open, at) = (at + 1, usize::from(argument));
                 let written = self.written(open, at)?;
                 let all = self.system_argument(written, by, 0)?;
+                if matches!(by, By::Parameter("groups")) {
+                    self.reasons.insert(super::names::GROUPS);
+                }
                 if all.is_empty() {
                     self.reasons.insert(system::selection_unread(by));
                 }
@@ -2875,6 +2913,12 @@ pub(in crate::crypto) fn by_argument(value: Result<i64, &str>, by: By) -> Vec<Kn
 fn chosen(value: &Value, by: By) -> Vec<Known> {
     let on_curve = |name: &str| Some((named("EC")?.with(Some(curve(name)?)), Some("keygen")));
     match (value, by) {
+        (Value::Text(text) | Value::Name(text), By::Parameter(family)) => {
+            super::names::parameters::chosen(family, text, None)
+        }
+        (Value::Number(number), By::Parameter(family)) => {
+            super::names::parameters::chosen(family, "", Some(*number))
+        }
         (Value::Text(text), By::Name | By::NameAndMore) => spelled(text),
         (Value::Text(text), By::WideName) => windows(text),
         (Value::Text(text), By::BotanName | By::BotanCppName) => system::botan_name(text),

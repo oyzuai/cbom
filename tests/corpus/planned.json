@@ -41,6 +41,7 @@
     {"name": "libxcrypt, libssh, libssh2, s2n, Kerberos", "forms": "Native imports, C and C++ source", "artifact": null, "source": true}
   ],
   "Newer cryptography": [
+    {"name": "C and C++ explicit parameters and hybrid groups", "forms": "Imports and direct calls, no runtime choices", "artifact": "Newer algorithms in C and C++", "source": "Newer algorithms in C and C++"},
     {"name": "Post-quantum and stateful algorithms in Java and Kotlin", "forms": "Classes and jars", "artifact": null, "source": "Newer algorithms in Java and Kotlin"},
     {"name": "Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust", "forms": "See Languages", "artifact": null, "source": true}
   ],

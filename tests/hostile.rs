@@ -14939,3 +14939,47 @@ fn wifi_settings_bound_repeated_values() {
     assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
     assert!(finds(&answer, "AES-CCM-128"), "{answer}");
 }
+
+#[test]
+fn native_parameter_calls() {
+    let source = include_bytes!("corpus/built/native-parameters.cpp");
+    for answer in [
+        scan("demo.cpp", source, Limits::default()),
+        scan(
+            "demo.so",
+            &built("native-parameters.so.zst"),
+            Limits::default(),
+        ),
+    ] {
+        for name in [
+            "ML-KEM-768",
+            "ML-DSA-65",
+            "ML-KEM-512",
+            "SLH-DSA-SHA2-128s",
+            "X25519 + ML-KEM-768",
+        ] {
+            assert!(finds(&answer, name), "{name}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn native_parameter_context() {
+    let source = b"#include <oqs/oqs.h>\n#include <wolfssl/wolfcrypt/lms.h>\n\
+        void demo(void) { OQS_SIG_new(OQS_SIG_alg_ml_dsa_44);\
+        OQS_SIG_STFL_new(OQS_SIG_STFL_alg_lms_sha256_h5_w1);\
+        wc_LmsKey_SetLmsParm(k, WC_LMS_PARM_L2_H10_W8);\
+        if (x == OQS_KEM_alg_ml_kem_1024) return;\
+        OQS_SIG_new(x == OQS_SIG_alg_ml_dsa_87); }";
+    let a = scan("demo.c", source, Limits::default());
+    for name in ["ML-DSA-44", "LMS_SHA256_H5_W1", "L2_H10_W8"] {
+        assert!(finds(&a, name), "{name}: {a}");
+    }
+    assert!(!finds(&a, "ML-KEM-1024") && !finds(&a, "ML-DSA-87"), "{a}");
+    let a = scan(
+        "local.c",
+        b"void demo(void) { OQS_SIG_ml_dsa_44_new(); wc_MlKemKey_Init(k, 1, 0, 0); }",
+        Limits::default(),
+    );
+    assert!(!finds(&a, "ML-DSA") && !finds(&a, "ML-KEM"), "{a}");
+}

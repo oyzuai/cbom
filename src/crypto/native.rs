@@ -677,6 +677,19 @@ fn found(
         .collect();
     let mut unassigned = ImportNotes::default();
     let mut owned = ImportNotes::default();
+    let oqs = needs(&["liboqs", "oqs"]);
+    let wolf = needs(&["libwolfssl", "wolfssl"]);
+    let function = |name: &str| {
+        if !oqs && name.starts_with("OQS_") {
+            return None;
+        }
+        if wolf && name.starts_with("wc_") {
+            if let Some(known) = names::parameters::wolf_call(name) {
+                return Some(known);
+            }
+        }
+        names::function(name)
+    };
     let imports = names.calls.iter().filter_map(|name| {
         use system::Library::{Softoken, TomCrypt, Xcrypt};
         let name = name.as_str();
@@ -898,6 +911,14 @@ fn found(
                     reasons.insert(VERSIONS);
                 }
                 for call in &calls {
+                    if matches!(call.arguments[1], Some(Argument::Number(92))) {
+                        let groups = code
+                            .as_ref()
+                            .map(|code| chosen(code, &call.arguments, 3, By::Parameter("groups")))
+                            .unwrap_or_default();
+                        uses(into, &groups, &BTreeSet::from([caller(call)]));
+                        reasons.insert(names::GROUPS);
+                    }
                     // The lowest and the highest version of TLS.
                     if !matches!(call.arguments[1], Some(Argument::Number(123 | 124))) {
                         continue;
@@ -1347,6 +1368,10 @@ fn chosen(code: &Code, arguments: &Arguments, argument: u8, by: By) -> Vec<Known
         _ => None,
     };
     match by {
+        By::Parameter(family) => {
+            let text = address.and_then(|at| code.text(at)).unwrap_or_default();
+            names::parameters::chosen(family, &text, number)
+        }
         By::Name => address
             .and_then(|at| code.text(at))
             .map(|text| spelled(&text))
