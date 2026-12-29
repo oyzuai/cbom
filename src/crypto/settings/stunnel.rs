@@ -2,7 +2,10 @@
 
 use super::{
     lines::{tls_setting, variables, COMMANDS},
-    meaning::{is_open, low, names_any, Reader, CHOSEN, OTHER_SETTINGS, TOO_MUCH, UNKNOWN},
+    meaning::{
+        is_open, low, names_any, CipherList, Reader, CHOSEN, MAX_VALUE, OTHER_SETTINGS, TOO_MUCH,
+        UNKNOWN,
+    },
     names,
 };
 use crate::crypto::{checks::Checks, Evidence, TlsVersions};
@@ -207,6 +210,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut header = None;
     let mut own_config = true;
     let mut seen = BTreeSet::new();
+    let mut ciphers = Vec::new();
     let included = text.lines().any(|row| {
         row.split_once('=')
             .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("include"))
@@ -250,12 +254,25 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 service.client = switch(reader);
                 service.client_line = line;
             }
-            "verifychain" => service.chain = switch(reader),
-            "verifypeer" => service.peer = switch(reader),
+            "verifychain" => {
+                service.chain = switch(reader);
+                if service.chain == Some(true) {
+                    reader.missed_at("verifyChain", line, UNKNOWN);
+                }
+            }
+            "verifypeer" => {
+                service.peer = switch(reader);
+                if service.peer == Some(true) {
+                    reader.missed_at("verifyPeer", line, UNKNOWN);
+                }
+            }
             "verify" => match value.parse::<u8>() {
                 Ok(level @ 0..=4) => {
                     service.chain = Some((1..=3).contains(&level));
                     service.peer = Some(level >= 3);
+                    if level != 0 {
+                        reader.missed_at("verify", line, UNKNOWN);
+                    }
                 }
                 _ => {
                     (service.chain, service.peer) = (None, None);
@@ -311,7 +328,11 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     "ciphersuites" => "ciphersuites",
                     _ => "securitylevel",
                 };
-                service.choices.insert(key, (name, value, line));
+                let choice = (name, value, line);
+                service.choices.insert(key, choice);
+                if key != "securitylevel" && !value.is_empty() {
+                    ciphers.push(choice);
+                }
             }
             "sslversion" => {
                 (service.min, service.max) = (Some((name, value, line)), Some((name, value, line)))
@@ -366,6 +387,20 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     service.write(reader, header, &mut seen, included);
+    for (name, value, line) in ciphers.into_iter().filter(|row| !seen.contains(&row.2)) {
+        if value.len() > MAX_VALUE
+            || reader
+                .file
+                .budget
+                .spend(value.len().saturating_mul(16))
+                .is_none()
+        {
+            reader.missed(name, line, TOO_MUCH);
+            break;
+        }
+        let list = CipherList::of(&variables(value));
+        reader.cipher_inventory(&list, name, line, Evidence::Config);
+    }
     if let Some(&(name, value, line)) = defaults
         .as_ref()
         .and_then(|section| section.choices.get("curves"))

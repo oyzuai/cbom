@@ -1160,18 +1160,27 @@ impl Reader<'_, '_> {
         line: u32,
         evidence: Evidence,
     ) {
-        let mut suites = Vec::new();
-        for (suite, algorithms) in &list.on {
-            suites.extend(*suite);
+        self.cipher_inventory(list, shown, line, evidence)
+            .suites
+            .extend(list.on.iter().filter_map(|(suite, _)| *suite));
+    }
+
+    pub(super) fn cipher_inventory(
+        &mut self,
+        list: &CipherList,
+        shown: &str,
+        line: u32,
+        evidence: Evidence,
+    ) -> &mut Finding {
+        for (_, algorithms) in &list.on {
             for algorithm in algorithms {
                 self.found(*algorithm, None, shown, line, evidence);
             }
         }
-        let tls = self.found(tls(), None, shown, line, evidence);
-        tls.suites.extend(suites);
         for &reason in &list.missed {
             self.missed(shown, line, reason);
         }
+        self.found(tls(), None, shown, line, evidence)
     }
 
     fn groups(&mut self, one: &One) {

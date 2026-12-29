@@ -1148,9 +1148,9 @@ fn proxy_url(
 fn https_upstream(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32) -> bool {
     if args.iter().any(|arg| arg.text.contains('{')) {
         reader.missed_at(name, line, CHOSEN);
-        return false;
     }
-    args.iter().any(|arg| arg.text.starts_with("https://"))
+    args.iter()
+        .any(|arg| arg.text.starts_with("https://") && !arg.text.contains('{'))
 }
 
 fn list(reader: &mut Reader, name: &str, args: &[Word<'_>], line: u32, opens: bool) {
