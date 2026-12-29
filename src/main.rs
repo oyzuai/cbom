@@ -461,7 +461,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         };
         let track = options.baseline.is_some()
             || options.rules.is_some()
-            || matches!(format, Format::CycloneDx | Format::Reports | Format::Html);
+            || matches!(format, Format::CycloneDx | Format::Reports);
         if track {
             detector = detector.tracking_paths();
         }
@@ -508,10 +508,9 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if state(&path).map_err(failed)? != before {
             return Err(format!("{}: changed while it was read", path_text(&path)));
         }
-        if is_text || format == Format::Html {
+        if is_text {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
-        }
-        if !is_text && options.baseline.is_none() {
+        } else if options.baseline.is_none() {
             summary(&name, &answer);
         }
         scanned.push(Scanned {

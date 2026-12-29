@@ -10,7 +10,8 @@ function update() {
         row.hidden = !filters.every((filter, i) => !filter.value || filter.value === data[index][i]);
         if (!row.hidden) shown++;
     });
-    groups.forEach(group => group.hidden = !group.querySelector("tbody tr:not([hidden])"));
+    const filtering = filters.some(filter => filter.value);
+    groups.forEach(group => group.hidden = filtering && !group.querySelector("tbody tr:not([hidden])"));
     count.textContent = shown + " of " + rows.length + " entries";
 }
 filters.forEach((filter, i) => {

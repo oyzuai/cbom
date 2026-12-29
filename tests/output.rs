@@ -510,3 +510,22 @@ fn html_has_places_levels_and_digests_without_running_a_script() {
     assert!(html.find("Coverage").unwrap() < html.find("Findings").unwrap());
     assert!(!html.contains("script src="));
 }
+
+#[test]
+fn html_filter_names_are_json_even_if_they_look_like_script_end_tags() {
+    let name = "</ScRiPt><img src=x>";
+    let answer =
+        json!({"findings": {"cryptography": [finding("algorithm", name, "dependency-call")]}});
+    let report = oyzu_cbom::html::report(&[Artifact {
+        name: "sample",
+        sha256: None,
+        answer: &answer,
+        is_source: false,
+    }])
+    .unwrap();
+    let (_, data) = report.split_once("type=\"application/json\">").unwrap();
+    let data = data.split_once("</script>").unwrap().0;
+    assert!(data.contains(r"\u003c/ScRiPt>"));
+    assert!(!data.contains('<'));
+    assert_eq!(serde_json::from_str::<Value>(data).unwrap()[0][0], name);
+}

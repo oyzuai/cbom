@@ -166,12 +166,7 @@ fn coverage(out: &mut String, artifact: &Artifact<'_>) -> Result<(), String> {
             return Err(TOO_LARGE.into());
         }
     }
-    let notes = record["notes"].as_array().into_iter().flatten();
-    for note in std::iter::once(&record["reason"])
-        .chain(notes)
-        .filter_map(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(note) = record["reason"].as_str().filter(|s| !s.is_empty()) {
         write!(out, "<p>{}</p>", escape(note)).unwrap();
         if out.len() > MAX_BYTES {
             return Err(TOO_LARGE.into());
