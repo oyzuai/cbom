@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run with OpenJDK 25.0.1, Rust 1.99.1, curl and Python 3.11 or later.
-# Pass the scanner built at 9d508f0a and the scanner built with the source reader change.
+# Pass the baseline scanner and the scanner built from the head under review.
 set -euo pipefail
 before=${1:?pass the baseline scanner}
 after=${2:?pass the current scanner}
@@ -35,6 +35,7 @@ scan "$before" "$work/before"
 scan "$after" "$work/after"
 
 python3 - "$work" <<'PY'
+from collections import Counter
 import json
 import pathlib
 import sys
@@ -44,18 +45,25 @@ def findings(when):
         path.name.removeprefix(when): json.loads(path.read_text(encoding="utf-8"))
         for path in pathlib.Path(sys.argv[1]).glob(f"{when}-*.sarif")
     }
-    return {
-        (name, result["ruleId"], json.dumps(result["locations"], sort_keys=True))
+    return Counter(
+        (
+            name,
+            result["ruleId"],
+            result["partialFingerprints"]["primaryLocationLineHash"].rpartition(":")[0],
+            json.dumps(result["locations"], sort_keys=True),
+        )
         for name, report in reports.items()
         for run in report["runs"]
         for result in run["results"]
         if "evidence" in result.get("properties", {})
-    }
+    )
 
 before, after = map(findings, ("before", "after"))
 if not before:
     sys.exit("Baseline produced no findings")
 if missing := before - after:
-    sys.exit("Missing findings:\n" + "\n".join(map(" ".join, sorted(missing))))
-print(f"{len(before)} baseline findings, {len(after)} current findings")
+    sys.exit("Missing findings:\n" + "\n".join(
+        f"{count} × {' '.join(key)}" for key, count in sorted(missing.items())
+    ))
+print(f"{before.total()} baseline findings, {after.total()} current findings")
 PY
