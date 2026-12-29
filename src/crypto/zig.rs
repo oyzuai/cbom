@@ -226,15 +226,140 @@ fn include(all: &[Token]) -> bool {
     })
 }
 
+fn value(all: &[Token], i: usize) -> usize {
+    let at = |j| word(all, j);
+    if at(i + 2) == ":" && at(i + 3) == "type" && at(i + 4) == "=" {
+        i + 5
+    } else {
+        i + 3
+    }
+}
+
+fn bind<'a>(
+    file: &File,
+    all: &[Token<'a>],
+    i: usize,
+    scopes: &mut Aliases<'a>,
+    open: &mut bool,
+) -> Result<(), &'static str> {
+    let at = |j| word(all, j);
+    let value = value(all, i);
+    let mut alias = String::new();
+    if at(value) == "@cImport" {
+        let scope = all[value..]
+            .iter()
+            .take(128)
+            .take_while(|t| t.text != "}")
+            .count();
+        file.budget.spend(scope).ok_or(LIMIT)?;
+        if include(&all[value..value + scope]) {
+            alias = "C".to_owned();
+        } else {
+            *open = true;
+        }
+    } else if let Some((name, end)) = path(all, value, scopes) {
+        if at(end) == ";" && at(i) == "const" || name == "std.http.Client" {
+            alias = name;
+        }
+    }
+    file.budget.spend(alias.len() + 64).ok_or(LIMIT)?;
+    scopes.last_mut().unwrap().insert(at(i + 1), alias);
+    Ok(())
+}
+
+// File and container declarations are visible before their spelling. Function
+// locals instead enter scope at the statement that declares them.
+fn declarations(file: &File, all: &[Token]) -> Result<HashMap<usize, Vec<usize>>, &'static str> {
+    file.budget
+        .spend(file.bytes.len() + 8 * all.len())
+        .ok_or(LIMIT)?;
+    let mut result = HashMap::<usize, Vec<usize>>::new();
+    let mut stack = vec![Some(0)];
+    let mut parameters = Vec::new();
+    let mut container = false;
+    let mut count = 0;
+    for (i, t) in all.iter().enumerate() {
+        match t.text {
+            "{" => {
+                if stack.len() == 64 {
+                    return Err(LIMIT);
+                }
+                stack.push(container.then_some(i + 1));
+            }
+            "}" => {
+                stack.pop();
+                if stack.is_empty() {
+                    return Err(DAMAGED);
+                }
+            }
+            "const" | "var" if matches!(word(all, i + 2), "=" | ":") => {
+                count += 1;
+                if count > 32_768 {
+                    return Err(LIMIT);
+                }
+                if let Some(&Some(scope)) = stack.last() {
+                    result.entry(scope).or_default().push(i);
+                }
+            }
+            _ => {}
+        }
+        // A tagged container can have parameters before its opening brace.
+        container = match t.text {
+            "struct" | "union" | "enum" | "opaque" => true,
+            "(" => {
+                if parameters.len() == 64 {
+                    return Err(LIMIT);
+                }
+                parameters.push(container);
+                false
+            }
+            ")" => parameters.pop().unwrap_or(false),
+            _ => false,
+        };
+    }
+    Ok(result)
+}
+
+// A direct alias depends on at most one other declaration. Consume each
+// dependency once, innermost first, without recursing on user input.
+fn resolve<'a>(
+    file: &File,
+    all: &[Token<'a>],
+    entries: Option<Vec<usize>>,
+    scopes: &mut Aliases<'a>,
+    open: &mut bool,
+) -> Result<(), &'static str> {
+    let Some(entries) = entries else {
+        return Ok(());
+    };
+    file.budget.spend(96 * entries.len()).ok_or(LIMIT)?;
+    let mut pending: HashMap<_, _> = entries.iter().map(|&i| (word(all, i + 1), i)).collect();
+    let mut chain = Vec::new();
+    for i in entries {
+        let mut next = pending.remove(word(all, i + 1));
+        while let Some(index) = next {
+            chain.push(index);
+            next = pending.remove(word(all, value(all, index)));
+        }
+        while let Some(index) = chain.pop() {
+            bind(file, all, index, scopes, open)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     file.budget.spend(file.bytes.len()).ok_or(LIMIT)?;
     let source = std::str::from_utf8(file.bytes).map_err(|_| DAMAGED)?;
-    let has_crypto = source.contains("crypto");
+
     let all = tokens(source)?;
     let at = |i| word(&all, i);
     let mut scopes = vec![HashMap::new()];
-    let mut count = 0;
+
     let mut open = false;
+    let mut declarations = declarations(file, &all)?;
+    let mut containers = vec![true];
+    resolve(file, &all, declarations.remove(&0), &mut scopes, &mut open)?;
     for (i, t) in all.iter().enumerate() {
         file.budget
             .spend(t.text.len() + scopes.len() + 32)
@@ -245,45 +370,37 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                     return Err(LIMIT);
                 }
                 scopes.push(HashMap::new());
+                let entries = declarations.remove(&(i + 1));
+                containers.push(entries.is_some());
+                resolve(file, &all, entries, &mut scopes, &mut open)?;
             }
             "}" => {
                 if scopes.len() == 1 {
                     return Err(DAMAGED);
                 }
                 scopes.pop();
+                containers.pop();
             }
-            "const" | "var" if matches!(at(i + 2), "=" | ":") => {
-                count += 1;
-                if count > 32_768 {
-                    return Err(LIMIT);
-                }
-                let value = if at(i + 2) == ":" && at(i + 3) == "type" && at(i + 4) == "=" {
-                    i + 5
-                } else {
-                    i + 3
-                };
-                let mut alias = String::new();
-                if at(value) == "@cImport" {
-                    let scope = all[value..]
-                        .iter()
-                        .take(128)
-                        .take_while(|t| t.text != "}")
-                        .count();
-                    file.budget.spend(scope).ok_or(LIMIT)?;
-                    if include(&all[value..value + scope]) {
-                        alias = "C".to_owned();
-                    } else {
+            "const" | "var"
+                if containers.last() == Some(&false) && matches!(at(i + 2), "=" | ":") =>
+            {
+                bind(file, &all, i, &mut scopes, &mut open)?;
+            }
+            "@field" | "@typeInfo" if at(i + 1) == "(" => {
+                if let Some((base, end)) = path(&all, i + 2, &scopes) {
+                    let literal = at(end + 1);
+                    let known_other = literal.starts_with('"')
+                        && !literal.contains('\\')
+                        && literal != "\"crypto\""
+                        && at(end + 2) == ")";
+                    if base == "std.crypto"
+                        || base.starts_with("std.crypto.")
+                        || (base == "std" && t.text == "@field" && !known_other)
+                    {
                         open = true;
                     }
-                } else if let Some((name, end)) = path(&all, value, &scopes) {
-                    if at(end) == ";" && t.text == "const" || name == "std.http.Client" {
-                        alias = name;
-                    }
                 }
-                file.budget.spend(alias.len() + 64).ok_or(LIMIT)?;
-                scopes.last_mut().unwrap().insert(at(i + 1), alias);
             }
-            "@field" | "@typeInfo" if has_crypto => open = true,
             _ => {}
         }
         if i > 0 && at(i - 1) == "." {
