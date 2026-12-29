@@ -56,10 +56,10 @@ pub(super) enum Format {
     Nginx,
     Apache,
     Haproxy,
-    OpenVpn,
-    Kerberos,
     Stunnel,
     Postfix,
+    OpenVpn,
+    Kerberos,
     Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
@@ -182,6 +182,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
     }
+    if name.starts_with("stunnel") && name.ends_with(".conf") {
+        return Some(Format::Stunnel);
+    }
     if matches!(name, "krb5.conf" | "kdc.conf") {
         return Some(Format::Kerberos);
     }
@@ -190,9 +193,6 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
             && (path.split('/').any(|part| part == "openvpn") || name.starts_with("openvpn"))
     {
         return Some(Format::OpenVpn);
-    }
-    if name.starts_with("stunnel") && name.ends_with(".conf") {
-        return Some(Format::Stunnel);
     }
     if name == "main.cf" {
         return Some(Format::Postfix);
@@ -569,10 +569,10 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
-        Format::OpenVpn => vpn::openvpn(reader, &text),
-        Format::Kerberos => vpn::kerberos(reader, &text),
         Format::Stunnel => lines::stunnel(reader, &text),
         Format::Postfix => lines::postfix(reader, &text),
+        Format::OpenVpn => vpn::openvpn(reader, &text),
+        Format::Kerberos => vpn::kerberos(reader, &text),
         Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
         Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),

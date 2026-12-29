@@ -2226,6 +2226,39 @@ fn what_puppet_and_chef_have_is_read() {
 }
 
 #[test]
+fn vpn_and_kerberos_choices() {
+    for (file, text, expected) in [
+        ("wg0.conf", "[Interface]\nPrivateKey=PRIVATE_MARKER\n[Peer]\nPresharedKey=PRIVATE_MARKER\n", &[("X25519", 3), ("ChaCha20-Poly1305", 3), ("BLAKE2s", 3)][..]),
+        ("tunnel.wg", "[Interface]\n[Peer]\n", &[("X25519", 2)]),
+        ("client.ovpn", "client\ncipher BF-CBC\ndata-ciphers AES-256-GCM:CHACHA20-POLY1305\ndata-ciphers-fallback AES-128-CBC\nauth SHA1\ntls-version-min 1.2\ntls-cipher ECDHE-RSA-AES128-GCM-SHA256\ntls-ciphersuites TLS_AES_256_GCM_SHA384\ndh params.pem\necdh-curve prime256v1\n<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\nPRIVATE_MARKER\ncipher AES-192-CBC\n-----END OpenVPN Static key V1-----\n</tls-auth>\n", &[("Blowfish-CBC", 2), ("AES-GCM-256", 3), ("ChaCha20-Poly1305", 3), ("AES-CBC-128", 4), ("HMAC-SHA-1", 5), ("TLS", 6), ("RSA", 7), ("SHA-384", 8), ("DH", 9), ("EC-P-256", 10)]),
+        ("server.conf", "port 1194\nncp-ciphers AES-128-GCM:AES-256-GCM\nsecret PRIVATE_MARKER\n", &[("AES-GCM-128",2), ("AES-GCM-256",2)]),
+        ("krb5.conf", "[libdefaults]\npermitted_enctypes = rc4-hmac aes256-cts-hmac-sha384-192\ndefault_tgs_enctypes = aes128-cts\nallow_weak_crypto = false\n", &[("RC4", 2), ("HMAC-MD5", 2), ("AES-256", 2), ("HMAC-SHA-384", 2), ("AES-128", 3), ("HMAC-SHA-1", 3)]),
+        ("kdc.conf", "[realms]\n EXAMPLE = {\n supported_enctypes = arcfour-hmac:normal aes256-cts:normal\n }", &[("RC4", 3), ("AES-256", 3)]),
+    ] {
+        let answer = scan(file, text);
+        for &(name, line) in expected {
+            assert!(places(&answer, name).iter().any(|(_, at)| *at == line), "{file} {name}: {answer}");
+        }
+        if file == "client.ovpn" {
+            assert!(places(&answer, "AES-GCM-256").contains(&("data-ciphers[1]".to_string(),3)));
+            assert!(places(&answer, "ChaCha20-Poly1305").contains(&("data-ciphers[2]".to_string(),3)));
+        }
+        assert!(!names(&answer).contains(&"AES-CBC-192"));
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+    for (file, text) in [
+        ("wg0.conf", "[Interface]\nPrivateKey=PRIVATE_MARKER"),
+        ("a.ovpn", "data-ciphers PRIVATE_MARKER"),
+        ("krb5.conf", "[libdefaults]\nallow_weak_crypto = true"),
+    ] {
+        let answer = scan(file, text);
+        assert_eq!(state(&answer), "not-covered", "{answer}");
+        assert!(names(&answer).is_empty());
+        assert!(!written(file, text).contains("PRIVATE_MARKER"));
+    }
+}
+
+#[test]
 fn settings_without_a_reader_are_said() {
     for (name, text) in [
         ("slapd.ldif", "dn: cn=config\nolcTLSProtocolMin: 3.3\n"),
@@ -2523,38 +2556,5 @@ fn what_iis_has_of_its_own_is_read() {
         assert_eq!(named, expected, "{text}: {said}");
         assert!(said.contains(reason), "{text}: {said}");
         assert_eq!(state(&answer) == "covered", reason.is_empty(), "{text}: {said}");
-    }
-}
-
-#[test]
-fn vpn_and_kerberos_choices() {
-    for (file, text, expected) in [
-        ("wg0.conf", "[Interface]\nPrivateKey=PRIVATE_MARKER\n[Peer]\nPresharedKey=PRIVATE_MARKER\n", &[("X25519", 3), ("ChaCha20-Poly1305", 3), ("BLAKE2s", 3)][..]),
-        ("tunnel.wg", "[Interface]\n[Peer]\n", &[("X25519", 2)]),
-        ("client.ovpn", "client\ncipher BF-CBC\ndata-ciphers AES-256-GCM:CHACHA20-POLY1305\ndata-ciphers-fallback AES-128-CBC\nauth SHA1\ntls-version-min 1.2\ntls-cipher ECDHE-RSA-AES128-GCM-SHA256\ntls-ciphersuites TLS_AES_256_GCM_SHA384\ndh params.pem\necdh-curve prime256v1\n<tls-auth>\n-----BEGIN OpenVPN Static key V1-----\nPRIVATE_MARKER\ncipher AES-192-CBC\n-----END OpenVPN Static key V1-----\n</tls-auth>\n", &[("Blowfish-CBC", 2), ("AES-GCM-256", 3), ("ChaCha20-Poly1305", 3), ("AES-CBC-128", 4), ("HMAC-SHA-1", 5), ("TLS", 6), ("RSA", 7), ("SHA-384", 8), ("DH", 9), ("EC-P-256", 10)]),
-        ("server.conf", "port 1194\nncp-ciphers AES-128-GCM:AES-256-GCM\nsecret PRIVATE_MARKER\n", &[("AES-GCM-128",2), ("AES-GCM-256",2)]),
-        ("krb5.conf", "[libdefaults]\npermitted_enctypes = rc4-hmac aes256-cts-hmac-sha384-192\ndefault_tgs_enctypes = aes128-cts\nallow_weak_crypto = false\n", &[("RC4", 2), ("HMAC-MD5", 2), ("AES-256", 2), ("HMAC-SHA-384", 2), ("AES-128", 3), ("HMAC-SHA-1", 3)]),
-        ("kdc.conf", "[realms]\n EXAMPLE = {\n supported_enctypes = arcfour-hmac:normal aes256-cts:normal\n }", &[("RC4", 3), ("AES-256", 3)]),
-    ] {
-        let answer = scan(file, text);
-        for &(name, line) in expected {
-            assert!(places(&answer, name).iter().any(|(_, at)| *at == line), "{file} {name}: {answer}");
-        }
-        if file == "client.ovpn" {
-            assert!(places(&answer, "AES-GCM-256").contains(&("data-ciphers[1]".to_string(),3)));
-            assert!(places(&answer, "ChaCha20-Poly1305").contains(&("data-ciphers[2]".to_string(),3)));
-        }
-        assert!(!names(&answer).contains(&"AES-CBC-192"));
-        assert!(!written(file, text).contains("PRIVATE_MARKER"));
-    }
-    for (file, text) in [
-        ("wg0.conf", "[Interface]\nPrivateKey=PRIVATE_MARKER"),
-        ("a.ovpn", "data-ciphers PRIVATE_MARKER"),
-        ("krb5.conf", "[libdefaults]\nallow_weak_crypto = true"),
-    ] {
-        let answer = scan(file, text);
-        assert_eq!(state(&answer), "not-covered", "{answer}");
-        assert!(names(&answer).is_empty());
-        assert!(!written(file, text).contains("PRIVATE_MARKER"));
     }
 }

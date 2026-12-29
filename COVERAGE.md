@@ -580,6 +580,14 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
+  arrays. An unknown receiver or an argument chosen at run time can leave the call open.
+- Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
+  call. The indices into those arrays are not followed. Ordinary dynamic method
+  names need a relevant argument or a class reference when the receiver is unknown.
+- Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and
+  `clojure.java.shell/sh`, are not read as address or command uses yet. Known
+  cryptographic names in Scala structural method lookups are reported as open.
 - WireGuard configuration with both `[Interface]` and `[Peer]` identifies
   the fixed X25519, ChaCha20-Poly1305 and BLAKE2s suite
   ([WireGuard protocol](https://www.wireguard.com/protocol/)).
@@ -596,14 +604,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   lists. Salt types and MAC truncation are outside this inventory.
   Enabling `allow_weak_crypto` permits choices without selecting any,
   so the report explains this limit. Includes are not followed.
-- Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
-  arrays. An unknown receiver or an argument chosen at run time can leave the call open.
-- Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable
-  call. The indices into those arrays are not followed. Ordinary dynamic method
-  names need a relevant argument or a class reference when the receiver is unknown.
-- Scala's `Source.fromURL` and process operators, and Clojure's `slurp` and
-  `clojure.java.shell/sh`, are not read as address or command uses yet. Known
-  cryptographic names in Scala structural method lookups are reported as open.
 - Files packed inside a program, such as Go's `embed` or assemblies in the
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - A tar that ends exactly between two of its files looks like a whole one,
