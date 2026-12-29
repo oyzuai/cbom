@@ -153,6 +153,49 @@ fn state(answer: &Value) -> &str {
 }
 
 #[test]
+fn linux_kernel_module_requires_first_argument() {
+    let mut bytes = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    // Preserve the instruction boundary with two NOPs and mov $literal,%edi.
+    let pos = bytes
+        .windows(8)
+        .position(|b| b == [0x48, 0xc7, 0xc7, 0, 0, 0, 0, 0xe9])
+        .unwrap();
+    bytes[pos..pos + 3].copy_from_slice(&[0x90, 0x90, 0xbf]);
+    let at = bytes
+        .windows(16)
+        .position(|r| r[..8] == 7u64.to_le_bytes() && r[8..12] == 11u32.to_le_bytes())
+        .unwrap();
+    bytes[at + 8..at + 12].copy_from_slice(&10u32.to_le_bytes()); // R_X86_64_32
+    let answer = scan("kernel-module.ko", &bytes, Limits::default());
+    assert!(answer.to_string().contains("AES-CBC"), "{answer}");
+
+    // REX.B selects r15d. REX.W and operand size overrides change the width.
+    for prefix in [0x41, 0x48, 0x66] {
+        bytes[pos + 1] = prefix;
+        let answer = scan("kernel-module.ko", &bytes, Limits::default());
+        assert!(
+            unread(&answer).contains("Linux kernel algorithm"),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("AES-CBC"), "{answer}");
+        assert!(answer.to_string().contains("HMAC-SHA-256"), "{answer}");
+    }
+}
+
+#[test]
+fn linux_kernel_module_requires_supported_architecture() {
+    let mut bytes = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    bytes[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    let answer = scan("kernel-module.ko", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("Linux kernel algorithm"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("AES-CBC"));
+    assert!(!answer.to_string().contains("HMAC-SHA-256"));
+}
+
+#[test]
 fn linux_kernel_module_invalid_argument_relocation() {
     let mut object = include_bytes!("corpus/built/kernel-module.ko").to_vec();
     // ELF64 RELA addend for the first literal. Its section has no such byte.
