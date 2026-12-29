@@ -622,7 +622,18 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         words().any(|word| word == "random")
             && words().any(|word| names_secret(word.as_bytes(), true))
     };
+    // A caller may pass an enum member to a wrapper in another module
+    // without importing any library itself. Keep calls that inspect .value.
+    let reads_value = || {
+        tokens.windows(2).any(|pair| {
+            pair[1].kind == lexer::Kind::Name
+                && &text[pair[1].start as usize..pair[1].end as usize] == "value"
+                && pair[0].kind == lexer::Kind::Op
+                && &text[pair[0].start as usize..pair[0].end as usize] == "."
+        })
+    };
     let light = !names_cryptography(text)
+        && !reads_value()
         && !words().any(hides)
         && !connections::has_address(text)
         && !draws_secrets();

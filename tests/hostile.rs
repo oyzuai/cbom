@@ -521,6 +521,18 @@ fn a_one_turns_a_setting_on() {
 }
 
 #[test]
+fn vpn_choices_are_bounded() {
+    let text = format!(
+        "data-ciphers {}AES-128-GCM\n",
+        "AES-256-GCM:".repeat(80_000)
+    );
+    let answer = scan("a.ovpn", text.as_bytes(), Limits::default());
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(finds(&answer, "AES-GCM-256"), "{answer}");
+    assert!(!finds(&answer, "AES-GCM-128"), "{answer}");
+}
+
+#[test]
 fn credential_settings_keep_algorithm_names_without_reporting_values() {
     let algorithms = "[signing_key]\nalgorithm = \"RS256\"\n[token]\nalgorithm = \"HS256\"\n[password]\nhash = \"bcrypt\"\n";
     for file in ["credentials.toml", "credentials.ini", "credentials.conf"] {
@@ -3293,6 +3305,18 @@ fn python_files_that_take_everything_from_each_other_end_somewhere() {
         .collect();
     let said = is_cheap("stars.zip", &zip(&files));
     assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn python_wrapper_arguments_stop_at_unknown_values() {
+    let mut program = String::from("import hashlib\nfrom dataclasses import dataclass\n@dataclass\nclass Box:\n kind: str\ndef recur(x):\n if flag: return recur(x)\n return hashlib.new(x.kind)\nrecur(Box('sha256'))\n");
+    for n in 0..512 {
+        program += &format!("recur(Box('private-marker-{n}'))\n");
+    }
+    let answer = scan("wrappers.py", program.as_bytes(), Limits::default());
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+    assert!(!answer.to_string().contains("private-marker"));
 }
 
 #[test]
