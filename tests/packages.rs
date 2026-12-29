@@ -899,3 +899,98 @@ fn what_is_in_a_package_has_its_digest() {
         packs::knows_what_is_inside(&packs::scan(name, &built(name)));
     }
 }
+
+#[test]
+fn package_checksums_name_their_fields_without_printing_digest_values() {
+    let digest = "0123456789abcdef".repeat(2);
+    let names = format!("{digest}  etc/config\n");
+    let control = gzip(&tar(&[("./md5sums", names.as_bytes())]));
+    let deb = ar(&[("debian-binary", b"2.0\n"), ("control.tar.gz", &control)]);
+    let arch = format!("#mtree\n./a type=file md5digest={digest} sha256digest={digest}{digest}\n");
+    let arch = tar(&[(".MTREE", &gzip(arch.as_bytes()))]);
+    let apk = [
+        entry(
+            "pax",
+            b'x',
+            &made::line("APK-TOOLS.checksum.SHA1", &"1".repeat(40)),
+        ),
+        entry("usr/a", b'0', b"hello"),
+        END.to_vec(),
+    ]
+    .concat();
+    let check = |name: &str, data: &[u8], algorithm: &str, field: &str| {
+        let answer = scan(name, data);
+        let items = answer["findings"]["cryptography"].as_array().unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|i| i["name"] == algorithm && i["occurrences"].to_string().contains(field)),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains(&digest));
+    };
+    check("a.deb", &deb, "MD5", "damage detection only");
+    check("a.pkg.tar", &arch, "MD5", ".MTREE");
+    check("a.pkg.tar", &arch, "SHA-256", "sha256digest");
+    check(
+        "a.apk",
+        &gzip(&apk),
+        "SHA-1",
+        "usr/a (attribute APK-TOOLS.checksum.SHA1)",
+    );
+    for field in [
+        "SHA256HEADER",
+        "FILEDIGESTS",
+        "PAYLOADDIGEST",
+        "PAYLOADDIGESTALT",
+    ] {
+        check("a.rpm", &built("planted.rpm"), "SHA-256", field);
+    }
+    let bad = header(&[(1035, 8, 1, b"bad\0")]);
+    is_reported("a.rpm", &rpm(&header(&[]), &bad, &last()), "FILEDIGESTS");
+    is_reported(
+        "a.pkg.tar",
+        &tar(&[(".MTREE", b"#mtree\n./a sha256digest=bad\n")]),
+        "checksum",
+    );
+}
+
+#[test]
+fn ima_and_evm_hashes_are_read_from_binary_attributes() {
+    let headers = [
+        made::line(
+            "SCHILY.xattr.security.ima",
+            &format!("\x01{}", "a".repeat(20)),
+        ),
+        made::line(
+            "LIBARCHIVE.xattr.security.ima",
+            "BAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+        ),
+        made::line(
+            "SCHILY.xattr.security.evm",
+            &format!("\x02{}", "c".repeat(20)),
+        ),
+    ]
+    .concat();
+    let data = [
+        entry("pax", b'x', &headers),
+        entry("etc/a", b'0', b"hello"),
+        END.to_vec(),
+    ]
+    .concat();
+    let answer = scan("a.tar", &data);
+    for (name, field) in [
+        ("SHA-1", "security.ima"),
+        ("SHA-256", "security.ima"),
+        ("HMAC-SHA-1", "security.evm"),
+    ] {
+        assert!(
+            answer["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["name"] == name && i["occurrences"].to_string().contains(field)),
+            "{answer}"
+        );
+    }
+}

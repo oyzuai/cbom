@@ -568,7 +568,6 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   `none` or `optional_no_ca`, is written (#46).
 - In C and C++ source, a call can still look like a declaration when a macro
   supplies the braces and there is no visible return statement.
-- The sums that packages keep of their files aren't told (#32).
 
 ## Known limits
 
@@ -671,9 +670,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and
   a small private key fits in once it is packed. Nor is anything found that was
   cut into pieces of up to 21 bytes, or written as a text of its own kind.
-- The sums that packages keep of their files, such as `md5sums` in a deb and the
-  digests in the headers of an rpm, are cryptography in use that isn't listed. So
-  are the sums of files that Linux keeps in their attributes.
+- Package checksum inventory covers Debian md5sums, RPM header, payload and file
+  digests, Arch .MTREE and Alpine PAX checksums, plus Linux IMA and EVM attributes.
+  The reader records the algorithm without verifying the checksum or establishing trust.
 - Times, sums, numbers and names that a file system, an image or a compressed file
   has of its parts are not files, and nothing says that they weren't read. None
   is longer than 32 bytes but for the names. A disk with many files has many of

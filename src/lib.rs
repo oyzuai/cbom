@@ -387,6 +387,9 @@ pub trait Detector {
     fn file(&mut self, _file: &File) -> Look {
         Err("nothing here can read it".into())
     }
+    /// A digest named by package or file-system metadata. The walk reports
+    /// the field and its algorithm, never the stored digest.
+    fn checksum(&mut self, _path: &str, _algorithm: &str, _purpose: &str) {}
     /// The walk couldn't open this one.
     fn unread(&mut self, path: &str, reason: &str);
     /// The walk couldn't open this one and has a fixed reason.

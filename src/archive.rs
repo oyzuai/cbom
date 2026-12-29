@@ -336,14 +336,18 @@ fn attributes(mut text: &[u8], about: &mut About) -> io::Result<()> {
             about.size = Some(stated.and_then(|s| s.parse().ok()).ok_or_else(damaged)?);
         } else if line.starts_with(b"GNU.sparse.") {
             about.holes = true;
-        } else if line.starts_with(b"SCHILY.xattr.") || line.starts_with(b"LIBARCHIVE.xattr.") {
+        } else if line.starts_with(b"SCHILY.xattr.")
+            || line.starts_with(b"LIBARCHIVE.xattr.")
+            || line.starts_with(b"APK-TOOLS.checksum.")
+        {
             about.kept += length;
             if about.kept > MAX_ATTRIBUTES as usize {
                 return Err(damaged());
             }
             let equal = line.iter().position(|b| *b == b'=').ok_or_else(damaged)?;
             let (key, value) = (&line[..equal], &line[equal + 1..]);
-            let pair = if let Some(key) = key.strip_prefix(b"SCHILY.xattr.") {
+            let pair = if !key.starts_with(b"LIBARCHIVE.xattr.") {
+                let key = key.strip_prefix(b"SCHILY.xattr.").unwrap_or(key);
                 (
                     String::from_utf8_lossy(key).into_owned(),
                     Some(value.to_vec()),

@@ -14983,3 +14983,14 @@ fn native_parameter_context() {
     );
     assert!(!finds(&a, "ML-DSA") && !finds(&a, "ML-KEM"), "{a}");
 }
+
+#[test]
+fn package_checksum_entries_have_a_limit() {
+    let mut data = b"#mtree\n".to_vec();
+    data.extend(b"./a type=file\n".repeat(1_000_000));
+    let answer = scan(".MTREE", &data, Limits::default());
+    assert!(
+        unread(&answer).contains("too many package checksum entries"),
+        "{answer}"
+    );
+}

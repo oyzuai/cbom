@@ -62,6 +62,8 @@ impl Meter {
 
 /// Where the files of a package go.
 pub trait Out {
+    /// A package or file-system digest, identified by its metadata field.
+    fn checksum(&mut self, name: &str, algorithm: &'static str, purpose: &'static str);
     /// A file in it, with its name from the top of the package on.
     fn file(&mut self, name: &str, content: &mut dyn Read);
     /// Unused space in a tree, which may hold entries that were moved or deleted.
@@ -126,6 +128,7 @@ pub(crate) fn show_attribute(file: &str, name: &str, value: Vec<u8>, out: &mut d
     match attribute::<()>(name, value) {
         tree::Node::Unread(reason) => out.missed(&path, reason),
         tree::Node::Bytes(bytes) => out.file(&path, &mut &bytes[..]),
+        tree::Node::Checksum(algorithm, purpose) => out.checksum(&path, algorithm, purpose),
         _ => {}
     }
 }
@@ -139,8 +142,26 @@ fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
         ("security.ima", [3 | 6, ..]) | ("security.evm", [3 | 5, ..]) => {
             tree::Node::Unread(SIGNATURE)
         }
-        ("security.ima", [1 | 4, ..]) if value.len() <= 2 + 64 => tree::Node::Nothing,
-        ("security.evm", [2, ..]) if value.len() == 1 + 20 => tree::Node::Nothing,
+        ("security.ima", [1 | 4, ..]) if value.len() <= 2 + 64 => match ima(&value) {
+            Some(algorithm) => tree::Node::Checksum(algorithm, "Linux IMA file digest"),
+            None => tree::Node::Unread(BAD_SUM),
+        },
+        ("security.evm", [2, ..]) if value.len() == 1 + 20 => {
+            tree::Node::Checksum("HMAC-SHA-1", "Linux EVM metadata authentication")
+        }
+        (key, bytes) if key.starts_with("APK-TOOLS.checksum.") => {
+            let algorithm = match key {
+                "APK-TOOLS.checksum.SHA1" => Some(("SHA-1", 40)),
+                "APK-TOOLS.checksum.SHA256" => Some(("SHA-256", 64)),
+                _ => None,
+            };
+            match algorithm {
+                Some((algorithm, size)) if hex_sum(bytes, size) => {
+                    tree::Node::Checksum(algorithm, "Alpine file checksum")
+                }
+                _ => tree::Node::Unread(BAD_SUM),
+            }
+        }
         // Of a program that has no place for one in itself.
         ("com.apple.cs.CodeSignature", _) => tree::Node::Unread(SIGNATURE),
         // How the Finder shows it, and where.
@@ -150,6 +171,47 @@ fn attribute<F>(name: &str, value: Vec<u8>) -> tree::Node<F> {
             tree::Node::Nothing
         }
         _ => tree::Node::Bytes(value),
+    }
+}
+
+const BAD_SUM: &str = "has an unknown or malformed checksum";
+
+fn hex_sum(bytes: &[u8], digits: usize) -> bool {
+    bytes.len() == digits && bytes.iter().all(u8::is_ascii_hexdigit)
+}
+
+/// Linux security/integrity/ima/ima_appraise.c and uapi/linux/hash_info.h.
+/// A legacy MD5 value can be padded to the length of a SHA-1 digest.
+fn ima(value: &[u8]) -> Option<&'static str> {
+    match value {
+        [1, hash @ ..] if hash.len() == 16 || hash.len() == 20 && hash.ends_with(&[0; 4]) => {
+            Some("MD5")
+        }
+        [1, hash @ ..] if hash.len() == 20 => Some("SHA-1"),
+        [4, id, hash @ ..] => {
+            let (name, size) = match id {
+                0 => ("MD4", 16),
+                1 => ("MD5", 16),
+                2 => ("SHA-1", 20),
+                3 => ("RIPEMD-160", 20),
+                4 => ("SHA-256", 32),
+                5 => ("SHA-384", 48),
+                6 => ("SHA-512", 64),
+                7 => ("SHA-224", 28),
+                8 => ("RIPEMD-128", 16),
+                9 => ("RIPEMD-256", 32),
+                10 => ("RIPEMD-320", 40),
+                13 => ("Whirlpool", 64),
+                16 => ("Tiger", 24),
+                17 => ("SM3", 32),
+                20 => ("SHA3-256", 32),
+                21 => ("SHA3-384", 48),
+                22 => ("SHA3-512", 64),
+                _ => return None,
+            };
+            (hash.len() == size).then_some(name)
+        }
+        _ => None,
     }
 }
 

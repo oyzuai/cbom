@@ -438,6 +438,23 @@ impl<'w, 'a, 'b> Files<'w, 'a, 'b> {
 }
 
 impl unpack::Out for Files<'_, '_, '_> {
+    fn checksum(&mut self, name: &str, algorithm: &'static str, purpose: &'static str) {
+        let work = PACKED + self.path.len() + name.len();
+        if self.walk.budget.unpack(work).is_none() {
+            return self.missed(name, SPENT);
+        }
+        let path = within(self.path, name);
+        self.walk.detectors.each(|detector| {
+            if catch_unwind(AssertUnwindSafe(|| {
+                detector.checksum(&path, algorithm, purpose)
+            }))
+            .is_err()
+            {
+                detector.unread_fixed(&path, BROKE);
+            }
+        });
+    }
+
     fn file(&mut self, name: &str, content: &mut dyn Read) {
         let work = PACKED + self.path.len() + name.len();
         match self.walk.budget.unpack(work) {

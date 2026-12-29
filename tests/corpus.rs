@@ -2139,7 +2139,6 @@ the lists under the table say what is known to go wrong.
          \x20 `none` or `optional_no_ca`, is written (#46).\n\
          - In C and C++ source, a call can still look like a declaration when a macro\n\
          \x20 supplies the braces and there is no visible return statement.\n\
-         - The sums that packages keep of their files aren't told (#32).\n\
          \n\
          ## Known limits\n\
          \n\
@@ -2241,9 +2240,9 @@ the lists under the table say what is known to go wrong.
          \x20 for it. That is 256 bytes with RSA of 2,048 bits and up to 1,024 with 8,192, and\n\
          \x20 a small private key fits in once it is packed. Nor is anything found that was\n\
          \x20 cut into pieces of up to 21 bytes, or written as a text of its own kind.\n\
-         - The sums that packages keep of their files, such as `md5sums` in a deb and the\n\
-         \x20 digests in the headers of an rpm, are cryptography in use that isn't listed. So\n\
-         \x20 are the sums of files that Linux keeps in their attributes.\n\
+         - Package checksum inventory covers Debian md5sums, RPM header, payload and file\n\
+         \x20 digests, Arch .MTREE and Alpine PAX checksums, plus Linux IMA and EVM attributes.\n\
+         \x20 The reader records the algorithm without verifying the checksum or establishing trust.\n\
          - Times, sums, numbers and names that a file system, an image or a compressed file\n\
          \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
          \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
