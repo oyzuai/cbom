@@ -3855,7 +3855,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return self.call(&owner, name, types, line);
             }
         }
-        self.arguments(&[]);
+        let given = self.arguments(&[]);
+        self.unread_option_arguments(&given);
         Value::unknown()
     }
 
@@ -4084,7 +4085,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let gives = match is_method {
             // `keys.Select(SHA256.HashData)`
             true => {
-                self.known(known, text, &given, line);
+                if super::identity_hasher(ty.space, ty.name, text) {
+                    if let Some(reader) = &mut self.reader {
+                        reader.into.missed(
+                            &reader.place.location,
+                            ".NET has an Identity method reference whose invocation is not known",
+                        );
+                    }
+                } else {
+                    self.known(known, text, &given, line);
+                }
                 Type::unknown()
             }
             false => self.known(known, &gets, &given, line),
@@ -4231,6 +4241,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 ..value
             };
         }
+        self.unread_option_arguments(&given);
         if of.arguments.is_empty() {
             self.untold(of, text, line);
         }
@@ -4260,6 +4271,23 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         Value {
             from: From::open().told(noted),
             ..Value::of(of)
+        }
+    }
+
+    fn unread_option_arguments(&mut self, given: &Given) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        if given.values.iter().any(|value| {
+            self.all.known(&value.of).is_some_and(|kind| {
+                let ty = &API.types[kind];
+                super::identity_type(ty.space, ty.name, b"PasswordHasherOptions")
+            })
+        }) {
+            reader.into.missed(
+                &reader.place.location,
+                "passes Identity password options to a call the reader cannot follow",
+            );
         }
     }
 

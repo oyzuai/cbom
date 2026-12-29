@@ -1288,9 +1288,13 @@ fn key_derivation(member: &Member) -> bool {
 
 fn identity_password(member: &Member) -> bool {
     let (space, kind, method) = (&*member.namespace, &*member.kind, &*member.name);
+    identity_hasher(space, kind, method)
+        || identity_type(space, kind, b"PasswordHasherOptions") && method == "set_IterationCount"
+}
+
+fn identity_hasher(space: &str, kind: &str, method: &str) -> bool {
     identity_type(space, kind, b"PasswordHasher`1")
         && matches!(method, ".ctor" | "HashPassword" | "VerifyHashedPassword")
-        || identity_type(space, kind, b"PasswordHasherOptions") && method == "set_IterationCount"
 }
 
 fn framework_password(member: &Member) -> Option<Algorithm> {
