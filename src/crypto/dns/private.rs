@@ -1,9 +1,7 @@
 //! BIND DNSSEC private-key format.
 
 use super::{
-    algorithm, found, missed, place,
-    zone::{base64_len, signature_names},
-    Cryptography, File, SPENT,
+    algorithm, bind, found, missed, place, zone::signature_names, Cryptography, File, SPENT,
 };
 use crate::crypto::{algorithms::size, material};
 
@@ -39,6 +37,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
         );
     }
     let mut code = None;
+    let mut tsig = false;
     let mut modulus = None;
     let mut line = 1;
     let mut repeated = false;
@@ -69,6 +68,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 .and_then(|n| n.parse::<u8>().ok());
             if line == 1 {
                 code = number;
+                tsig = matches!(code, Some(157 | 161..=165));
                 line = index;
             } else {
                 repeated = true;
@@ -85,9 +85,9 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                                 .iter()
                                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_ /".contains(byte))
                     }))
-        } else if rsa_field != 0 || material_tag(tag) {
+        } else if rsa_field != 0 || material_tag(tag, tsig) {
             has_material = true;
-            let length = value_len(value);
+            let length = bind::base64_len(value);
             if rsa_field != 0 && length.is_some() {
                 repeated |= rsa_fields & rsa_field != 0;
                 rsa_fields |= rsa_field;
@@ -102,7 +102,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 secret = Some(secret.is_none() && length.is_some());
             } else if word!(tag, b"Bits") {
                 repeated |= bits.is_some();
-                bits.get_or_insert(length == Some(2));
+                bits = Some(bits.is_none() && length == Some(2));
             } else if word!(tag, b"Private_value(x)") {
                 legacy_private |= length.is_some();
             } else if word!(tag, b"GostAsn1", b"Gost12Asn1") && length.is_some() {
@@ -142,7 +142,6 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     if file.budget.is_spent() {
         into.missed(file.path, SPENT);
     }
-    let tsig = matches!(code, Some(157 | 161..=165));
     if whole || line != 1 || has_material || external.is_some() {
         let reference = match external {
             Some(true) => {
@@ -197,10 +196,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
             let Some((tag, value)) = field(row) else {
                 continue;
             };
-            if rsa_field(tag) != 0
-                || word!(tag, b"External")
-                || material_tag(tag) && (tsig || !word!(tag, b"Key", b"Bits"))
-            {
+            if rsa_field(tag) != 0 || word!(tag, b"External") || material_tag(tag, tsig) {
                 let from = row.len() - value.len();
                 row[from..].fill(b' ');
             }
@@ -214,15 +210,6 @@ fn field(row: &[u8]) -> Option<(&str, &[u8])> {
     let colon = row.iter().position(|&byte| byte == b':')?;
     let tag = std::str::from_utf8(row[..colon].trim_ascii()).ok()?;
     Some((tag, &row[colon + 1..]))
-}
-
-fn value_len(value: &[u8]) -> Option<usize> {
-    base64_len(
-        value
-            .iter()
-            .copied()
-            .filter(|byte| !byte.is_ascii_whitespace()),
-    )
 }
 
 fn rsa_field(tag: &str) -> u8 {
@@ -239,12 +226,10 @@ fn rsa_field(tag: &str) -> u8 {
     }
 }
 
-fn material_tag(tag: &str) -> bool {
+fn material_tag(tag: &str, tsig: bool) -> bool {
     word!(
         tag,
         b"PrivateKey",
-        b"Key",
-        b"Bits",
         b"GostAsn1",
         b"Gost12Asn1",
         b"Engine",
@@ -255,7 +240,7 @@ fn material_tag(tag: &str) -> bool {
         b"Private_value(x)",
         b"Public_value(y)",
         b"Generator(g)"
-    )
+    ) || tsig && word!(tag, b"Key", b"Bits")
 }
 
 fn metadata(tag: &str, value: &[u8]) -> bool {
