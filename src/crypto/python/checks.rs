@@ -112,7 +112,7 @@ impl Program<'_> {
                 Pass::Name(name) if self.names.text(*name) == wanted => {
                     out.push(self.terms(module, *value));
                 }
-                Pass::Spread => {
+                Pass::Spread | Pass::Keywords => {
                     let spread = self.terms(module, *value);
                     out.extend(self.in_dictionary(&spread, wanted));
                 }

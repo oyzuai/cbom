@@ -3028,6 +3028,18 @@ fn damaged_python() {
     }
 }
 
+#[test]
+fn hash_security_declarations_bound_repeated_keywords() {
+    let mut text = String::from("import hashlib\noptions = {'usedforsecurity': False,");
+    for i in 0..1500 {
+        text.push_str(&format!("'k{i}': 'PRIVATE_MARKER',"));
+    }
+    text.push_str("}\n");
+    text.push_str(&"hashlib.md5(**options)\n".repeat(2000));
+    let answer = is_cheap("many.py", text.as_bytes());
+    assert!(!answer.contains("PRIVATE_MARKER"));
+}
+
 /// Programs of a few MiB in which a lot can stand for a lot.
 #[test]
 fn a_small_python_program_cannot_take_forever() {
