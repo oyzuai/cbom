@@ -520,6 +520,8 @@ fn newer_signature_names_need_full_names_or_signature_context() {
             "id-hash-slh-dsa-sha2-128s-with-sha256",
             "HashSLH-DSA-SHA2-128s",
         ),
+        ("SPHINCS+", "SPHINCS+"),
+        ("sphincsplus", "SPHINCS+"),
         ("sphincs-sha2-128f-simple", "SPHINCS+-SHA2-128f-simple"),
         ("SPHINCS+_SHAKE_256s_robust", "SPHINCS+-SHAKE-256s-robust"),
         (
@@ -577,6 +579,8 @@ fn newer_signature_names_need_full_names_or_signature_context() {
     setting_result("labels.yaml", labels, &[], &[]);
     for value in [
         "SLH-DSA-SHA2-128x",
+        "SPHINCS",
+        "sPhInCs",
         "SPHINCS+-SHAKE-128s-unknown",
         "XMSS-unknown",
         "LMS_SHA256_M32_H8",
