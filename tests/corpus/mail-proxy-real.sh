@@ -36,7 +36,13 @@ import sys
 import tarfile
 
 sys.path.insert(0, sys.argv[1])
-from mail_proxy_report import caddyfile_input, coverage_reduced, read_report, validate_caddy_fixtures
+from mail_proxy_report import (
+    caddyfile_input,
+    coverage_reduced,
+    missing_unread_locations,
+    read_report,
+    validate_caddy_fixtures,
+)
 
 work, after = map(Path, sys.argv[2:])
 before = work / "before"
@@ -97,17 +103,44 @@ expected_partial = {
     "site_address_wss_invalid_port",
     "site_address_wss_scheme",
 }
+# These adapter fixtures configure automatic HTTPS without a finding at the option itself.
+resolved_fixture_locations = {
+    ("caddy", "auto_https_disable_redirects.caddyfile"): {(2, "auto_https")},
+    ("caddy", "auto_https_ignore_loaded_certs.caddyfile"): {(2, "auto_https")},
+    ("caddy", "auto_https_off.caddyfile"): {(2, "auto_https")},
+}
+resolved_settings = {
+    "caddy": {"ech", "forward_proxy_url", "network_proxy", "tls_curves"},
+    "postfix": {
+        prefix + option
+        for prefix in (
+            "smtp_tls_", "smtpd_tls_", "lmtp_tls_", "postscreen_tls_", "tlsproxy_tls_", "tlsproxy_client_"
+        )
+        for option in ("security_level", "protocols", "mandatory_protocols", "fingerprint_digest", "wrappermode")
+    },
+    "stunnel": {"fips", "provider", "securitylevel", "sslversion", "sslversionmin", "sslversionmax"},
+}
 failures = []
 totals = Counter()
 for path in sorted(inputs):
-    old_state, old_names, old_places, _ = report(before, path)
+    old_state, old_names, old_places, old_unread = report(before, path)
     state, names, places, unread = report(after, path)
     lost = len(old_names - names) + len(old_places - places)
-    print(f"{path.relative_to(work)}: {len(old_names)} -> {len(names)} findings, {old_state} -> {state}, {lost} lost")
-    totals[path.parent.name] += 1
-    expected = path.parent.name == "caddy" and path.stem in expected_partial
-    if lost or (coverage_reduced(old_state, state) and not expected):
-        failures.append(path.relative_to(work))
+    fixture = path.relative_to(work)
+    program = path.parent.name
+    allowed = resolved_fixture_locations.get((program, path.name), set()) | {
+        (line, symbol)
+        for _, line, symbol, _ in places - old_places
+        if line and symbol and symbol.lower() in resolved_settings[program]
+    }
+    missing = missing_unread_locations(path.name, old_unread, unread, allowed)
+    print(f"{fixture}: {len(old_names)} -> {len(names)} findings, {old_state} -> {state}, {lost} lost")
+    for line, setting in sorted(missing):
+        print(f"{fixture}:{line}: missing coverage reason {setting}")
+    totals[program] += 1
+    expected = program == "caddy" and path.stem in expected_partial
+    if lost or missing or (coverage_reduced(old_state, state) and not expected):
+        failures.append(fixture)
     if path == main and (
         state != "partial"
         or ("TLS", "asset", "protocol") not in names

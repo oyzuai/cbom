@@ -20,6 +20,29 @@ class MailProxyReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_caddy_fixtures([])
 
+    def test_unread_locations_must_remain_or_be_resolved(self):
+        from mail_proxy_report import missing_unread_locations
+
+        first = [
+            "2 times, such as in sample.conf:3 (option): is not read",
+            "sample.conf:7 (other): is not read",
+        ]
+        second = ["sample.conf:3 (option): has an unresolved value"]
+        self.assertEqual(missing_unread_locations("sample.conf", first, second), {(7, "other")})
+        self.assertEqual(missing_unread_locations("sample.conf", first, second, {(7, "other")}), set())
+        self.assertEqual(
+            missing_unread_locations("sample.conf", first, ["sample.conf:3 (different): is not read"]),
+            {(3, "option"), (7, "other")},
+        )
+        self.assertEqual(
+            missing_unread_locations(
+                "sample.conf",
+                ["sample.conf: file is incomplete", "sample.conf:2: content is unresolved"],
+                ["sample.conf: another file-level reason"],
+            ),
+            {(2, "")},
+        )
+
     def test_artifact_coverage_and_evidence(self):
         bill = {
             "metadata": {"tools": {"components": []}},

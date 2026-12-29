@@ -50,3 +50,23 @@ def read_report(bill):
 def coverage_reduced(before, after):
     rank = {"not-covered": 0, "partial": 1, "covered": 2}
     return rank[after] < rank[before]
+
+
+def unread_locations(filename, reasons):
+    # A grouped reason exposes its representative location.
+    located = re.compile(
+        rf"^(?:\d+ times, such as in )?{re.escape(filename)}"
+        r"(?::(\d+))?(?: \((.*?)\))?: "
+    )
+    locations = set()
+    for reason in reasons:
+        match = located.match(reason)
+        if match:
+            locations.add((int(match[1] or 0), match[2] or ""))
+        else:
+            locations.add((0, reason))
+    return locations
+
+
+def missing_unread_locations(filename, before, after, allowed=()):
+    return unread_locations(filename, before).difference(unread_locations(filename, after), allowed)
