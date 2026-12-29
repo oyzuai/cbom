@@ -556,6 +556,29 @@ fn an_archive_cannot_hide_a_file_behind_a_stream() {
     assert!(!unread(&scan("a.7z", &filled)).contains("(behind"));
 }
 
+#[test]
+fn a_damaged_folder_does_not_hide_the_next_one() {
+    let size = long(CERTIFICATE.len() as u64);
+    let all = [b"x", CERTIFICATE].concat();
+    // A short copy stream, then a decoder with missing settings. Both fail
+    // before the second file of the first folder can be read.
+    for step in [&[1, 0][..], &[1, 0x21]] {
+        let list = [
+            &[1, 4, 6, 0, 2, 9, 1][..],
+            &size,
+            &[0, 7, 11, 2, 0, 1],
+            step,
+            &[1, 1, 0, 12, 5],
+            &size,
+            &[0, 8, 13, 2, 1, 9, 3, 0, 0, 5, 3, 0, 0],
+        ];
+        let archive = seven(&all, &list.concat());
+        is_reported("a.7z", &archive, "(folder 1)");
+        is_reported("a.7z", &archive, "(file 2)");
+        is_shown("a.7z", &archive, "a.7z!/(file 3)");
+    }
+}
+
 /// The rest of a damaged file is skipped, and some decoders never end when they are
 /// asked again after they failed.
 #[test]

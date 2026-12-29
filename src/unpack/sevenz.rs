@@ -459,13 +459,26 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     let mut names = names.into_iter().filter(|entry| entry.has_content);
     let mut first = 0;
     for (index, files) in streams.files.iter().enumerate() {
-        let mut content = opened(disk, &streams, index, first, &mut room, out)?;
+        // Each folder starts at its own packed offset. Keep consuming its names
+        // after a failure so the next folder still gets the right files.
+        let failed = |out: &mut dyn Out| -> io::Result<_> {
+            out.pay(1)?; // An exhausted global budget still stops the archive.
+            out.missed(&format!("(folder {})", index + 1), "is damaged");
+            Ok("is in a damaged folder")
+        };
+        let mut content = match opened(disk, &streams, index, first, &mut room, out) {
+            Ok(content) => content,
+            Err(_) => Err(failed(out)?),
+        };
         first += streams.folders[index].packed.len();
         if files.is_empty() {
             match &mut content {
                 Ok(content) => {
                     out.file("(file without a name)", content);
-                    layers::drain(content, &meter)?;
+                    if layers::drain(content, &meter).is_err() {
+                        failed(out)?;
+                        continue;
+                    }
                 }
                 Err(reason) => out.missed("(file without a name)", reason),
             }
@@ -475,17 +488,25 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                 || ("(file without a name)".into(), false),
                 |entry| (entry.name, entry.is_link),
             );
-            match &mut content {
-                Ok(content) => {
-                    let mut file = Exactly(content, *size);
-                    match is_link {
-                        true => super::link(&name, &mut file, out)?,
-                        false => out.file(&name, &mut file),
-                    }
-                    // Whoever got it may have had enough.
-                    io::copy(&mut file, &mut io::sink())?;
+            let stream = match &mut content {
+                Ok(stream) => stream,
+                Err(reason) => {
+                    out.missed(&name, reason);
+                    continue;
                 }
-                Err(reason) => out.missed(&name, reason),
+            };
+            let mut file = Exactly(stream, *size);
+            let read = if is_link {
+                super::link(&name, &mut file, out)
+            } else {
+                out.file(&name, &mut file);
+                Ok(())
+            };
+            // Whoever got it may have had enough.
+            if read.is_err() || io::copy(&mut file, &mut io::sink()).is_err() {
+                let reason = failed(out)?;
+                out.missed(&name, reason);
+                content = Err(reason);
             }
         }
         if let Ok(content) = content {
