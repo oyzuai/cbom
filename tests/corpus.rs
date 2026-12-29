@@ -2270,9 +2270,11 @@ the lists under the table say what is known to go wrong.
          \x20 library for it, is recognised only in native code, by the names of its\n\
          \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\
          - Code sections can supply nearby fixed numbers through A32 MOVW and MOVT,\n\
-         \x20 MIPS32 LUI and ORI, PowerPC32 LIS and ORI, and RISC-V LUI and ADDI or\n\
-         \x20 RV64 ADDIW. The pairs must be adjacent except for a MIPS return with\n\
-         \x20 an ORI delay slot. Thumb and arbitrary register flows are not followed.\n\
+         \x20 MIPS32 LUI and ORI or ADDIU, PowerPC32 LIS and ORI or ADDIS and ADDI,\n\
+         \x20 and RISC-V LUI and ADDI or RV64 ADDIW. The second part must be within\n\
+         \x20 eight instructions. Only known independent writes, compressed stores\n\
+         \x20 and the MIPS return delay slot are followed. Thumb and arbitrary\n\
+         \x20 register flows are not read.\n\
          \x20 Shared stream constants alone cannot distinguish ChaCha20 from Salsa20.\n\
          - Of WebAssembly only names, fixed numbers and tables are told, and always that\n\
          \x20 there can be more. A module in a script is found in base64, hex, a list of\n\

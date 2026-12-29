@@ -11080,6 +11080,93 @@ fn a_small_program_cannot_ask_for_much_work() {
     }
 }
 
+/// GCC 14 -O2, storing the first four RFC 1321 round constants to volatile
+/// unsigned words. Interleaving, endianness and instruction widths vary.
+#[test]
+fn split_constants_survive_independent_register_writes() {
+    // Reuse the four ELF objects, replacing only their 48-byte .text sections.
+    let tells = |template: &[u8], offset: usize, code: &[u8]| {
+        let mut bytes = template.to_vec();
+        bytes[offset..offset + 48].fill(0);
+        bytes[offset..offset + code.len()].copy_from_slice(code);
+        names(&scan("program.o", &bytes, Limits::default()))
+            .iter()
+            .any(|s| s == "MD5")
+    };
+    let arm = [
+        0xe30a3478u32,
+        0xe34d376a,
+        0xe30b1756,
+        0xe34e18c7,
+        0xe5803000,
+        0xe30720db,
+        0xe3422420,
+        0xe5801004,
+        0xe30c3eee,
+        0xe34c31bd,
+    ];
+    let mips = [
+        0x3c02d76au32,
+        0x3442a478,
+        0xac820000,
+        0x3c02e8c7,
+        0x3442b756,
+        0xac820004,
+        0x3c022420,
+        0x244270db,
+        0xac820008,
+        0x3c02c1bd,
+        0x3442ceee,
+    ];
+    let power = [
+        0x3ce0d76au32,
+        0x3d00e8c7,
+        0x3d402420,
+        0x3d20c1bd,
+        0x60e7a478,
+        0x6108b756,
+        0x614a70db,
+        0x6129ceee,
+    ];
+    let riscv = [
+        0xa7b7u16, 0xd76a, 0x8713, 0x4787, 0xb7b7, 0xe8c7, 0xc118, 0x8793, 0x7567, 0x7737, 0x2420,
+        0xc15c, 0x0713, 0x0db7, 0xd7b7, 0xc1bd, 0xc518, 0x8793, 0xeee7,
+    ];
+    let rv = include_bytes!("made/immediates/RISCV.o");
+    let mut moved = riscv.to_vec();
+    moved.insert(2, 0x855a); // c.mv a0,s6 preserves a5.
+    let bytes = |words: &[u16]| {
+        words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    assert!(tells(rv, 64, &bytes(&moved)));
+    moved[2] = 0x87da; // c.mv a5,s6 overwrites it.
+    assert!(!tells(rv, 64, &bytes(&moved)));
+    for (template, offset, code) in [
+        (
+            include_bytes!("made/immediates/ARM.o").as_slice(),
+            52,
+            arm.map(u32::to_le_bytes).concat(),
+        ),
+        (
+            include_bytes!("made/immediates/Mips.o").as_slice(),
+            64,
+            mips.map(u32::to_be_bytes).concat(),
+        ),
+        (
+            include_bytes!("made/immediates/PowerPC.o").as_slice(),
+            52,
+            power.map(u32::to_be_bytes).concat(),
+        ),
+        (rv.as_slice(), 64, bytes(&riscv)),
+    ] {
+        assert!(tells(template, offset, &code));
+        assert!(!tells(template, offset, &code[..code.len() - 4]));
+    }
+}
+
 #[test]
 fn what_a_program_brings_itself_is_found_or_said_to_be_unknown() {
     let nameless = "has code of its own";
