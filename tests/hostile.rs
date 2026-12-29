@@ -15132,3 +15132,49 @@ fn native_client_options_need_clear_evidence() {
         "{answer}"
     );
 }
+
+#[test]
+fn zig_aliases_need_real_imports_and_known_members() {
+    let source = br#"
+const std = @import("std");
+const c = std.crypto;
+const tls = c.tls;
+const H: type = c.hash.sha2.Sha512;
+const d = c.dh.X25519;
+const ssl = @cImport({ @cInclude("openssl/evp.h"); });
+fn f() void {
+    H.hash(data, &out, .{});
+    _ = tls.Client.init(reader, writer, opts);
+    _ = tls.@"PRIVATE_MARKER"();
+    _ = d.KeyPair.generate(io);
+    _ = ssl.EVP_sha256();
+    var client: std.http.Client = .{ .allocator = a };
+    _ = client.fetch(.{ .location = .{ .url = "https://example.invalid/PRIVATE_MARKER" } });
+    _ = @field(c.hash, name);
+}
+"#;
+    let a = scan("wrapper.zig", source, Limits::default());
+    for name in ["TLS", "X25519", "SHA-256", "SHA-512"] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert_ne!(state(&a), "covered", "{a}");
+    assert!(!a.to_string().contains("PRIVATE_MARKER"));
+    for source in [
+        r#"const std = @import("mine"); const h = std.crypto.hash.Md5; fn f() void { h.hash(data); }"#,
+        r#"const msg = "std.crypto.hash.Md5.hash(data)"; // @import("std").crypto.hash.Md5.hash(data)"#,
+        r#"const std = @import("std"); const unused = std.crypto.hash.Md5;"#,
+    ] {
+        let a = scan("empty.zig", source.as_bytes(), Limits::default());
+        assert!(!finds(&a, "MD5"), "{a}");
+    }
+    let many = "const a = @import(\"std\").crypto;\n".repeat(5000);
+    let a = scan(
+        "many.zig",
+        many.as_bytes(),
+        Limits {
+            work: 100_000,
+            ..Limits::default()
+        },
+    );
+    assert_ne!(state(&a), "covered", "{a}");
+}
