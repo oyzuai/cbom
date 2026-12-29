@@ -1304,3 +1304,20 @@ fn python_wrapper_arguments_cross_modules() {
     ]);
     assert_eq!(used(&answer), BTreeSet::from(["SHA-256"]), "{answer}");
 }
+
+#[test]
+fn python_wrapper_string_enums_keep_string_operations() {
+    for base in ["enum.StrEnum", "str, enum.Enum"] {
+        for (value, expr) in [
+            ("SHA256", "kind.lower()"),
+            ("sha256", "kind.upper()"),
+            (" sha256 ", "kind.strip()"),
+            ("sha", "kind + '256'"),
+            ("SHA256", "kind.value.lower()"),
+        ] {
+            let program=format!("import enum\nimport hashlib\nclass Kind({base}):\n A = '{value}'\ndef digest(kind):\n return hashlib.new({expr})\ndigest(Kind.A)\n");
+            is(&program, &["SHA-256"]);
+        }
+    }
+    is_open("import enum\nimport hashlib\nclass Kind(enum.Enum):\n A = 'sha256'\nhashlib.new(Kind.A.lower())", "an algorithm is chosen when it runs");
+}

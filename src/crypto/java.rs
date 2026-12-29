@@ -9,6 +9,7 @@ mod commands;
 pub(super) mod dex;
 mod dispatch;
 mod flow;
+pub(super) mod groovy;
 mod kotlin;
 mod libraries;
 mod mapping;
@@ -16,6 +17,8 @@ pub(super) mod names;
 mod numbers;
 mod parse;
 mod program;
+#[cfg(test)]
+mod reachability_trial;
 pub(super) mod runtime;
 mod source;
 

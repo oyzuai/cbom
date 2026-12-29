@@ -211,6 +211,67 @@ fn state(answer: &Value) -> &str {
 }
 
 #[test]
+fn linux_kernel_module_requires_first_argument() {
+    let mut bytes = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    // Preserve the instruction boundary with two NOPs and mov $literal,%edi.
+    let pos = bytes
+        .windows(8)
+        .position(|b| b == [0x48, 0xc7, 0xc7, 0, 0, 0, 0, 0xe9])
+        .unwrap();
+    bytes[pos..pos + 3].copy_from_slice(&[0x90, 0x90, 0xbf]);
+    let at = bytes
+        .windows(16)
+        .position(|r| r[..8] == 7u64.to_le_bytes() && r[8..12] == 11u32.to_le_bytes())
+        .unwrap();
+    bytes[at + 8..at + 12].copy_from_slice(&10u32.to_le_bytes()); // R_X86_64_32
+    let answer = scan("kernel-module.ko", &bytes, Limits::default());
+    assert!(answer.to_string().contains("AES-CBC"), "{answer}");
+
+    // REX.B selects r15d. REX.W and operand size overrides change the width.
+    for prefix in [0x41, 0x48, 0x66] {
+        bytes[pos + 1] = prefix;
+        let answer = scan("kernel-module.ko", &bytes, Limits::default());
+        assert!(
+            unread(&answer).contains("Linux kernel algorithm"),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("AES-CBC"), "{answer}");
+        assert!(answer.to_string().contains("HMAC-SHA-256"), "{answer}");
+    }
+}
+
+#[test]
+fn linux_kernel_module_requires_supported_architecture() {
+    let mut bytes = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    bytes[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    let answer = scan("kernel-module.ko", &bytes, Limits::default());
+    assert!(
+        unread(&answer).contains("Linux kernel algorithm"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("AES-CBC"));
+    assert!(!answer.to_string().contains("HMAC-SHA-256"));
+}
+
+#[test]
+fn linux_kernel_module_invalid_argument_relocation() {
+    let mut object = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    // ELF64 RELA addend for the first literal. Its section has no such byte.
+    let at = object
+        .windows(16)
+        .position(|r| r[..8] == 7u64.to_le_bytes() && r[8..12] == 11u32.to_le_bytes())
+        .unwrap();
+    object[at + 16..at + 24].copy_from_slice(&i64::MAX.to_le_bytes());
+    let answer = scan("kernel-module.ko", &object, Limits::default());
+    assert!(
+        unread(&answer).contains("Linux kernel algorithm"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("AES-CBC"));
+    assert!(answer.to_string().contains("HMAC-SHA-256"));
+}
+
+#[test]
 fn linux_kernel_algorithm_names_have_a_limit() {
     let name = "a".repeat(64 * 1024);
     let source = format!(
@@ -224,6 +285,185 @@ fn linux_kernel_algorithm_names_have_a_limit() {
 
 fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
+}
+
+#[test]
+fn container_metadata_keeps_costs_as_numbers() {
+    let mut disk = vec![0; 592];
+    disk[..8].copy_from_slice(b"LUKS\xba\xbe\0\x01");
+    disk[8..11].copy_from_slice(b"aes");
+    disk[40..51].copy_from_slice(b"xts-plain64");
+    disk[72..78].copy_from_slice(b"sha256");
+    disk[108..112].copy_from_slice(&64u32.to_be_bytes());
+    disk[208..212].copy_from_slice(&0xac71f3u32.to_be_bytes());
+    disk[212..216].copy_from_slice(&u32::MAX.to_be_bytes());
+    disk[216..224].copy_from_slice(b"not-here");
+    let answer = scan("disk", &disk, Limits::default());
+    assert!(unread(&answer).contains("encrypted with LUKS"), "{answer}");
+    for choice in ["AES-XTS-256", "PBKDF2", "SHA-256"] {
+        assert!(names(&answer).contains(&choice.to_owned()), "{answer}");
+    }
+    assert!(answer.to_string().contains("4294967295"));
+    assert!(!answer.to_string().contains("not-here"));
+
+    let mut v2 = vec![0; 16384];
+    v2[..8].copy_from_slice(b"LUKS\xba\xbe\0\x02");
+    v2[8..16].copy_from_slice(&16384u64.to_be_bytes());
+    let json=br#"{"segments":{"0":{"type":"crypt","encryption":"aes-xts-plain64"}},"keyslots":{"0":{"type":"luks2","key_size":32,"kdf":{"type":"argon2id","memory":4294967295,"time":4,"cpus":2}}},"digests":{"0":{"segments":["0"],"keyslots":["0"]}}}"#;
+    v2[4096..4096 + json.len()].copy_from_slice(json);
+    let answer = scan("disk", &v2, Limits::default());
+    assert!(names(&answer).contains(&"Argon2id".to_owned()), "{answer}");
+    assert!(
+        names(&answer).contains(&"AES-XTS-128".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("4294967295"));
+    assert!(unread(&answer).contains("encrypted with LUKS"));
+}
+
+#[test]
+fn container_metadata_uses_explicit_sqlcipher_settings() {
+    for (v, count) in [(1, 4000), (3, 64000), (4, 256000)] {
+        let sql = format!("PRAGMA cipher='aes-256-cbc';PRAGMA cipher_compatibility={v};");
+        let answer = scan("settings.sql", sql.as_bytes(), Limits::default());
+        assert!(
+            names(&answer).contains(&"AES-CBC-256".to_owned()),
+            "{answer}"
+        );
+        assert!(answer.to_string().contains(&count.to_string()), "{answer}");
+    }
+    let answer = scan(
+        "settings.sql",
+        b"PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512; PRAGMA kdf_iter = 256000;",
+        Limits::default(),
+    );
+    assert!(names(&answer).contains(&"PBKDF2".to_owned()), "{answer}");
+    assert!(
+        names(&answer).contains(&"HMAC-SHA-512".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("256000"));
+    let unrelated = scan(
+        "plain.sql",
+        b"-- PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA1;\nSELECT 1;",
+        Limits::default(),
+    );
+    assert!(names(&unrelated).is_empty());
+}
+
+#[test]
+fn container_metadata_reads_kdbx_office_and_pdf_headers() {
+    let mut vault = b"\x03\xd9\xa2\x9a\x67\xfb\x4b\xb5\x01\0\x03\0\x02\x10\0".to_vec();
+    vault.extend(0x31c1f2e6bf714350be5805216afc5affu128.to_be_bytes());
+    vault.extend([6, 8, 0]);
+    vault.extend(98765u64.to_le_bytes());
+    vault.extend([0, 0, 0]);
+    let answer = scan("vault.kdbx", &vault, Limits::default());
+    assert!(
+        names(&answer).contains(&"AES-CBC-256".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("98765"));
+    assert!(unread(&answer).contains("KeePass"));
+
+    let office=[b"\x04\0\x04\0\x40\0\0\0".as_slice(),br#"<encryption><keyData cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" keyBits="256"/><p:encryptedKey hashAlgorithm="SHA512" spinCount="100000" encryptedKeyValue="not-here"/></encryption>"#].concat();
+    let answer = scan("EncryptionInfo", &office, Limits::default());
+    assert!(names(&answer).contains(&"SHA-512".to_owned()), "{answer}");
+    assert!(answer.to_string().contains("100000"));
+    assert!(!answer.to_string().contains("not-here"));
+    assert!(unread(&answer).contains("Office"));
+
+    let body="%PDF-1.7\n2 0 obj\n<< /Filter /Standard /V 5 /R 6 /CF << /StdCF << /CFM /AESV3 >> >> >>\nendobj\n";
+    for (id, encrypted) in [(2, true), (3, false)] {
+        let pdf = format!(
+            "{body}xref\ntrailer\n<< /Encrypt {id} 0 R >>\nstartxref\n{}\n%%EOF",
+            body.len()
+        );
+        let answer = scan("test.pdf", pdf.as_bytes(), Limits::default());
+        assert_eq!(
+            names(&answer).contains(&"AES-CBC-256".to_owned()),
+            encrypted,
+            "{answer}"
+        );
+        assert!(unread(&answer).contains("PDF"), "{answer}");
+    }
+}
+
+#[test]
+fn container_metadata_reports_encrypted_archives() {
+    let list = [
+        23, 6, 0, 1, 9, 16, 0, 7, 11, 1, 0, 1, 0x24, 6, 0xf1, 7, 1, 1, 19, 12, 16, 0, 0,
+    ];
+    let mut seven = b"7z\xbc\xaf\x27\x1c\0\x04\0\0\0\0".to_vec();
+    seven.extend(16u64.to_le_bytes());
+    seven.extend((list.len() as u64).to_le_bytes());
+    seven.extend([0; 20]);
+    seven.extend(list);
+    let answer = scan("archive.7z", &seven, Limits::default());
+    assert!(
+        names(&answer).contains(&"AES-CBC-256".to_owned()),
+        "{answer}"
+    );
+    assert!(answer.to_string().contains("524288"));
+    assert!(unread(&answer).contains("behind a password"));
+
+    for (method, extra, algorithm) in [
+        (0, &[][..], "ZipCrypto"),
+        (
+            99,
+            &[1, 0x99, 7, 0, 2, 0, b'A', b'E', 3, 0, 0][..],
+            "AES-CTR-256",
+        ),
+    ] {
+        let mut local = b"PK\x03\x04\x14\0\x01\0".to_vec();
+        local.extend([method, 0]);
+        local.extend([0; 8]);
+        local.extend(32u32.to_le_bytes());
+        local.extend(2u32.to_le_bytes());
+        local.extend([1, 0, extra.len() as u8, 0]);
+        let mut directory = b"PK\x01\x02\x14\0".to_vec();
+        directory.extend(&local[4..]);
+        directory.extend([0; 14]);
+        directory.push(b'x');
+        directory.extend(extra);
+        local.push(b'x');
+        local.extend(extra);
+        local.extend([0; 32]);
+        let start = local.len();
+        local.extend(&directory);
+        local.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        local.extend((directory.len() as u32).to_le_bytes());
+        local.extend((start as u32).to_le_bytes());
+        local.extend([0; 2]);
+        let answer = scan("archive.zip", &local, Limits::default());
+        assert!(names(&answer).contains(&algorithm.to_owned()), "{answer}");
+        assert!(unread(&answer).contains("encrypted"));
+    }
+}
+
+#[test]
+fn container_metadata_refuses_ambiguous_headers() {
+    let mut v2 = vec![0; 16384];
+    v2[..8].copy_from_slice(b"LUKS\xba\xbe\0\x02");
+    v2[8..16].copy_from_slice(&16384u64.to_be_bytes());
+    let json=br#"{"keyslots":{},"keyslots":{"0":{"type":"luks2","key_size":32,"kdf":{"type":"pbkdf2","hash":"sha1","iterations":20}}}}"#;
+    v2[4096..4096 + json.len()].copy_from_slice(json);
+    let answer = scan("vault.img", &v2, Limits::default());
+    assert!(names(&answer).is_empty(), "{answer}");
+    assert!(unread(&answer).contains("encryption metadata"), "{answer}");
+    for (marker, extra, copies) in [("obj", "", 2), ("object", "", 1), ("obj", "/CFM /V2", 1)] {
+        let obj = format!(
+            "1 0 {marker}\n<< /Filter /Standard /V 4 /R 4 /CFM /AESV2 {extra} >>\nendobj\n"
+        );
+        let body = format!("%PDF-1.7\n{}", obj.repeat(copies));
+        let pdf = format!(
+            "{body}xref\ntrailer\n<< /Encrypt 1 0 R >>\nstartxref\n{}\n%%EOF",
+            body.len()
+        );
+        let answer = scan("test.pdf", pdf.as_bytes(), Limits::default());
+        assert!(names(&answer).is_empty(), "{answer}");
+        assert!(unread(&answer).contains("PDF"), "{answer}");
+    }
 }
 
 #[test]
@@ -1261,6 +1501,16 @@ fn jvm_fixture(
 }
 
 #[test]
+fn groovy_source_limits_and_computed_methods() {
+    let nested = "(".repeat(20000);
+    assert!(is_cheap_source("build.gradle", nested.as_bytes()).contains("more Groovy source"));
+    for kind in ["dyn", "ref", "with", "propuntyped"] {
+        let code = fs::read(format!("tests/corpus/src/jvm/groovy/{kind}.groovy")).unwrap();
+        assert!(is_cheap_source("step.groovy", &code).contains("could not be read"));
+    }
+}
+
+#[test]
 fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
     let name = "groovy40-digest.jar";
     let answer = scan(name, &built(name), Limits::default());
@@ -1274,6 +1524,28 @@ fn a_groovy_call_is_tied_to_its_bootstrap_and_receiver() {
         .any(|place| place["symbol"] == "MessageDigest.getInstance"));
 
     jvm_fixture("groovy4-clean.jar", "partial", &[], "own-call");
+}
+
+#[test]
+fn reachability_trial_never_hides_a_call() {
+    let bytes = include_bytes!("made/jvm/reachability.class");
+    let answer = scan("Trial.class", bytes, Limits::default());
+    let sites = answer["findings"]["cryptography"][0]["occurrences"].to_string();
+    assert!(
+        sites.contains("Trial.used") && sites.contains("Trial.spare"),
+        "{answer}"
+    );
+    let calls = vec![("Trial.class", bytes.as_slice())];
+    let answer = scan(
+        "Trial.jar",
+        &zip(&calls),
+        Limits {
+            work: 1,
+            ..Limits::default()
+        },
+    );
+    assert_ne!(state(&answer), "covered");
+    assert!(unread(&answer).contains("too much work"), "{answer}");
 }
 
 #[test]
@@ -2731,6 +3003,147 @@ fn damaged_rust_programs() {
     survives("rust-linux-amd64.zst", 60);
     survives("rust-darwin-arm64.zst", 60);
     survives("rust-windows-amd64.exe.zst", 60);
+}
+
+#[test]
+fn beam_source_literals_attributes_and_imports() {
+    let a=scan("calls.exs",br#"
+defmodule Sample do
+ alias Bcrypt, as: Password
+ import :crypto, only: [hash: 2]
+ @kind :sha384
+ def choices(data, key) do
+   @kind |> hash(data)
+   Password.hash_pwd_salt(data)
+   :crypto.mac(:hmac, :sha256, key, data)
+   :crypto.crypto_one_time(:aes_128_cbc, key, key, data, true)
+   :crypto.pbkdf2_hmac(:sha512, key, data, 1000, 32)
+   :ssl.connect(data, verify: :verify_none, versions: [:"tlsv1.3"], ciphers: ["TLS_AES_128_GCM_SHA256"])
+ end
+end
+"#,Limits::default());
+    for name in [
+        "SHA-384",
+        "bcrypt",
+        "HMAC-SHA-256",
+        "AES-CBC-128",
+        "PBKDF2",
+        "HMAC-SHA-512",
+        "TLS",
+        "AES-GCM-128",
+    ] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert_eq!(state(&a), "covered", "{a}");
+    let tls = a["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["versions"], json!(["1.3"]));
+    assert_eq!(tls["certificate_check"], "off");
+    let a = scan(
+        "calls.erl",
+        br#"-module(calls).
+-define(HASH, sha256).
+-import(crypto, [hash/2]).
+f(Data) -> hash(?HASH,Data).
+"#,
+        Limits::default(),
+    );
+    assert!(finds(&a, "SHA-256"), "{a}");
+}
+
+#[test]
+fn beam_source_uses_only_known_calls() {
+    let a = scan(
+        "a.ex",
+        br#"
+ alias Plug.Crypto.KeyGenerator
+ KeyGenerator.generate(secret,salt)
+ Argon2.hash_pwd_salt(pass)
+ Mint.HTTP.connect(:https,host,443)
+ Finch.build(:get,"https://example.invalid/PRIVATE_MARKER")
+ Req.get!("https://example.invalid")
+ :hackney.request(:get, "https://example.invalid", [], "", [])
+ Joken.Signer.create("HS256",secret)
+ "#,
+        Limits::default(),
+    );
+    for name in ["TLS", "PBKDF2", "Argon2", "HMAC-SHA-256"] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert!(!a.to_string().contains("PRIVATE_MARKER"));
+    let a = scan(
+        "a.ex",
+        br#"use SomeFramework
+ # :crypto.hash(:md5, data)
+ msg = ":crypto.hash(:md5, data)"
+ Other.hash(:md5, data)
+ "#,
+        Limits::default(),
+    );
+    assert_eq!(state(&a), "covered", "{a}");
+    assert!(!finds(&a, "MD5"));
+    let a = scan(
+        "a.ex",
+        br#"use CustomCrypto, digest: :sha256"#,
+        Limits::default(),
+    );
+    assert_ne!(state(&a), "covered", "{a}");
+    let a = scan("a.ex", b":crypto.hash(chosen(),data)", Limits::default());
+    assert_ne!(state(&a), "covered");
+    let a = scan(
+        "calls.ex",
+        br#"defmodule One do
+ alias Bcrypt, as: Old
+ h = &:crypto.hash/2
+ h = other
+ h.(:md5, data)
+end
+Old.hash_pwd_salt(data)
+"#,
+        Limits::default(),
+    );
+    assert!(!finds(&a, "MD5") && !finds(&a, "bcrypt"), "{a}");
+    let many = format!(":crypto.hash({}:md5, data)", "arg: ".repeat(25_000));
+    let a = scan("wide.ex", many.as_bytes(), Limits::default());
+    assert_ne!(state(&a), "covered");
+    let deep = format!(":crypto.hash({}:md5, data)", "[".repeat(100_000));
+    let a = scan("deep.ex", deep.as_bytes(), Limits::default());
+    assert_ne!(state(&a), "covered");
+}
+
+#[test]
+fn beam_source_joins_the_compiled_module() {
+    let mut source = scan(
+        "cbom_planted.erl",
+        include_bytes!("corpus/src/beam/cbom_planted.erl"),
+        Limits::default(),
+    );
+    let mut compiled = scan(
+        "cbom_planted.beam",
+        &built("cbom_planted.beam"),
+        Limits::default(),
+    );
+    oyzu_cbom::join::join(
+        &mut source,
+        &mut [("cbom_planted.beam".to_owned(), &mut compiled)],
+    );
+    for name in ["AES-GCM-128", "SHA-256", "TLS"] {
+        for a in [&source, &compiled] {
+            let f = a["findings"]["cryptography"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == name)
+                .unwrap();
+            let count = f["occurrences"].as_array().unwrap().len();
+            assert!(count > 0);
+            assert_eq!(f["ships"], json!({"yes":count}), "{a}");
+        }
+    }
 }
 
 #[test]
@@ -15390,180 +15803,61 @@ fn system_crypto_policy_reads_only_selected_lists() {
 }
 
 #[test]
-fn container_metadata_keeps_costs_as_numbers() {
-    let mut disk = vec![0; 592];
-    disk[..8].copy_from_slice(b"LUKS\xba\xbe\0\x01");
-    disk[8..11].copy_from_slice(b"aes");
-    disk[40..51].copy_from_slice(b"xts-plain64");
-    disk[72..78].copy_from_slice(b"sha256");
-    disk[108..112].copy_from_slice(&64u32.to_be_bytes());
-    disk[208..212].copy_from_slice(&0xac71f3u32.to_be_bytes());
-    disk[212..216].copy_from_slice(&u32::MAX.to_be_bytes());
-    disk[216..224].copy_from_slice(b"not-here");
-    let answer = scan("disk", &disk, Limits::default());
-    assert!(unread(&answer).contains("encrypted with LUKS"), "{answer}");
-    for choice in ["AES-XTS-256", "PBKDF2", "SHA-256"] {
-        assert!(names(&answer).contains(&choice.to_owned()), "{answer}");
-    }
-    assert!(answer.to_string().contains("4294967295"));
-    assert!(!answer.to_string().contains("not-here"));
-
-    let mut v2 = vec![0; 16384];
-    v2[..8].copy_from_slice(b"LUKS\xba\xbe\0\x02");
-    v2[8..16].copy_from_slice(&16384u64.to_be_bytes());
-    let json=br#"{"segments":{"0":{"type":"crypt","encryption":"aes-xts-plain64"}},"keyslots":{"0":{"type":"luks2","key_size":32,"kdf":{"type":"argon2id","memory":4294967295,"time":4,"cpus":2}}},"digests":{"0":{"segments":["0"],"keyslots":["0"]}}}"#;
-    v2[4096..4096 + json.len()].copy_from_slice(json);
-    let answer = scan("disk", &v2, Limits::default());
-    assert!(names(&answer).contains(&"Argon2id".to_owned()), "{answer}");
-    assert!(
-        names(&answer).contains(&"AES-XTS-128".to_owned()),
-        "{answer}"
-    );
-    assert!(answer.to_string().contains("4294967295"));
-    assert!(unread(&answer).contains("encrypted with LUKS"));
-}
-
-#[test]
-fn container_metadata_uses_explicit_sqlcipher_settings() {
-    for (v, count) in [(1, 4000), (3, 64000), (4, 256000)] {
-        let sql = format!("PRAGMA cipher='aes-256-cbc';PRAGMA cipher_compatibility={v};");
-        let answer = scan("settings.sql", sql.as_bytes(), Limits::default());
-        assert!(
-            names(&answer).contains(&"AES-CBC-256".to_owned()),
-            "{answer}"
-        );
-        assert!(answer.to_string().contains(&count.to_string()), "{answer}");
-    }
+fn beam_source_import_except_filters_by_function_and_arity() {
     let answer = scan(
-        "settings.sql",
-        b"PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA512; PRAGMA kdf_iter = 256000;",
+        "digest.exs",
+        br#"
+        import :crypto, except: [mac: 4]
+        hash(:sha256, data)
+        mac(:hmac, :sha384, key, data)
+    "#,
         Limits::default(),
     );
-    assert!(names(&answer).contains(&"PBKDF2".to_owned()), "{answer}");
-    assert!(
-        names(&answer).contains(&"HMAC-SHA-512".to_owned()),
-        "{answer}"
-    );
-    assert!(answer.to_string().contains("256000"));
-    let unrelated = scan(
-        "plain.sql",
-        b"-- PRAGMA cipher_kdf_algorithm = PBKDF2_HMAC_SHA1;\nSELECT 1;",
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert!(!finds(&answer, "HMAC-SHA-384"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn beam_source_interpolation_reports_only_relevant_unknowns() {
+    let answer = scan(
+        "digest.exs",
+        br##"msg = "#{:crypto.hash(:sha256, data)}""##,
         Limits::default(),
     );
-    assert!(names(&unrelated).is_empty());
-}
-
-#[test]
-fn container_metadata_reads_kdbx_office_and_pdf_headers() {
-    let mut vault = b"\x03\xd9\xa2\x9a\x67\xfb\x4b\xb5\x01\0\x03\0\x02\x10\0".to_vec();
-    vault.extend(0x31c1f2e6bf714350be5805216afc5affu128.to_be_bytes());
-    vault.extend([6, 8, 0]);
-    vault.extend(98765u64.to_le_bytes());
-    vault.extend([0, 0, 0]);
-    let answer = scan("vault.kdbx", &vault, Limits::default());
-    assert!(
-        names(&answer).contains(&"AES-CBC-256".to_owned()),
-        "{answer}"
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let other = scan(
+        "strings.exs",
+        br##"
+        title = "hello #{user} :crypto is literal text"
+        _ = value=~pattern
+        text = "\#{:crypto.hash(:md5, data)}"
+    "##,
+        Limits::default(),
     );
-    assert!(answer.to_string().contains("98765"));
-    assert!(unread(&answer).contains("KeePass"));
-
-    let office=[b"\x04\0\x04\0\x40\0\0\0".as_slice(),br#"<encryption><keyData cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" keyBits="256"/><p:encryptedKey hashAlgorithm="SHA512" spinCount="100000" encryptedKeyValue="not-here"/></encryption>"#].concat();
-    let answer = scan("EncryptionInfo", &office, Limits::default());
-    assert!(names(&answer).contains(&"SHA-512".to_owned()), "{answer}");
-    assert!(answer.to_string().contains("100000"));
-    assert!(!answer.to_string().contains("not-here"));
-    assert!(unread(&answer).contains("Office"));
-
-    let body="%PDF-1.7\n2 0 obj\n<< /Filter /Standard /V 5 /R 6 /CF << /StdCF << /CFM /AESV3 >> >> >>\nendobj\n";
-    for (id, encrypted) in [(2, true), (3, false)] {
-        let pdf = format!(
-            "{body}xref\ntrailer\n<< /Encrypt {id} 0 R >>\nstartxref\n{}\n%%EOF",
-            body.len()
-        );
-        let answer = scan("test.pdf", pdf.as_bytes(), Limits::default());
-        assert_eq!(
-            names(&answer).contains(&"AES-CBC-256".to_owned()),
-            encrypted,
-            "{answer}"
-        );
-        assert!(unread(&answer).contains("PDF"), "{answer}");
-    }
+    assert_eq!(state(&other), "covered", "{other}");
+    assert!(!finds(&other, "MD5"), "{other}");
 }
 
 #[test]
-fn container_metadata_reports_encrypted_archives() {
-    let list = [
-        23, 6, 0, 1, 9, 16, 0, 7, 11, 1, 0, 1, 0x24, 6, 0xf1, 7, 1, 1, 19, 12, 16, 0, 0,
-    ];
-    let mut seven = b"7z\xbc\xaf\x27\x1c\0\x04\0\0\0\0".to_vec();
-    seven.extend(16u64.to_le_bytes());
-    seven.extend((list.len() as u64).to_le_bytes());
-    seven.extend([0; 20]);
-    seven.extend(list);
-    let answer = scan("archive.7z", &seven, Limits::default());
-    assert!(
-        names(&answer).contains(&"AES-CBC-256".to_owned()),
-        "{answer}"
+fn beam_source_literal_sigils_are_not_calls() {
+    let answer = scan(
+        "literal.exs",
+        br##"
+        plain = ~S|:crypto.hash(:md5, data)|
+        paired = ~S{:crypto.hash(:md5, data)}
+        quoted = ~S"#{:crypto.hash(:md5, data)}"
+        :crypto.hash(:sha256, data)
+    "##,
+        Limits::default(),
     );
-    assert!(answer.to_string().contains("524288"));
-    assert!(unread(&answer).contains("behind a password"));
-
-    for (method, extra, algorithm) in [
-        (0, &[][..], "ZipCrypto"),
-        (
-            99,
-            &[1, 0x99, 7, 0, 2, 0, b'A', b'E', 3, 0, 0][..],
-            "AES-CTR-256",
-        ),
-    ] {
-        let mut local = b"PK\x03\x04\x14\0\x01\0".to_vec();
-        local.extend([method, 0]);
-        local.extend([0; 8]);
-        local.extend(32u32.to_le_bytes());
-        local.extend(2u32.to_le_bytes());
-        local.extend([1, 0, extra.len() as u8, 0]);
-        let mut directory = b"PK\x01\x02\x14\0".to_vec();
-        directory.extend(&local[4..]);
-        directory.extend([0; 14]);
-        directory.push(b'x');
-        directory.extend(extra);
-        local.push(b'x');
-        local.extend(extra);
-        local.extend([0; 32]);
-        let start = local.len();
-        local.extend(&directory);
-        local.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
-        local.extend((directory.len() as u32).to_le_bytes());
-        local.extend((start as u32).to_le_bytes());
-        local.extend([0; 2]);
-        let answer = scan("archive.zip", &local, Limits::default());
-        assert!(names(&answer).contains(&algorithm.to_owned()), "{answer}");
-        assert!(unread(&answer).contains("encrypted"));
-    }
-}
-
-#[test]
-fn container_metadata_refuses_ambiguous_headers() {
-    let mut v2 = vec![0; 16384];
-    v2[..8].copy_from_slice(b"LUKS\xba\xbe\0\x02");
-    v2[8..16].copy_from_slice(&16384u64.to_be_bytes());
-    let json=br#"{"keyslots":{},"keyslots":{"0":{"type":"luks2","key_size":32,"kdf":{"type":"pbkdf2","hash":"sha1","iterations":20}}}}"#;
-    v2[4096..4096 + json.len()].copy_from_slice(json);
-    let answer = scan("vault.img", &v2, Limits::default());
-    assert!(names(&answer).is_empty(), "{answer}");
-    assert!(unread(&answer).contains("encryption metadata"), "{answer}");
-    for (marker, extra, copies) in [("obj", "", 2), ("object", "", 1), ("obj", "/CFM /V2", 1)] {
-        let obj = format!(
-            "1 0 {marker}\n<< /Filter /Standard /V 4 /R 4 /CFM /AESV2 {extra} >>\nendobj\n"
-        );
-        let body = format!("%PDF-1.7\n{}", obj.repeat(copies));
-        let pdf = format!(
-            "{body}xref\ntrailer\n<< /Encrypt 1 0 R >>\nstartxref\n{}\n%%EOF",
-            body.len()
-        );
-        let answer = scan("test.pdf", pdf.as_bytes(), Limits::default());
-        assert!(names(&answer).is_empty(), "{answer}");
-        assert!(unread(&answer).contains("PDF"), "{answer}");
-    }
+    assert!(!finds(&answer, "MD5"), "{answer}");
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let dynamic = scan(
+        "dynamic.exs",
+        br##"msg = ~s|#{:crypto.hash(:sha256, data)}|"##,
+        Limits::default(),
+    );
+    assert_ne!(state(&dynamic), "covered", "{dynamic}");
 }

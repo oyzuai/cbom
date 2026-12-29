@@ -2696,3 +2696,31 @@ fn system_crypto_policy_does_not_use_disabled_algorithms() {
         assert!(answer.to_string().contains(expected), "{answer}");
     }
 }
+
+#[test]
+fn vpn_late_peer_in_plain_profile() {
+    let many = format!("[Interface]\n{}[Peer]\n", "# comment\n".repeat(1100));
+    let answer = scan("wg0.conf", &many);
+    for name in ["X25519", "ChaCha20-Poly1305", "BLAKE2s"] {
+        assert_eq!(
+            places(&answer, name),
+            [("[Peer]".to_owned(), 1102)],
+            "{answer}"
+        );
+    }
+    let unrelated = scan("app.conf", "[Interface]\nMode=local\n");
+    assert!(places(&unrelated, "X25519").is_empty());
+}
+
+#[test]
+fn vpn_tabbed_kerberos_includes_stay_unread() {
+    for key in ["include", "includedir"] {
+        let text =
+            format!("{key}\tPRIVATE_MARKER\n[libdefaults]\npermitted_enctypes = aes128-cts\n");
+        let answer = scan("krb5.conf", &text);
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("refers to other Kerberos settings"));
+        assert!(!places(&answer, "AES-128").is_empty());
+        assert!(!written("krb5.conf", &text).contains("PRIVATE_MARKER"));
+    }
+}
