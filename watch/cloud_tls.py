@@ -8,19 +8,22 @@ TABLE = Path(__file__).resolve().parents[1] / "knowledge" / "cloud-tls.txt"
 
 
 class Tables(HTMLParser):
-    def __init__(self):
+    def __init__(self, lists):
         super().__init__()
+        self.containers = ("table", "ul") if lists else ("table",)
+        self.tables = 0
         self.depth = 0
         self.words = []
 
     def handle_starttag(self, tag, attrs):
-        if tag == "table":
+        if tag in self.containers:
             self.depth += 1
+            self.tables += tag == "table"
         if self.depth and tag in ("tr", "td", "th", "li"):
             self.words.append(tag)
 
     def handle_endtag(self, tag):
-        if tag == "table":
+        if tag in self.containers:
             self.depth -= 1
 
     def handle_data(self, data):
@@ -28,11 +31,11 @@ class Tables(HTMLParser):
             self.words.extend(data.split())
 
 
-def fingerprint(page):
-    parser = Tables()
+def fingerprint(page, *, lists=False):
+    parser = Tables(lists)
     parser.feed(page.decode())
     parser.close()
-    if not parser.words or parser.depth:
+    if not parser.tables or not parser.words or parser.depth:
         raise ValueError("missing or incomplete policy tables")
     return hashlib.sha256(" ".join(parser.words).encode()).hexdigest()
 
@@ -47,7 +50,7 @@ def check():
                 page = response.read(4_000_001)
             if len(page) > 4_000_000:
                 raise ValueError("page too large")
-            if fingerprint(page) != previous:
+            if fingerprint(page, lists="/AmazonCloudFront/" in url) != previous:
                 print(f"::warning::Review TLS policy tables changed since {day} at {url}")
         except (OSError, ValueError) as error:
             print(f"::warning::Could not verify TLS policies at {url} ({type(error).__name__})")

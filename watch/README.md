@@ -113,4 +113,6 @@ in `knowledge/cloud-tls.txt`. A change or a failed fetch emits a warning. Review
 the provider tables before replacing a fingerprint or changing the inventory.
 Rows below each source contain the exact name, protocol versions, IANA suites,
 and advertised groups separated by pipes. A dash means the provider table does
-not specify groups per policy. No network access is used during a scan.
+not specify groups per policy. The CloudFront marker identifies service-wide
+groups listed outside the policy table. The watch includes the lists on that
+page and their TLS 1.3 restriction. No network access is used during a scan.

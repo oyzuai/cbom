@@ -65,7 +65,13 @@ pub(super) fn report(reader: &mut Reader, value: &str, shown: &str, line: u32, g
     let tls = reader.tls(&shown, line);
     tls.versions.extend(policy.versions.split(','));
     tls.suites.extend(policy.suites.split(','));
-    if policy.groups == "-" {
+    if policy.groups == "CloudFront" {
+        reader.missed(
+            &shown,
+            line,
+            "CloudFront lists groups for the service only (prime256v1, X25519, secp384r1, and for TLS 1.3 only, X25519MLKEM768 and SecP256r1MLKEM768). The groups for this policy are unspecified",
+        );
+    } else if policy.groups == "-" {
         reader.missed(
             &shown,
             line,
@@ -94,7 +100,8 @@ mod tests {
             );
             assert!(p.suites.split(',').all(|s| s.starts_with("TLS_")), "{name}");
             assert!(
-                p.groups == "-" || p.groups.split(',').all(|g| names::group(g).is_some()),
+                matches!(p.groups, "-" | "CloudFront")
+                    || p.groups.split(',').all(|g| names::group(g).is_some()),
                 "{name}"
             );
         }
