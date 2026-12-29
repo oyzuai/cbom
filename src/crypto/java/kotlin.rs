@@ -1538,22 +1538,26 @@ impl<'a> Parser<'a, '_> {
     /// Code of its own, which doesn't see what the class was made with.
     fn code<T>(&mut self, method: u32, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let before = (self.method, self.is_code);
-        let around = (
-            std::mem::take(&mut self.receivers),
-            std::mem::take(&mut self.given),
-        );
+        let receiver_count = self.receivers.len();
+        let receivers = (!self.is_code).then(|| std::mem::take(&mut self.receivers));
+        let given = std::mem::take(&mut self.given);
         let hidden = match before.1 {
             true => None,
             false => self.scopes.last_mut().map(std::mem::take),
         };
         (self.method, self.is_code) = (method, true);
-        let out = self.scoped(read)?;
+        let out = self.scoped(read);
         (self.method, self.is_code) = before;
-        (self.receivers, self.given) = around;
+        self.given = given;
+        if let Some(receivers) = receivers {
+            self.receivers = receivers;
+        } else {
+            self.receivers.truncate(receiver_count);
+        }
         if let (Some(hidden), Some(scope)) = (hidden, self.scopes.last_mut()) {
             *scope = hidden;
         }
-        Ok(out)
+        out
     }
 
     fn constructor(&mut self) -> Result<()> {
