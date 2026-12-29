@@ -24,6 +24,7 @@ mod dart;
 mod derivations;
 mod dns;
 mod dotnet;
+pub use dotnet::sidecar::Symbols;
 mod go;
 mod java;
 mod knowledge;
@@ -196,7 +197,7 @@ impl WorkValue {
 type WorkParameters = Box<[(&'static str, WorkValue)]>;
 // Keep declarations in the key so that two calls on the same line can disagree.
 // The untagged work array remains readable from earlier saved layers.
-#[derive(PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 enum CallParameters {
     Work(#[serde(deserialize_with = "work")] WorkParameters),
@@ -843,6 +844,8 @@ pub struct Cryptography {
     /// The same for C#.
     #[serde(skip)]
     dotnet: dotnet::Files,
+    #[serde(skip)]
+    sidecars: dotnet::sidecar::Pending,
     /// What PHP, Ruby, Perl and Lua leave for the end.
     shared: scripts::Later,
     #[serde(with = "crate::wire::paths")]
@@ -1234,6 +1237,7 @@ impl Cryptography {
     ) -> &mut Finding {
         let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
+        self.sidecars.record(algorithm, &place, &work);
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();
@@ -1505,6 +1509,16 @@ impl Cryptography {
                 return Ok(());
             }
         }
+        if file.bytes.starts_with(b"BSJB")
+            && file
+                .name()
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdb"))
+        {
+            self.sidecars.read(file)?;
+            self.read += 1;
+            return Ok(());
+        }
         libraries::read(self, file);
         if self.is_source {
             match file.name() {
@@ -1760,7 +1774,9 @@ impl Detector for Cryptography {
 
     fn begin(&mut self) {
         let packages = std::mem::take(&mut self.packages);
+        let sidecars = self.sidecars.reset();
         *self = Self {
+            sidecars,
             packages,
             is_source: self.is_source,
             names_all: self.names_all,
@@ -1794,6 +1810,7 @@ impl Detector for Cryptography {
     }
 
     fn finish(&mut self) -> Outcome {
+        dotnet::sidecar::Pending::finish(self);
         settings::CertificateFiles::finish(self);
         settings::policy::finish(self);
         java::finish(self);
