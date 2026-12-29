@@ -1147,7 +1147,7 @@ impl Cryptography {
         if matches!(kind, Kind::Text | Kind::Settings(_)) {
             // The DNS reader knows which parts are settings and which are data.
             // Lines that it can't read can be the settings of something else.
-            if let Some(whole) = dns::read(self, file) {
+            if let Some(whole) = dns::read(self, file, marks.ssh) {
                 self.read += 1;
                 if whole {
                     return Ok(());
