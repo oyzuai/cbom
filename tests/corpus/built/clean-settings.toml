@@ -1,0 +1,4 @@
+[[workers]]
+jobs = 2
+labels = { name = "des", mode = "gcm" }
+stopwords = ["AES-256-GCM", "SHA-256"]
