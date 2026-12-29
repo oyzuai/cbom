@@ -1,6 +1,7 @@
 //! DNS master files and BIND TSIG key declarations.
 
 use super::{algorithms::Algorithm, name, Cryptography, Evidence, File, Occurrence, SPENT};
+use std::borrow::Cow;
 
 macro_rules! word {
     ($text:expr, $($wanted:literal),+ $(,)?) => {
@@ -48,7 +49,7 @@ fn algorithm(label: &str) -> Option<Algorithm> {
     }
 }
 
-fn missed(into: &mut Cryptography, file: &File, line: u32, reason: impl AsRef<str>) {
+fn missed(into: &mut Cryptography, file: &File, line: u32, reason: impl Into<Cow<'static, str>>) {
     into.missed(&format!("{}:{line}", name(file.path)), reason);
 }
 
