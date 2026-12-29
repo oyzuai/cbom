@@ -1,6 +1,6 @@
 use oyzu_cbom::{
     compare,
-    crypto::Cryptography,
+    crypto::{Cryptography, Symbols},
     cyclonedx::{self, encode as json_bytes, Artifact},
     html, join, path_text, printable,
     rules::Rules,
@@ -534,11 +534,34 @@ fn write_file(file: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
-    let mut scanned: Vec<Scanned> = Vec::new();
-    let cache = options.kept.as_deref().and_then(walk::LayerCache::open);
+    // Visit explicitly supplied symbol files once, before assemblies. Never
+    // discover paths in a debug record. Keep the caller's output order.
+    let mut symbols = Symbols::default();
     let paths = options.paths.iter().map(|path| (path, false));
     let source = options.source.iter().map(|path| (path, true));
-    for (path, is_source) in source.chain(paths) {
+    let mut inputs: Vec<_> = source
+        .chain(paths)
+        .enumerate()
+        .map(|(index, (path, source))| {
+            let sidecar = !source
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("pdb") || ext.eq_ignore_ascii_case("snupkg")
+                    });
+            (index, path, source, sidecar)
+        })
+        .collect();
+    inputs.sort_by_key(|entry| !entry.3);
+    // Cached layer findings cannot depend on a separately supplied symbol file.
+    let cache = if inputs.first().is_some_and(|entry| entry.3) {
+        None
+    } else {
+        options.kept.as_deref().and_then(walk::LayerCache::open)
+    };
+    let mut ordered = Vec::new();
+    for (index, path, is_source, sidecar) in inputs {
         let failed = |error: io::Error| format!("{}: {error}", path_text(path));
         // A link that is asked for by name means what it leads to.
         let path = path.canonicalize().map_err(failed)?;
@@ -556,6 +579,9 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
         };
+        if !sidecar && !is_source {
+            detector = detector.with_symbols(&symbols);
+        }
         let track = options.baseline.is_some()
             || options.rules.is_some()
             || matches!(format, Format::CycloneDx | Format::Reports);
@@ -607,16 +633,27 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         }
         if is_text {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
-        } else if options.baseline.is_none() {
-            summary(&name, &answer);
         }
-        scanned.push(Scanned {
-            is_source,
-            path: from_here(&path),
-            name,
-            answer,
-            reused,
-        });
+        if sidecar && file.is_some() {
+            detector.collect_symbols(&mut symbols);
+        }
+        ordered.push((
+            index,
+            Scanned {
+                is_source,
+                path: from_here(&path),
+                name,
+                answer,
+                reused,
+            },
+        ));
+    }
+    ordered.sort_unstable_by_key(|(index, _)| *index);
+    let mut scanned: Vec<_> = ordered.into_iter().map(|(_, item)| item).collect();
+    if options.baseline.is_none() && format != Format::Text {
+        for item in &scanned {
+            summary(&item.name, &item.answer);
+        }
     }
     if let Some((source, built)) = scanned
         .split_first_mut()
