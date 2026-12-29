@@ -24,7 +24,7 @@ pub(super) use apple::{encrypted, signed};
 
 use super::{
     algorithms::{curve, named, tls, Algorithm},
-    dart, marks, rust, Cryptography, Evidence, File, Occurrence,
+    dart, marks, rust, Cryptography, Evidence, File, NativeExtra, Occurrence,
 };
 use crate::{contains, mark, shortened, turned};
 use calls::{Argument, Arguments, Code};
@@ -174,7 +174,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
         }
         if !names.cng.is_empty() {
             let mut remaining = file.bytes.len();
-            for reason in candidates(into, &object, file, true, |size| {
+            for reason in candidates(into, &object, file, CandidateNames::Cng, |size| {
                 remaining = remaining.checked_sub(size)?;
                 Some(())
             }) {
@@ -299,6 +299,7 @@ struct Names {
     by_number: BTreeSet<String>,
     /// Named imports of the CNG entry points that take algorithm identifiers.
     cng: BTreeSet<&'static str>,
+    delayed: BTreeSet<String>,
     sbom: aot::Sbom,
     loaders: BTreeSet<&'static str>,
     /// Whether some that it calls could not be read.
@@ -320,6 +321,7 @@ impl Names {
             has: BTreeMap::new(),
             by_number: BTreeSet::new(),
             cng: BTreeSet::new(),
+            delayed: BTreeSet::new(),
             sbom: aot::Sbom::default(),
             loaders: BTreeSet::new(),
             is_unclear: false,
@@ -383,8 +385,8 @@ impl Names {
         }
         if object.format() == object::BinaryFormat::Pe {
             let all = calls::imports(file.bytes, file.budget).ok_or(WORK)?;
-            for (library, name) in all.functions {
-                names.windows(name, &String::from_utf8_lossy(library), file)?;
+            for (library, name, delayed) in all.functions {
+                names.windows(name, &String::from_utf8_lossy(library), delayed, file)?;
             }
             let libraries: BTreeSet<_> = all.libraries.into_iter().collect();
             let libraries = libraries.into_iter().map(String::from_utf8_lossy);
@@ -500,18 +502,27 @@ impl Names {
         &mut self,
         name: Option<&[u8]>,
         library: &str,
+        delayed: bool,
         file: &File,
     ) -> Result<(), Cow<'static, str>> {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
             let name = String::from_utf8_lossy(name).into_owned();
-            if let Some((selector, _)) = cng_selector(&name).filter(|(_, libraries)| {
-                libraries
-                    .iter()
-                    .any(|dll| library.as_bytes().eq_ignore_ascii_case(dll))
-            }) {
-                self.cng.insert(selector);
+            let matches_library = match cng_selector(&name) {
+                Some((selector, libraries)) => {
+                    let matches = libraries
+                        .iter()
+                        .any(|dll| library.as_bytes().eq_ignore_ascii_case(dll));
+                    if matches {
+                        self.cng.insert(selector);
+                    }
+                    matches
+                }
+                None => true,
+            };
+            if delayed && matches_library {
+                self.delayed.insert(name.clone());
             }
             if calls::windows_loader_library(library.as_bytes()) {
                 self.loaders.extend(
@@ -875,7 +886,7 @@ fn found(
             }
             Meaning::Chooses(argument, by) => {
                 chooses |= !by.is_system() && *by != By::WideName;
-                let mut all_told = !calls.is_empty();
+                let mut all_told = !calls.is_empty() && !names.delayed.contains(*name);
                 for call in &calls {
                     let told = match by {
                         By::Descriptor(registry) => argument_address(
@@ -985,9 +996,15 @@ fn found(
 
     // Where a name decides, those in the file are what it can be.
     if chooses {
-        let _ = candidates(into, object, file, contents != Contents::None, |size| {
-            file.budget.spend(size)
-        });
+        let _ = candidates(
+            into,
+            object,
+            file,
+            CandidateNames::Legacy {
+                include_wide: contents != Contents::None,
+            },
+            |size| file.budget.spend(size),
+        );
     }
     if offers_unnamed && !any && !chooses {
         reasons.insert(super::LIBRARY);
@@ -1184,7 +1201,7 @@ fn by_text(
     let mut is_cut = false;
     let mut functions = BTreeMap::new();
     let spend = |size| file.budget.spend(size);
-    let _ = texts(object, spend, |text, address| {
+    let _ = texts(object, false, spend, |text, address| {
         let listed = |all: &BTreeSet<String>| all.contains(text);
         // The program's own lists are texts too. A name such as `MD5` can be
         // there for any reason.
@@ -1388,17 +1405,26 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
     }
 }
 
+enum CandidateNames {
+    Legacy { include_wide: bool },
+    Cng,
+}
+
 /// Texts of the file that are the name of an algorithm and nothing else.
 fn candidates(
     into: &mut Cryptography,
     object: &object::File,
     file: &File,
-    include_wide: bool,
+    kind: CandidateNames,
     spend: impl FnMut(usize) -> Option<()>,
 ) -> BTreeSet<&'static str> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    let unread = texts(object, spend, |text, address| {
+    let (include_wide, strict) = match kind {
+        CandidateNames::Legacy { include_wide } => (include_wide, false),
+        CandidateNames::Cng => (true, true),
+    };
+    let unread = texts(object, strict, spend, |text, address| {
         if (!include_wide && address.is_none()) || text.len() > 48 || found.contains_key(text) {
             return;
         }
@@ -1412,18 +1438,19 @@ fn candidates(
     });
     for (text, all) in found {
         for (algorithm, _) in all {
-            into.found(
-                algorithm,
-                None,
-                Occurrence {
-                    evidence: Evidence::LibraryName,
-                    location: file.path.to_owned(),
-                    line: None,
-                    symbol: crate::printable(&super::name(&text)),
-                    caller: None,
-                    source: None,
-                },
-            );
+            let place = Occurrence {
+                evidence: Evidence::LibraryName,
+                location: file.path.to_owned(),
+                line: None,
+                symbol: crate::printable(&super::name(&text)),
+                caller: None,
+                source: None,
+            };
+            if strict {
+                into.found_native_extra(algorithm, place, NativeExtra::Cng);
+            } else {
+                into.found(algorithm, None, place);
+            }
         }
     }
     unread
@@ -1433,6 +1460,7 @@ fn candidates(
 /// of those in letters of one byte.
 fn texts(
     object: &object::File,
+    terminated: bool,
     mut spend: impl FnMut(usize) -> Option<()>,
     mut each: impl FnMut(&str, Option<u64>),
 ) -> BTreeSet<&'static str> {
@@ -1459,7 +1487,7 @@ fn texts(
             next = next.wrapping_add(text.len() as u64);
             let text = match text.strip_suffix(&[0]) {
                 Some(text) => text,
-                None if !is_windows => text,
+                None if !terminated => text,
                 None => break,
             };
             let begins = |first: &u8| first.is_ascii_alphanumeric() || *first == b'/';
@@ -1472,13 +1500,11 @@ fn texts(
         // Those of Windows, in letters of two bytes.
         if is_windows {
             let letters = bytes.as_chunks::<2>().0;
-            let boundary = |letter: &[u8; 2]| {
-                char::from_u32(u32::from(u16::from_le_bytes(*letter)))
-                    .is_some_and(|ch| ch.is_control() && !ch.is_whitespace())
-            };
-            for text in letters.split_inclusive(boundary) {
-                let Some(text) = text.strip_suffix(&[[0, 0]]) else {
-                    continue;
+            for text in letters.split_inclusive(|letter| *letter == [0, 0]) {
+                let text = match text.strip_suffix(&[[0, 0]]) {
+                    Some(text) => text,
+                    None if !terminated => text,
+                    None => break,
                 };
                 if (2..=MOST).contains(&text.len())
                     && text
@@ -1781,6 +1807,42 @@ fn is_one_of(name: &str, all: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_pe_and_frozen_names_each_supply_evidence() {
+        let frozen = include_bytes!("../../tests/corpus/built/aot-layout-dotnet-windows.exe");
+        let mut ordinary = frozen.to_vec();
+        ordinary[0x200..0x240].fill(0); // The runtime header and its section table.
+        ordinary[0x300..0x30c].fill(0); // The frozen string's object header.
+
+        for (bytes, runtime_reader) in [(&ordinary[..], false), (&frozen[..], true)] {
+            let file = File {
+                bytes,
+                path: "app.exe",
+                budget: &crate::Budget::of(1 << 20),
+            };
+            let mut found = Cryptography::new([]);
+            if runtime_reader {
+                let object = object::File::parse(bytes).unwrap();
+                let names = Names::read(&object, &file).unwrap();
+                aot::read(&mut found, &file, &object, &names).unwrap();
+            } else {
+                read(&mut found, &file).unwrap();
+            }
+            let outcome = crate::Detector::finish(&mut found);
+            assert!(
+                outcome.findings.iter().any(|finding| {
+                    finding["name"] == "SHA-256"
+                        && finding["occurrences"].as_array().is_some_and(|places| {
+                            places
+                                .iter()
+                                .any(|place| place["evidence"] == "library-name")
+                        })
+                }),
+                "runtime reader: {runtime_reader}"
+            );
+        }
+    }
 
     #[test]
     fn a_library_is_known_by_its_whole_name() {

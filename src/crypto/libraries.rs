@@ -4,7 +4,9 @@ mod manifests;
 mod toml;
 mod workspace;
 
-use super::{shown, Algorithm, Cryptography, Evidence, File, Finding, Occurrence, MAX_NAME};
+use super::{
+    shown, Algorithm, Cryptography, Evidence, File, Finding, Occurrence, Places, MAX_NAME,
+};
 use crate::{mark, Budget, SPENT};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -740,16 +742,12 @@ impl Inventory {
         findings: &BTreeMap<Algorithm, Finding>,
         projects: &BTreeSet<&str>,
         work: &Budget,
-        aot: bool,
+        places_of: fn(&Finding) -> &Places,
         used: &mut BTreeMap<&'a Claim, BTreeSet<String>>,
         inferred: &mut BTreeMap<Claim, BTreeSet<String>>,
     ) -> Option<String> {
         for (algorithm, finding) in findings {
-            let places = if aot {
-                &finding.aot_places
-            } else {
-                &finding.places
-            };
+            let places = places_of(finding);
             if places.all.is_empty() {
                 continue;
             }
@@ -813,9 +811,14 @@ impl Inventory {
                 }
             }
         }
-        if let Some(path) =
-            self.attribute(findings, &projects, &work, false, &mut used, &mut inferred)
-        {
+        if let Some(path) = self.attribute(
+            findings,
+            &projects,
+            &work,
+            |finding| &finding.places,
+            &mut used,
+            &mut inferred,
+        ) {
             unread = Some(path);
         }
         let mut unused = BTreeSet::new();
@@ -851,15 +854,19 @@ impl Inventory {
             }
             used.entry(claim).or_default();
         }
-        if let Some(path) = self.attribute(
-            findings,
-            &projects,
-            &Budget::of(8 << 20),
-            true,
-            &mut used,
-            &mut inferred,
-        ) {
-            unread.get_or_insert(path);
+        let native_places: [fn(&Finding) -> &Places; 2] =
+            [|finding| &finding.aot_places, |finding| &finding.cng_places];
+        for places_of in native_places {
+            if let Some(path) = self.attribute(
+                findings,
+                &projects,
+                &Budget::of(8 << 20),
+                places_of,
+                &mut used,
+                &mut inferred,
+            ) {
+                unread.get_or_insert(path);
+            }
         }
         unused.retain(|claim| used.get(claim).is_some_and(BTreeSet::is_empty));
         let report = used
