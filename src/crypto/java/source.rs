@@ -11,7 +11,7 @@ use super::{
     archive, ask, asks, by_class, checks, choice, chosen, commands, connecting, curve, default_tls,
     is_inside, is_key_builder, is_name, is_piece, is_text, keep_command, kotlin, libraries,
     library, modes, names, numbers, opened, parse,
-    parse::{is_named, Id, Node, Type, Unit},
+    parse::{is_named, Call, Id, Node, Type, Unit},
     passes, password_derivation, password_use, pbe_spec, plain_tls,
     program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH},
     says_enough, size, Asked, KeyKind, ADDRESS, ADDRESS_BUILDERS, COMPARES, CONNECTION,
@@ -140,6 +140,8 @@ enum Target {
     /// A method of this type, which isn't in the checkout. The type is empty
     /// when not even that is known.
     Outside(Name),
+    /// An import is possible, but receiver lookup could not settle the call.
+    UnresolvedImport,
     /// Whatever has a method of that name.
     Anything,
 }
@@ -1845,7 +1847,7 @@ impl<'a> Follower<'a> {
                     Kind::Unknown
                 }
             }
-            Target::Anything => Kind::Unknown,
+            Target::Anything | Target::UnresolvedImport => Kind::Unknown,
         }
     }
 
@@ -2225,7 +2227,7 @@ impl<'a> Follower<'a> {
                         Some(Kind::Unknown | Kind::Package(_)) => {
                             return self
                                 .outside_by_import(program, file, about.name)
-                                .map_or(Target::Anything, Target::Outside);
+                                .map_or(Target::Anything, |_| Target::UnresolvedImport);
                         }
                         _ => (found, nowhere),
                     }
@@ -2253,7 +2255,7 @@ impl<'a> Follower<'a> {
             let inherited = if about.made.is_none()
                 && !matches!(program.name(about.name), "<this>" | "<super>")
             {
-                let inherited = match about
+                match about
                     .on
                     .or(about.receiver)
                     .map(|on| known.kinds[on as usize])
@@ -2263,17 +2265,25 @@ impl<'a> Follower<'a> {
                     }
                     None => self.outside(program, at, about.name),
                     _ => None,
-                };
-                inherited.or_else(|| {
-                    if about.on.is_none() && about.receiver.is_some() {
-                        self.outside_by_import(program, file, about.name)
-                    } else {
-                        None
-                    }
-                })
+                }
             } else {
                 None
             };
+            let receiver = about
+                .receiver
+                .filter(|_| inherited.is_none() && about.made.is_none() && about.on.is_none());
+            let fallback = receiver.and_then(|receiver| {
+                let import = self.outside_by_import(program, file, about.name)?;
+                Some((known.kinds[receiver as usize], import))
+            });
+            if let Some((kind, import)) = fallback {
+                return if enclosing.is_none() && self.can_rule_out_member(program, at, about, kind)
+                {
+                    Target::Outside(import)
+                } else {
+                    Target::UnresolvedImport
+                };
+            }
             return Target::Outside(inherited.unwrap_or(owner));
         }
         // `make(String)` and not `make(int)`, where the argument tells.
@@ -2297,6 +2307,47 @@ impl<'a> Follower<'a> {
         };
         let suiting: Vec<_> = fits.iter().filter(suits).copied().collect();
         Target::Methods(if suiting.is_empty() { fits } else { suiting }, possible)
+    }
+
+    fn can_rule_out_member(&self, program: &Program, at: At, call: &Call, kind: Kind) -> bool {
+        let (Kind::Of(class, 0) | Kind::Class(class)) = kind else {
+            return false;
+        };
+        let count = self.unit(at.0).list(call.arguments).len();
+        if call.has_outer_receiver
+            || matches!(
+                (program.name(call.name), count),
+                ("equals", 1)
+                    | (
+                        "clone"
+                            | "finalize"
+                            | "getClass"
+                            | "hashCode"
+                            | "notify"
+                            | "notifyAll"
+                            | "toString",
+                        0
+                    )
+                    | ("wait", 0..=2)
+            )
+        {
+            return false;
+        }
+        let is_read = |class| {
+            let line = self.line(class);
+            line.len() < MAX_LINE
+                && self.budget.spend(line.len()).is_some()
+                && line.iter().all(|class| {
+                    (self.all.owns(program, *class) || program.name(*class) == "java/lang/Object")
+                        && !self.all.fields.contains_key(&(*class, call.name))
+                })
+        };
+        is_read(class)
+            && self
+                .all
+                .around(at)
+                .filter(|scope| !scope.is_file)
+                .all(|scope| is_read(scope.path))
     }
 
     fn sasl_overload(
@@ -2437,13 +2488,39 @@ impl<'a> Follower<'a> {
                     return true;
                 };
                 let expected = about.parameters[index];
-                if about.takes_more && index + 1 == about.parameters.len() {
+                let variadic = about.takes_more && index + 1 == about.parameters.len();
+                if check_text
+                    && rank == 0
+                    && program.name(actual) == "java/lang/String"
+                    && !matches!(unit.node(id), Node::Any(_) | Node::List(_))
+                {
+                    let (path, arrays) = match self.kind(program, (method.0, about.class), expected)
+                    {
+                        Kind::Of(path, arrays) => (Some(path), arrays),
+                        _ => (None, expected.arrays),
+                    };
+                    return arrays.saturating_sub(u8::from(variadic)) == 0
+                        && path.is_none_or(|path| {
+                            matches!(
+                                program.name(path),
+                                "java/lang/String"
+                                    | "java/lang/Object"
+                                    | "java/lang/CharSequence"
+                                    | "java/lang/Comparable"
+                                    | "java/io/Serializable"
+                                    | "java/lang/constant/Constable"
+                                    | "java/lang/constant/ConstantDesc"
+                                    | "kotlin/String"
+                                    | "kotlin/Any"
+                                    | "kotlin/CharSequence"
+                                    | "kotlin/Comparable"
+                            )
+                        });
+                }
+                if variadic {
                     return true;
                 }
                 match (rank, expected.arrays) {
-                    (0, 0) if check_text && program.name(actual) == "java/lang/String" => self
-                        .resolve(program, (method.0, about.class), expected.name)
-                        .is_none_or(|path| !parse::PRIMITIVES.contains(&program.name(path))),
                     (0, 0) => true,
                     (0, _) => !is_scalar(program.name(actual)),
                     (_, 0) => self
@@ -2821,6 +2898,7 @@ impl<'a> Follower<'a> {
                                 (false, _) => unit.list(about.arguments)[index - 1],
                             });
                         }
+                        Target::UnresolvedImport => from.open = true,
                         Target::Anything => {
                             from.open = true;
                             let place = self.anything(program, name, count, Part::Returned);
@@ -3704,7 +3782,7 @@ impl<'a> Follower<'a> {
             is_class: false,
         };
         self.turns_off(into, call, &target, spot);
-        if !matches!(target, Target::Methods(..)) {
+        if !matches!(target, Target::Methods(..) | Target::UnresolvedImport) {
             self.reflects(into, file, call);
         }
         if let Some(symbol) = self.ktor(&into.java.program, file, call, &target) {
@@ -3848,6 +3926,13 @@ impl<'a> Follower<'a> {
                 for (argument, to) in to {
                     self.flows(into, argument, to, spot);
                 }
+            }
+            Target::UnresolvedImport => {
+                let name = into.java.program.name(about.name);
+                into.missed(
+                    &self.all.files[file].path,
+                    format!("could not resolve a call to {name} on an implicit receiver"),
+                );
             }
             Target::Anything if arguments.iter().any(|id| unit.named.contains_key(id)) => {
                 // Which of the parameters each is for is only known from those that
@@ -4397,7 +4482,7 @@ impl<'a> Follower<'a> {
         }
         let program = &mut into.java.program;
         let (owner, name) = match target {
-            Target::Methods(..) => return,
+            Target::Methods(..) | Target::UnresolvedImport => return,
             Target::Outside(owner) => {
                 let name = self.own_name(program, spot.file, call, *owner);
                 (Some(program.name(*owner)), name)
@@ -4570,7 +4655,7 @@ impl<'a> Follower<'a> {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
         let is_open = match target {
-            Target::Methods(..) => false,
+            Target::Methods(..) | Target::UnresolvedImport => false,
             Target::Outside(owner) => {
                 let owner = program.name(*owner);
                 owner.is_empty() || owner.starts_with("io/ktor/client/")

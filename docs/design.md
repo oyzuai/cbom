@@ -264,6 +264,9 @@ It follows qualified calls, static imports, Kotlin import and type aliases, expl
 and inferred receiver types, constructors and `super`, and callable references.
 It also follows fluent calls with known return types and Kotlin properties backed
 by recognized Java getters, including through implicit receivers.
+With an implicit Kotlin receiver, the reader falls back to an import when it
+can rule out an applicable receiver member. It reports the call as unread when
+an import could apply and receiver lookup is inconclusive.
 The class and DEX readers use the same owner and member rules for calls and references.
 
 A name in a package of the Java platform is the platform's type. This applies

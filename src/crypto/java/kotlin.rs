@@ -2629,6 +2629,7 @@ impl<'a> Parser<'a, '_> {
             arguments,
             line,
             receiver,
+            has_outer_receiver: receiver.is_some() && self.receivers.len() > 1,
             is_nameless: false,
         });
         let number = self.unit.calls.len() as u32 - 1;

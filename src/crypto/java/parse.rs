@@ -358,6 +358,8 @@ pub(super) struct Call {
     pub line: u32,
     /// What it can be on without saying so: `cipher.apply { init(mode, key) }`.
     pub receiver: Option<Id>,
+    /// Whether another implicit receiver is in scope.
+    pub has_outer_receiver: bool,
 }
 
 pub(super) struct Variable {
@@ -2424,6 +2426,7 @@ impl<'a> Parser<'a, '_> {
             arguments,
             line,
             receiver: None,
+            has_outer_receiver: false,
         });
         let number = self.unit.calls.len() as u32 - 1;
         self.node(Node::Call(number))
