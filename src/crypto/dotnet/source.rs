@@ -19,7 +19,7 @@ use super::{
 use crate::{
     crypto::{
         address::{Address, ADDRESS, HANDED},
-        algorithms::{tls, Algorithm},
+        algorithms::{hash, tls, Algorithm},
         derivations, name as short, rust, settings, Cryptography, Evidence, File, Occurrence,
         LIBRARY, MAX_KEPT, MORE_PLACES,
     },
@@ -2384,7 +2384,7 @@ struct Given {
     /// Those that are lists, of which all is given: `[..words]`.
     spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
-    first_named: Option<usize>,
+    named: Vec<(usize, Word)>,
     iterations: Option<usize>,
     enhanced_entropy: Option<usize>,
     prf: Option<usize>,
@@ -4061,8 +4061,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 } else if name.eq_ignore_ascii_case("prf") {
                     given.prf = Some(given.values.len());
                 }
+                if given.values.len() < 256 {
+                    given.named.push((given.values.len(), word));
+                }
                 self.at += 2;
-                given.first_named.get_or_insert(given.values.len());
             }
             let of = wanted(given.values.len());
             if self.is(RANGE) {
@@ -4686,6 +4688,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         Value {
             slot,
+            text: (is_type && API.types[known].name == "HashAlgorithmName" && hash(text).is_some())
+                .then_some(name),
             ..Value::of(gives)
         }
     }
@@ -4930,7 +4934,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let open = From::open();
         for index in 0..takes.len() {
             let place = Taker::Taken(at, index);
-            if given.first_named.is_some() {
+            if !given.named.is_empty() {
                 self.all.budget.spend(all.len())?;
                 all.iter().for_each(|value| self.puts(place, &value.from));
             } else {
@@ -5218,7 +5222,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             self.made.extend(cipher(of.name));
         }
         let third = |named: Option<usize>| {
-            let index = named.or_else(|| given.first_named.is_none_or(|at| at > 2).then_some(2))?;
+            let index = named.or_else(|| {
+                given
+                    .named
+                    .first()
+                    .is_none_or(|&(at, _)| at > 2)
+                    .then_some(2)
+            })?;
             given.values.get(index)
         };
         let library_options_known = if libraries::checks_prf(of.space, of.name, name) {
@@ -5264,7 +5274,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let argument_text = argument_text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
             let iterations = given.iterations.or_else(|| {
-                given.first_named.is_none().then_some(
+                given.named.is_empty().then_some(
                     if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
                         2
                     } else {
@@ -5285,6 +5295,42 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 argument_text.as_deref(),
                 work,
             );
+            if super::takes_signature_hash(&member) {
+                let argument = if let Some(index) = super::legacy_signature_index(&member) {
+                    let parameter = if name.ends_with("Hash") {
+                        "str"
+                    } else {
+                        "halg"
+                    };
+                    let basic = self.all.files[self.file].basic;
+                    let named = given.named.iter().find_map(|&(at, word)| {
+                        let actual = self.all.words.text(word);
+                        (actual == parameter || basic && actual.eq_ignore_ascii_case(parameter))
+                            .then_some(at)
+                    });
+                    named
+                        .or_else(|| {
+                            given
+                                .named
+                                .iter()
+                                .all(|&(at, _)| at != index)
+                                .then_some(index)
+                        })
+                        .and_then(|at| given.values.get(at))
+                } else {
+                    given.values.iter().find(|value| {
+                        self.all
+                            .known(&value.of)
+                            .is_some_and(|kind| API.types[kind].name == "HashAlgorithmName")
+                    })
+                };
+                let digest = argument
+                    .and_then(|value| value.text)
+                    .map(|word| self.all.words.text(word));
+                let mut place = reader.place.clone();
+                place.symbol = format!("{}.{}", member.kind, member.name);
+                super::signature_hash(reader.into, place, digest);
+            }
         }
         given_back(overload.gives)
     }

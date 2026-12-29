@@ -1,5 +1,15 @@
 [
   {
+    "name": "rules",
+    "runs": 1500,
+    "reads": ["rules"],
+    "names": ["rules.jsonl"],
+    "seeds": ["src/rules/broken-today.jsonl"],
+    "starts": ["{\"bomFormat\":\"CycloneDX\",\"components\":["],
+    "words": ["{\"unsure\":\"fail\"}", "\"algorithm\":\"MD5\"",
+      "\"cryptoProperties\"", "\"occurrences\"", "\"oyzu-cbom:not-read\""]
+  },
+  {
     "name": "archives",
     "runs": 8000,
     "reads": ["archive", "bundle", "packed", "phar", "links", "contents", "unpack/compress",
