@@ -726,6 +726,10 @@ fn runtime_exports_name_the_algorithms_they_provide() {
         ("GetX509Thumbprint", "SHA-1"),
         ("X509BuildOcspRequest", "SHA-1"),
         ("X509ChainBuildOcspRequest", "SHA-1"),
+        ("X509ChainGetCachedOcspStatus", "SHA-1"),
+        ("X509ChainHasStapledOcsp", "SHA-1"),
+        ("X509ChainVerifyOcsp", "SHA-1"),
+        ("X509DecodeOcspToExpiration", "SHA-1"),
         ("X509IssuerNameHash", "SHA-1"),
     ] {
         assert_eq!(
@@ -765,6 +769,10 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
         "CryptoNative_EvpDigestOneShot",
         "CryptoNative_EvpCipherCreate2",
         "CryptoNative_GetRandomBytes",
+        "CryptoNative_X509ChainGetCachedOcspStatus",
+        "CryptoNative_X509ChainHasStapledOcsp",
+        "CryptoNative_X509ChainVerifyOcsp",
+        "CryptoNative_X509DecodeOcspToExpiration",
         "CryptoNative_X509FutureExport",
     ] {
         let mut into = Cryptography::new([]);
