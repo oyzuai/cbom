@@ -1675,10 +1675,10 @@ impl Detector for Cryptography {
                 self.missed(&launcher, LAUNCHES);
             }
         }
+        let (libraries, unread) = self.libraries.report(&self.findings);
         for finding in self.findings.values_mut() {
             finding.places.join(std::mem::take(&mut finding.aot_places));
         }
-        let (libraries, unread) = self.libraries.report(&self.findings);
         self.library_report = libraries;
         if let Some(path) = unread {
             self.missed(&path, "has more library attributions than could be read");

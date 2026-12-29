@@ -1,7 +1,7 @@
 //! Evidence that survives .NET Native AOT and GraalVM Native Image.
 
 use super::{
-    names::{spelled, windows, WINDOWS_NAMES},
+    names::{spelled, WINDOWS_NAMES},
     Cryptography, Evidence, File, Names, Occurrence,
 };
 use crate::{
@@ -16,8 +16,8 @@ use serde::Deserialize;
 use std::{collections::BTreeSet, io::Read, ops::Range, sync::LazyLock};
 
 static HEAP_NAME: [u8; 8] = turned(b".svm_hea");
-static ELF: LazyLock<AhoCorasick> =
-    LazyLock::new(|| AhoCorasick::new([b"\x7fELF"]).expect("fixed ELF mark"));
+static IMAGE: LazyLock<AhoCorasick> =
+    LazyLock::new(|| AhoCorasick::new([&b"\x7fELF"[..], b"MZ"]).expect("fixed image marks"));
 static RUNTIME: LazyLock<AhoCorasick> = LazyLock::new(|| {
     static RTR: [u8; 4] = turned(b"RTR\0");
     static JAVA_VERSION: [u8; 36] = turned(b"com.oracle.svm.core.VM.Java.Version\0");
@@ -37,12 +37,19 @@ static JAVA: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new([&mark(&SUN)[..], &mark(&JCE)[..]]).expect("fixed provider prefixes")
 });
 const UNOWNED: &str = "has runtime metadata whose owning image could not be read";
+const OCSP_RESPONSE_SHIMS: &[&str] = &[
+    "X509ChainGetCachedOcspStatus",
+    "X509ChainHasStapledOcsp",
+    "X509ChainVerifyOcsp",
+    "X509DecodeOcspToExpiration",
+];
 
 #[derive(Default)]
 struct Runtimes {
     dotnet: Option<Dotnet>,
     graal: bool,
     loaded: Vec<Range<usize>>,
+    embedded: Vec<Range<usize>>,
     unowned: bool,
 }
 
@@ -51,6 +58,7 @@ struct Dotnet {
     /// Other bytes look like a module header too, and only one of them can be it.
     is_unsure: bool,
     loaded: Vec<Range<usize>>,
+    embedded: Vec<Range<usize>>,
 }
 
 /// Read the module table from loadable bytes, even in an ELF without sections.
@@ -58,20 +66,23 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
     let mut runtimes = Runtimes::default();
     if !matches!(object.format(), BinaryFormat::Elf | BinaryFormat::Pe)
         || !object.is_little_endian()
-        || !RUNTIME.is_match(file.bytes)
     {
         return Ok(runtimes);
     }
     file.budget
-        .begin_aot(file.bytes.len().saturating_mul(3).saturating_add(4096));
-    let embedded = if object.format() == BinaryFormat::Elf {
-        embedded_elfs(file)?
-    } else {
-        Vec::new()
-    };
-    runtimes.unowned = embedded
-        .iter()
-        .any(|range| RUNTIME.is_match(&file.bytes[range.clone()]));
+        .begin_aot(file.bytes.len().saturating_mul(5).saturating_add(4096));
+    file.budget.spend_aot(file.bytes.len()).ok_or(SPENT)?;
+    if !RUNTIME.is_match(file.bytes) {
+        return Ok(runtimes);
+    }
+    let embedded = embedded_images(file)?;
+    for range in &embedded {
+        file.budget.spend_aot(range.len()).ok_or(SPENT)?;
+        if RUNTIME.is_match(&file.bytes[range.clone()]) {
+            runtimes.unowned = true;
+            break;
+        }
+    }
     runtimes.loaded = loaded_ranges(object, file, &embedded)?;
     let (mut version, mut platform) = (false, false);
     for range in &runtimes.loaded {
@@ -99,25 +110,31 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
     if !runtimes.graal {
         file.budget.spend_aot(file.bytes.len()).ok_or(SPENT)?;
         if contains(file.bytes, &mark(&HEAP_NAME)) {
-            runtimes.graal = section(object, file, is_heap)?.is_some();
+            runtimes.graal = section(object, file, &embedded, is_heap)?.is_some();
         }
     }
     if let Some(dotnet) = &mut runtimes.dotnet {
         dotnet.loaded.clone_from(&runtimes.loaded);
+        dotnet.embedded.clone_from(&embedded);
     }
+    runtimes.embedded = embedded;
     Ok(runtimes)
 }
 
-fn embedded_elfs(file: &File) -> Result<Vec<Range<usize>>, &'static str> {
+fn embedded_images(file: &File) -> Result<Vec<Range<usize>>, &'static str> {
     let mut images: Vec<Range<usize>> = Vec::new();
-    for marker in ELF.find_iter(file.bytes) {
+    file.budget.spend_aot(file.bytes.len()).ok_or(SPENT)?;
+    for marker in IMAGE.find_iter(file.bytes) {
         let start = marker.start();
         if start == 0 || images.last().is_some_and(|image| start < image.end) {
             continue;
         }
         file.budget.spend_aot(32).ok_or(SPENT)?;
         let data = &file.bytes[start..];
-        if !matches!(FileKind::parse(data), Ok(FileKind::Elf32 | FileKind::Elf64)) {
+        if !matches!(
+            FileKind::parse(data),
+            Ok(FileKind::Elf32 | FileKind::Elf64 | FileKind::Pe32 | FileKind::Pe64)
+        ) {
             continue;
         }
         file.budget.spend_aot(data.len()).ok_or(SPENT)?;
@@ -231,6 +248,7 @@ fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Dotnet>, &'sta
         frozen,
         is_unsure: false,
         loaded: Vec::new(),
+        embedded: Vec::new(),
     }))
 }
 
@@ -241,14 +259,19 @@ fn is_heap(name: &str) -> bool {
 fn section<'a>(
     object: &object::File<'a>,
     file: &File,
+    embedded: &[Range<usize>],
     accept: impl Fn(&str) -> bool,
 ) -> Result<Option<&'a [u8]>, &'static str> {
     for section in object.sections() {
+        file.budget.spend_aot(32).ok_or(SPENT)?;
         let name = section.name();
         file.budget
-            .spend_aot(32 + name.map_or(file.bytes.len(), str::len))
+            .spend_aot(name.map_or(file.bytes.len(), str::len))
             .ok_or(SPENT)?;
         if name.is_ok_and(&accept) {
+            if let Some((start, size)) = section.file_range() {
+                own_range(start, size, embedded)?;
+            }
             return Ok(Some(section.data().unwrap_or_default()));
         }
     }
@@ -260,6 +283,7 @@ fn data_at<'a>(
     file: &File,
     address: u64,
     length: usize,
+    embedded: &[Range<usize>],
 ) -> Result<Option<&'a [u8]>, &'static str> {
     for segment in object.segments() {
         file.budget.spend_aot(32).ok_or(SPENT)?;
@@ -275,10 +299,27 @@ fn data_at<'a>(
             .and_then(|bytes| bytes.get(at..))
             .and_then(|bytes| bytes.get(..length))
         {
+            let start = segment
+                .file_range()
+                .0
+                .checked_add(at as u64)
+                .ok_or(UNOWNED)?;
+            own_range(start, length as u64, embedded)?;
             return Ok(Some(data));
         }
     }
     Ok(None)
+}
+
+fn own_range(start: u64, length: u64, embedded: &[Range<usize>]) -> Result<(), &'static str> {
+    let start = usize::try_from(start).map_err(|_| UNOWNED)?;
+    let length = usize::try_from(length).map_err(|_| UNOWNED)?;
+    let end = start.checked_add(length).ok_or(UNOWNED)?;
+    let first = embedded.partition_point(|image| image.end <= start);
+    if embedded.get(first).is_some_and(|image| image.start < end) {
+        return Err(UNOWNED);
+    }
+    Ok(())
 }
 
 pub(super) fn read(
@@ -313,7 +354,7 @@ pub(super) fn read(
         );
         if let Err(why) = heap(file, &runtimes.loaded, &mut found) {
             into.missed(file.path, why);
-        } else if let Err(why) = names.sbom.read(into, file, object) {
+        } else if let Err(why) = names.sbom.read(into, file, object, &runtimes.embedded) {
             into.missed(file.path, why);
         }
     }
@@ -350,11 +391,19 @@ fn read_dotnet(
     let mut bytes = None;
     if let Some(region) = dotnet.frozen.filter(|_| !dotnet.is_unsure) {
         if let Ok(size) = usize::try_from(region.end - region.start) {
-            bytes = data_at(object, file, region.start, size)?;
+            bytes = data_at(object, file, region.start, size, &dotnet.embedded)?;
         }
     }
     match bytes {
-        Some(bytes) => cng(file, bytes, found),
+        Some(bytes) => {
+            if !cng_candidates(file, bytes)?.is_empty() {
+                into.note(
+                    file.path,
+                    "has Native AOT CNG names without a known provider argument",
+                );
+            }
+            Ok(())
+        }
         None => Err("has a Native AOT frozen object region that is not available in the file"),
     }
 }
@@ -373,19 +422,19 @@ fn shims(
     let mut add = |name: &str| {
         if let Some(suffix) = name.strip_prefix(prefix) {
             if !seen.contains(name) {
-                let Some(algorithm) = shim(suffix) else {
-                    if !unread && !support_shim(suffix) {
-                        unread = true;
-                        into.missed(
-                            file.path,
-                            "has .NET Native AOT cryptography shims whose algorithms are not told",
-                        );
-                    }
-                    return;
-                };
-                let name = super::super::name(name);
-                seen.insert(name.clone());
-                found.insert((algorithm, name));
+                let algorithm = shim(suffix);
+                if !unread && unresolved_shim(suffix, algorithm.is_some()) {
+                    unread = true;
+                    into.missed(
+                        file.path,
+                        "has .NET Native AOT cryptography shims whose algorithms are not told",
+                    );
+                }
+                if let Some(algorithm) = algorithm {
+                    let name = super::super::name(name);
+                    seen.insert(name.clone());
+                    found.insert((algorithm, name));
+                }
             }
         }
     };
@@ -425,6 +474,9 @@ fn shims(
 
 fn shim(suffix: &str) -> Option<Algorithm> {
     // System.Security.Cryptography.Native entrypoints in .NET 10.0.1.
+    if OCSP_RESPONSE_SHIMS.contains(&suffix) {
+        return hash("SHA-1");
+    }
     match suffix {
         "HkdfDeriveKey" | "HkdfExpand" | "HkdfExtract" => return named("HKDF"),
         "KbkdfHmacOneShot" => return named("SP800-108"),
@@ -557,6 +609,10 @@ fn shim(suffix: &str) -> Option<Algorithm> {
     }
 }
 
+fn unresolved_shim(suffix: &str, known: bool) -> bool {
+    OCSP_RESPONSE_SHIMS.contains(&suffix) || !known && !support_shim(suffix)
+}
+
 /// Exports that handle data, diagnostics or resource lifetime.
 fn support_shim(suffix: &str) -> bool {
     const FAMILIES: &[&str] = &[
@@ -576,8 +632,8 @@ fn support_shim(suffix: &str) -> bool {
                 | "X509ChainBuildOcspRequest"
                 | "X509IssuerNameHash"
                 | "X509VerifyCert"
-                | "X509ChainVerifyOcsp"
-        ) && EXPORTS.contains(suffix);
+        ) && !OCSP_RESPONSE_SHIMS.contains(&suffix)
+            && EXPORTS.contains(suffix);
     }
     matches!(
         suffix,
@@ -789,28 +845,14 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
     }
 }
 
-fn cng(
-    file: &File,
-    bytes: &[u8],
-    found: &mut BTreeSet<(Algorithm, String)>,
-) -> Result<(), &'static str> {
+fn cng_candidates(file: &File, bytes: &[u8]) -> Result<BTreeSet<&'static str>, &'static str> {
     file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
-    let mut seen = [false; WINDOWS_NAMES.len()];
+    let mut names = BTreeSet::new();
     for hit in CNG.find_iter(bytes) {
         file.budget.spend_aot(16).ok_or(SPENT)?;
-        seen[hit.pattern().as_usize()] = true;
+        names.insert(WINDOWS_NAMES[hit.pattern().as_usize()].0);
     }
-    for ((name, _), seen) in WINDOWS_NAMES.iter().zip(seen) {
-        if seen {
-            for (algorithm, _) in windows(name) {
-                found.insert((
-                    algorithm,
-                    super::super::name(&format!("{CNG_OPEN}: {name}")),
-                ));
-            }
-        }
-    }
-    Ok(())
+    Ok(names)
 }
 
 #[cfg(test)]
@@ -877,8 +919,11 @@ fn dotnet_10_exports_are_accounted_for() {
         "LoadKeyFromProvider",
         "LoadPrivateKeyFromEngine",
         "LoadPublicKeyFromEngine",
-        "X509VerifyCert",
+        "X509ChainGetCachedOcspStatus",
+        "X509ChainHasStapledOcsp",
         "X509ChainVerifyOcsp",
+        "X509DecodeOcspToExpiration",
+        "X509VerifyCert",
     ];
     let exports: BTreeSet<_> = include_str!("dotnet-10.0.1-exports.txt")
         .lines()
@@ -888,7 +933,7 @@ fn dotnet_10_exports_are_accounted_for() {
     let open: BTreeSet<_> = exports
         .iter()
         .copied()
-        .filter(|name| shim(name).is_none() && !support_shim(name))
+        .filter(|name| unresolved_shim(name, shim(name).is_some()))
         .collect();
     assert_eq!(open, OPEN.iter().copied().collect());
     assert!(!support_shim("X509FutureExport"));
@@ -897,6 +942,7 @@ fn dotnet_10_exports_are_accounted_for() {
 #[cfg(test)]
 #[test]
 fn frozen_cng_names_include_the_windows_aliases() {
+    use super::names::windows;
     for name in [
         "3DES_112", "DESX", "ECDH", "ECDSA", "MD2", "MD4", "ML-DSA", "ML-KEM", "RSA_SIGN",
     ] {
@@ -910,11 +956,14 @@ fn frozen_cng_names_include_the_windows_aliases() {
             bytes: &bytes,
             budget: &crate::Budget::of(1024),
         };
-        let mut findings = BTreeSet::new();
-        cng(&file, &bytes, &mut findings).unwrap();
+        let candidates = cng_candidates(&file, &bytes).unwrap();
+        assert_eq!(candidates, BTreeSet::from([name]));
         let expected = windows(name).first().unwrap().0;
         assert!(
-            findings.iter().any(|(algorithm, _)| *algorithm == expected),
+            candidates
+                .into_iter()
+                .flat_map(windows)
+                .any(|(algorithm, _)| algorithm == expected),
             "{name}"
         );
     }
@@ -1019,23 +1068,31 @@ impl Sbom {
         }
     }
 
-    fn read(&self, into: &mut Cryptography, file: &File, object: &object::File) -> Look {
+    fn read(
+        &self,
+        into: &mut Cryptography,
+        file: &File,
+        object: &object::File,
+        embedded: &[Range<usize>],
+    ) -> Look {
         const UNREAD: &str = "has a GraalVM SBOM that could not be read";
         const MAX_COMPRESSED: usize = 4 << 20;
-        let section = section(object, file, |name| matches!(name, ".sbom" | "sbom"))?;
+        let section = section(object, file, embedded, |name| {
+            matches!(name, ".sbom" | "sbom")
+        })?;
         if section.is_none() && self.start.is_none() && self.length.is_none() {
             return Ok(());
         }
         let data = match (section, self.start, self.length) {
             (Some(bytes), _, _) => Some(bytes),
             (None, Some(start), Some(length)) => {
-                let size = data_at(object, file, length, 8)?
+                let size = data_at(object, file, length, 8, embedded)?
                     .and_then(|bytes| bytes.first_chunk().copied())
                     .map(u64::from_le_bytes)
                     .and_then(|size| usize::try_from(size).ok())
                     .filter(|size| *size <= MAX_COMPRESSED)
                     .ok_or(UNREAD)?;
-                data_at(object, file, start, size)?
+                data_at(object, file, start, size, embedded)?
             }
             _ => None,
         };
@@ -1125,6 +1182,7 @@ fn contains_crypto(components: &[Component], budget: &Budget) -> Result<bool, &'
 
 fn sbom_has_crypto(json: &[u8], budget: &Budget) -> Result<bool, &'static str> {
     const UNREAD: &str = "has a GraalVM SBOM that could not be read";
+    budget.spend_aot(json.len()).ok_or(SPENT)?;
     let bom: Bill = serde_json::from_slice(json).map_err(|_| UNREAD)?;
     if bom.format != "CycloneDX" {
         return Err(UNREAD);

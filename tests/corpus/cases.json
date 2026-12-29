@@ -7385,7 +7385,7 @@
       "artifact": "aot-layout-dotnet-windows.exe",
       "stack": "Compiled ahead",
       "shape": "Native AOT PE layout model with a CNG import and a frozen string",
-      "planted": ["aot-layout"],
+      "planted": [],
       "coverage": "partial",
       "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
     },
