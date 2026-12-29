@@ -36,14 +36,6 @@ def file(*reasons):
 
 
 class Releases(unittest.TestCase):
-    def test_policy_watch_distinguishes_table_changes_from_page_layout(self):
-        table = b"<table><tr><td>MODERN</td><td>Yes</td></tr></table>"
-        digest = cloud_tls.fingerprint(table)
-        self.assertEqual(cloud_tls.fingerprint(b"banner" + table.replace(b"Yes", b" Yes  ")), digest)
-        self.assertNotEqual(cloud_tls.fingerprint(table.replace(b"Yes", b"No")), digest)
-        with self.assertRaises(ValueError):
-            cloud_tls.fingerprint(b"no table")
-
     def test_defaults_watch_only_reports_a_release_without_a_row(self):
         with mock.patch.object(releases, "tags", return_value=["10_0_P2", "9_9_P1", "10_1_P1"]):
             self.assertEqual(releases.unverified_default("OpenSSH", [{"versions": ["10.0p2"]}]), "10.1p1")
@@ -53,6 +45,14 @@ class Releases(unittest.TestCase):
         table = [{"versions": ["11.0.33", "11.0.33.1"]}]
         self.assertTrue(releases.default_checked(table, "11.0.33.1+2", java=True))
         self.assertFalse(releases.default_checked(table, "11.0.34+1", java=True))
+
+    def test_policy_watch_distinguishes_table_changes_from_page_layout(self):
+        table = b"<table><tr><td>MODERN</td><td>Yes</td></tr></table>"
+        digest = cloud_tls.fingerprint(table)
+        self.assertEqual(cloud_tls.fingerprint(b"banner" + table.replace(b"Yes", b" Yes  ")), digest)
+        self.assertNotEqual(cloud_tls.fingerprint(table.replace(b"Yes", b"No")), digest)
+        with self.assertRaises(ValueError):
+            cloud_tls.fingerprint(b"no table")
 
     def test_newest_of_each_line(self):
         go = ["1.27", "1.27.5", "1.27.10", "1.28rc1", "1.28beta2", "1.26.12", "1.25.9"]
