@@ -14644,3 +14644,15 @@ fn native_system_pkcs7_identifiers_and_project_functions() {
         assert!(!unread(&answer).contains("rng_seed"), "{answer}");
     }
 }
+
+#[test]
+fn vpn_choices_are_bounded() {
+    let text = format!(
+        "data-ciphers {}AES-128-GCM\n",
+        "AES-256-GCM:".repeat(80_000)
+    );
+    let answer = scan("a.ovpn", text.as_bytes(), Limits::default());
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(finds(&answer, "AES-GCM-256"), "{answer}");
+    assert!(!finds(&answer, "AES-GCM-128"), "{answer}");
+}

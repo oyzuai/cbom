@@ -580,6 +580,22 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- WireGuard configuration with both `[Interface]` and `[Peer]` identifies
+  the fixed X25519, ChaCha20-Poly1305 and BLAKE2s suite
+  ([WireGuard protocol](https://www.wireguard.com/protocol/)).
+- [OpenVPN 2.6](https://openvpn.net/community-docs/community-articles/openvpn-2-6-manual.html)
+  profiles (`.ovpn`, OpenVPN `.conf` and distinctive options in plain
+  `.conf`) report cipher, data-ciphers, data-ciphers-fallback, auth,
+  tls-version-min, tls-cipher, tls-ciphersuites, dh and ecdh-curve.
+  List positions start at 1, including the 2.4 name `ncp-ciphers`.
+  Optional entries are candidates. No negotiation or defaults are inferred.
+  Embedded certificates and keys use the existing material reader.
+- [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)
+  settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and
+  triple-DES encryption types in default ticket, permitted and supported
+  lists. Salt types and MAC truncation are outside this inventory.
+  Enabling `allow_weak_crypto` permits choices without selecting any,
+  so the report explains this limit. Includes are not followed.
 - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte
   arrays. An unknown receiver or an argument chosen at run time can leave the call open.
 - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable

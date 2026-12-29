@@ -32,6 +32,7 @@ mod tls_groups;
 mod tomcat;
 mod toml;
 mod tree;
+mod vpn;
 mod web;
 mod wildfly;
 pub(super) mod xml;
@@ -55,6 +56,8 @@ pub(super) enum Format {
     Nginx,
     Apache,
     Haproxy,
+    OpenVpn,
+    Kerberos,
     Stunnel,
     Postfix,
     Caddy,
@@ -178,6 +181,15 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
+    }
+    if matches!(name, "krb5.conf" | "kdc.conf") {
+        return Some(Format::Kerberos);
+    }
+    if name.ends_with(".ovpn")
+        || name.ends_with(".conf")
+            && (path.split('/').any(|part| part == "openvpn") || name.starts_with("openvpn"))
+    {
+        return Some(Format::OpenVpn);
     }
     if name.starts_with("stunnel") && name.ends_with(".conf") {
         return Some(Format::Stunnel);
@@ -557,6 +569,8 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
+        Format::OpenVpn => vpn::openvpn(reader, &text),
+        Format::Kerberos => vpn::kerberos(reader, &text),
         Format::Stunnel => lines::stunnel(reader, &text),
         Format::Postfix => lines::postfix(reader, &text),
         Format::Caddy => caddy::read(reader, &text),
@@ -923,6 +937,9 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
 pub(super) const UNREAD_TEXT: &str = NOT_READ;
 
 pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
+    if is_wireguard(file.bytes) {
+        return known(into, file, Format::Plain, marks);
+    }
     let mut named = None;
     // The body of a key can spell a word by chance.
     let mut inside = false;
@@ -946,7 +963,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
             });
         }
     }
-    if named.is_some() || is_wireguard(file.bytes) {
+    if named.is_some() {
         into.missed(file.path, NOT_READ);
     }
 }
