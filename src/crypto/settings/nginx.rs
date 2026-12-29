@@ -1,8 +1,11 @@
 //! The settings of nginx: a name, values, and `;` or a block in braces.
 
 use super::{
-    super::{checks::Checks, Evidence},
-    meaning::{alone, low, names_any, Reader, Setting, BROKEN, OPEN, UNKNOWN},
+    super::{checks::Checks, Evidence, TlsVersions},
+    meaning::{
+        alone, is_open, low, names_any, ssl_protocol_version, Reader, Setting, BROKEN, CHOSEN,
+        OPEN, UNKNOWN,
+    },
     names,
 };
 
@@ -70,7 +73,9 @@ const OTHERS: &[&str] = &[
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut words: Vec<String> = Vec::new();
-    let (mut line, mut start) = (1, 1);
+    let mut line = 1;
+    let mut start = (1, 0);
+    let mut last_version_line = None;
     let mut deep = 0_usize;
     let mut letters = text.char_indices().peekable();
     while let Some((at, letter)) = letters.next() {
@@ -88,7 +93,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                         "has Lua in it, which is not read yet, and neither is what follows",
                     );
                 }
-                directive(reader, &words, start);
+                directive(reader, &words, start, &mut last_version_line);
                 words.clear();
                 match letter {
                     '{' => deep += 1,
@@ -99,7 +104,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
             _ => {
                 if words.is_empty() {
-                    start = line;
+                    start = (line, at);
                 }
                 let mut word = String::new();
                 let quote = (letter == '"' || letter == '\'').then_some(letter);
@@ -132,7 +137,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     letters.next();
                 }
                 if !closed {
-                    return reader.missed("", start, BROKEN);
+                    return reader.missed("", start.0, BROKEN);
                 }
                 words.push(variables(&word));
                 debug_assert!(at < text.len());
@@ -140,7 +145,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     if !words.is_empty() || deep > 0 {
-        directive(reader, &words, start);
+        directive(reader, &words, start, &mut last_version_line);
         reader.missed("", line, BROKEN);
     }
 }
@@ -162,7 +167,12 @@ fn variables(word: &str) -> String {
     out
 }
 
-fn directive(reader: &mut Reader, words: &[String], line: u32) {
+fn directive(
+    reader: &mut Reader,
+    words: &[String],
+    (line, offset): (u32, usize),
+    last_version_line: &mut Option<u32>,
+) {
     let Some((name, values)) = words.split_first() else {
         return;
     };
@@ -190,10 +200,46 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
                 reader.includes(&value, line);
             }
         }
-        "ssl_protocols" | "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
+        "ssl_protocols" => {
+            let mut list = Vec::new();
+            let mut complete = !values.is_empty();
+            for word in values {
+                match ssl_protocol_version(word, false) {
+                    Some(version) => list.push(version),
+                    _ => {
+                        complete = false;
+                        reader.missed(name, line, if is_open(word) { CHOSEN } else { UNKNOWN });
+                    }
+                }
+            }
+            if values.is_empty() {
+                reader.missed(name, line, BROKEN);
+            }
+            let facts = if complete {
+                TlsVersions::list(list.iter().copied())
+            } else {
+                TlsVersions::Conflict
+            };
+            let symbol = version_symbol(name, reader.at(line), offset, last_version_line);
+            reader
+                .tls_versions(&symbol, line, facts)
+                .versions
+                .extend(list);
+        }
+        "ssl_ciphers" | "ssl_ecdh_curve" => setting(name, &value),
         "ssl_conf_command" => {
-            if let Some((command, value)) = values.split_first() {
-                setting(command, &value.join(" "));
+            if let Some((command, args)) = values.split_first() {
+                let command_name = command.to_ascii_lowercase();
+                if matches!(command_name.as_str(), "minprotocol" | "maxprotocol") {
+                    let value = if let [arg] = args { arg.as_str() } else { "" };
+                    let symbol =
+                        version_symbol(command, reader.at(line), offset, last_version_line);
+                    reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
+                } else {
+                    setting(command, &args.join(" "));
+                }
+            } else {
+                reader.missed(name, line, BROKEN);
             }
         }
         "ssl_certificate" | "ssl_certificate_key" => {
@@ -226,6 +272,9 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
         "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("off") => {
             reader.checked(Checks::Off, name, line, Evidence::Config);
         }
+        "ssl_verify" if own.is_some() && value.eq_ignore_ascii_case("on") => {
+            reader.checked(Checks::On, name, line, Evidence::Config);
+        }
         "secure_link_md5" => {
             for md5 in names::algorithms("MD5").unwrap_or_default() {
                 reader.found(md5, None, name, line, Evidence::Config);
@@ -241,6 +290,14 @@ fn directive(reader: &mut Reader, words: &[String], line: u32) {
                 reader.missed(name, line, UNKNOWN);
             }
         }
+    }
+}
+
+fn version_symbol(name: &str, line: u32, offset: usize, last_line: &mut Option<u32>) -> String {
+    if last_line.replace(line) == Some(line) {
+        format!("{name} (byte {offset})")
+    } else {
+        name.to_owned()
     }
 }
 

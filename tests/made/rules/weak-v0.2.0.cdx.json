@@ -1,0 +1,196 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "artifact:1:weak.py",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "bb1310e1d738ccb0b3804b31d2d9cd7714096cfa221d3c1e6d0acc6867baaa78"
+        }
+      ],
+      "name": "weak.py",
+      "properties": [
+        {
+          "name": "oyzu-cbom:coverage",
+          "value": "covered"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "go"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "java"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "android"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "dotnet"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "node"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "php"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "ruby"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "perl"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "lua"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "python"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "erlang"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "native"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "webassembly"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "rust"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "settings"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "shell"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "sql"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "certificates"
+        },
+        {
+          "name": "oyzu-cbom:covers",
+          "value": "keys"
+        }
+      ],
+      "type": "file"
+    },
+    {
+      "bom-ref": "crypto:algorithm:md5",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "MD5",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "nistQuantumSecurityLevel": 0,
+          "primitive": "hash"
+        },
+        "assetType": "algorithm",
+        "oid": "1.2.840.113549.2.5"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "additionalContext": "own-call from weak",
+            "line": 3,
+            "location": "weak.py",
+            "symbol": "hashlib.md5"
+          }
+        ]
+      },
+      "name": "MD5",
+      "properties": [
+        {
+          "name": "oyzu-cbom:evidence",
+          "value": "own-call"
+        }
+      ],
+      "type": "cryptographic-asset"
+    },
+    {
+      "bom-ref": "crypto:algorithm:rc4",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "RC4",
+          "primitive": "stream-cipher"
+        },
+        "assetType": "algorithm"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "additionalContext": "own-call from weak",
+            "line": 4,
+            "location": "weak.py",
+            "symbol": "Crypto.Cipher.ARC4.new"
+          }
+        ]
+      },
+      "name": "RC4",
+      "properties": [
+        {
+          "name": "oyzu-cbom:evidence",
+          "value": "own-call"
+        }
+      ],
+      "type": "cryptographic-asset"
+    }
+  ],
+  "compositions": [
+    {
+      "aggregate": "complete",
+      "dependencies": [
+        "artifact:1:weak.py"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "crypto:algorithm:md5",
+        "crypto:algorithm:rc4"
+      ],
+      "ref": "artifact:1:weak.py"
+    }
+  ],
+  "metadata": {
+    "lifecycles": [
+      {
+        "phase": "post-build"
+      }
+    ],
+    "tools": {
+      "components": [
+        {
+          "name": "oyzu-cbom",
+          "type": "application",
+          "version": "0.2.0"
+        }
+      ]
+    }
+  },
+  "serialNumber": "urn:uuid:ea52d865-c4bc-8edd-a170-18a047e17bb9",
+  "specVersion": "1.7",
+  "version": 1
+}

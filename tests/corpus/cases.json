@@ -5646,7 +5646,8 @@
       "planted": [
         "node"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5659,7 +5660,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5691,7 +5693,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       },

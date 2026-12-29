@@ -1097,7 +1097,7 @@ fn nginx_in_front_of_another_server() {
             ),
             (
                 "location / {\n proxy_pass https://b.example;\n proxy_ssl_verify on;\n}\n",
-                "tls",
+                "on tls",
             ),
             ("location / {\n grpc_pass grpcs://b.example;\n}\n", "tls"),
             ("location / {\n proxy_pass http://b.example;\n}\n", "none"),

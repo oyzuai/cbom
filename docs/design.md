@@ -711,6 +711,12 @@ each side starts with the braces that were open before it. Functions are named a
 the program, `app::Auth::login`, so that the two can be matched. The source reader
 keeps up to 10,000 open brace scopes and reports when it reaches that limit.
 
+For OpenSSL's `EVP_DigestSignInit` and `EVP_DigestVerifyInit`, including the
+`_ex` forms, a resolved digest is attributed to a signature only when the key
+argument directly constructs an RSA or EC key through a recognized OpenSSL
+factory. Keys passed through variables, opaque calls and other expressions leave
+the operation unresolved. This covers the HMAC form of DigestSign as well.
+
 `native/system.rs` adds tables for the following system libraries:
 
 | Library | What is read | What is reported as unread |
@@ -1144,6 +1150,33 @@ in an image.
 
 `serialNumber` is made from the bill, so the same bill always has the same one and
 another can refer to it.
+
+An explicit `--rules` argument sends the scan's CycloneDX view to the build gate.
+`check` reads the same view from a saved CycloneDX JSON CBOM. Uses and TLS
+version statements travel with their occurrences through image layer absorption
+and kept layers. Older kept records can lack these facts. The gate reports answers
+alongside unread parts and can set the exit code or raise a SARIF finding to `error`.
+[Rules and data flow](rules.md)
+
+| Source of TLS versions | Facts used by the gate | Where support stays open |
+| --- | --- | --- |
+| nginx | Explicit versions in protocol lists and OpenSSL protocol bounds. | Unread list members and settings supplied by a template or include. |
+| Node | Bounds from literal options in known argument positions when the connection settings can be resolved. | Calls whose connection settings, callee or runtime defaults could not be resolved. |
+| Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
+| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. OpenSSL configuration uses its protocol literals. | Runtime values and version summaries whose role is unresolved. |
+
+Signature digests are recorded where the reader has both the operation and its
+digest. These are the forms the readers can follow:
+
+| Reader | Evidence of a signature digest | Where the use stays open |
+| --- | --- | --- |
+| Certificates and signing metadata | A certificate's signature identifier or the digest in a recognized CMS, COSE or CRX signature. | An unrecognized identifier or unread signature. |
+| Java, Kotlin and Scala | A resolved signature factory with a known name that gives both the signature scheme and digest. | A factory or algorithm argument the JVM reader could not resolve. |
+| .NET | A resolved RSA, DSA or ECDSA signing or verification call supplies a known `HashAlgorithmName` or a legacy RSA overload's hash name. | A parameter passed through an untraced helper or a call that takes already-hashed bytes without naming the digest. |
+| Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
+| Go source | A direct RSA sign or verify call through a resolved import with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. The source reader checks local bindings before attributing a call to an import. | An indirect call, an unresolved package binding, a digest chosen elsewhere, or a choice outside the compiled Go call. |
+| Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
+| OpenSSL and settings | A known digest in an EVP initialization with a directly constructed asymmetric key, or a recognized command or setting that names the signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
 
 ## Comparing scans
 
