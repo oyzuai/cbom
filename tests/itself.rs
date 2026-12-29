@@ -34,6 +34,30 @@ fn finds_in_itself_what_it_uses_and_nothing_else() {
     for name in ["SHA-1", "SHA-256", "SHA-512"] {
         assert!(found.contains(&name), "{found:?} {said}");
     }
+    if found.contains(&"scrypt") {
+        use object::{Object, ObjectSection};
+
+        let bytes = std::fs::read(program).unwrap();
+        let object = object::File::parse(bytes.as_slice()).unwrap();
+        for (index, pattern) in [b"\0$7$\0".as_slice(), b"$scrypt$"].into_iter().enumerate() {
+            for (at, _) in bytes
+                .windows(pattern.len())
+                .enumerate()
+                .filter(|(_, b)| *b == pattern)
+            {
+                let name = object
+                    .sections()
+                    .find(|section| {
+                        section
+                            .file_range()
+                            .is_some_and(|(start, len)| (start..start + len).contains(&(at as u64)))
+                    })
+                    .and_then(|section| section.name().ok())
+                    .unwrap_or("outside sections");
+                eprintln!("scrypt marker {index} in {name} at {at:#x}");
+            }
+        }
+    }
     assert!(found.iter().all(used), "{found:?} {said}\n{bill}");
 }
 
