@@ -2180,6 +2180,9 @@ the lists under the table say what is known to go wrong.
          \x20\x20dependencies identify known cryptography libraries. Go sums must match go.mod.\n\
          \x20\x20A lock record alone names a library without proving a call. Aliases, calculated\n\
          \x20\x20versions and alternate layouts may be missed.\n\
+         - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and\n\
+         \x20 literal addresses of std.http.Client are read. Computed selectors and calls through\n\
+         \x20 wrappers may be missed. Optimized builds can lose their function names.\n\
          - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
          \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
          - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\

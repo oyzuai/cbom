@@ -41,6 +41,7 @@ mod python;
 mod rust;
 mod scripts;
 mod settings;
+mod zig;
 
 use crate::{bundle, shortened, walk::LEADS_OUT, Detector, File, Look, Outcome, State, SPENT};
 pub(crate) use address::ADDRESS;
@@ -982,6 +983,7 @@ enum Kind {
     /// Where each place of a bundle came from.
     Map,
     RustSource,
+    ZigSource,
     /// A `Cargo.toml`.
     RustManifest,
     /// It only starts a .NET program: the one packed into it, or beside it.
@@ -1630,6 +1632,7 @@ impl Cryptography {
             }
             Kind::Script => node::read(self, file)?,
             Kind::RustSource => rust::read_source(self, file)?,
+            Kind::ZigSource => zig::read(self, file)?,
             Kind::RustManifest => {
                 rust::manifest(self, file)?;
                 return Ok(());
@@ -2139,6 +2142,9 @@ fn kind(file: &File) -> Kind {
     }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
+    }
+    if extension == "zig" {
+        return Kind::ZigSource;
     }
     if extension == "rs" {
         return Kind::RustSource;

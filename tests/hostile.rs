@@ -15168,3 +15168,95 @@ fn native_client_options_need_clear_evidence() {
         "{answer}"
     );
 }
+
+#[test]
+fn zig_aliases_need_real_imports_and_known_members() {
+    let source = br#"
+const std = @import("std");
+const c = std.crypto;
+const tls = c.tls;
+const H: type = c.hash.sha2.Sha512;
+const d = c.dh.X25519;
+const ssl = @cImport({ @cInclude("openssl/evp.h"); });
+fn f() void {
+    H.hash(data, &out, .{});
+    _ = tls.Client.init(reader, writer, opts);
+    _ = tls.@"PRIVATE_MARKER"();
+    _ = d.KeyPair.generate(io);
+    _ = ssl.EVP_sha256();
+    var client: std.http.Client = .{ .allocator = a };
+    _ = client.fetch(.{ .location = .{ .url = "https://example.invalid/PRIVATE_MARKER" } });
+    _ = @field(c.hash, name);
+}
+"#;
+    let a = scan("wrapper.zig", source, Limits::default());
+    for name in ["TLS", "X25519", "SHA-256", "SHA-512"] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert_ne!(state(&a), "covered", "{a}");
+    assert!(!a.to_string().contains("PRIVATE_MARKER"));
+    for source in [
+        r#"const std = @import("mine"); const h = std.crypto.hash.Md5; fn f() void { h.hash(data); }"#,
+        r#"const msg = "std.crypto.hash.Md5.hash(data)"; // @import("std").crypto.hash.Md5.hash(data)"#,
+        r#"const std = @import("std"); const unused = std.crypto.hash.Md5;"#,
+    ] {
+        let a = scan("empty.zig", source.as_bytes(), Limits::default());
+        assert!(!finds(&a, "MD5"), "{a}");
+    }
+    let many = "const a = @import(\"std\").crypto;\n".repeat(5000);
+    let a = scan(
+        "many.zig",
+        many.as_bytes(),
+        Limits {
+            work: 100_000,
+            ..Limits::default()
+        },
+    );
+    assert_ne!(state(&a), "covered", "{a}");
+}
+
+#[test]
+fn zig_container_aliases_do_not_depend_on_declaration_order() {
+    let source = br#"
+fn f() void { H.hash(data, &out, .{}); }
+const H: type = c.hash.sha2.Sha256;
+const c = std.crypto;
+const S = struct {
+    fn g() void { M.hash(data, &out, .{}); }
+    const M = c.hash.Md5;
+};
+const K = enum(u8) {
+    a,
+    fn digest() void { SHA.hash(data, &out, .{}); }
+    const SHA = c.hash.sha2.Sha512;
+};
+fn unrelated() void { const M = @import("mine"); M.hash(data); }
+const std = @import("std");
+"#;
+    let answer = scan("late.zig", source, Limits::default());
+    assert!(
+        finds(&answer, "SHA-256") && finds(&answer, "MD5") && finds(&answer, "SHA-512"),
+        "{answer}"
+    );
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let separate = br#"const S = struct { const M = @import("std").crypto.hash.Md5; };
+        fn f() void { M.hash(data); }"#;
+    assert!(!finds(
+        &scan("scope.zig", separate, Limits::default()),
+        "MD5"
+    ));
+}
+
+#[test]
+fn zig_computed_standard_library_selection_reports_uncertainty() {
+    let computed = br#"const c = @field(@import("std"), "cry" ++ "pto");
+        fn f() void { c.hash.sha2.Sha256.hash(data, &out, .{}); }"#;
+    let answer = scan("choice.zig", computed, Limits::default());
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let other = br#"const std = @import("std");
+        const H = std.crypto.hash.Md5;
+        const math = @field(std, "math");
+        fn f(row: anytype) void { _ = @field(row, "crypto"); }"#;
+    let answer = scan("other.zig", other, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
