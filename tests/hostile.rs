@@ -12423,6 +12423,109 @@ fn source_that_is_all_numbers_is_cheap() {
 }
 
 #[test]
+fn dotnet_generic_arguments_are_types_not_marker_bytes() {
+    let caller = Assembly {
+        uses: ("System.Security.Cryptography", "MD5CryptoServiceProvider"),
+        code: &[0x28, 1, 0, 0, 0x2b, 0x2a],
+        ..Assembly::default()
+    };
+    let check = |types: &[u8]| {
+        scan(
+            "caller.dll",
+            &caller.with_method_types(types),
+            Limits::default(),
+        )
+    };
+    let real = check(&[1, 0x12, 5]);
+    assert!(finds(&real, "MD5"), "{real}");
+    // Count 17 followed by an unsigned byte, and a generic parameter whose
+    // ordinal is 18 followed by an unsigned byte. Neither is a TypeRef.
+    for types in [[&[0x11][..], &[5; 17]].concat(), vec![2, 0x13, 0x12, 5]] {
+        let clean = check(&types);
+        assert!(!finds(&clean, "MD5"), "{clean}");
+    }
+    for types in [
+        &[2, 0x12, 5][..],
+        &[2, 0xff, 0x12, 5],
+        &[2, 0x1d, 0xff, 0x12, 5],
+    ] {
+        let damaged = check(types);
+        assert_eq!(state(&damaged), "partial", "{damaged}");
+        assert!(!finds(&damaged, "MD5"), "{damaged}");
+    }
+}
+
+#[test]
+fn dotnet_reflected_types_require_a_lookup() {
+    let literal = "System.Security.Cryptography.MD5CryptoServiceProvider";
+    for (flags, signature, found) in [
+        (&[][..], &[0, 1, 0x1c, 0x0e][..], true),
+        (&[0x17], &[0, 2, 0x1c, 0x0e, 2], true),
+        (&[0x17, 0x16], &[0, 3, 0x1c, 0x0e, 2, 2], true),
+        // A stale literal or a mismatched signature does not identify a type.
+        (&[0x26, 0x14], &[0, 1, 0x1c, 0x0e], false),
+        (&[0x17], &[0, 1, 0x1c, 0x0e], false),
+        (&[0x17], &[0, 2, 0x1c, 0x0e, 8], false),
+    ] {
+        let code = [
+            &[0x72, 1, 0, 0, 0x70][..],
+            flags,
+            &[0x28, 1, 0, 0, 0x0a, 0x2a],
+        ]
+        .concat();
+        let image = Assembly {
+            uses: ("System", "Type"),
+            member: "GetType",
+            signature,
+            literal: Some(literal),
+            code: &code,
+            ..Assembly::default()
+        };
+        let answer = scan("reflection.dll", &image.build(), Limits::default());
+        assert_eq!(finds(&answer, "MD5"), found, "{answer}");
+    }
+    // A branch can also leave a different string before the boolean flag.
+    let branch = Assembly {
+        uses: ("System", "Type"),
+        member: "GetType",
+        signature: &[0, 2, 0x1c, 0x0e, 2],
+        literal: Some(literal),
+        code: &[
+            0x16, 0x2c, 3, 0x14, 0x2b, 5, 0x72, 1, 0, 0, 0x70, 0x17, 0x28, 1, 0, 0, 0x0a, 0x2a,
+        ],
+        ..Assembly::default()
+    };
+    let answer = scan("branch.dll", &branch.build(), Limits::default());
+    assert!(!finds(&answer, "MD5"), "{answer}");
+
+    for (expression, found) in [
+        (format!(r#"Type.GetType("{literal}")"#), true),
+        (format!(r#"Type.GetType("{literal}", true, false)"#), true),
+        (
+            format!(r#"System.Type.GetType("{literal}, System.Core")"#),
+            true,
+        ),
+        (format!(r#""{literal}""#), false),
+        (format!("typeof({literal})"), true),
+    ] {
+        let source = format!("using System; class C {{ object F() => {expression}; }}");
+        let answer = csharp_source(&source);
+        assert_eq!(finds(&answer, "MD5"), found, "{answer}");
+    }
+}
+
+#[test]
+fn dotnet_type_tokens_refer_to_the_framework_type() {
+    let image = Assembly {
+        uses: ("System.Security.Cryptography", "MD5CryptoServiceProvider"),
+        code: &[0xd0, 1, 0, 0, 1, 0x26, 0x2a],
+        ..Assembly::default()
+    };
+    let answer = scan("caller.dll", &image.build(), Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
 fn csharp_library_calls_resolve_their_owners() {
     let mut detector = Cryptography::of_source([]);
     let name = "dotnet-library-calls.zip";
