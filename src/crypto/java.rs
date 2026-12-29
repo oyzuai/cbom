@@ -2525,7 +2525,12 @@ impl<'a, 'b> Reading<'a, 'b> {
                     };
                     if let Some((array, len)) = array {
                         let items = flow.placed.range((*array, 0)..=(*array, i32::MAX));
-                        if self.file.budget.spend(len).is_some() && items.clone().count() == len {
+                        if self.file.budget.spend(len).is_some()
+                            && items.clone().count() == len
+                            && items
+                                .clone()
+                                .all(|(_, value)| matches!(value, Value::One(_)))
+                        {
                             protocol_list(
                                 into,
                                 &place,

@@ -1578,13 +1578,17 @@ impl<'a> Reader<'a, '_> {
                 Value::Text(_) | Value::Or => None,
             });
             if let Some(minimum) = bound {
-                let mut versions = versions;
-                let version = if single { versions.next() } else { None };
+                let mut versions = versions.peekable();
+                let version = if single {
+                    versions.peek().copied()
+                } else {
+                    None
+                };
                 let fact = version.map_or(TlsVersions::Open(0), |v| TlsVersions::bound(v, minimum));
                 self.into
                     .found_versions(occurrence, fact)
                     .versions
-                    .extend(version);
+                    .extend(versions);
                 if version.is_none() {
                     self.reasons
                         .insert("sets a TLS version that could not be read");
