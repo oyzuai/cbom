@@ -1,0 +1,41 @@
+# Linux x86-64 runner with curl, sha256sum and tar. The source fallback
+# additionally requires the Rust toolchain specified by rust-toolchain.toml.
+oyzu-cbom:
+  stage: test
+  script:
+    - |
+      set -eu
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      if [ -n "${CBOM_VERSION:-}" ]; then
+        case "$CBOM_VERSION" in *[!0-9.]*|.*|*..*|*.) exit 2;; esac
+        name="oyzu-cbom-$CBOM_VERSION-x86_64-linux"
+        url="https://github.com/oyzuai/cbom/releases/download/v$CBOM_VERSION/$name.tar.gz"
+        digest=${CBOM_SHA256:?Pin the SHA-256 of the release archive}
+      else
+        # The last published release, v0.2.0, predates --rules and --format reports.
+        rev=a93b265eaa8edb5e52879a87970bb0df8651c0b4
+        url="https://codeload.github.com/oyzuai/cbom/tar.gz/$rev"
+        digest=aa489346a96faa93b5382682cbaceeea4385f210b204b476a478d036719a52d2
+      fi
+      case "$digest" in *[!0-9a-f]*) exit 2;; esac
+      [ "${#digest}" -eq 64 ] || exit 2
+      curl -fsSL --proto '=https' "$url" > "$work/archive.tar.gz"
+      (cd "$work" && printf '%s  archive.tar.gz\n' "$digest" | sha256sum -c -)
+      if [ -n "${CBOM_VERSION:-}" ]; then
+        tar -xzf "$work/archive.tar.gz" -C "$work" "$name/oyzu-cbom"
+        program="$work/$name/oyzu-cbom"
+      else
+        tar -xzf "$work/archive.tar.gz" -C "$work" --strip-components=1
+        (cd "$work" && cargo build --locked --release --target-dir "$work/target")
+        program="$work/target/release/oyzu-cbom"
+      fi
+      "$program" scan --source . --rules "${CBOM_RULES:-broken-today}" --format reports --output cbom-reports
+  artifacts:
+    when: always
+    paths:
+      - cbom-reports/cbom.cdx.json
+      - cbom-reports/cbom.sarif
+    reports:
+      cyclonedx: cbom-reports/cbom.cdx.json
+      sarif: cbom-reports/cbom.sarif

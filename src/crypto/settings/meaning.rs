@@ -1186,6 +1186,16 @@ impl Reader<'_, '_> {
             "sslnegotiationpolicy",
             "securitypolicy",
         ]) || one.tls && low == "policyname"
+            || low == "profile"
+                && matches!(
+                    one.of.kind,
+                    "google_compute_ssl_policy" | "google_compute_region_ssl_policy"
+                )
+            || low == "minimumprotocolversion"
+                && (value.contains('_') && value.starts_with("TLSv")
+                    || one.of.kind.contains("CloudFront")
+                    || one.of.kind == "aws_cloudfront_distribution")
+            || low == "predefinedtlspolicyname"
         {
             self.policy(one);
         } else if one.is_version() {
@@ -1314,20 +1324,13 @@ impl Reader<'_, '_> {
 
     fn policy(&mut self, one: &One) {
         let Setting { shown, line, .. } = *one.of;
-        let versions = names::policy(one.value);
         if is_place(one.low, one.value) {
             return;
         }
         if is_open(one.value) {
             return self.missed(shown, line, CHOSEN);
         }
-        let tls = self.tls(shown, line);
-        tls.versions.extend(versions.into_iter().flatten());
-        self.missed(
-            shown,
-            line,
-            "names cryptography as a policy of a cloud, and what is in it is not listed",
-        );
+        super::cloud::report(self, one.value, shown, line, one.low == "profile");
     }
 
     fn versions(&mut self, one: &One) -> bool {

@@ -714,30 +714,6 @@ pub(super) fn group(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The versions that a ready-made policy of a cloud allows, where its name says
-/// so in the cloud's own documentation. Its ciphers aren't known here.
-pub(super) fn policy(name: &str) -> Option<&'static [&'static str]> {
-    if let Some(rest) = name.strip_prefix("ELBSecurityPolicy-") {
-        return Some(match rest {
-            _ if rest.starts_with("TLS13-1-3-") => &["1.3"],
-            _ if rest.starts_with("TLS13-1-2-") => &["1.2", "1.3"],
-            _ if rest.starts_with("TLS13-1-1-") => &["1.1", "1.2", "1.3"],
-            _ if rest.starts_with("TLS13-1-0-") => &["1.0", "1.1", "1.2", "1.3"],
-            _ if rest.starts_with("TLS-1-2-") || rest.starts_with("FS-1-2-") => &["1.2"],
-            _ if rest.starts_with("TLS-1-1-") || rest.starts_with("FS-1-1-") => &["1.1", "1.2"],
-            "2016-08" | "2015-05" | "FS-2018-06" => &["1.0", "1.1", "1.2"],
-            _ => return None,
-        });
-    }
-    Some(match version(name, false)? {
-        "1.0" => &["1.0"],
-        "1.1" => &["1.1"],
-        "1.2" => &["1.2"],
-        "1.3" => &["1.3"],
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

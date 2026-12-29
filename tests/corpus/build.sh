@@ -35,6 +35,12 @@ python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
 python3 -I "$here/extensions.py"
 
+# Zig 0.17.1. Keep ordinary function symbols, without embedded debug paths.
+cp "$here/src/zig/choices.zig" "$out/"
+zig build-exe "$out/choices.zig" -O Debug -fno-strip -femit-bin="$work/zig-full"
+strip --strip-debug "$work/zig-full" -o "$work/zig-choices"
+pack "$work/zig-choices" zig-choices
+
 # The folder of the headers alone, without those of the system beside it.
 openssl_headers() {
   mkdir -p "$work/headers" && cp -rL /usr/include/openssl "$work/headers"
