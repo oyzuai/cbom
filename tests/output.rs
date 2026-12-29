@@ -831,3 +831,55 @@ fn merge_rejects_conflicting_algorithms_even_when_the_package_matches() {
         assert!(answer.is_err(), "{answer:?}");
     }
 }
+
+#[test]
+fn merge_primary_file_keeps_the_native_path_for_comparison() {
+    let demo = Demo::new("merge-primary");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .current_dir(&demo.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    fs::write(
+        demo.0.join("a.py"),
+        "import hashlib\ndef checksum(data):\n    return hashlib.sha256(data)\n",
+    )
+    .unwrap();
+    let scan = run(&["scan", "a.py"]);
+    fs::write(demo.0.join("scan.json"), scan.to_string()).unwrap();
+    let file = scan["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "file")
+        .unwrap();
+    for (name, same) in [("Other", false), ("a.py", true), ("Release artifact", true)] {
+        let hashes = if same {
+            file["hashes"].clone()
+        } else {
+            json!([{"alg":"SHA-256","content":"0".repeat(64)}])
+        };
+        let sbom = json!({"bomFormat":"CycloneDX","specVersion":"1.7","version":1,"metadata":{"component":{"type":"file","name":name,"bom-ref":"root","hashes":hashes}},"components":[]});
+        fs::write(demo.0.join("sbom.json"), sbom.to_string()).unwrap();
+        let merged = run(&["merge", "sbom.json", "scan.json"]);
+        assert_eq!(merged, run(&["merge", "scan.json", "sbom.json"]));
+        assert_eq!(merged["metadata"]["component"]["name"], name);
+        fs::write(demo.0.join("merged.json"), merged.to_string()).unwrap();
+        assert_eq!(
+            run(&["validate", "merged.json", "--format", "json"])["valid"],
+            true
+        );
+        let diff = run(&["diff", "merged.json", "merged.json", "--format", "json"]);
+        assert_eq!(diff["comparable"], true, "{diff}");
+        assert_eq!(diff["warnings"], json!([]), "{diff}");
+        let changes = diff["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["state"], "stayed");
+        assert_eq!(changes[0]["location"], "a.py");
+        assert_eq!(changes[0]["caller"], "a.checksum");
+    }
+}
