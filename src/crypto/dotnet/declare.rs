@@ -783,7 +783,7 @@ impl Parser<'_> {
         if is_global {
             let conditional = self.code.tokens[start..self.at]
                 .iter()
-                .any(|token| token.conditional);
+                .any(|token| token.guard_depth != 0);
             self.unit.globals.push(GlobalUsing { using, conditional });
         } else if let Some(scope) = scope {
             self.budget.spend(self.space.len() * size_of::<Word>());

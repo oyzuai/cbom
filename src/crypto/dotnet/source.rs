@@ -76,6 +76,7 @@ struct CompileItems {
     files: BTreeMap<String, CompileFile>,
     no_defaults: [bool; 2],
     sdk_defaults: bool,
+    default_extension_unknown: bool,
     unsure: bool,
     imports_unsure: bool,
     import_limit: Cell<Option<&'static str>>,
@@ -99,6 +100,13 @@ impl BuildKind {
             None
         }
     }
+
+    fn canonical(self, name: &str) -> bool {
+        name == match self {
+            Self::Props => "Directory.Build.props",
+            Self::Targets => "Directory.Build.targets",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -111,10 +119,13 @@ enum TargetDiscovery {
 }
 
 struct BuildFile {
+    canonical: bool,
+    ambiguous_case: bool,
     membership_unsure: bool,
     imports_unsure: bool,
     target_discovery: TargetDiscovery,
     targets_path_unknown: bool,
+    default_extension_unknown: bool,
 }
 
 #[derive(Default)]
@@ -122,6 +133,7 @@ struct BuildImports<'a> {
     folders: [Option<&'a str>; 2],
     membership_unsure: bool,
     imports_unsure: bool,
+    default_extension_unknown: bool,
 }
 
 enum CompileFile {
@@ -152,7 +164,8 @@ impl CompileFile {
 
 impl CompileItems {
     fn has_default(&self, project: &str, path: &str) -> bool {
-        if !self.sdk_defaults || self.no_defaults.contains(&true) {
+        if !self.sdk_defaults || self.default_extension_unknown || self.no_defaults.contains(&true)
+        {
             return false;
         }
         let relative = path
@@ -495,23 +508,32 @@ pub(in crate::crypto) fn unread_input(into: &mut Cryptography, path: &str) {
     if !into.is_source {
         return;
     }
-    if let Some(kind) = BuildKind::of(path.rsplit('/').next().unwrap_or(path)) {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if let Some(kind) = BuildKind::of(name) {
         let folder = folder(path);
-        if !into.dotnet.directory_build[kind as usize].contains_key(folder) {
+        let canonical = kind.canonical(name);
+        if !canonical
+            || !into.dotnet.directory_build[kind as usize]
+                .get(folder)
+                .is_some_and(|file| file.canonical)
+        {
             keep_build_file(
                 into,
                 kind,
                 folder,
                 BuildFile {
+                    canonical,
+                    ambiguous_case: !canonical,
                     membership_unsure: true,
                     imports_unsure: true,
                     target_discovery: TargetDiscovery::Unknown,
                     targets_path_unknown: true,
+                    default_extension_unknown: true,
                 },
             );
         }
     }
-    if !matches!(DotnetSource::of(path), Some(DotnetSource::Csharp))
+    if (!matches!(DotnetSource::of(path), Some(DotnetSource::Csharp)) && !is_csharp_project(path))
         || into.dotnet.unread_inputs_full
         || into.dotnet.unread_inputs.contains(path)
     {
@@ -524,6 +546,11 @@ pub(in crate::crypto) fn unread_input(into: &mut Cryptography, path: &str) {
     } else {
         into.dotnet.unread_inputs_full = true;
     }
+}
+
+fn is_csharp_project(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("csproj"))
 }
 
 fn basic_unit(text: &str, files: &mut Files, budget: &Budget) -> Result<Unit, &'static str> {
@@ -771,7 +798,7 @@ fn read_basic_project(
 /// Whether nothing else in it has to do with cryptography.
 pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
     let folder = folder(file.path);
-    let from_project = file.name().ends_with(".csproj");
+    let from_project = is_csharp_project(file.name());
     let directory_build = BuildKind::of(file.name());
     let kept = from_project && into.keep(file.path.len() + folder.len() * 2 + 64);
     if kept {
@@ -818,10 +845,13 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
             kind,
             folder,
             BuildFile {
+                canonical: kind.canonical(file.name()),
+                ambiguous_case: !kind.canonical(file.name()),
                 membership_unsure: compile.unsure || compile.no_defaults.contains(&true),
                 imports_unsure: compile.imports_unsure,
                 target_discovery: compile.target_discovery,
                 targets_path_unknown: compile.build_paths_unknown[BuildKind::Targets as usize],
+                default_extension_unknown: compile.default_extension_unknown,
             },
         );
     }
@@ -854,9 +884,14 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
         })
 }
 
-fn keep_build_file(into: &mut Cryptography, kind: BuildKind, folder: &str, file: BuildFile) {
+fn keep_build_file(into: &mut Cryptography, kind: BuildKind, folder: &str, mut file: BuildFile) {
     if let Some(saved) = into.dotnet.directory_build[kind as usize].get_mut(folder) {
-        *saved = file;
+        if file.canonical {
+            file.ambiguous_case |= saved.ambiguous_case;
+            *saved = file;
+        } else {
+            saved.ambiguous_case = true;
+        }
         return;
     }
     let bytes = folder.len() + 64;
@@ -872,6 +907,7 @@ fn build_imports<'a>(
     directories: &'a [BTreeMap<String, BuildFile>; 2],
     untracked: bool,
     owner: &str,
+    root: &str,
     items: &CompileItems,
 ) -> BuildImports<'a> {
     if untracked {
@@ -880,16 +916,34 @@ fn build_imports<'a>(
             ..BuildImports::default()
         };
     }
-    let root = archive_folder(&items.path);
     let closest = |kind: BuildKind| {
-        std::iter::successors(Some(owner), |&at| {
-            (at != root && !at.is_empty()).then(|| folder(at))
-        })
-        .find_map(|at| directories[kind as usize].get_key_value(at))
+        let files = &directories[kind as usize];
+        if files.is_empty() {
+            return (None, false);
+        }
+        let mut ambiguous = false;
+        let mut outside = false;
+        let mut at = owner;
+        loop {
+            if let Some(entry @ (_, file)) = files.get_key_value(at) {
+                if outside {
+                    return (None, true);
+                }
+                ambiguous |= file.ambiguous_case;
+                if file.canonical {
+                    return (Some(entry), ambiguous);
+                }
+            }
+            if at.is_empty() {
+                return (None, ambiguous);
+            }
+            outside |= at == root;
+            at = folder(at);
+        }
     };
     let props_unknown = items.build_paths_unknown[BuildKind::Props as usize];
-    let props = if props_unknown {
-        None
+    let (props, props_ambiguous) = if props_unknown {
+        (None, false)
     } else {
         closest(BuildKind::Props)
     };
@@ -908,8 +962,9 @@ fn build_imports<'a>(
         && (discovery == TargetDiscovery::Unknown
             || items.build_paths_unknown[BuildKind::Targets as usize]
             || props.is_some_and(|(_, file)| file.targets_path_unknown));
-    let targets = if targets_unknown || discovery == TargetDiscovery::Disabled {
-        None
+    let (targets, targets_ambiguous) = if targets_unknown || discovery == TargetDiscovery::Disabled
+    {
+        (None, false)
     } else {
         closest(BuildKind::Targets)
     };
@@ -918,6 +973,8 @@ fn build_imports<'a>(
         folders: selected.map(|file| file.map(|(path, _)| path.as_str())),
         membership_unsure: props_unknown
             || targets_unknown
+            || props_ambiguous
+            || targets_ambiguous
             || selected
                 .iter()
                 .flatten()
@@ -926,7 +983,44 @@ fn build_imports<'a>(
             .iter()
             .flatten()
             .any(|(_, file)| file.imports_unsure),
+        default_extension_unknown: selected
+            .iter()
+            .flatten()
+            .any(|(_, file)| file.default_extension_unknown),
     }
+}
+
+fn source_build_imports<'a>(
+    projects: &BTreeSet<String>,
+    compile: &BTreeMap<String, CompileItems>,
+    directories: &'a [BTreeMap<String, BuildFile>; 2],
+    untracked: bool,
+    path: &str,
+    owner: Option<&str>,
+) -> BuildImports<'a> {
+    if let Some((owner, items)) =
+        owner.and_then(|owner| compile.get(owner).map(|items| (owner, items)))
+    {
+        return build_imports(
+            directories,
+            untracked,
+            owner,
+            archive_folder(&items.path),
+            items,
+        );
+    }
+    if projects.contains(project_folder(projects, path)) {
+        return BuildImports::default();
+    }
+    let mut build = build_imports(
+        directories,
+        untracked,
+        folder(path),
+        archive_folder(path),
+        &CompileItems::default(),
+    );
+    build.membership_unsure |= build.folders.iter().any(Option::is_some);
+    build
 }
 
 fn project_usings(
@@ -1029,6 +1123,15 @@ fn project_usings(
                     compile.build_paths_unknown[BuildKind::Props as usize] = true;
                 } else if name.eq_ignore_ascii_case("DirectoryBuildTargetsPath") {
                     compile.build_paths_unknown[BuildKind::Targets as usize] = true;
+                } else if name.eq_ignore_ascii_case("DefaultLanguageSourceExtension") {
+                    compile.default_extension_unknown = true;
+                    compile.unsure = true;
+                } else if name.eq_ignore_ascii_case("ImportDirectoryBuildTargets") {
+                    compile.target_discovery = if conditional {
+                        TargetDiscovery::Unknown
+                    } else {
+                        TargetDiscovery::Enabled
+                    };
                 }
                 if name.eq_ignore_ascii_case("Compile")
                     && parent.is_some_and(|name| name.eq_ignore_ascii_case("ItemGroup"))
@@ -1150,7 +1253,8 @@ fn project_usings(
                             TargetDiscovery::Unknown
                         } else if text.trim().eq_ignore_ascii_case("false") {
                             TargetDiscovery::Disabled
-                        } else if text.trim().eq_ignore_ascii_case("true") {
+                        } else if text.trim().is_empty() || text.trim().eq_ignore_ascii_case("true")
+                        {
                             TargetDiscovery::Enabled
                         } else {
                             TargetDiscovery::Unknown
@@ -1205,7 +1309,7 @@ fn project_usings(
             }
         }
     }
-    let directory_build = BuildKind::of(file.name());
+    let directory_build = BuildKind::of(file.name()).filter(|kind| kind.canonical(file.name()));
     if !from_project && directory_build.is_none() {
         return Ok(());
     }
@@ -1475,18 +1579,33 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         return;
     }
     for (project, items) in &mut all.compile {
-        if build_imports(
+        let build = build_imports(
             &all.directory_build,
             all.directory_build_full,
             project,
+            archive_folder(&items.path),
             items,
-        )
-        .membership_unsure
-        {
+        );
+        items.default_extension_unknown |= build.default_extension_unknown;
+        if build.membership_unsure {
             items.unsure = true;
             into.missed(&items.path, PROJECT_MEMBERSHIP);
         }
     }
+    let unread_projects: BTreeSet<_> = all
+        .unread_inputs
+        .iter()
+        .filter(|path| is_csharp_project(path))
+        .map(|path| {
+            into.missed(path, PROJECT_MEMBERSHIP);
+            folder(path)
+        })
+        .collect();
+    let might_have_unread_project = |scope: &str| {
+        !unread_projects.is_empty()
+            && std::iter::successors(Some(scope), |&at| (!at.is_empty()).then(|| folder(at)))
+                .any(|at| unread_projects.contains(at))
+    };
     all.activate_bodies(into);
     for source in all
         .sources
@@ -1561,9 +1680,11 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     for source in &all.sources {
         let membership = owners.membership(source);
         if membership.unsure
-            || membership
-                .projects()
-                .any(|owner| incomplete_projects.contains(owner))
+            || matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
+                && (all.unread_inputs_full || might_have_unread_project(folder(&source.path)))
+            || membership.projects().any(|owner| {
+                incomplete_projects.contains(owner) || might_have_unread_project(owner)
+            })
         {
             into.missed(&source.path, PROJECT_MEMBERSHIP);
         }
@@ -1789,14 +1910,20 @@ impl<'a> ProjectOwners<'a> {
                 into.missed(&self.compile[owner].path, PROJECT_MEMBERSHIP);
             }
         };
-        let unread = all.unread_inputs.iter().map(String::as_str).chain(
-            all.sources
-                .iter()
-                .filter(|source| {
-                    matches!(source.format, DotnetSource::Csharp) && source.unit.left_out.is_some()
-                })
-                .map(|source| source.path.as_str()),
-        );
+        let unread = all
+            .unread_inputs
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !is_csharp_project(path))
+            .chain(
+                all.sources
+                    .iter()
+                    .filter(|source| {
+                        matches!(source.format, DotnetSource::Csharp)
+                            && source.unit.left_out.is_some()
+                    })
+                    .map(|source| source.path.as_str()),
+            );
         for path in unread {
             for &owner in self.explicit.get(path).into_iter().flatten() {
                 mark_incomplete(owner);
@@ -2169,20 +2296,23 @@ impl Files {
             .iter_mut()
             .filter(|source| source.deferred.is_some())
         {
-            let imports = owners.membership(source).projects().any(|owner| {
-                declared_projects.contains(owner)
-                    || self.compile.get(owner).is_some_and(|items| {
-                        let build = build_imports(
-                            &self.directory_build,
-                            self.directory_build_full,
-                            owner,
-                            items,
-                        );
-                        build.folders.into_iter().zip(&build_folders).any(
-                            |(folder, interesting)| {
-                                folder.is_some_and(|folder| interesting.contains(folder))
-                            },
-                        )
+            let mut projects = owners.membership(source).projects().peekable();
+            let fallback = projects.peek().is_none().then_some(None);
+            let imports = projects.map(Some).chain(fallback).any(|owner| {
+                owner.is_some_and(|owner| declared_projects.contains(owner))
+                    || source_build_imports(
+                        &self.projects,
+                        &self.compile,
+                        &self.directory_build,
+                        self.directory_build_full,
+                        &source.path,
+                        owner,
+                    )
+                    .folders
+                    .into_iter()
+                    .zip(&build_folders)
+                    .any(|(folder, interesting)| {
+                        folder.is_some_and(|folder| interesting.contains(folder))
                     })
             });
             if !imports {
@@ -2505,11 +2635,19 @@ impl<'a> Follower<'a> {
             let mut read_bodies = unit.read_bodies;
             let project =
                 owner.and_then(|owner| all.compile.get(owner).map(|items| (owner, items)));
-            let build = project.map_or_else(BuildImports::default, |(owner, items)| {
-                build_imports(&all.directory_build, all.directory_build_full, owner, items)
-            });
+            let build = source_build_imports(
+                &all.projects,
+                &all.compile,
+                &all.directory_build,
+                all.directory_build_full,
+                &source.path,
+                owner,
+            );
             if matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor) && !source.basic
             {
+                if project.is_none() && build.membership_unsure {
+                    into.missed(&source.path, PROJECT_MEMBERSHIP);
+                }
                 if build.imports_unsure
                     || project.is_some_and(|(_, project)| project.imports_unsure)
                 {

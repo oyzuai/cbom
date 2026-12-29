@@ -1700,6 +1700,10 @@ impl Detector for Cryptography {
         self.missed(path, reason);
     }
 
+    fn unscanned_link(&mut self, path: &str) {
+        dotnet::unread_input(self, path);
+    }
+
     fn finish(&mut self) -> Outcome {
         java::finish(self);
         native::finish(self);

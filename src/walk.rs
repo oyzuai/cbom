@@ -505,8 +505,14 @@ impl Walk<'_, '_> {
 
     fn link(&mut self, archive: &str, name: &str, to: &str) {
         if self.pay_for(archive, name) {
+            self.note_link(&within(archive, name));
             self.links.link(archive, name, to);
         }
+    }
+
+    fn note_link(&mut self, path: &str) {
+        self.detectors
+            .each(|detector| detector.unscanned_link(path));
     }
 
     /// The first time that there is nothing left for it, that is said.
@@ -693,6 +699,7 @@ impl Walk<'_, '_> {
                 }
             });
         } else if kind.is_symlink() {
+            self.note_link(name);
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
                 self.unread(name, "is a link to something that is not in the artifact");
             }
@@ -1060,6 +1067,7 @@ impl Walk<'_, '_> {
                         let mut whole = Cursor::new(leads).chain(entry);
                         self.inner(path, &name, None, &mut whole, depth);
                     } else {
+                        self.note_link(&within(path, &name));
                         self.links
                             .link(path, &name, &String::from_utf8_lossy(&leads));
                     }

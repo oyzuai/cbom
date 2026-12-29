@@ -3,7 +3,12 @@
 
 use super::{api, checks};
 use crate::Budget;
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 /// Each token takes many times what the text of a short one does.
 const MAX_TOKENS: usize = 4 << 20;
@@ -194,7 +199,7 @@ pub(super) enum What {
 pub(super) struct Token {
     pub what: What,
     pub line: u32,
-    pub conditional: bool,
+    pub guard_depth: u8,
 }
 
 impl Token {
@@ -202,7 +207,7 @@ impl Token {
         Self {
             what,
             line,
-            conditional: false,
+            guard_depth: 0,
         }
     }
 }
@@ -274,7 +279,7 @@ struct Branches {
     starts: Vec<(usize, Option<bool>)>,
     chosen: Option<usize>,
     left: Option<bool>,
-    inherited: bool,
+    inherited: u8,
 }
 
 impl Branches {
@@ -370,16 +375,21 @@ fn together(
     let mut left_out = None;
     let mut from = 0;
     for (at, mark) in marks {
-        let conditional = open.last().is_some_and(|branch| {
-            branch.inherited
-                || branch
-                    .starts
-                    .last()
-                    .is_some_and(|&(_, active)| active != Some(true))
+        let depth = open.len() as u8;
+        let guard_depth = open.last().map_or(0, |branch| {
+            if branch
+                .starts
+                .last()
+                .is_some_and(|&(_, active)| active != Some(true))
+            {
+                depth
+            } else {
+                branch.inherited
+            }
         });
         if from != *at {
             out.extend(all[from..*at].iter().map(|token| Token {
-                conditional,
+                guard_depth,
                 ..*token
             }));
         }
@@ -391,7 +401,7 @@ fn together(
                     starts: Vec::new(),
                     chosen: None,
                     left: Some(true),
-                    inherited: conditional,
+                    inherited: guard_depth,
                 };
                 branch.next(out.len(), *guard);
                 open.push(branch);
@@ -399,7 +409,10 @@ fn together(
             Mark::Else(guard) => open.last_mut().ok_or(NOT_WHOLE)?.next(out.len(), *guard),
             Mark::End => {
                 let Branches {
-                    mut starts, chosen, ..
+                    mut starts,
+                    chosen,
+                    left,
+                    inherited,
                 } = open.pop().ok_or(NOT_WHOLE)?;
                 let first = starts[0].0;
                 budget.spend(out.len() - first).ok_or(crate::SPENT)?;
@@ -413,11 +426,33 @@ fn together(
                 if parts().all(|(part, active)| {
                     active == Some(false) || part.is_empty() || is_whole(before, &out[part])
                 }) {
-                    for (part, active) in parts().rev() {
-                        if active == Some(false) {
-                            out.drain(part);
-                        }
+                    let mut remove = Vec::new();
+                    if left == Some(false)
+                        && out[first..]
+                            .iter()
+                            .any(|token| token.what == What::Name(GLOBAL))
+                    {
+                        let reachable = parts()
+                            .filter_map(|(part, active)| (active != Some(false)).then_some(part));
+                        budget.spend(2 * (out.len() - first)).ok_or(crate::SPENT)?;
+                        remove = agreed_aliases(&mut out, reachable, depth, inherited);
                     }
+                    remove.extend(parts().filter_map(|(part, active)| {
+                        (active == Some(false) && !part.is_empty()).then_some(part)
+                    }));
+                    if remove.is_empty() {
+                        continue;
+                    }
+                    remove.sort_unstable_by_key(|part| part.start);
+                    let mut read = first;
+                    let mut written = first;
+                    for part in remove {
+                        out.copy_within(read..part.start, written);
+                        written += part.start - read;
+                        read = part.end;
+                    }
+                    out.copy_within(read.., written);
+                    out.truncate(written + out.len() - read);
                     continue;
                 }
                 let kept = chosen
@@ -441,6 +476,101 @@ fn together(
     }
     out.extend(&all[from..]);
     Ok((out, left_out))
+}
+
+fn branch_aliases(
+    out: &[Token],
+    part: Range<usize>,
+    depth: u8,
+) -> BTreeMap<Word, Option<Range<usize>>> {
+    let mut aliases = BTreeMap::new();
+    let mut at = part.start;
+    while at + 4 <= part.end {
+        let start = at;
+        at += 1;
+        let prefix = &out[start..part.end];
+        if !matches!(
+            (prefix[0].what, prefix[1].what),
+            (What::Name(GLOBAL), What::Name(USING))
+        ) {
+            continue;
+        }
+        let name = 2 + usize::from(prefix[2].what == What::Name(UNSAFE));
+        let (
+            Some(Token {
+                what: What::Name(alias),
+                ..
+            }),
+            Some(Token {
+                what: What::Sign(b'='),
+                ..
+            }),
+        ) = (prefix.get(name), prefix.get(name + 1))
+        else {
+            continue;
+        };
+        let Some(end) = prefix[name + 2..]
+            .iter()
+            .position(|token| token.what == What::Sign(b';'))
+        else {
+            break;
+        };
+        at = start + name + 3 + end;
+        let certain = out[start..at]
+            .iter()
+            .all(|token| token.guard_depth == depth);
+        aliases
+            .entry(*alias)
+            .and_modify(|entry| *entry = None)
+            .or_insert(certain.then_some(start..at));
+    }
+    aliases
+}
+
+fn agreed_aliases(
+    out: &mut [Token],
+    mut parts: impl Iterator<Item = Range<usize>> + Clone,
+    depth: u8,
+    inherited: u8,
+) -> Vec<Range<usize>> {
+    let Some(first) = parts.next() else {
+        return Vec::new();
+    };
+    let mut agreed = branch_aliases(out, first, depth);
+    agreed.retain(|_, range| range.is_some());
+    for part in parts.clone() {
+        if agreed.is_empty() {
+            return Vec::new();
+        }
+        let aliases = branch_aliases(out, part, depth);
+        agreed.retain(|alias, range| {
+            let (Some(range), Some(other)) =
+                (range.as_ref(), aliases.get(alias).and_then(Option::as_ref))
+            else {
+                return false;
+            };
+            out[range.clone()]
+                .iter()
+                .map(|token| token.what)
+                .eq(out[other.clone()].iter().map(|token| token.what))
+        });
+    }
+    for range in agreed.values().flatten() {
+        for token in &mut out[range.clone()] {
+            token.guard_depth = inherited;
+        }
+    }
+    let mut remove = Vec::new();
+    if !agreed.is_empty() {
+        for part in parts {
+            for (alias, range) in branch_aliases(out, part, depth) {
+                if agreed.contains_key(&alias) {
+                    remove.extend(range);
+                }
+            }
+        }
+    }
+    remove
 }
 
 /// Whether this holds for a program that is built for a current .NET, without

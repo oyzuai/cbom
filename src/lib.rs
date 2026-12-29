@@ -381,6 +381,8 @@ pub trait Detector {
     fn unread_fixed(&mut self, path: &str, reason: &'static str) {
         self.unread(path, reason);
     }
+    /// A link identity is present, and the walk did not read bytes under that name.
+    fn unscanned_link(&mut self, _path: &str) {}
     fn finish(&mut self) -> Outcome;
     /// Supplemental results that are not findings of the detector.
     fn details(&mut self) -> Value {
