@@ -177,6 +177,7 @@ pub(super) struct Code {
     pub tokens: Vec<Token>,
     closes: Vec<u32>,
     extern_roots: BTreeMap<Word, Vec<Range<usize>>>,
+    kept: Vec<(Span, usize)>,
 }
 
 impl Code {
@@ -206,8 +207,21 @@ impl Code {
         }
     }
 
+    fn index(&self, at: usize) -> Option<usize> {
+        if self.kept.is_empty() {
+            return Some(at);
+        }
+        let after = self
+            .kept
+            .partition_point(|&((start, _), _)| start as usize <= at);
+        let &((start, end), index) = self.kept.get(after.checked_sub(1)?)?;
+        (at < end as usize).then_some(index + (at - start as usize))
+    }
+
     pub fn what(&self, at: usize) -> What {
-        self.tokens.get(at).map_or(What::End, |token| token.what)
+        self.index(at)
+            .and_then(|at| self.tokens.get(at))
+            .map_or(What::End, |token| token.what)
     }
 
     pub fn is(&self, at: usize, sign: u8) -> bool {
@@ -237,15 +251,19 @@ impl Code {
     }
 
     pub fn line(&self, at: usize) -> u32 {
-        self.tokens.get(at).map_or(0, |token| token.line)
+        self.index(at)
+            .and_then(|at| self.tokens.get(at))
+            .map_or(0, |token| token.line)
     }
 
     /// Where the bracket that is here ends.
     pub fn close(&self, at: usize) -> usize {
+        let Some(index) = self.index(at) else {
+            return at;
+        };
         self.closes
-            .get(at)
-            .map_or(at, |close| *close as usize)
-            .max(at)
+            .get(index)
+            .map_or(at, |&close| at + (close as usize).saturating_sub(index))
     }
 
     /// A name that isn't a word of the language.
@@ -468,9 +486,33 @@ fn numbers(tokens: &[Token], words: &Words, budget: &Budget) -> Option<Table> {
 }
 
 impl Unit {
+    /// Keep constants available at their original token positions.
+    pub fn compact(&mut self) -> Result<()> {
+        let mut spans: Vec<_> = self
+            .fields
+            .iter()
+            .filter_map(|field| field.constant)
+            .collect();
+        spans.sort_unstable();
+        spans.dedup();
+        let mut kept = Vec::with_capacity(spans.len());
+        let mut tokens = Vec::new();
+        for (start, end) in spans {
+            kept.push(((start, end), tokens.len()));
+            tokens.extend_from_slice(&self.code.tokens[start as usize..end as usize]);
+        }
+        let mut compact = Code::new(tokens)?;
+        compact.kept = kept;
+        compact.extern_roots = std::mem::take(&mut self.code.extern_roots);
+        self.code = compact;
+        self.bodies = Vec::new();
+        Ok(())
+    }
+
     /// What it takes in memory.
     pub fn size(&self) -> usize {
         self.code.tokens.len() * (size_of::<Token>() + 4)
+            + size_of_val(self.code.kept.as_slice())
             + self
                 .code
                 .extern_roots

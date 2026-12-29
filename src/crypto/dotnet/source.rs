@@ -30,6 +30,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::Read,
     rc::Rc,
 };
 
@@ -42,6 +43,7 @@ const MAX_CONSTANTS: usize = 8;
 /// What all files may take once they are known, beside what their size allows.
 const WORK: u64 = 1 << 27;
 const WORK_PER_BYTE: u64 = 8;
+const MAX_DEFERRED: usize = 16 << 20;
 
 /// What starts a program, and what says how.
 const PROCESS: &str = "Process";
@@ -52,6 +54,7 @@ const STARTS: &str = "ProcessStartInfo";
 pub(in crate::crypto) struct Files {
     words: Words,
     sources: Vec<Source>,
+    deferred_bytes: usize,
     /// The folders that have a project in them.
     projects: BTreeSet<String>,
     /// What holds for all files below a folder.
@@ -74,6 +77,7 @@ impl Files {
         let Self {
             words,
             sources,
+            deferred_bytes: _,
             projects,
             globals,
             basic_names,
@@ -99,6 +103,13 @@ struct Source {
     basic: bool,
     format: DotnetSource,
     razor: Option<Razor>,
+    deferred: Option<Deferred>,
+}
+
+struct Deferred {
+    text: Option<Box<[u8]>>,
+    length: usize,
+    expanded_size: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -176,7 +187,7 @@ pub(in crate::crypto) fn read(
     if is_new && !into.keep(kept) {
         return Err(MORE_PLACES);
     }
-    let (unit, basic) = read?;
+    let (mut unit, basic) = read?;
     let words = &into.dotnet.words;
     let is_library = unit.kinds.iter().any(|kind| {
         let mut path = kind.path.iter().map(|word| words.text(*word));
@@ -199,14 +210,45 @@ pub(in crate::crypto) fn read(
     if let Some(reason) = unit.left_out {
         into.missed(file.path, reason);
     }
+    let mut deferred = None;
+    if matches!(source, DotnetSource::Csharp) && !unit.read_bodies {
+        if !unit.bodies.is_empty() {
+            deferred = Some(Deferred {
+                text: None,
+                length: text.len(),
+                expanded_size: unit.size(),
+            });
+        }
+        unit.compact()?;
+    }
     if !into.keep(file.path.len() + if is_new { 0 } else { kept } + unit.size()) {
         return Err(MORE_PLACES);
+    }
+    if let Some(body) = &mut deferred {
+        let room = MAX_DEFERRED - into.dotnet.deferred_bytes;
+        if room > 0 && body.length <= MAX_DEFERRED {
+            let mut packed = Vec::new();
+            let encoder =
+                flate2::read::DeflateEncoder::new(text.as_bytes(), flate2::Compression::fast());
+            if encoder
+                .take(room as u64 + 1)
+                .read_to_end(&mut packed)
+                .is_ok()
+                && packed.len() <= room
+                && into.has_room(packed.len() + size_of::<String>())
+            {
+                into.keep(packed.len());
+                into.dotnet.deferred_bytes += packed.len();
+                body.text = Some(packed.into_boxed_slice());
+            }
+        }
     }
     into.dotnet.sources.push(Source {
         path: file.path.to_owned(),
         unit,
         basic,
         format: source,
+        deferred,
         razor: matches!(source, DotnetSource::Razor).then_some(
             if file.name().to_ascii_lowercase().ends_with(".razor") {
                 Razor::Component
@@ -702,6 +744,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     if all.sources.is_empty() {
         return;
     }
+    all.activate_bodies(into);
     for source in all
         .sources
         .iter_mut()
@@ -817,6 +860,91 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
     }
     follower.connections(into);
+}
+
+fn project_folder<'a>(projects: &BTreeSet<String>, path: &'a str) -> &'a str {
+    let mut at = folder(path);
+    while !at.is_empty() && !projects.contains(at) {
+        at = folder(at);
+    }
+    at
+}
+
+impl Files {
+    fn activate_bodies(&mut self, into: &mut Cryptography) {
+        let interesting = |using: &Using| {
+            let written = match using {
+                Using::Space(written)
+                | Using::Static(written)
+                | Using::Basic(written)
+                | Using::Alias(_, written) => written,
+            };
+            matches!(written.root, Root::External(_))
+                || written.path.iter().any(|&word| self.words.is_telling(word))
+        };
+        let mut folders: BTreeSet<String> = self
+            .globals
+            .iter()
+            .filter(|(_, using)| interesting(using))
+            .map(|(folder, _)| folder.clone())
+            .collect();
+        for source in &self.sources {
+            if source.unit.globals.iter().any(interesting) {
+                folders.insert(project_folder(&self.projects, &source.path).to_owned());
+            }
+        }
+        let budget = Budget::new(WORK + MAX_DEFERRED as u64 * WORK_PER_BYTE);
+        for source in &mut self.sources {
+            let Some(body) = source.deferred.take() else {
+                continue;
+            };
+            let mut at = folder(&source.path);
+            while !at.is_empty() && !folders.contains(at) {
+                at = folder(at);
+            }
+            if !folders.contains(at) {
+                continue;
+            }
+            let expanded = body.expanded_size.saturating_sub(source.unit.size());
+            let Some(packed) = body
+                .text
+                .filter(|_| into.has_room(expanded + body.length + size_of::<String>()))
+            else {
+                into.missed(&source.path, MORE_PLACES);
+                continue;
+            };
+            budget.begin(body.length);
+            if budget.spend(body.length).is_none() {
+                into.missed(&source.path, SPENT);
+                continue;
+            }
+            let decoder = flate2::read::DeflateDecoder::new(packed.as_ref());
+            let mut text = String::with_capacity(body.length);
+            if decoder
+                .take(body.length as u64 + 1)
+                .read_to_string(&mut text)
+                .ok()
+                != Some(body.length)
+            {
+                into.missed(&source.path, NOT_WHOLE);
+                continue;
+            }
+            let before = self.words.kept;
+            match declared(&text, &mut self.words, &budget) {
+                Ok(mut unit) => {
+                    let kept =
+                        self.words.kept - before + unit.size().saturating_sub(source.unit.size());
+                    if !into.keep(kept) {
+                        into.missed(&source.path, MORE_PLACES);
+                        continue;
+                    }
+                    unit.read_bodies = true;
+                    source.unit = unit;
+                }
+                Err(reason) => into.missed(&source.path, reason),
+            }
+        }
+    }
 }
 
 fn basic_project_of<'a>(
@@ -1027,23 +1155,15 @@ impl<'a> Follower<'a> {
         globals: &'a [(String, Using)],
         basic_projects: &'a BTreeMap<String, BasicProject>,
     ) {
-        let project = |path: &str| {
-            let mut at = folder(path);
-            while !projects.contains(at) {
-                if at.is_empty() {
-                    return String::new();
-                }
-                at = folder(at);
-            }
-            at.to_owned()
-        };
         let mut shared: BTreeMap<String, Vec<&'a Using>> = BTreeMap::new();
         for (folder, using) in globals {
             shared.entry(folder.clone()).or_default().push(using);
         }
         for source in self.files {
             if !source.unit.globals.is_empty() {
-                let all = shared.entry(project(&source.path)).or_default();
+                let all = shared
+                    .entry(project_folder(projects, &source.path).to_owned())
+                    .or_default();
                 all.extend(&source.unit.globals);
             }
         }
