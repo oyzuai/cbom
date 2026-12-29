@@ -100,13 +100,13 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         asker.said.clear();
         asker.partly.clear();
         asker.in_library = of_library[module.place as usize];
-        super::time_resolution("module-resolution", || asker.file(module));
+        asker.file(module);
         if asker.program.steps == 0 {
             asker.into.missed(&module.path, super::FULL);
         }
     }
     asker.finish_kernel_sockets();
-    super::time_resolution("derivations", || asker.derived());
+    asker.derived();
     for (number, name) in std::mem::take(&mut asker.program.unclear) {
         let module = &modules[number as usize];
         if !module.light && !of_library[module.place as usize] {
@@ -190,10 +190,7 @@ impl Asker<'_, '_> {
         let mut paddings = Vec::new();
         for (number, call) in module.calls.iter().enumerate() {
             (self.line, self.scope) = (call.line, call.scope);
-            let targets = super::time_resolution("call-targets", || {
-                self.program.terms(self.module, call.function)
-            });
-            for term in targets.iter() {
+            for term in self.program.terms(self.module, call.function).iter() {
                 match term {
                     Term::Function { module, scope, .. } | Term::Class(module, scope) => {
                         self.derives
@@ -205,13 +202,9 @@ impl Asker<'_, '_> {
                         if path.ends_with("padding.PKCS1v15") {
                             paddings.push((here, call.line, call.scope));
                         }
-                        super::time_resolution("library-calls", || {
-                            self.called(&path, from.unwrap_or(here), number as u32, call)
-                        });
+                        self.called(&path, from.unwrap_or(here), number as u32, call);
                     }
-                    Term::Open => super::time_resolution("unknown-calls", || {
-                        self.on_unknown(number as u32, call)
-                    }),
+                    Term::Open => self.on_unknown(number as u32, call),
                     _ => {}
                 }
             }
@@ -779,9 +772,7 @@ impl Asker<'_, '_> {
                 }
             }
         }
-        if super::time_resolution("foreign-calls", || {
-            self.foreign(path, Some(from), Some((self.module, number)))
-        }) {
+        if self.foreign(path, Some(from), Some((self.module, number))) {
             return;
         }
         if path == "functools.partial" {
@@ -801,10 +792,7 @@ impl Asker<'_, '_> {
             self.checked(told.checks, path, Evidence::OwnCall);
         }
         if let Some(place) = connections::opens(path) {
-            let addresses = super::time_resolution("http-addresses", || {
-                self.program.address((self.module, number), place)
-            });
-            for address in addresses {
+            for address in self.program.address((self.module, number), place) {
                 may_connect |= address != Address::Plain;
                 match address {
                     Address::Plain => {}
@@ -826,16 +814,12 @@ impl Asker<'_, '_> {
             return self.set(&settings);
         }
         if let Some(takes) = commands::starts(path) {
-            return super::time_resolution("external-commands", || {
-                self.starts(takes, number, call)
-            });
+            return self.starts(takes, number, call);
         }
         let (name, rest) = libraries::split(path);
         if rest.is_empty() || libraries::look_up(path).is_some_and(|(_, known)| known == path.len())
         {
-            return super::time_resolution("library-arguments", || {
-                self.asks(path, Some(from), None, true)
-            });
+            return self.asks(path, Some(from), None, true);
         }
         // A method of what a call gave.
         let method = libraries::last_name(path).to_owned();
@@ -901,21 +885,15 @@ impl Asker<'_, '_> {
             matches!(pass, Pass::Name(name)
                 if matches!(self.program.names.text(*name), "stdin" | "input"))
         });
-        let commands = super::time_resolution("prepare-commands", || {
-            self.program.commands((self.module, number), takes)
-        });
-        let settings = super::time_resolution("prepare-environment", || {
-            self.program.environment((self.module, number), takes)
-        });
-        super::time_resolution("read-environment", || self.set(&settings));
-        super::time_resolution("read-commands", || {
-            for command in commands {
-                match command {
-                    Some(command) => self.started(Some(command), is_fed, None),
-                    None => self.missed(COMMANDS),
-                }
+        let commands = self.program.commands((self.module, number), takes);
+        let settings = self.program.environment((self.module, number), takes);
+        self.set(&settings);
+        for command in commands {
+            match command {
+                Some(command) => self.started(Some(command), is_fed, None),
+                None => self.missed(COMMANDS),
             }
-        });
+        }
     }
 
     /// Settings for the programs that this one starts, or for itself.
