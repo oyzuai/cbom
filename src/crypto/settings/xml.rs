@@ -92,6 +92,7 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
     let mut rejected = false;
     let mut seen_root = false;
     let mut seen_base = false;
+    let mut seen_debug = false;
     while let Some(event) = xml.next() {
         if let Some(line) = xml.unresolved.take() {
             reader.missed("", line, CHOSEN);
@@ -143,7 +144,12 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                     Some(BaseConfig { .. }) if name == domain || name == config => {
                         return reader.missed("base-config", line, BROKEN);
                     }
-                    Some(Root) if name == debug_overrides => DebugOverrides,
+                    Some(Root) if name == debug_overrides => {
+                        if std::mem::replace(&mut seen_debug, true) {
+                            return reader.missed("debug-overrides", line, BROKEN);
+                        }
+                        DebugOverrides
+                    }
                     Some(DebugOverrides) if name == trust_anchors => DebugAnchors,
                     Some(DebugAnchors) if name == certificates => {
                         let overrides = attributes

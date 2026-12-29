@@ -66,14 +66,13 @@ const MAX_PARTS: usize = 20;
 pub(super) fn properties(reader: &mut Reader, text: &str) {
     let mut rows = rows(text);
     // What a program says to people names cryptography without using it.
-    let list = super::meaning::signature_list;
     let signature = super::signature_names::in_signature_context;
     let said = rows
         .iter()
         .filter(|(_, name, value)| !signature(name) && is_prose(value))
         .count();
     if is_bundle(reader.file.path) {
-        rows.retain(|(_, name, value)| list(name) || !is_prose(value) && !value.contains(' '));
+        rows.retain(|(_, _, value)| !is_prose(value) && !value.contains(' '));
     } else if said >= MIN_SAID && said * 2 > rows.len() {
         rows.retain(|(_, name, value)| signature(name) || !is_prose(value));
     }

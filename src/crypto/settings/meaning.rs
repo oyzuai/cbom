@@ -554,7 +554,7 @@ impl Reader<'_, '_> {
             return;
         }
         if is_secret {
-            self.secret_choice(&shown, value, line, signature_excluded);
+            self.secret_choice(&shown, value, line);
             return;
         }
         let filled = if !literal && value.contains('$') {
@@ -622,7 +622,7 @@ impl Reader<'_, '_> {
             return;
         }
         if is_secret(&leaf) {
-            self.secret_choice(&path.shown(name), value, line, signature_excluded);
+            self.secret_choice(&path.shown(name), value, line);
             return;
         }
         let value = value.trim();
@@ -763,15 +763,10 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn secret_choice(&mut self, shown: &str, value: &str, line: u32, signature_excluded: bool) {
+    fn secret_choice(&mut self, shown: &str, value: &str, line: u32) {
         let value = value.trim();
-        let specific = specific_name(value);
-        if specific {
-            if let Some(Ok(algorithm)) = super::signature_names::lookup(value, shown) {
-                return self.new_signature(Ok(algorithm), shown, line, value, signature_excluded);
-            }
-        }
-        if let Some(algorithms) = specific.then(|| names::algorithms(value)).flatten() {
+        let algorithms = specific_name(value).then(|| names::algorithms(value));
+        if let Some(algorithms) = algorithms.flatten() {
             self.set(&algorithms, shown, line);
         } else if may_be_kept(value, true) {
             self.missed(shown, line, UNKNOWN);
