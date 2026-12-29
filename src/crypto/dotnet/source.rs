@@ -679,6 +679,14 @@ fn project_usings(
                 {
                     let (_, import) = item.take().expect("the import is closing");
                     let path = import.path.trim();
+                    if [path, import.alias.as_str(), import.static_value.as_str()]
+                        .into_iter()
+                        .any(|value| {
+                            value.contains(['$', '%', '*', '?', ';']) || value.contains("@(")
+                        })
+                    {
+                        return Err(UNREAD);
+                    }
                     if import.conditional {
                         if libraries::known(path)
                             || libraries::unlisted(path)
@@ -1548,6 +1556,16 @@ impl<'a> Follower<'a> {
             self.budget.spend(4)?;
             at = self.places[at as usize].up;
         }
+        if depth < 4 {
+            for &using in &self.usings[file] {
+                self.budget.spend(8)?;
+                if let Using::Alias(alias, written) = using {
+                    if *alias == name {
+                        return self.walk_binding(file, ROOT, written, depth + 1);
+                    }
+                }
+            }
+        }
         if let Some(namespace) = catalog {
             let path = self.path_to(namespace)?;
             let imported = self.usings(file, offset).any(|(_, using)| {
@@ -1566,11 +1584,6 @@ impl<'a> Follower<'a> {
         for (namespace, using) in self.usings(file, offset) {
             if scoped && !namespace.is_empty() {
                 continue;
-            }
-            if let Using::Alias(alias, written) = using {
-                if *alias == name && depth < 4 {
-                    return self.import_target(file, namespace, written, depth + 1);
-                }
             }
             let found = if let Using::Basic(written) = using {
                 self.space(node, &written.path)?
@@ -4780,21 +4793,19 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             all.with_arguments(Type::of(Is::Outside(DELEGATE)), [element.clone(), element]);
         let given = self.arguments_for(|_| Some(function.clone()));
         let noted = if external {
-            self.opened_by(on, text, &given, line);
             Text::Open
         } else {
-            let noted = self.noted(on, text, &given, line);
-            if let Some(value) = self.outside(on, text, &given, line) {
-                return Value {
-                    from: value.from.told(noted),
-                    ..value
-                };
-            }
-            if of.arguments.is_empty() {
-                self.untold(of, text, line);
-            }
-            noted
+            self.noted(on, text, &given, line)
         };
+        if let Some(value) = self.outside(on, text, &given, line) {
+            return Value {
+                from: value.from.told(noted),
+                ..value
+            };
+        }
+        if !external && of.arguments.is_empty() {
+            self.untold(of, text, line);
+        }
         let element = || of.element();
         let of = match text {
             "Select" | "SelectMany" | "ConvertAll" | "Run" | "FromResult" | "StartNew"
@@ -4985,7 +4996,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         all.extend(&given.values);
         self.all.budget.spend(16)?;
-        self.opened_by(on, name, given, line);
+        if let Some(opens) = addresses::opened_by(kind, name).and_then(|index| all.get(index)) {
+            let kind = if kind.is_empty() { "HttpClient" } else { kind };
+            self.opens(&format!("{kind}.{name}"), &opens.from, line);
+        }
         if (kind, name) == ("Uri", "TryCreate") {
             let local = given.values.last().and_then(|value| value.local);
             if let Some(local) = local.and_then(|name| self.locals.get_mut(&name)) {
@@ -5047,17 +5061,6 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             from,
             ..Value::of(of)
         })
-    }
-
-    fn opened_by(&mut self, on: &Value, name: &str, given: &Given, line: u32) {
-        let kind = self.kind(&on.of);
-        if let Some(index) = addresses::opened_by(kind, name) {
-            let mut values = (!on.is_type).then_some(on).into_iter().chain(&given.values);
-            if let Some(value) = values.nth(index) {
-                let kind = if kind.is_empty() { "HttpClient" } else { kind };
-                self.opens(&format!("{kind}.{name}"), &value.from, line);
-            }
-        }
     }
 
     /// Something connects to this address.
