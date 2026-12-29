@@ -167,7 +167,7 @@ fn walk(
 ) -> Option<()> {
     let work = Work::new(file.budget);
     let syntax = Syntax::read(source, &work)?;
-    let scopes = Scopes::read(&syntax, &work)?;
+    let scopes = Scopes::for_settings(&syntax, &work)?;
     let mut results = HashMap::new();
     for &at in &scopes.functions {
         if let Some(signature) = syntax.signature(at - 1, true, &work)? {
@@ -753,7 +753,7 @@ impl<'a> Reader<'_, 'a> {
             let Some(local) = self.local(from)? else {
                 return Some(None);
             };
-            if let Some(initial) = local.initial {
+            if let Some(initial) = self.scopes.reaching(local, from) {
                 let initial = self.syntax.bare(initial, &self.work)?;
                 if initial.0 < initial.1 {
                     if let Some((at, pointer)) = self.storage(initial, steps + 1)? {
@@ -999,7 +999,10 @@ impl<'a> Reader<'_, 'a> {
             return Some(false);
         }
         if to == from + 1 {
-            if let Some(initial) = self.local(from)?.and_then(|local| local.initial) {
+            if let Some(initial) = self
+                .local(from)?
+                .and_then(|local| self.scopes.reaching(local, from))
+            {
                 return self.is_slice_expression(initial, steps + 1);
             }
         }
@@ -1021,6 +1024,21 @@ impl<'a> Reader<'_, 'a> {
         if matches!(self.source().what(from), Some(What::Sign(b'&' | b'*'))) {
             return self.record_mutation((from + 1, to), at, steps + 1, report);
         }
+        if self.source().is(from + 1, b'(')
+            && self.syntax.mate(from + 1) == Some(to - 1)
+            && self.builtin(from, "append")?
+        {
+            let args = self.syntax.split((from + 2, to - 1), &self.work)?;
+            if let Some((&first, rest)) = args.split_first() {
+                let grows = rest.iter().any(|&(start, end)| {
+                    end < start + 3 || !(end - 3..end).all(|at| self.source().is(at, b'.'))
+                });
+                if !grows || !self.full_slice(first, steps + 1)? {
+                    self.record_mutation(first, at, steps + 1, report)?;
+                }
+            }
+            return Some(());
+        }
         if self.source().is(to - 1, b']') {
             if let Some(bracket) = self.syntax.mate(to - 1) {
                 to = bracket;
@@ -1032,7 +1050,7 @@ impl<'a> Reader<'_, 'a> {
             }
         } else if to == from + 1 && !self.scopes.declares(from) {
             if let Some(local) = self.local(from)? {
-                if let Some(initial) = local.initial {
+                if let Some(initial) = self.scopes.reaching(local, from) {
                     if self.changed.insert(initial) {
                         self.record_mutation(initial, at, steps + 1, report)?;
                     }
@@ -1040,6 +1058,29 @@ impl<'a> Reader<'_, 'a> {
             }
         }
         Some(())
+    }
+
+    /// A slice literal starts with a capacity equal to its length.
+    fn full_slice(&self, span: Span, steps: usize) -> Option<bool> {
+        self.work.spend(1)?;
+        let (from, to) = self.syntax.bare(span, &self.work)?;
+        if steps == STEPS || from >= to {
+            return Some(false);
+        }
+        if to == from + 1 {
+            if let Some(local) = self.local(from)? {
+                if let Some(initial) = self.scopes.reaching(local, from) {
+                    return self.full_slice(initial, steps + 1);
+                }
+            }
+        }
+        Some(
+            self.source().is(from, b'[')
+                && self.syntax.mate(from) == Some(from + 1)
+                && self.syntax.name(from + 2) == Some("uint16")
+                && self.source().is(from + 3, b'{')
+                && self.syntax.mate(from + 3) == Some(to - 1),
+        )
     }
 
     fn unary_address(&self, at: usize) -> bool {
