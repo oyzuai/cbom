@@ -37,7 +37,7 @@ sysroot=$(rustc --print sysroot)
 # Of the last change to anything but the list of these digests, which is written after them.
 # This needs the whole history.
 [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "needs the whole history" >&2; exit 1; }
-SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct -- . ':!action/release.txt')}
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct -- . ':!action/release.txt' ':!action/previous.txt')}
 export SOURCE_DATE_EPOCH
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=symbols
 CARGO_ZIGBUILD_ZIG_PATH=$(command -v zig) && export CARGO_ZIGBUILD_ZIG_PATH
