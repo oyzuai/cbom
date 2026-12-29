@@ -359,6 +359,22 @@ fn different_constants(left: &Unit, right: &Unit) -> bool {
     })
 }
 
+fn different_return_bodies(left: &Unit, right: &Unit) -> bool {
+    fn returns(unit: &Unit) -> impl Iterator<Item = Option<What>> + '_ {
+        unit.bodies
+            .iter()
+            .filter(|body| body.gives.path != [VOID] && !body.is_value)
+            .flat_map(|body| {
+                let (from, to) = body.code;
+                unit.code.tokens[from as usize..to as usize]
+                    .iter()
+                    .map(|token| Some(token.what))
+                    .chain([None])
+            })
+    }
+    !returns(left).eq(returns(right))
+}
+
 fn basic_unit(
     parts: &[basic::Part<'_>],
     opaque: bool,
@@ -788,6 +804,18 @@ impl Value {
             ..Self::of(of)
         }
     }
+
+    fn narrow_basic_integer(mut self, basic: bool) -> Self {
+        if basic
+            && self.of.is == Is::Outside(INT)
+            && self.of.arrays == 0
+            && self.number.is_some_and(|number| int32(number).is_none())
+        {
+            self.number = None;
+            self.bits = 0;
+        }
+        self
+    }
 }
 
 struct Follower<'a> {
@@ -898,6 +926,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 || variants.iter().any(|variant| {
                     variant.unit.usings != primary.unit.usings
                         || different_constants(&variant.unit, &primary.unit)
+                        || different_return_bodies(&variant.unit, &primary.unit)
                 }))
         {
             changing.insert(*at);
@@ -1675,7 +1704,8 @@ impl<'a> Follower<'a> {
             bits: value.bits,
             from: value.from,
             ..Value::of(of)
-        };
+        }
+        .narrow_basic_integer(self.files[at.0].basic);
         self.constants.borrow_mut().insert(at, value.clone());
         value
     }
@@ -2696,7 +2726,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         local: None,
                         of,
                         ..value
-                    };
+                    }
+                    .narrow_basic_integer(!is_open && self.all.files[self.file].basic);
                     self.keeps(&mut value);
                     self.locals.insert(name, value);
                     let next = self.code.name(self.at + 1).filter(|_| self.is(b','));
@@ -2924,8 +2955,6 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     && a.checked_rem(b) == Some(0) =>
             {
                 a.checked_div(b)
-                    .and_then(|value| i32::try_from(value).ok())
-                    .map(i64::from)
             }
             SHIFT => a.checked_shl(u32::try_from(b).ok()?),
             _ => None,
@@ -2960,7 +2989,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if matches!(sign, RESIZES | PRESERVES) {
             let mut replacement = Value::of(left.of.clone());
             if sign == PRESERVES {
-                let length = right.number.and_then(|upper| upper.checked_add(1));
+                let length = right.number.and_then(int32).map(|upper| upper + 1);
                 if let Some(length) = length.filter(|&length| length >= 0) {
                     replacement.from = replacement.from.told(left.from.text.prefix(length));
                 } else if let Some(reader) = &mut self.reader {
@@ -3458,7 +3487,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     is_type: false,
                     space: None,
                     ..value
-                };
+                }
+                .narrow_basic_integer(self.all.files[self.file].basic);
             }
         }
         self.at = start;
@@ -4801,12 +4831,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let iterations = iterations
                 .and_then(|at| given.values.get(at))
                 .filter(|value| !value.is_choice)
-                .and_then(|value| value.number);
+                .and_then(|value| value.number)
+                .and_then(int32);
             let work = password_work(&member, iterations, None);
             reader.member(&member, number, bits, text.as_deref(), work);
         }
         given_back(overload.gives)
     }
+}
+
+fn int32(number: i64) -> Option<i64> {
+    i32::try_from(number).ok().map(i64::from)
 }
 
 /// What a value is as a text or list, for a command.

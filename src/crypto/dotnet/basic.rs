@@ -706,6 +706,7 @@ fn end_if(line: &[Part<'_>]) -> bool {
 pub(in crate::crypto) fn starts_xml(text: &str) -> bool {
     text.strip_prefix('<').is_some_and(|after| {
         after.starts_with(|c: char| c == '_' || c.is_alphabetic())
+            || after.starts_with("<%=")
             || after
                 .strip_prefix("?xml")
                 .is_some_and(|tail| tail.starts_with(char::is_whitespace))

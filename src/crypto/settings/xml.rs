@@ -115,10 +115,19 @@ impl<'a> Xml<'a> {
         None
     }
 
+    fn literal_name(&mut self) -> Option<Option<&'a str>> {
+        let name = self.name();
+        if name.is_none_or(|name| name.ends_with(':')) && self.embedded() {
+            self.skip_expression()?;
+            return Some(None);
+        }
+        name.map(Some)
+    }
+
     fn element(&mut self) -> Option<Event<'a>> {
         let line = self.line;
         self.take(1);
-        let name = self.name()?;
+        let name = self.literal_name()?.unwrap_or("");
         let mut attributes = Vec::new();
         loop {
             let apart = self.space();
@@ -135,15 +144,10 @@ impl<'a> Xml<'a> {
                 return None;
             }
             let line = self.line;
-            let name = if self.embedded() {
-                self.skip_expression()?;
-                if !self.rest.trim_start().starts_with('=') {
-                    continue;
-                }
-                None
-            } else {
-                Some(self.name()?)
-            };
+            let name = self.literal_name()?;
+            if name.is_none() && !self.rest.trim_start().starts_with('=') {
+                continue;
+            }
             self.space();
             self.rest.starts_with('=').then(|| self.take(1))?;
             self.space();
@@ -200,7 +204,11 @@ impl<'a> Xml<'a> {
                 }
             } else if self.rest.starts_with("</") {
                 self.take(2);
-                let name = self.name()?;
+                let name = if self.basic && self.rest.starts_with('>') {
+                    ""
+                } else {
+                    self.name()?
+                };
                 self.space();
                 self.rest.starts_with('>').then(|| self.take(1))?;
                 return (self.open.pop()? == name).then_some(Some(Event::Close));
