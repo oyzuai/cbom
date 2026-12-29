@@ -210,18 +210,35 @@ impl Root<'_> {
     }
 }
 
-fn roots(bill: &Value) -> impl Iterator<Item = (usize, &str, bool, &Value)> {
+// A merged native file can be the primary component of the supplying SBOM.
+// Ordinary SBOM metadata is not itself a scanned file.
+fn files(bill: &Value) -> impl Iterator<Item = (&Value, bool)> {
+    let primary = bill["metadata"].get("component").filter(|part| {
+        part["bom-ref"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("artifact:"))
+    });
     parts(bill)
-        .filter(|part| part["type"] == "file")
-        .filter_map(|part| {
-            let (index, _) = part["bom-ref"]
-                .as_str()?
-                .strip_prefix("artifact:")?
-                .split_once(':')?;
-            let name = part["name"].as_str().and_then(short)?;
-            let source = properties(part, "is-source").any(|value| value == "true");
-            Some((index.parse().ok()?, name, source, part))
-        })
+        .map(|part| (part, false))
+        .chain(primary.map(|part| (part, true)))
+        .filter(|(part, _)| part["type"] == "file")
+}
+
+fn roots(bill: &Value) -> impl Iterator<Item = (usize, &str, bool, &Value)> {
+    files(bill).filter_map(|(part, primary)| {
+        let (index, path) = part["bom-ref"]
+            .as_str()?
+            .strip_prefix("artifact:")?
+            .split_once(':')?;
+        // A primary component may have a release title instead of the original path.
+        let name = short(if primary {
+            path
+        } else {
+            part["name"].as_str()?
+        })?;
+        let source = properties(part, "is-source").any(|value| value == "true");
+        Some((index.parse().ok()?, name, source, part))
+    })
 }
 
 fn sole_root(bill: &Value) -> Option<(&str, bool)> {
@@ -348,9 +365,7 @@ impl<'a> Scan<'a> {
                     .or_insert(Some(index));
             }
         }
-        if scan.native
-            && parts(bill).filter(|part| part["type"] == "file").count() != scan.roots.len()
-        {
+        if scan.native && files(bill).count() != scan.roots.len() {
             scan.notes
                 .push("An artifact has no usable name or reference.");
         }

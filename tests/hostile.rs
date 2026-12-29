@@ -58,6 +58,31 @@ fn compare_rejects_oversized_and_deep_documents() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[test]
+fn merge_rejects_oversized_and_deep_documents() {
+    use std::process::Command;
+
+    let folder = folder("merge-limits");
+    let path = folder.join("merge-input-limits.cdx.json");
+    let input = std::fs::File::create(&path).unwrap();
+    input.set_len(1 << 30).unwrap();
+    drop(input);
+    let merge = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("merge")
+            .arg(&path)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(merge().contains("byte limit"));
+    std::fs::write(&path, "[".repeat(100_000)).unwrap();
+    assert!(merge().contains("recursion limit"));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 mod limit;
 mod made;
 
@@ -15366,4 +15391,50 @@ fn zig_computed_standard_library_selection_reports_uncertainty() {
         fn f(row: anytype) void { _ = @field(row, "crypto"); }"#;
     let answer = scan("other.zig", other, Limits::default());
     assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn system_crypto_policy_reads_only_selected_lists() {
+    let files = made::zip(&[
+        (
+            "etc/crypto-policies/back-ends/gnutls.config",
+            b"[overrides]\nsecure-hash = SHA256",
+        ),
+        (
+            "etc/crypto-policies/back-ends/nss.config",
+            b"config=\"disallow=ALL allow=SHA384\"",
+        ),
+        ("etc/crypto-policies/back-ends/libreswan.config", b"ignored"),
+        ("etc/crypto-policies/config", b"DEFAULT\n"),
+        ("etc/crypto-policies/back-ends/.config", b"FIPS"),
+        (
+            "usr/share/crypto-policies/DEFAULT/gnutls.txt",
+            b"[overrides]\nsecure-hash = SHA512",
+        ),
+        (
+            "usr/share/crypto-policies/DEFAULT/openssh.txt",
+            b"Ciphers aes128-ctr",
+        ),
+        (
+            "usr/share/crypto-policies/LEGACY/openssh.txt",
+            b"Ciphers 3des-cbc",
+        ),
+    ]);
+    let answer = scan("root.zip", &files, Limits::default());
+    let found = answer["findings"]["cryptography"].to_string();
+    for term in ["SHA-256", "SHA-384", "AES", "system crypto policy DEFAULT"] {
+        assert!(found.contains(term), "{answer}");
+    }
+    assert!(
+        !found.contains("3DES") && !found.contains("SHA-512"),
+        "{answer}"
+    );
+    assert!(found.contains("activation unknown"), "{answer}");
+    assert!(unread(&answer).contains("Libreswan"), "{answer}");
+    let repeated = "secure-hash = SHA256\n".repeat(5000);
+    let files = made::zip(&[(
+        "etc/crypto-policies/back-ends/gnutls.config",
+        repeated.as_bytes(),
+    )]);
+    assert!(is_cheap("root.zip", &files).contains("system crypto policy"));
 }

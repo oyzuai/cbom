@@ -472,3 +472,29 @@ A scan without rules ends with 0 even if it could read nothing. In a script, loo
 `compositions` to know whether everything was read. With [rules](rules.md), `scan` and
 `check` return 3 for a broken rule or 4 when strict mode finds an unknown or unread part.
 Input and output errors return 1, and command-line errors return 2.
+
+## Joining inventories
+
+```sh
+oyzu-cbom merge application.cdx.json server.cdx.json agent.cdx.json --output release.cdx.json
+```
+
+Merge reads local CycloneDX JSON bills and writes one 1.7 document. It needs no network.
+It accepts 1.5, 1.6 and 1.7 input. Use documents approved for sharing. Merge keeps supplied
+SBOM fields such as licenses, descriptions and properties. It does not redact their contents.
+
+Each file has its own reference namespace. Exact package URLs and matching digest
+algorithms and values identify packages. A shared name or local reference does not.
+Algorithms must have the same name and crypto properties, including the primitive.
+Library dependency and provision links follow the joined components. Their evidence,
+occurrences and incomplete compositions stay in the result. Signed bills and
+conflicting component types, package URLs or shared digest values give an error.
+
+An SBOM with a primary component takes precedence for descriptive fields. A digest
+of the input document breaks ties so file order has no effect. Additional primary
+components appear in the component list. A repeated identical 1.7 document
+contributes once. A merge creates a new serial number for the combined bill.
+
+The limits are 64 files, 32 MiB per file, 64 MiB in all and 64 JSON nesting levels.
+Items and repeated work are bounded separately. Older versions' fields are carried
+through where compatible. The reader does not translate every legacy extension.

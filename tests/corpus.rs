@@ -2173,6 +2173,9 @@ the lists under the table say what is known to go wrong.
          - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
          \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
          \x20 in properties. See [the output formats](docs/output.md).\n\
+         - Offline merge joins libraries by exact package URL or digest. Names alone\n\
+         \x20 do not identify a component. Signed input, conflicting identities and inputs\n\
+         \x20 over the [document limits](docs/output.md#joining-inventories) are rejected.\n\
          - Wi-Fi inventory covers explicit ciphers and authentication in\n\
          \x20 `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,\n\
          \x20 iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,\n\
@@ -2205,6 +2208,16 @@ the lists under the table say what is known to go wrong.
          \x20 List positions start at 1, including the 2.4 name `ncp-ciphers`.\n\
          \x20 Optional entries are candidates. No negotiation or defaults are inferred.\n\
          \x20 Embedded certificates and keys use the existing material reader.\n\
+         - Fedora and RHEL system crypto policies identify DEFAULT, LEGACY, FUTURE,\n\
+         \x20 FIPS and known modules such as DEFAULT:SHA1 in `/etc/crypto-policies/config`.\n\
+         \x20 Only explicit back-end lists supply algorithms. OpenSSL, GnuTLS, NSS,\n\
+         \x20 OpenSSH, Kerberos, BIND and Java settings retain their policy context.\n\
+         \x20 Matching packaged profiles in `/usr/share/crypto-policies` are labelled\n\
+         \x20 as templates with unknown activation when the corresponding generated\n\
+         \x20 file is unavailable. Libreswan, custom modules and unresolved selectors\n\
+         \x20 remain outside this inventory. Java and BIND exclusions appear in notes\n\
+         \x20 only.\n\
+         \x20 Policy names imply no release defaults.\n\
          - [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)\n\
          \x20 settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and\n\
          \x20 triple-DES encryption types in default ticket, permitted and supported\n\
