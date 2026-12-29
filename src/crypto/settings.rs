@@ -67,7 +67,9 @@ pub(super) enum Format {
     Ini,
     Env,
     Toml,
-    Ssh,
+    Ssh {
+        fragment: bool,
+    },
     /// `name:hash` in lines.
     Passwords,
     Shell,
@@ -115,7 +117,6 @@ const HIDDEN: &str = "is encrypted, so what is in it can't be read";
 /// Texts in texts.
 const MAX_DEPTH: u8 = 6;
 
-/// The language of a text, by its name and how it begins.
 fn ssh_fragment(path: &str) -> bool {
     path.rsplit_once('/').is_some_and(|(parent, _)| {
         parent.split('/').any(|part| {
@@ -124,6 +125,7 @@ fn ssh_fragment(path: &str) -> bool {
     })
 }
 
+/// The language of a text, by its name and how it begins.
 pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     let path = path.to_ascii_lowercase();
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
@@ -180,8 +182,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return Some(Format::Passwords);
     }
     let is_ssh = |name: &str| name == "sshd_config" || name == "ssh_config";
-    if is_ssh(name) || ssh_fragment(path) || path.ends_with(".ssh/config") {
-        return Some(Format::Ssh);
+    let fragment = ssh_fragment(path);
+    if is_ssh(name) || fragment || path.ends_with(".ssh/config") {
+        return Some(Format::Ssh { fragment });
     }
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
@@ -585,7 +588,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
         Format::Toml => toml::read(reader, &text),
         Format::Passwords => lines::passwords(reader, &text),
-        Format::Ssh => lines::ssh_settings(reader, &text),
+        Format::Ssh { fragment } => lines::ssh_settings(reader, &text, fragment),
         Format::Shell => shell::read(reader, &text),
         Format::Powershell => powershell::read(reader, &without_marks(&text)),
         Format::Batch => batch::read(reader, &without_marks(&text)),

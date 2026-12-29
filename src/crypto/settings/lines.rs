@@ -684,9 +684,9 @@ fn ssh_rows(text: &str) -> impl Iterator<Item = (u32, &str, &str)> {
 }
 
 /// `sshd_config` and `ssh_config`.
-pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
+pub(super) fn ssh_settings(reader: &mut Reader, text: &str, fragment: bool) {
     // Look ahead for the first unconditional list, which also covers earlier lines.
-    let global = if super::ssh_fragment(reader.file.path) {
+    let global = if fragment {
         None
     } else if reader.file.budget.spend(text.len()).is_some() {
         ssh_rows(text)
