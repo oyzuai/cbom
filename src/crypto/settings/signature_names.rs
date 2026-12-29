@@ -212,6 +212,11 @@ pub(super) fn lookup(value: &str, shown: &str) -> Option<Result<Algorithm, ()>> 
     if ambiguous(name) && !is_parameter(name, rest) && !in_signature_context(shown) {
         return None;
     }
+    // Providers shorten SPHINCS+ in parameter names. SPHINCS alone can
+    // refer to the original scheme, which has no entry in the catalog.
+    if value.eq_ignore_ascii_case("sphincs") {
+        return Some(Err(()));
+    }
     let complete = !value.ends_with(['-', '_', ' ']);
     Some(if rest.is_empty() && complete {
         Ok(algorithm(name, name, None))
