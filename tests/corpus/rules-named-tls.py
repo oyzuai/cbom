@@ -47,6 +47,7 @@ import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.request import urlretrieve
 
 
@@ -86,9 +87,6 @@ def by_rule(report):
 
 
 def real_files(binary):
-    for name, url in PUBLISHED.items():
-        if not (OUT / name).exists():
-            urlretrieve(url, OUT / name)
     rules = OUT / "proof.jsonl"
     rules.write_text(
         "".join(
@@ -102,25 +100,29 @@ def real_files(binary):
         ),
         encoding="utf-8",
     )
-    for path, expected in (
-        (OUT / "ab.c", ("tls10", "tls11", "tls12")),
-        (OUT / "s_client.c", ("tls10", "tls11", "tls12")),
-        (ROOT / "tests/corpus/built/Planted.dll", ("tls12",)),
-        (ROOT / "tests/corpus/built/planted.jar", ("tls13",)),
-        (ROOT / "tests/corpus/built/android-debug.apk", ()),
-    ):
-        saved_bom = OUT / "saved.cdx.json"
-        subprocess.run(
-            [binary, "scan", "--output", saved_bom, *where(path)],
-            check=True,
-            timeout=120,
-        )
-        live = scan(binary, path, rules)
-        saved = run(binary, "check", "--rules", rules, "--format", "json", saved_bom)
-        assert live == saved, path
-        print(path.name, {key: row["broken"] for key, row in by_rule(live).items()})
-        for version in expected:
-            assert by_rule(live)[version]["broken"] > 0, (path, live)
+    with TemporaryDirectory(dir=OUT) as scratch:
+        inputs = Path(scratch)
+        for name, url in PUBLISHED.items():
+            urlretrieve(url, inputs / name)
+        for path, expected in (
+            (inputs / "ab.c", ("tls10", "tls11", "tls12")),
+            (inputs / "s_client.c", ("tls10", "tls11", "tls12")),
+            (ROOT / "tests/corpus/built/Planted.dll", ("tls12",)),
+            (ROOT / "tests/corpus/built/planted.jar", ("tls13",)),
+            (ROOT / "tests/corpus/built/android-debug.apk", ()),
+        ):
+            saved_bom = inputs / "saved.cdx.json"
+            subprocess.run(
+                [binary, "scan", "--output", saved_bom, *where(path)],
+                check=True,
+                timeout=120,
+            )
+            live = scan(binary, path, rules)
+            saved = run(binary, "check", "--rules", rules, "--format", "json", saved_bom)
+            assert live == saved, path
+            print(path.name, {key: row["broken"] for key, row in by_rule(live).items()})
+            for version in expected:
+                assert by_rule(live)[version]["broken"] > 0, (path, live)
 
 
 def compare(base, head, allowed_losses=()):
