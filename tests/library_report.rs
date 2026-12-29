@@ -159,6 +159,30 @@ fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
 }
 
 #[test]
+fn upstream_pq_needs_a_reviewed_project_version() {
+    for version in ["1.79", "1.79-SNAPSHOT", "1.79.9999", "1.78"] {
+        let manifest = format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>{version}</version></dependency></dependencies></project>");
+        let output = report(&[("pom.xml", manifest.as_bytes())], true);
+        let library = libraries(&output).next().unwrap();
+        let property = library["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "oyzu-cbom:upstream-pq");
+        if version == "1.79" {
+            let detail: Value =
+                serde_json::from_str(property.unwrap()["value"].as_str().unwrap()).unwrap();
+            assert_eq!(detail["first"]["ML-KEM"], "1.79");
+            assert!(detail["defaults"].as_object().unwrap().is_empty());
+            assert!(detail["sources"][0].as_str().unwrap().contains("bcgit"));
+        } else {
+            assert!(property.is_none(), "{output}");
+        }
+        assert!(dependency(&output, &library["bom-ref"])["provides"].is_null());
+    }
+}
+
+#[test]
 fn a_range_in_a_declaration_is_not_a_package_url_version() {
     let output = report(
         &[(
@@ -508,4 +532,54 @@ fn a_locked_version_changes_without_an_algorithm_and_a_call_has_both_locations()
         evidence.contains("yarn.lock") && evidence.contains("index.js"),
         "{bill}"
     );
+}
+
+#[test]
+fn upstream_pq_reviewed_native_banner_does_not_assert_use() {
+    for (filename, project, version, expected) in [
+        ("libcrypto.so.3", "OpenSSL", "3.5.0", true),
+        ("libcrypto.so", "AWS-LC", "1.35.0", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.0-custom", false),
+        ("libcrypto.so", "AWS-LC", "1.35.1", false),
+        ("other.so", "OpenSSL", "3.5.0", false),
+    ] {
+        let banner = format!("\0{project} {version}\0");
+        let bytes = made::library(
+            62,
+            &[(1, 6, &[0xc3; 64], 0, 0), (1, 2, banner.as_bytes(), 0, 0)],
+        );
+        let mut detector = Cryptography::new([]);
+        let answer = walk::bytes(&bytes, filename, &mut [&mut detector], Limits::default());
+        let artifacts = [Artifact {
+            name: filename,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }];
+        let doc = bill(&artifacts);
+        let text = oyzu_cbom::text::report(&artifacts, false);
+        assert_eq!(
+            text.contains(&format!("Upstream {project} {version}")),
+            expected,
+            "{text}"
+        );
+        let mut annotated = libraries(&doc).filter(|lib| {
+            lib["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "oyzu-cbom:upstream-pq")
+        });
+        let library = annotated.next();
+        assert_eq!(library.is_some(), expected, "{doc}");
+        assert!(annotated.next().is_none());
+        if let Some(lib) = library {
+            assert_eq!(lib["name"], project);
+            assert_eq!(lib["version"], version);
+            assert!(
+                dependency(&doc, &lib["bom-ref"])["provides"].is_null(),
+                "{doc}"
+            );
+        }
+    }
 }

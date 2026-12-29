@@ -1,0 +1,205 @@
+{
+  "OpenSSL": {
+    "checked": [
+      "3.5.0"
+    ],
+    "first": {
+      "ML-KEM": "3.5.0",
+      "ML-DSA": "3.5.0",
+      "SLH-DSA": "3.5.0",
+      "X25519MLKEM768": "3.5.0"
+    },
+    "defaults": {
+      "X25519MLKEM768": "3.5.0"
+    },
+    "scope": "TLS key shares and provider algorithms.",
+    "sources": [
+      "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.0/NEWS.md"
+    ]
+  },
+  "BoringSSL": {
+    "checked": [],
+    "first": {},
+    "defaults": {},
+    "scope": "Bundled snapshots have no common upstream release number.",
+    "sources": [
+      "https://raw.githubusercontent.com/google/boringssl/main/README.md"
+    ]
+  },
+  "AWS-LC": {
+    "checked": [
+      "1.35.0"
+    ],
+    "first": {
+      "ML-KEM": "1.35.0"
+    },
+    "defaults": {},
+    "scope": "Final FIPS 203, excluding drafts.",
+    "sources": [
+      "https://github.com/aws/aws-lc/releases/tag/v1.35.0"
+    ]
+  },
+  "Go": {
+    "checked": [
+      "1.24.0"
+    ],
+    "first": {
+      "ML-KEM": "1.24.0",
+      "X25519MLKEM768": "1.24.0"
+    },
+    "defaults": {
+      "X25519MLKEM768": "1.24.0"
+    },
+    "scope": "crypto/mlkem and crypto/tls with nil CurvePreferences.",
+    "sources": [
+      "https://go.dev/doc/go1.24"
+    ]
+  },
+  "JDK": {
+    "checked": [
+      "24"
+    ],
+    "first": {
+      "ML-KEM": "24",
+      "ML-DSA": "24"
+    },
+    "defaults": {},
+    "scope": "Oracle JDK provider APIs. TLS defaults depend on the update line.",
+    "sources": [
+      "https://docs.oracle.com/en/java/javase/24/security/oracle-providers.html"
+    ]
+  },
+  ".NET": {
+    "checked": [
+      "10.0.0"
+    ],
+    "first": {
+      "ML-KEM": "10.0.0",
+      "ML-DSA": "10.0.0",
+      "SLH-DSA": "10.0.0"
+    },
+    "defaults": {},
+    "scope": "APIs require platform support.",
+    "sources": [
+      "https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-10/libraries"
+    ]
+  },
+  "Bouncy Castle": {
+    "checked": [
+      "1.79"
+    ],
+    "first": {
+      "ML-KEM": "1.79",
+      "ML-DSA": "1.79",
+      "SLH-DSA": "1.79"
+    },
+    "defaults": {},
+    "scope": "Java BC provider and lightweight API, excluding draft algorithms.",
+    "sources": [
+      "https://raw.githubusercontent.com/bcgit/bc-java/main/docs/releasenotes.md"
+    ]
+  },
+  "rustls": {
+    "checked": [
+      "0.23.22"
+    ],
+    "first": {
+      "X25519MLKEM768": "0.23.22"
+    },
+    "defaults": {
+      "X25519MLKEM768": "0.23.22"
+    },
+    "scope": "aws-lc-rs provider only. Enabled at low priority.",
+    "sources": [
+      "https://github.com/rustls/rustls/releases/tag/v%2F0.23.22"
+    ]
+  },
+  "GnuTLS": {
+    "checked": [
+      "3.8.8",
+      "3.8.9"
+    ],
+    "first": {
+      "X25519MLKEM768": "3.8.8",
+      "SecP256r1MLKEM768": "3.8.8",
+      "ML-DSA": "3.8.9"
+    },
+    "defaults": {},
+    "scope": "Experimental support via liboqs.",
+    "sources": [
+      "https://raw.githubusercontent.com/gnutls/gnutls/master/NEWS"
+    ]
+  },
+  "NSS": {
+    "checked": [
+      "3.105"
+    ],
+    "first": {
+      "ML-KEM-768": "3.105",
+      "mlkem768x25519": "3.105"
+    },
+    "defaults": {},
+    "scope": "Softoken and libssl.",
+    "sources": [
+      "https://firefox-source-docs.mozilla.org/security/nss/releases/nss_3_105.html"
+    ]
+  },
+  "wolfSSL": {
+    "checked": [
+      "5.7.4",
+      "5.7.6"
+    ],
+    "first": {
+      "ML-KEM": "5.7.4",
+      "ML-DSA": "5.7.4"
+    },
+    "defaults": {},
+    "scope": "Final FIPS 203 and 204 implementations. Separate Kyber and ML-KEM configuration came in 5.7.6.",
+    "sources": [
+      "https://raw.githubusercontent.com/wolfSSL/wolfssl/master/ChangeLog.md",
+      "https://github.com/wolfSSL/wolfssl/pull/7877"
+    ]
+  },
+  "OpenSSH": {
+    "checked": [
+      "9.9",
+      "10.0"
+    ],
+    "first": {
+      "mlkem768x25519-sha256": "9.9"
+    },
+    "defaults": {
+      "mlkem768x25519-sha256": "9.9"
+    },
+    "scope": "Available by default in 9.9. Preferred by default in 10.0.",
+    "sources": [
+      "https://www.openssh.com/releasenotes.html"
+    ]
+  },
+  "Node.js": {
+    "checked": [
+      "24.6.0",
+      "24.7.0",
+      "24.8.0"
+    ],
+    "first": {
+      "ML-KEM": "24.7.0",
+      "ML-DSA": "24.6.0",
+      "SLH-DSA": "24.8.0"
+    },
+    "defaults": {},
+    "scope": "Node crypto key-pair generation API.",
+    "sources": [
+      "https://nodejs.org/api/crypto.html"
+    ]
+  },
+  "Python": {
+    "checked": [],
+    "first": {},
+    "defaults": {},
+    "scope": "The ssl module uses the linked OpenSSL build. Python version alone is insufficient.",
+    "sources": [
+      "https://docs.python.org/3/library/ssl.html"
+    ]
+  }
+}

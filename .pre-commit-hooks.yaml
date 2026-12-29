@@ -1,0 +1,8 @@
+- id: oyzu-cbom
+  name: Show changes to the cryptography inventory
+  language: system
+  entry: oyzu-cbom scan --source . --format text --baseline
+  args: [.cbom-baseline.cdx.json]
+  pass_filenames: false
+  always_run: true
+  verbose: true

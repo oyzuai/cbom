@@ -1,6 +1,39 @@
 //! Artifacts that are broken, or made to break what reads them.
 
 #[test]
+fn validate_cyclonedx_bounds_work_and_diagnostics() {
+    let folder = folder("validate-limits");
+    let path = folder.join("bill.json");
+    let run = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("validate")
+            .arg(&path)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.len() < 65536);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(1 << 30)
+        .unwrap();
+    assert!(run().contains("byte limit"));
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"specVersion":"1.7","components":[{}null]}}"#,
+            "{},".repeat(2000)
+        ),
+    )
+    .unwrap();
+    assert!(run().contains("error limit"));
+    std::fs::write(&path, format!("{}0{}", "[".repeat(60), "]".repeat(60))).unwrap();
+    assert!(run().contains("depth limit"));
+}
+
+#[test]
 fn compare_rejects_oversized_and_deep_documents() {
     use std::process::Command;
 
@@ -512,6 +545,15 @@ fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String])
         "{file}"
     );
     answer
+}
+
+#[test]
+fn upstream_pq_does_not_repeat_unchecked_version_text() {
+    let bad = "1.".repeat(50_000);
+    let manifest = format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>{bad}PRIVATE_MARKER</version></dependency></dependencies></project>");
+    let answer = is_cheap_source("pom.xml", manifest.as_bytes());
+    assert!(!answer.contains("oyzu-cbom:upstream-pq"));
+    assert!(!answer.contains("PRIVATE_MARKER"));
 }
 
 #[test]
@@ -1055,6 +1097,21 @@ fn dotenv_export_is_an_assignment_and_words_cannot_wrap_assignments() {
                 .is_none_or(Vec::is_empty));
         }
     }
+}
+
+#[test]
+fn cloud_tls_policy_lookups_are_bounded() {
+    let text = "sslPolicy: ELBSecurityPolicy-2016-08\n".repeat(256);
+    let answer = scan(
+        "a.yaml",
+        text.as_bytes(),
+        Limits {
+            work: 4 << 20,
+            ..Limits::default()
+        },
+    );
+    assert!(finds(&answer, "TLS"));
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
 }
 
 #[test]
@@ -15217,4 +15274,96 @@ fn native_client_options_need_clear_evidence() {
         unread(&answer).contains("connects to an address"),
         "{answer}"
     );
+}
+
+#[test]
+fn zig_aliases_need_real_imports_and_known_members() {
+    let source = br#"
+const std = @import("std");
+const c = std.crypto;
+const tls = c.tls;
+const H: type = c.hash.sha2.Sha512;
+const d = c.dh.X25519;
+const ssl = @cImport({ @cInclude("openssl/evp.h"); });
+fn f() void {
+    H.hash(data, &out, .{});
+    _ = tls.Client.init(reader, writer, opts);
+    _ = tls.@"PRIVATE_MARKER"();
+    _ = d.KeyPair.generate(io);
+    _ = ssl.EVP_sha256();
+    var client: std.http.Client = .{ .allocator = a };
+    _ = client.fetch(.{ .location = .{ .url = "https://example.invalid/PRIVATE_MARKER" } });
+    _ = @field(c.hash, name);
+}
+"#;
+    let a = scan("wrapper.zig", source, Limits::default());
+    for name in ["TLS", "X25519", "SHA-256", "SHA-512"] {
+        assert!(finds(&a, name), "{a}");
+    }
+    assert_ne!(state(&a), "covered", "{a}");
+    assert!(!a.to_string().contains("PRIVATE_MARKER"));
+    for source in [
+        r#"const std = @import("mine"); const h = std.crypto.hash.Md5; fn f() void { h.hash(data); }"#,
+        r#"const msg = "std.crypto.hash.Md5.hash(data)"; // @import("std").crypto.hash.Md5.hash(data)"#,
+        r#"const std = @import("std"); const unused = std.crypto.hash.Md5;"#,
+    ] {
+        let a = scan("empty.zig", source.as_bytes(), Limits::default());
+        assert!(!finds(&a, "MD5"), "{a}");
+    }
+    let many = "const a = @import(\"std\").crypto;\n".repeat(5000);
+    let a = scan(
+        "many.zig",
+        many.as_bytes(),
+        Limits {
+            work: 100_000,
+            ..Limits::default()
+        },
+    );
+    assert_ne!(state(&a), "covered", "{a}");
+}
+
+#[test]
+fn zig_container_aliases_do_not_depend_on_declaration_order() {
+    let source = br#"
+fn f() void { H.hash(data, &out, .{}); }
+const H: type = c.hash.sha2.Sha256;
+const c = std.crypto;
+const S = struct {
+    fn g() void { M.hash(data, &out, .{}); }
+    const M = c.hash.Md5;
+};
+const K = enum(u8) {
+    a,
+    fn digest() void { SHA.hash(data, &out, .{}); }
+    const SHA = c.hash.sha2.Sha512;
+};
+fn unrelated() void { const M = @import("mine"); M.hash(data); }
+const std = @import("std");
+"#;
+    let answer = scan("late.zig", source, Limits::default());
+    assert!(
+        finds(&answer, "SHA-256") && finds(&answer, "MD5") && finds(&answer, "SHA-512"),
+        "{answer}"
+    );
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let separate = br#"const S = struct { const M = @import("std").crypto.hash.Md5; };
+        fn f() void { M.hash(data); }"#;
+    assert!(!finds(
+        &scan("scope.zig", separate, Limits::default()),
+        "MD5"
+    ));
+}
+
+#[test]
+fn zig_computed_standard_library_selection_reports_uncertainty() {
+    let computed = br#"const c = @field(@import("std"), "cry" ++ "pto");
+        fn f() void { c.hash.sha2.Sha256.hash(data, &out, .{}); }"#;
+    let answer = scan("choice.zig", computed, Limits::default());
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let other = br#"const std = @import("std");
+        const H = std.crypto.hash.Md5;
+        const math = @field(std, "math");
+        fn f(row: anytype) void { _ = @field(row, "crypto"); }"#;
+    let answer = scan("other.zig", other, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
 }

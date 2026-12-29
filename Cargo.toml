@@ -27,6 +27,7 @@ bzip2 = "0.6.1"
 eccoxide = { version = "0.4.0", default-features = false, features = ["p224r1", "p256r1", "p384r1", "p521r1"] }
 flate2 = "1.1.11"
 gimli = { version = "0.34.1", default-features = false, features = ["read"] }
+jsonschema = { version = "0.67.0", default-features = false }
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode", "checked-decode"] }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "lzip"] }
 miniz_oxide = { version = "0.9.1", default-features = false }
@@ -47,7 +48,6 @@ unicode-normalization = "0.1"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
-jsonschema = { version = "0.67.0", default-features = false }
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "lzip", "encoder"] }
 
 [target.'cfg(unix)'.dependencies]

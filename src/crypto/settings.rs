@@ -9,6 +9,7 @@ mod batch;
 mod bicep;
 mod caddy;
 mod chef;
+mod cloud;
 mod docker;
 mod dotnet;
 mod haproxy;

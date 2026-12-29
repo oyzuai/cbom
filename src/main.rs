@@ -18,6 +18,7 @@ use std::{
 };
 
 struct Options {
+    validate: bool,
     diff: bool,
     check: bool,
     rules: Option<PathBuf>,
@@ -55,8 +56,10 @@ Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format 
        {TOOL} scan --format reports --output NEW_FOLDER [--rules RULES [--as-of DATE]] [ARTIFACT...]
        {TOOL} check CBOM --rules RULES [--strict] [--as-of DATE] [--format text|json]
        {TOOL} check --show NAME
+       {TOOL} validate FILE [--format text|json]
        {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
 
+Validate checks CycloneDX 1.6 or 1.7 JSON offline and exits 1 on errors.
 Scan writes cyclonedx, csv, html, markdown, sarif or text. With --baseline it can
 also write json. JSON, Markdown and text then show changes. Diff compares two
 CycloneDX files and writes text if no format is given.
@@ -87,8 +90,10 @@ in your own profile because ownership isn't checked. Clean up entries yourself."
 /// `None` asks for the usage.
 fn options() -> Result<Option<Options>, String> {
     let mut arguments = std::env::args_os().skip(1);
-    let (diff, check) = match arguments.next() {
-        Some(command) if command == "scan" => (false, false),
+    let command = arguments.next();
+    let validate = command.as_deref().is_some_and(|c| c == "validate");
+    let (diff, check) = match command {
+        Some(command) if command == "scan" || validate => (false, false),
         Some(command) if command == "diff" => (true, false),
         Some(command) if command == "check" => (false, true),
         Some(asks) if asks == "--help" || asks == "-h" => return Ok(None),
@@ -100,6 +105,7 @@ fn options() -> Result<Option<Options>, String> {
         None => return Err("say what to do".to_owned()),
     };
     let mut options = Options {
+        validate,
         diff,
         check,
         rules: None,
@@ -206,6 +212,22 @@ fn options() -> Result<Option<Options>, String> {
             }
             _ => options.paths.push(argument.into()),
         }
+    }
+    if validate {
+        if options.paths.len() != 1
+            || options.rules.is_some()
+            || options.as_of.is_some()
+            || options.strict
+            || options.source.is_some()
+            || options.kept.is_some()
+            || options.baseline.is_some()
+            || options.output.is_some()
+            || options.version_16.is_some()
+            || !matches!(options.format, None | Some(Format::Text | Format::Json))
+        {
+            return Err("validate takes one file and optionally --format text|json".to_string());
+        }
+        return Ok(Some(options));
     }
     if let Some(Err(error)) = options
         .as_of
@@ -314,6 +336,27 @@ struct Scanned {
 }
 
 fn run(options: &Options) -> Result<u8, String> {
+    if options.validate {
+        let result = oyzu_cbom::validate::check(&options.paths[0]);
+        let ok = result["valid"] == true;
+        if options.format == Some(Format::Json) {
+            println!("{result}");
+        } else if ok {
+            println!(
+                "Valid CycloneDX {} JSON",
+                result["specVersion"].as_str().unwrap_or_default()
+            );
+        } else if let Some(errors) = result["errors"].as_array() {
+            for error in errors {
+                println!(
+                    "{}: {}",
+                    terminal_name(error["path"].as_str().unwrap_or_default()),
+                    printable(error["message"].as_str().unwrap_or_default())
+                );
+            }
+        }
+        return Ok(u8::from(!ok));
+    }
     let read =
         |path: &Path| compare::read(path).map_err(|error| format!("{}: {error}", path.display()));
     if options.diff {
@@ -724,6 +767,7 @@ mod tests {
     #[test]
     fn gate_formats_scan_the_same_inventory_as_the_export() {
         let options = Options {
+            validate: false,
             diff: false,
             check: false,
             rules: Some("broken-today".into()),
