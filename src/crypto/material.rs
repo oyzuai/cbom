@@ -341,6 +341,8 @@ pub(super) struct Certificate {
     subject: String,
     issuer: String,
     serial: String,
+    #[serde(skip)]
+    nonnegative_serial: bool,
     not_before: Option<String>,
     not_after: Option<String>,
     key: KeyInfo,
@@ -399,6 +401,7 @@ impl Certificate {
             && (ecdsa
                 || curve
                     .is_some_and(|algorithm| matches!(algorithm.parameter, None | Some("P-256"))));
+        let nonnegative_serial = matches!(serial, [0..=127, ..]);
         let serial = serial
             .strip_prefix(&[0])
             .filter(|rest| !rest.is_empty())
@@ -407,6 +410,7 @@ impl Certificate {
             subject: super::name(&distinguished(subject)),
             issuer: super::name(&distinguished(issuer)),
             serial: hexadecimal(serial.get(..64).unwrap_or(serial)),
+            nonnegative_serial,
             not_before: time(from),
             not_after: time(to),
             key,
@@ -1272,11 +1276,19 @@ pub(super) fn pem_identity(file: &File) -> Option<PemIdentity> {
         end.strip_prefix("\r\n")
             .or_else(|| end.strip_prefix('\n'))?
     };
-    let der = base64(body.as_bytes())?;
+    let body = body.as_bytes();
+    let payload = body
+        .iter()
+        .copied()
+        .filter(|&byte| !matches!(byte, b'\r' | b'\n' | b' ' | b'\t'));
+    let length = strict_base64_len(payload)?;
+    let der = base64(body).filter(|der| der.len() == length)?;
     match label {
         "CERTIFICATE" => {
-            Der(&der).only(SEQUENCE)?;
             let cert = Certificate::read(&der, file.budget)?.ok()?;
+            if !cert.nonnegative_serial {
+                return None;
+            }
             cert.key.fingerprint.map(PemIdentity::Certificate)
         }
         "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
@@ -1563,6 +1575,32 @@ fn block(
     if !read {
         into.missed(file.path, format!("has a {label:?} that could not be read"));
     }
+}
+
+pub(super) fn strict_base64_len(bytes: impl Iterator<Item = u8>) -> Option<usize> {
+    base64_len(bytes, true)
+}
+
+pub(super) fn base64_len(bytes: impl Iterator<Item = u8>, strict: bool) -> Option<usize> {
+    let (mut digits, mut pad, mut last) = (0usize, 0, 0);
+    for byte in bytes {
+        match byte {
+            b'=' => pad += 1,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => {
+                digits += 1;
+                last = byte;
+            }
+            _ => return None,
+        }
+    }
+    let valid = match (digits % 4, pad) {
+        (0, 0) => true,
+        (2 | 3, 0) => !strict,
+        (2, 2) => !strict || b"AQgw".contains(&last),
+        (3, 1) => !strict || b"AEIMQUYcgkosw048".contains(&last),
+        _ => false,
+    };
+    (digits > 0 && valid).then_some(digits * 3 / 4)
 }
 
 pub(crate) fn base64(body: &[u8]) -> Option<Vec<u8>> {
