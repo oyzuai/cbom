@@ -120,7 +120,7 @@ fn scala_imports_literals_and_unknowns() {
     for (file, code) in [
         (
             "build.sbt",
-            "import java.security.MessageDigest\nMessageDigest.getInstance(\"SHA-256\")",
+            "ThisBuild / name := \"demo\"\nimport java.security.MessageDigest\nMessageDigest.getInstance(\"SHA-256\")",
         ),
         (
             "A.scala",
@@ -133,6 +133,17 @@ fn scala_imports_literals_and_unknowns() {
     ] {
         let report = source(file, code);
         assert_eq!(names(&report), ["SHA-256"], "{report}");
+    }
+    for code in [
+        r#"import java.security.{MessageDigest => _, _}; MessageDigest.getInstance("MD5")"#,
+        r#"import java.security.{MessageDigest as D, *}; MessageDigest.getInstance("MD5")"#,
+        "def first =\n  val a = \"MD5\"\ndef second = java.security.MessageDigest.getInstance(a)",
+        "implicit def digest(x: String) = other(x)",
+        "def make = macro other.impl",
+    ] {
+        let report = source("A.scala", code);
+        assert!(names(&report).is_empty(), "{report}");
+        assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
     }
     for fixture in ["sinterp", "smap", "sstruct"] {
         let code =

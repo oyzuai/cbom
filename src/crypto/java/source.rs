@@ -83,6 +83,9 @@ impl Files {
 }
 
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    if super::scala::matches(file.name()) {
+        return super::scala::read(into, file);
+    }
     if super::groovy::matches(file.name()) {
         return super::groovy::read(into, file);
     }

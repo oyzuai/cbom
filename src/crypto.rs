@@ -1541,7 +1541,11 @@ impl Cryptography {
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) if self.is_source && file.name().ends_with(".java") => Kind::JavaSource,
             Kind::Other(_) if self.is_source && is_kotlin(file.name()) => Kind::JavaSource,
-            Kind::Other(_) if self.is_source && java::groovy::matches(file.name()) => {
+            Kind::Other(_)
+                if self.is_source
+                    && (java::groovy::matches(file.name())
+                        || java::scala::matches(file.name())) =>
+            {
                 Kind::JavaSource
             }
             kind @ (Kind::Unknown | Kind::Text | Kind::Other(_)) if self.is_source => {
