@@ -66,7 +66,7 @@ pub(in crate::crypto) struct Files {
 
 #[derive(Default)]
 struct CompileItems {
-    files: BTreeMap<String, bool>,
+    files: BTreeMap<String, Option<bool>>,
     no_defaults: [bool; 2],
     unsure: bool,
 }
@@ -684,7 +684,6 @@ fn project_usings(
                     if let Some(paths) = include.or(remove) {
                         let exclude = value("Exclude");
                         if !from_project
-                            || conditional
                             || include.is_some() && remove.is_some()
                             || remove.is_some() && exclude.is_some()
                             || value("MatchOnMetadata").is_some()
@@ -705,7 +704,14 @@ fn project_usings(
                                 {
                                     return Err(MORE_PLACES);
                                 }
-                                compile.files.insert(path, include.is_some());
+                                let included = Some(include.is_some());
+                                let previous = compile.files.get(&path).copied().flatten();
+                                let member = if conditional && previous != included {
+                                    None
+                                } else {
+                                    included
+                                };
+                                compile.files.insert(path, member);
                             }
                         } else {
                             compile.unsure = true;
@@ -886,7 +892,7 @@ const ROOT: Node = 0;
 /// Something in a file, by its number there.
 type At = (usize, usize);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Place {
     up: Node,
     word: Word,
@@ -1024,7 +1030,7 @@ impl Value {
 }
 
 struct Follower<'a> {
-    files: &'a [Source],
+    files: &'a [&'a Source],
     words: &'a Words,
     places: Vec<Place>,
     below: HashMap<(Node, Word), Node>,
@@ -1038,7 +1044,7 @@ struct Follower<'a> {
     fields: HashMap<(Node, Word), At>,
     methods: HashMap<(Node, Word), Vec<At>>,
     extensions: HashMap<Word, Vec<At>>,
-    budget: Budget,
+    budget: Rc<Budget>,
     above: RefCell<HashMap<Node, Rc<[Type]>>>,
     /// The names of types that take others, as they are declared.
     generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
@@ -1136,8 +1142,68 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     // Names that are put together when they are looked for.
     let sizes = all.sources.iter().map(|source| source.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
+    let budget = Rc::new(Budget::new(work.saturating_add(WORK)));
+    let owners = ProjectOwners::new(&all.projects, &all.compile);
+    let mut primary = Vec::with_capacity(all.sources.len());
+    let mut linked: BTreeMap<&str, Vec<ProjectSource<'_>>> = BTreeMap::new();
+    for source in &all.sources {
+        let membership = owners.membership(source);
+        if membership.unsure {
+            into.missed(&source.path, PROJECT_MEMBERSHIP);
+        }
+        let mut projects = membership.projects();
+        primary.push((source, projects.next()));
+        for owner in projects {
+            linked.entry(owner).or_default().push((source, Some(owner)));
+        }
+    }
+    for &(source, owner) in &primary {
+        if let Some(group) = owner.and_then(|owner| linked.get_mut(owner)) {
+            group.push((source, owner));
+        }
+    }
+    let read = |into: &mut Cryptography, members: &[ProjectSource<'_>], places, below| {
+        follow_sources(
+            into,
+            &all,
+            members,
+            places,
+            below,
+            is_started,
+            Rc::clone(&budget),
+        );
+    };
+    if linked.is_empty() {
+        read(into, &primary, places, below);
+        return;
+    }
+    read(into, &primary, places.clone(), below.clone());
+    for members in linked.into_values() {
+        if budget.unpack(8 * places.len()).is_some() {
+            // Each reader gives its own meaning to types, aliases, and values.
+            read(into, &members, places.clone(), below.clone());
+        } else {
+            for (source, _) in members {
+                into.missed(&source.path, SPENT);
+            }
+        }
+    }
+}
+
+type ProjectSource<'a> = (&'a Source, Option<&'a str>);
+
+fn follow_sources(
+    into: &mut Cryptography,
+    all: &Files,
+    members: &[ProjectSource<'_>],
+    places: Vec<Place>,
+    below: HashMap<(Node, Word), Node>,
+    is_started: bool,
+    budget: Rc<Budget>,
+) {
+    let files: Vec<_> = members.iter().map(|(source, _)| *source).collect();
     let mut follower = Follower {
-        files: &all.sources,
+        files: &files,
         words: &all.words,
         places,
         below,
@@ -1149,7 +1215,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         fields: HashMap::new(),
         methods: HashMap::new(),
         extensions: HashMap::new(),
-        budget: Budget::new(work.saturating_add(WORK)),
+        budget,
         above: RefCell::default(),
         generic: RefCell::default(),
         constants: RefCell::default(),
@@ -1165,12 +1231,17 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         basic_unbound: Cell::new(false),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
-    let owners = ProjectOwners::new(&all.projects, &all.compile);
-    follower.declare(into, &owners, &all.globals, &all.basic_projects);
-    let mut is_spent = vec![false; all.sources.len()];
-    let mut unbound = vec![false; all.sources.len()];
+    follower.declare(
+        into,
+        members,
+        &all.projects,
+        &all.globals,
+        &all.basic_projects,
+    );
+    let mut is_spent = vec![false; files.len()];
+    let mut unbound = vec![false; files.len()];
     for step in [Follower::ciphers, Follower::uses] {
-        for (at, source) in all.sources.iter().enumerate() {
+        for (at, source) in files.iter().enumerate() {
             follower.budget.begin(source.unit.size());
             follower.is_deep.set(false);
             follower.basic_unbound.set(false);
@@ -1204,44 +1275,89 @@ fn project_folder<'a>(projects: &BTreeSet<String>, path: &'a str) -> &'a str {
 struct ProjectOwners<'a> {
     folders: &'a BTreeSet<String>,
     compile: &'a BTreeMap<String, CompileItems>,
-    explicit: BTreeMap<&'a str, Option<&'a str>>,
+    explicit: BTreeMap<&'a str, Vec<&'a str>>,
+    uncertain: BTreeSet<&'a str>,
+}
+
+struct Membership<'a> {
+    nearest: Option<&'a str>,
+    explicit: &'a [&'a str],
+    unsure: bool,
+}
+
+impl<'a> Membership<'a> {
+    fn projects(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.nearest.into_iter().chain(
+            self.explicit
+                .iter()
+                .copied()
+                .filter(|&owner| self.nearest != Some(owner)),
+        )
+    }
 }
 
 impl<'a> ProjectOwners<'a> {
     fn new(folders: &'a BTreeSet<String>, compile: &'a BTreeMap<String, CompileItems>) -> Self {
-        let mut explicit = BTreeMap::new();
+        let mut explicit: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut uncertain = BTreeSet::new();
         for (folder, items) in compile.iter().filter(|(_, items)| !items.unsure) {
-            for (path, _) in items.files.iter().filter(|(_, included)| **included) {
-                explicit
-                    .entry(path.as_str())
-                    .and_modify(|owner| *owner = None)
-                    .or_insert(Some(folder.as_str()));
+            for (path, included) in &items.files {
+                match included {
+                    Some(true) => explicit.entry(path).or_default().push(folder),
+                    None => {
+                        uncertain.insert(path.as_str());
+                    }
+                    Some(false) => {}
+                }
             }
         }
         Self {
             folders,
             compile,
             explicit,
+            uncertain,
         }
     }
 
-    fn owner<'b>(&'b self, path: &'b str) -> (Option<&'b str>, bool) {
+    fn membership<'b>(&'b self, source: &'b Source) -> Membership<'b> {
+        let path = source.path.as_str();
         let nearest = project_folder(self.folders, path);
+        if !matches!(source.format, DotnetSource::Csharp) {
+            return Membership {
+                nearest: (!source.basic).then_some(nearest),
+                explicit: &[],
+                unsure: false,
+            };
+        }
         let items = self.compile.get(nearest);
+        let explicit = self.explicit.get(path).map_or(&[][..], Vec::as_slice);
         let excluded = items.is_some_and(|items| {
-            items.no_defaults.contains(&true) || items.files.get(path) == Some(&false)
+            items.no_defaults.contains(&true) || items.files.get(path) == Some(&Some(false))
         });
-        let unsure = items.is_some_and(|items| items.unsure);
-        match self.explicit.get(path) {
-            Some(Some(owner)) => {
-                let other = *owner != nearest && items.is_some() && !excluded;
-                (Some(*owner), unsure || other)
-            }
-            Some(None) => (None, true),
-            None if excluded || unsure => (None, true),
-            None => (Some(nearest), false),
+        let unsure =
+            items.is_some_and(|items| items.unsure || items.files.get(path) == Some(&None));
+        let use_nearest = !excluded && !unsure && (items.is_some() || explicit.is_empty());
+        let other = use_nearest && explicit.iter().any(|&owner| owner != nearest);
+        Membership {
+            nearest: use_nearest.then_some(nearest),
+            explicit,
+            unsure: unsure
+                || self.uncertain.contains(path)
+                || excluded && explicit.is_empty()
+                || other
+                || explicit.len() > 1,
         }
     }
+}
+
+fn import_folder<'a>(
+    path: &'a str,
+    owner: Option<&'a str>,
+    projects: &BTreeSet<String>,
+) -> &'a str {
+    owner
+        .filter(|owner| *owner != project_folder(projects, path))
+        .unwrap_or_else(|| folder(path))
 }
 
 impl Files {
@@ -1274,9 +1390,7 @@ impl Files {
             if matches!(source.format, DotnetSource::Csharp)
                 && source.unit.globals.iter().any(interesting)
             {
-                if let Some(owner) = owners.owner(&source.path).0 {
-                    declared_projects.insert(owner.to_owned());
-                }
+                declared_projects.extend(owners.membership(source).projects().map(str::to_owned));
             }
         }
         for source in self
@@ -1284,17 +1398,19 @@ impl Files {
             .iter_mut()
             .filter(|source| source.deferred.is_some())
         {
-            let mut at = folder(&source.path);
             let root = archive_folder(&source.path);
-            while at != root && !folders.contains(at) {
-                at = folder(at);
-            }
-            if !folders.contains(at)
-                && !owners
-                    .owner(&source.path)
-                    .0
-                    .is_some_and(|owner| declared_projects.contains(owner))
-            {
+            let shared = |owner| {
+                let mut at = import_folder(&source.path, owner, &self.projects);
+                while at != root && !folders.contains(at) {
+                    at = folder(at);
+                }
+                folders.contains(at)
+            };
+            let imports = owners
+                .membership(source)
+                .projects()
+                .any(|owner| declared_projects.contains(owner) || shared(Some(owner)));
+            if !imports && !shared(None) {
                 if let Some(mut body) = source.deferred.take() {
                     into.kept -= body.discard();
                 }
@@ -1538,7 +1654,8 @@ impl<'a> Follower<'a> {
     fn declare(
         &mut self,
         into: &mut Cryptography,
-        owners: &ProjectOwners<'_>,
+        members: &[ProjectSource<'a>],
+        projects: &BTreeSet<String>,
         globals: &'a [ProjectUsing],
         basic_projects: &'a BTreeMap<String, BasicProject>,
     ) {
@@ -1547,9 +1664,9 @@ impl<'a> Follower<'a> {
             shared.entry(&import.folder).or_default().push(import);
         }
         let mut declared: BTreeMap<&str, Vec<&Using>> = BTreeMap::new();
-        for source in self.files {
+        for &(source, owner) in members {
             if matches!(source.format, DotnetSource::Csharp) && !source.unit.globals.is_empty() {
-                if let Some(owner) = owners.owner(&source.path).0 {
+                if let Some(owner) = owner {
                     declared
                         .entry(owner)
                         .or_default()
@@ -1566,7 +1683,7 @@ impl<'a> Follower<'a> {
                 }
             }
         }
-        for (file, source) in self.files.iter().enumerate() {
+        for (file, &(source, owner)) in members.iter().enumerate() {
             let unit = &source.unit;
             self.budget.begin(unit.size());
             let mut usings: Vec<&Using> = unit.usings.iter().collect();
@@ -1576,14 +1693,6 @@ impl<'a> Follower<'a> {
                         usings.extend(&project.imports);
                     }
                 }
-            }
-            let (owner, uncertain) = if source.basic {
-                (None, false)
-            } else {
-                owners.owner(&source.path)
-            };
-            if uncertain {
-                into.missed(&source.path, PROJECT_MEMBERSHIP);
             }
             let globals = if matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
                 && !source.basic
@@ -1599,10 +1708,9 @@ impl<'a> Follower<'a> {
             } else {
                 into.missed(&source.path, SPENT);
             }
-            let mut at = folder(&source.path);
+            let mut at = import_folder(&source.path, owner, projects);
             let root = archive_folder(&source.path);
             let mut read_bodies = unit.read_bodies || !globals.is_empty();
-            let mut saw_project = false;
             loop {
                 let all = shared.get(at).map_or(&[][..], Vec::as_slice);
                 let razor = source
@@ -1615,7 +1723,6 @@ impl<'a> Follower<'a> {
                 }
                 let before = usings.len();
                 let includes_project = owner == Some(at);
-                saw_project |= includes_project;
                 usings.extend(all.iter().filter_map(|import| {
                     (!import.from_project || includes_project).then_some(&import.using)
                 }));
@@ -1625,23 +1732,6 @@ impl<'a> Follower<'a> {
                     break;
                 }
                 at = folder(at);
-            }
-            if let Some(imports) = owner
-                .filter(|_| !saw_project)
-                .and_then(|owner| shared.get(owner))
-            {
-                if self.budget.spend(imports.len()).is_some() {
-                    let before = usings.len();
-                    usings.extend(
-                        imports
-                            .iter()
-                            .filter(|import| import.from_project)
-                            .map(|import| &import.using),
-                    );
-                    read_bodies |= usings.len() != before;
-                } else {
-                    into.missed(&source.path, SPENT);
-                }
             }
             self.usings.push(usings);
             self.read_bodies.push(read_bodies);
