@@ -2123,10 +2123,10 @@ the lists under the table say what is known to go wrong.
          so a file is said to be read completely and has cryptography that isn't listed.\n\
          Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).\n\
          \n\
-         - C and C++ source that connects with a library that brings TLS itself is only listed\n\
-         \x20 as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for\n\
+         - In C and C++ source, direct calls to libcurl, cpr request functions\n\
+         \x20 and Qt network managers are followed. Rust clients include\n\
          \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS\n\
-         \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).\n\
+         \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.\n\
          - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,\n\
          \x20 mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written\n\
          \x20 (#46). A client with OpenSSL that never asks for the check has none either, and that\n\

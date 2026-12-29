@@ -577,6 +577,7 @@ fn read_as(
         changed,
         cpp_depth: 0,
         cpp_imports: Vec::new(),
+        qt_managers: Vec::new(),
         openssl: false,
         version_line: None,
         reasons,
@@ -798,6 +799,7 @@ struct Reader<'a, 'b> {
     headers: headers::Direct,
     local: HashSet<&'a str>,
     changed: HashSet<&'a str>,
+    qt_managers: Vec<(usize, &'a str)>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
     openssl: bool,
@@ -916,6 +918,14 @@ impl<'a> Reader<'a, '_> {
                         Scope::Function(name) => Scope::Function(short(name)),
                         scope => scope,
                     };
+                    if matches!(scope, Scope::Function(_)) {
+                        for index in head..at {
+                            self.file.budget.spend(1)?;
+                            if self.all[index].kind == Word("QNetworkAccessManager") {
+                                self.qt_manager(index, depth + 1);
+                            }
+                        }
+                    }
                     around = Some(Rc::new(Inside {
                         depth: depth + 1,
                         braces: braces(&around) + usize::from(!matches!(scope, Scope::Nothing)),
@@ -933,6 +943,13 @@ impl<'a> Reader<'a, '_> {
                     matches &= around.is_some();
                     around = around.and_then(|inside| inside.outer.clone());
                     self.cpp_depth = around.as_ref().map_or(0, |inside| inside.depth);
+                    while self
+                        .qt_managers
+                        .last()
+                        .is_some_and(|(depth, _)| *depth > self.cpp_depth)
+                    {
+                        self.qt_managers.pop();
+                    }
                     while self
                         .cpp_imports
                         .last()
@@ -1336,6 +1353,9 @@ impl<'a> Reader<'a, '_> {
         let Word(word) = self.all[at].kind else {
             return Some(());
         };
+        if word == "QNetworkAccessManager" && caller.is_some() {
+            self.qt_manager(at, self.cpp_depth);
+        }
         let next = self.all.get(at + 1).map(|token| &token.kind);
         let previous = |back| at.checked_sub(back).map(|index| &self.all[index].kind);
         let qualified = next == Some(&Sign(b':'))
@@ -1565,6 +1585,51 @@ impl<'a> Reader<'a, '_> {
         }
         let line = self.all[at].line;
         let place = |symbol: &str| place(self.file, Evidence::Source, line, symbol, caller);
+        if is_call
+            && matches!(
+                word.strip_suffix("Async").unwrap_or(word),
+                "Get" | "Post" | "Put" | "Patch" | "Delete" | "Head" | "Options"
+            )
+            && self.scope(at) == "cpr"
+        {
+            // Options may be in any order. An explicit Url wins over the
+            // first argument, which may itself be a variable holding a URL.
+            let (mut argument, mut index, mut depth) = (0, 0, 0_usize);
+            for token in &self.all[at + 2..] {
+                self.file.budget.spend(8)?;
+                match token.kind {
+                    Sign(b'(' | b'[' | b'{') => depth += 1,
+                    Sign(b')' | b']' | b'}') if depth > 0 => depth -= 1,
+                    Sign(b')' | b';') if depth == 0 => break,
+                    Sign(b',') if depth == 0 => index += 1,
+                    Word("Url") if depth == 0 => {
+                        argument = index;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            return self.cpp_address(at, argument, place(&format!("cpr::{word}")));
+        }
+        if is_call
+            && member
+            && matches!(
+                word,
+                "get" | "post" | "put" | "head" | "deleteResource" | "sendCustomRequest"
+            )
+        {
+            let receiver = previous(if previous(1) == Some(&Sign(b'.')) {
+                2
+            } else {
+                3
+            });
+            let first = self.all.get(at + 2).map(|token| &token.kind);
+            if first == Some(&Word("QNetworkRequest"))
+                || matches!(receiver, Some(Word(name)) if self.qt_managers.iter().any(|(_, manager)| manager == name))
+            {
+                return self.cpp_address(at, 0, place(&format!("QNetworkAccessManager::{word}")));
+            }
+        }
         if is_call && matches!(word, "curl_easy_setopt" | "curl_url_set") {
             return self.curl(at, caller);
         }
@@ -2059,6 +2124,42 @@ impl<'a> Reader<'a, '_> {
             }),
             _ => None,
         })
+    }
+
+    fn qt_manager(&mut self, at: usize, depth: usize) {
+        let mut rest = self.all[at + 1..].iter().map(|token| &token.kind);
+        let name = match rest.next() {
+            Some(Sign(b'*' | b'&')) => rest.next(),
+            name => name,
+        };
+        if let Some(Word(name)) = name {
+            if self.qt_managers.len() < 32 {
+                self.qt_managers.push((depth, name));
+            } else {
+                self.reasons.insert(ADDRESS);
+            }
+        }
+    }
+
+    fn cpp_address(&mut self, at: usize, index: usize, place: Occurrence) -> Option<()> {
+        let values = self.argument(at + 1, index)?;
+        let mut seen = false;
+        for mut group in values.split(|value| matches!(value, Value::Or)) {
+            while let [Value::Name(
+                "Url" | "QNetworkRequest" | "QUrl" | "QString" | "QStringLiteral" | "fromUserInput",
+            ), rest @ ..] = group
+            {
+                group = rest;
+            }
+            if !group.is_empty() {
+                seen = true;
+                self.address(group, &place);
+            }
+        }
+        if !seen {
+            self.reasons.insert(ADDRESS);
+        }
+        Some(())
     }
 
     /// What libcurl is told, which brings TLS by itself.

@@ -39,6 +39,55 @@ fn check(name: &str, before: &str, programs: &[(&str, [bool; 3])]) {
 }
 
 #[test]
+fn cpp_client_addresses() {
+    for call in [
+        "cpr::Get(cpr::Url{URL})",
+        "cpr::PostAsync(cpr::Body{body}, cpr::Url(URL))",
+        "manager.get(QNetworkRequest(QUrl(URL)))",
+        "manager.post(QNetworkRequest{QUrl{URL}}, body)",
+    ] {
+        for (address, expected) in [
+            (r#""https://example.org""#, TLS),
+            (r#""http://example.org""#, NOTHING),
+            ("endpoint", OPEN),
+        ] {
+            let program = format!(
+                "void f() {{ QNetworkAccessManager manager;\n{}; }}",
+                call.replace("URL", address)
+            );
+            check("a.cpp", "", &[(&program, expected)]);
+            if expected == TLS {
+                let result = walk::bytes(
+                    program.as_bytes(),
+                    "a.cpp",
+                    &mut [&mut Cryptography::new([])],
+                    Limits::default(),
+                );
+                let places = &result["findings"]["cryptography"][0]["occurrences"];
+                assert_eq!(places[0]["line"], 2, "{result}");
+            }
+        }
+    }
+    check(
+        "a.cpp",
+        "",
+        &[
+            (
+                "void f() { QNetworkAccessManager *m; m->get(request); }",
+                OPEN,
+            ),
+            ("void f() { cache.get(key); }", NOTHING),
+            (
+                "void f() { QNetworkAccessManager client; } void g() { client.get(key); }",
+                NOTHING,
+            ),
+            ("void f(QNetworkAccessManager &m) { m.get(request); }", OPEN),
+            (r#"void f() { QUrl url("https://example.org"); }"#, NOTHING),
+        ],
+    );
+}
+
+#[test]
 fn javascript() {
     let programs = [
         ("fetch('https://a.b/c')", TLS),
