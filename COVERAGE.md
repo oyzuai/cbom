@@ -300,7 +300,7 @@ the lists under the table say what is known to go wrong.
 | Elixir and Erlang | Hex package with a BEAM module and source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
-| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | GraalVM ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | GraalVM PE layout model with a heap section | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – | – |
