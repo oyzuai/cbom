@@ -113,6 +113,8 @@ mod limit;
 mod made;
 #[path = "hostile/policy.rs"]
 mod policy;
+#[path = "hostile/portable.rs"]
+mod portable;
 
 #[test]
 fn check_rejects_large_deep_and_high_work_inputs() {

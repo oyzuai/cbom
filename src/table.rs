@@ -106,6 +106,14 @@ pub fn report(artifacts: &[Artifact<'_>], markdown: bool) -> Result<String, Stri
             for index in 0..places.len().max(1) {
                 let place = places.get(index).unwrap_or(&Value::Null);
                 let text = |key: &str| place[key].as_str().unwrap_or("");
+                let location = text("location");
+                let combined;
+                let location = if text("source").is_empty() {
+                    location
+                } else {
+                    combined = format!("{location} ({})", text("source"));
+                    &combined
+                };
                 let line = place["line"]
                     .as_u64()
                     .map(|n| n.to_string())
@@ -114,7 +122,7 @@ pub fn report(artifacts: &[Artifact<'_>], markdown: bool) -> Result<String, Stri
                     [
                         artifact.name,
                         name,
-                        text("location"),
+                        location,
                         &line,
                         text("caller"),
                         text("evidence"),
