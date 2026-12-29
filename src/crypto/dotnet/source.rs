@@ -1593,15 +1593,19 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         }
     }
     all.activate_bodies(into);
-    let unread_projects: BTreeSet<_> = all
-        .unread_inputs
-        .iter()
-        .filter(|path| is_csharp_project(path))
-        .map(|path| {
+    let mut unread_projects = BTreeSet::new();
+    let mut unread_fallbacks = BTreeSet::new();
+    for path in &all.unread_inputs {
+        if is_csharp_project(path) {
             into.missed(path, PROJECT_MEMBERSHIP);
-            folder(path)
-        })
-        .collect();
+            unread_projects.insert(folder(path));
+        } else {
+            let scope = project_folder(&all.projects, path);
+            if !all.projects.contains(scope) {
+                unread_fallbacks.insert(scope);
+            }
+        }
+    }
     let might_have_unread_project = |scope: &str| {
         !unread_projects.is_empty()
             && std::iter::successors(Some(scope), |&at| (!at.is_empty()).then(|| folder(at)))
@@ -1683,7 +1687,9 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             || matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
                 && (all.unread_inputs_full || might_have_unread_project(folder(&source.path)))
             || membership.projects().any(|owner| {
-                incomplete_projects.contains(owner) || might_have_unread_project(owner)
+                incomplete_projects.contains(owner)
+                    || unread_fallbacks.contains(owner)
+                    || might_have_unread_project(owner)
             })
         {
             into.missed(&source.path, PROJECT_MEMBERSHIP);
