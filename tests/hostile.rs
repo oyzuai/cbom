@@ -1,6 +1,39 @@
 //! Artifacts that are broken, or made to break what reads them.
 
 #[test]
+fn validate_cyclonedx_bounds_work_and_diagnostics() {
+    let folder = folder("validate-limits");
+    let path = folder.join("bill.json");
+    let run = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .arg("validate")
+            .arg(&path)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.len() < 65536);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(1 << 30)
+        .unwrap();
+    assert!(run().contains("byte limit"));
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"specVersion":"1.7","components":[{}null]}}"#,
+            "{},".repeat(2000)
+        ),
+    )
+    .unwrap();
+    assert!(run().contains("error limit"));
+    std::fs::write(&path, format!("{}0{}", "[".repeat(60), "]".repeat(60))).unwrap();
+    assert!(run().contains("depth limit"));
+}
+
+#[test]
 fn compare_rejects_oversized_and_deep_documents() {
     use std::process::Command;
 
