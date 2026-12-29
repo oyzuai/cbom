@@ -945,16 +945,18 @@ type SshOption<'a> = (char, &'a str);
 fn ssh_arguments(
     mut words: &[String],
     autossh: bool,
-) -> (Vec<SshOption<'_>>, Result<&[String], &'static str>) {
+) -> (Vec<SshOption<'_>>, &[String], Option<&'static str>) {
     let mut options = Vec::new();
     let mut destination = false;
     let mut terminated = false;
     let mut boundary_open = false;
+    let mut remote_hint = None;
+    let mut problem = None;
     let last_option = words
         .iter()
         .rev()
         .position(|word| word.len() > 1 && word != "--" && word.starts_with('-'));
-    while let Some((word, rest)) = words.split_first() {
+    'arguments: while let Some((word, rest)) = words.split_first() {
         if !terminated && word == "--" {
             terminated = true;
         } else if let Some(flags) = word
@@ -967,7 +969,8 @@ fn ssh_arguments(
                     let attached = &flags[at + flag.len_utf8()..];
                     let value = if attached.is_empty() {
                         let Some((value, tail)) = words.split_first() else {
-                            return (options, Err(BROKEN));
+                            problem = Some(BROKEN);
+                            break 'arguments;
                         };
                         words = tail;
                         value.as_str()
@@ -980,7 +983,8 @@ fn ssh_arguments(
                     break;
                 }
                 if !"1246ACGKMNTVXYZafgknqstvxy".contains(flag) {
-                    return (options, Err(UNKNOWN));
+                    problem = Some(UNKNOWN);
+                    break 'arguments;
                 }
             }
             continue;
@@ -989,6 +993,14 @@ fn ssh_arguments(
             && last_option.is_some_and(|at| at < rest.len())
         {
             boundary_open = true;
+            if !destination
+                && remote_hint.is_none()
+                && rest
+                    .first()
+                    .is_some_and(|arg| !arg.starts_with(['-', OPEN, OPEN_NAMED]))
+            {
+                remote_hint = Some(rest);
+            }
         } else if destination {
             break;
         } else {
@@ -996,14 +1008,12 @@ fn ssh_arguments(
         }
         words = rest;
     }
-    (
-        options,
-        if boundary_open {
-            Err(CHOSEN)
-        } else {
-            Ok(words)
-        },
-    )
+    if boundary_open {
+        (options, remote_hint.unwrap_or_default(), Some(CHOSEN))
+    } else {
+        let remote = if problem.is_some() { &[][..] } else { words };
+        (options, remote, problem)
+    }
 }
 
 fn run(reader: &mut Reader, command: &Command) {
@@ -1814,15 +1824,15 @@ fn ssh_keygen(reader: &mut Reader, call: &Call) {
 /// `ssh -c aes256-ctr -o KexAlgorithms=...`
 fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
     let client = matches!(call.name, "ssh" | "autossh");
-    let (options, remote) = if client {
+    let (options, remote, problem) = if client {
         ssh_arguments(call.words, call.name == "autossh")
     } else {
-        (Vec::new(), Ok(&[][..]))
+        (Vec::new(), &[][..], None)
     };
-    if let Err(reason) = remote {
+    if let Some(reason) = problem {
         call.missed(reader, reason);
     }
-    let mut precedence_open = remote.is_err();
+    let mut precedence_open = problem.is_some();
     let mut exchange = None;
     let mut option = |flag: char, value: &str| {
         let (name, value) = match flag {
@@ -1852,7 +1862,7 @@ fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
             return;
         }
         let kex = &*name_lower == "kexalgorithms";
-        let choice = if kex && precedence_open && (exchange.is_none() || remote.is_err()) {
+        let choice = if kex && precedence_open && (exchange.is_none() || problem.is_some()) {
             SshChoice::Unresolved
         } else if kex && exchange.is_some() {
             SshChoice::Shadowed
@@ -1892,7 +1902,7 @@ fn connect<'a>(reader: &mut Reader, call: &Call<'a>) -> &'a [String] {
         call.line,
         Evidence::OwnCall,
     );
-    remote.unwrap_or_default()
+    remote
 }
 
 fn gpg(reader: &mut Reader, call: &Call) {

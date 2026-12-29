@@ -161,6 +161,8 @@ pub(crate) struct Rule {
     deprecated_from: Option<Date>,
     #[serde(default, deserialize_with = "present")]
     disallowed_from: Option<Date>,
+    #[serde(default, deserialize_with = "present")]
+    two_key_disallowed_from: Option<Date>,
 }
 
 fn present<'de, D, T>(input: D) -> Result<Option<T>, D::Error>
@@ -523,6 +525,16 @@ impl Rule {
         if self.deprecated_from.is_some() && self.deprecated_from >= self.disallowed_from {
             return Err("deprecated_from needs a later disallowed_from date".to_owned());
         }
+        if self.two_key_disallowed_from.is_some_and(|earlier| {
+            algorithm != Some("3DES")
+                || self.use_as.as_deref() != Some("encrypt")
+                || self.disallowed_from.is_none_or(|later| earlier >= later)
+        }) {
+            return Err(
+                "two_key_disallowed_from needs 3DES encryption and a later disallowed_from"
+                    .to_owned(),
+            );
+        }
         if !crypto::rule_catalog().any(|item| self.could_match(item)) {
             return Err("rule cannot match: its fields contradict each other".to_owned());
         }
@@ -635,6 +647,7 @@ struct Asset<'a> {
     curve: Option<&'a str>,
     bits: Option<u32>,
     level: Option<u64>,
+    transition_level: Option<u64>,
     reported_version: Option<u8>,
     functions: u32,
     rsa_signature: bool,
@@ -851,6 +864,19 @@ impl<'a> Asset<'a> {
                     .as_str()
                     .is_none_or(|reported| Some(reported) == family);
         let bits = item.and_then(|item| saved_size(item, name?, parameter));
+        let level = algorithm["classicalSecurityLevel"]
+            .as_u64()
+            .filter(|level| *level != 0);
+        let transition_level = level.or_else(|| {
+            if family_known && family == Some("FFDH") {
+                parameter
+                    .and_then(crypto::security_levels::ffdhe_strength)
+                    .or_else(|| crypto::security_levels::dh_strength(bits?))
+                    .map(u64::from)
+            } else {
+                None
+            }
+        });
         let protocol_type = match crypto["assetType"].as_str() {
             Some("protocol") => Some(true),
             Some("algorithm" | "certificate" | "related-crypto-material") => Some(false),
@@ -882,19 +908,8 @@ impl<'a> Asset<'a> {
                     }
                 }),
             bits,
-            level: algorithm["classicalSecurityLevel"]
-                .as_u64()
-                .filter(|level| *level != 0)
-                .or_else(|| {
-                    if family_known && family == Some("FFDH") {
-                        parameter
-                            .and_then(crypto::security_levels::ffdhe_strength)
-                            .or_else(|| crypto::security_levels::dh_strength(bits?))
-                            .map(u64::from)
-                    } else {
-                        None
-                    }
-                }),
+            level,
+            transition_level,
             reported_version: protocol["version"].as_str().and_then(|word| {
                 let full = match (protocol_name, word) {
                     ("ssl" | "tls", "2.0") => "SSL 2.0",
@@ -1080,14 +1095,6 @@ impl Rule {
         let offer = place
             .offer
             .filter(|_| self.standalone_exchange() && asset.family == self.family.as_deref());
-        if offer.is_none()
-            && self.at_least_level.is_some()
-            && self.family.as_deref() == Some("FFDH")
-            && uses & crypto::use_bit("tls-offer") != 0
-            && uses & crypto::use_bit("standalone-key-exchange") == 0
-        {
-            return Answer::Unknown;
-        }
         let asks_algorithm = self.algorithm.is_some()
             || self.family.is_some()
             || self.min_bits.is_some()
@@ -1155,6 +1162,13 @@ impl Rule {
             Some(TlsOffer::Classical) if place.tls_rule_applies => Answer::Kept,
             Some(TlsOffer::Modern) => Answer::Kept,
             Some(TlsOffer::Mixed | TlsOffer::Ambiguous | TlsOffer::Open) => Answer::Unknown,
+            None if self.standalone_exchange()
+                && asset.family == self.family.as_deref()
+                && uses & crypto::use_bit("tls-offer") != 0
+                && uses & crypto::use_bit("standalone-key-exchange") == 0 =>
+            {
+                Answer::Unknown
+            }
             Some(TlsOffer::Classical) | None => Answer::Broken,
         };
         let evidence = place.evidence.filter(|word| EVIDENCE.contains(word));
@@ -1229,7 +1243,7 @@ impl Rule {
         let transition_level = self.at_least_level.map_or(Answer::Broken, |floor| {
             Answer::known(
                 asset
-                    .level
+                    .transition_level
                     .filter(|level| *level >= u64::from(floor))
                     .map(|_| true),
             )
@@ -1291,6 +1305,10 @@ struct Row<'a> {
     deprecated_from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     disallowed_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    two_key_disallowed_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    two_key_active: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     deprecated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1400,13 +1418,20 @@ impl Report<'_> {
                 };
                 let _ = writeln!(out, "  {state} from {from}.");
             }
+            if let Some(from) = &row.two_key_disallowed_from {
+                let _ = writeln!(out, "  Two-key TDEA encryption disallowed from {from}.");
+            }
             if let Some(from) = &row.disallowed_from {
                 let state = if row.active == Some(true) {
                     "Disallowed"
                 } else {
                     "Disallowance scheduled"
                 };
-                let _ = writeln!(out, "  {state} from {from}.");
+                if row.two_key_disallowed_from.is_some() {
+                    let _ = writeln!(out, "  Three-key TDEA encryption: {state} from {from}.");
+                } else {
+                    let _ = writeln!(out, "  {state} from {from}.");
+                }
             }
             if row.broken != 0 {
                 out.push_str("  broken at:\n");
@@ -1463,6 +1488,12 @@ impl<'a> Evaluation<'a> {
                         disallowed_from: rule.disallowed_from.map(|date| date.to_string()),
                         deprecated: rule.deprecated_from.map(|from| rules.date() >= from),
                         active: rule.disallowed_from.map(|_| rule.active(rules.date())),
+                        two_key_disallowed_from: rule
+                            .two_key_disallowed_from
+                            .map(|date| date.to_string()),
+                        two_key_active: rule
+                            .two_key_disallowed_from
+                            .map(|from| rules.date() >= from),
                         ..Row::default()
                     })
                     .collect(),
@@ -1519,8 +1550,17 @@ impl<'a> Evaluation<'a> {
             .zip(&mut self.report.rules)
             .enumerate()
         {
-            let answer = rule.ask(asset, place, self.rules.library_unknown);
-            let (count, places) = match (answer, row.active) {
+            let mut answer = rule.ask(asset, place, self.rules.library_unknown);
+            let mut active = row.active;
+            if answer == Answer::Broken && active == Some(false) && row.two_key_active == Some(true)
+            {
+                match asset.bits {
+                    Some(112 | 128) => active = Some(true),
+                    Some(168 | 192) => {}
+                    _ => answer = Answer::Unknown,
+                }
+            }
+            let (count, places) = match (answer, active) {
                 (Answer::Kept, _) => {
                     row.kept = row.kept.saturating_add(observations);
                     continue;
@@ -1604,11 +1644,10 @@ impl<'a> Evaluation<'a> {
             3
         } else if (strict || self.rules.fail_unsure)
             && (self.report.unread != 0
-                || self
-                    .report
-                    .rules
-                    .iter()
-                    .any(|row| row.active != Some(false) && row.unknown != 0))
+                || self.report.rules.iter().any(|row| {
+                    (row.active != Some(false) || row.two_key_active == Some(true))
+                        && row.unknown != 0
+                }))
         {
             4
         } else {
@@ -2134,11 +2173,7 @@ impl<'a> OfferIndex<'a> {
                         && dependencies.is_empty()
                         && composition.get("vulnerabilities").is_none()
                         || subject_ref.is_some_and(|id| assemblies.iter().any(|item| item == id));
-                    for id in assemblies
-                        .iter()
-                        .chain(dependencies)
-                        .filter_map(Value::as_str)
-                    {
+                    for id in assemblies.iter().filter_map(Value::as_str) {
                         spend(16 + id.len())?;
                         self.covered_refs.insert(id);
                     }

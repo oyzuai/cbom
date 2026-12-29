@@ -128,7 +128,8 @@ source. JSON and SARIF spell these fields `as_of` and `as_of_source`.
 match counts as scheduled, with up to five example places. Scheduled
 matches never change the exit code, including with `--strict`. An unknown
 answer stays unknown. Strict mode can fail on unknown answers from rules
-in force and on unread parts.
+in force and on unread parts. A 3DES encryption rule can use
+`two_key_disallowed_from` for an earlier two-key cutoff.
 
 `deprecated_from` can record an advisory date before `disallowed_from`.
 Deprecation changes the report. Only disallowance changes the gate. JSON includes the dates and the
@@ -197,7 +198,7 @@ X25519 or secp256k1 outside its claims.
 | `ffdh-transition` | Standalone finite-field key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM may lack the group or strength. The scanner has no separate finite-field MQV identifier. | [IR 8547, October 2026, Table 4](https://doi.org/10.6028/NIST.IR.8547) |
 | `ecdh-transition` | Standalone elliptic-curve key agreement at 112 or more bits. Deprecation from 2031, disallowance from 2036. | The CBOM cannot show the group negotiated or the security properties of a hybrid combiner. The scanner has no separate elliptic-curve MQV identifier. | [IR 8547, October 2026, Table 4 and section 3.2.1](https://doi.org/10.6028/NIST.IR.8547) |
 | `tls-key-exchange-transition` | A complete explicit TLS group list with only recognized classical groups in scope. Deprecation from 2031, disallowance from 2036. | A mixed list or an unresolved member leaves the answer open, as do defaults and lists supplied at runtime. | [IR 8547, October 2026, Table 4 and section 4.2](https://doi.org/10.6028/NIST.IR.8547) |
-| `tdea-encryption` | The rule starts on January 1, 2024, the cutoff for three-key TDEA encryption. Two-key TDEA encryption was already disallowed. | Most readers cannot determine cipher direction. The inventory also cannot identify exceptions in other NIST guidance. | [SP 800-131A Rev. 2, March 2019, Table 1](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
+| `tdea-encryption` | Two-key TDEA encryption from January 1, 2016, and three-key TDEA encryption from January 1, 2024. | Many findings lack the direction or keying variant. The inventory also cannot identify exceptions in other NIST guidance. | [SP 800-131A Rev. 1, November 2015, Table 1](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar1.pdf) and [Rev. 2, March 2019, Table 1](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
 | `sha1-generation` | SHA-1 signature generation. | A digest, a stored signature, or an asset-wide operation over several places leaves generation open. The inventory cannot identify protocol-specific exceptions. | [SP 800-131A Rev. 2, March 2019, Table 8](https://doi.org/10.6028/NIST.SP.800-131Ar2) |
 
 A named hybrid such as `X25519MLKEM768` combines X25519 and ML-KEM-768.
@@ -245,11 +246,12 @@ Public-key transition rows leave key derivation, message authentication
 and hashes outside their scope. Digest rules still evaluate each hash
 and its recorded use.
 
-For a numbered DH modulus, the gate estimates strength from the FFC column of
+For a numbered DH modulus, the transition threshold uses the FFC column of
 [SP 800-57 Part 1 Rev. 5, May 2020, Table 2](https://doi.org/10.6028/NIST.SP.800-57pt1r5).
 A size between its published rows takes the lower estimate. An unspecified
 subgroup can lower the actual strength, so a bare modulus still has no
-classical strength in the CBOM itself. Named `ffdhe` groups use
+classical strength in the CBOM itself. A `min_level` rule uses the recorded
+strength. Named `ffdhe` groups use
 [SP 800-56A Rev. 3, April 2018, Appendix D, Table 26](https://doi.org/10.6028/NIST.SP.800-56Ar3).
 
 IR 8547 section 4 describes earlier deadlines under EO 14412 and OMB M-26-15.
