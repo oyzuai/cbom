@@ -926,6 +926,8 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
         || bytes.iter().filter(|byte| !byte.is_ascii()).count() < bytes.len() / 8
 }
 
+pub(super) const UNREAD_TEXT: &str = NOT_READ;
+
 pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
     let mut named = None;
     // The body of a key can spell a word by chance.

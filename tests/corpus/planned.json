@@ -59,6 +59,7 @@
     {"name": "Models and notebooks", "forms": "ONNX, pickle, ipynb", "artifact": null, "source": false}
   ],
   "Settings and keys": [
+    {"name": "DNSSEC and BIND TSIG", "forms": "DNS master files, BIND key stanzas", "artifact": "DNSSEC", "source": false},
     {"name": "Generators used for secrets", "forms": "Python, JavaScript, TypeScript, PHP and Ruby source", "artifact": "Generators used for secrets", "source": false},
     {"name": "Certificates and keys", "forms": "PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity", "artifact": "Certificates and keys", "source": false},
     {"name": "Chrome P-256 plan", "forms": "X.509 certificates and issuer keys", "artifact": "Chrome P-256 plan", "source": false},

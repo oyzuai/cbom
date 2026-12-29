@@ -330,6 +330,6 @@ fn dns_rsa(bytes: &[u8]) -> Option<(Algorithm, Option<i32>)> {
         (usize::from(*first), rest)
     };
     let (exponent, modulus) = key.split_at_checked(length)?;
-    let bits = material::rsa_public_bits(modulus, exponent)?;
+    let bits = material::checked_rsa_public_bits(modulus, exponent)?;
     Some((named("RSA")?.with(size(bits)), Some(bits)))
 }

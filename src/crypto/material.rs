@@ -147,10 +147,32 @@ fn oid(content: &[u8]) -> Option<String> {
 }
 
 fn bits(number: &[u8]) -> Option<&'static str> {
+    size(bit_length(number)?)
+}
+
+pub(super) fn bit_length(number: &[u8]) -> Option<i32> {
     let zeros = number.iter().take_while(|byte| **byte == 0).count();
     let number = &number[zeros..];
     let first = number.first()?;
-    size(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+    Some(i32::try_from(number.len() * 8).ok()? - i32::try_from(first.leading_zeros()).ok()?)
+}
+
+/// An RSA public key in PKCS #1 or SubjectPublicKeyInfo form.
+pub(super) fn rsa_public_bits(bytes: &[u8]) -> Option<i32> {
+    let mut fields = Der(Der(bytes).only(SEQUENCE)?);
+    if let Some(header) = fields.optional(SEQUENCE) {
+        let mut header = Der(header);
+        if oid(header.of(OID)?)?.as_str() != "1.2.840.113549.1.1.1"
+            || !(header.0.is_empty() || header.0 == [5, 0])
+        {
+            return None;
+        }
+        let public = fields.only(BITS)?.strip_prefix(&[0])?;
+        fields = Der(Der(public).only(SEQUENCE)?);
+    }
+    let modulus = fields.of(INTEGER)?;
+    bit_length(fields.only(INTEGER)?)?;
+    bit_length(modulus)
 }
 
 /// A curve by its number.
@@ -315,7 +337,7 @@ fn rsa_der_bits(mut key: Der<'_>) -> Option<i32> {
     if !key.0.is_empty() {
         return None;
     }
-    rsa_public_bits(n, e)
+    checked_rsa_public_bits(n, e)
 }
 
 fn positive_integer(bytes: &[u8]) -> Option<&[u8]> {
@@ -327,7 +349,7 @@ fn positive_integer(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 /// The size of an RSA modulus with a valid unsigned public exponent.
-pub(super) fn rsa_public_bits(n: &[u8], e: &[u8]) -> Option<i32> {
+pub(super) fn checked_rsa_public_bits(n: &[u8], e: &[u8]) -> Option<i32> {
     let first = *n.first()?;
     if first == 0
         || *e.first()? == 0
@@ -1576,7 +1598,7 @@ pub(super) fn ssh_public_algorithm(mut bytes: &[u8]) -> Option<(Algorithm, Optio
         ssh_text(&mut bytes)?;
         let e = positive_integer(ssh_text(&mut bytes)?)?;
         let n = positive_integer(ssh_text(&mut bytes)?)?;
-        Some(rsa_public_bits(n, e)?)
+        Some(checked_rsa_public_bits(n, e)?)
     } else {
         None
     };
