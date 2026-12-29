@@ -39,7 +39,6 @@ handles and [the comparison](comparison.md) for results on specific releases.
 
 ## Later
 
-- [Scala, Groovy and Clojure source · #244](https://github.com/oyzuai/Cbom/issues/244) · [JVM source coverage](source.md)
 - [Release signatures · #246](https://github.com/oyzuai/Cbom/issues/246)
 - [A skill for coding agents · #248](https://github.com/oyzuai/Cbom/issues/248) · [Agent guide](../skills/oyzu-cbom/SKILL.md)
 - [ARM and MIPS algorithm recognition · #249](https://github.com/oyzuai/Cbom/issues/249)
