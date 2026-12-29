@@ -767,6 +767,12 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - What stands between the files that .NET, Bun, Deno or Node pack into a program
   and the names that an old Windows program keeps for debugging are not files,
   and nothing says that they were not read.
+- OpenPGP public keys and subkeys, signatures and declared message ciphers are read
+  in bounded RFC 4880 and RFC 9580 packets, including armor and OpenPGP keybox records.
+  Public identities use the same public fields as DER and SSH. User IDs are omitted.
+  The packet reader stops after 8,192 steps, four nested compression levels or 4 MiB
+  of expanded data. Private packets, encrypted contents and literal payloads remain
+  unread. Age v1 reports known recipient types only. No signature is verified.
 - For a Windows program or an msi, the certificates and algorithms of a signature
   are listed. Whether the signature is right is not looked at,
   so what has the size of a key, a signature or a sum in the place of one is taken

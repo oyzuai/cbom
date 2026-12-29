@@ -1571,6 +1571,9 @@ impl Cryptography {
         if is_text {
             self.text(file.path);
         }
+        if material::openpgp::read(self, file) {
+            return Ok(());
+        }
         if let Some(read) = material::putty(self, file) {
             read?;
             self.read += 1;
