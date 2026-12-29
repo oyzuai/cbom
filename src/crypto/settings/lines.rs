@@ -323,7 +323,7 @@ fn plain_text<'t>(text: &'t str, depth: &mut usize) -> (&'t str, bool) {
 }
 
 /// The names that OpenSSL's own commands have in its settings.
-const COMMANDS: &[&str] = &[
+pub(super) const COMMANDS: &[&str] = &[
     "ciphers",
     "cipherstring",
     "ciphersuites",
