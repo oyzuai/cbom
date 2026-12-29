@@ -23,19 +23,37 @@ const MAX_OUTER: usize = 64;
 const MAX_PARAMETERS: usize = 255;
 
 /// A type as it was written.
-#[derive(Clone, Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug)]
 pub(super) struct Written {
     /// Nothing for a type that is of no interest.
     pub path: Vec<Word>,
     pub arguments: Vec<Written>,
     pub arrays: u8,
-    pub is_global: bool,
+    pub root: Root,
+    pub at: u32,
+}
+
+impl PartialEq for Written {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.arguments == other.arguments
+            && self.arrays == other.arrays
+            && self.root == other.root
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Root {
+    #[default]
+    Relative,
+    Global,
+    External(Word),
 }
 
 /// `using System.Security.Cryptography;` and its kind.
 #[derive(Clone, Debug)]
 pub(super) enum Using {
-    Space(Vec<Word>),
+    Space(Written),
     /// The members of a type can be named without it.
     Static(Written),
     /// Visual Basic imports the contents of a type or of a namespace.
@@ -130,6 +148,7 @@ pub(super) enum Made {
 #[derive(Default)]
 pub(super) struct Unit {
     pub usings: Vec<Using>,
+    pub scoped_usings: Vec<(Range<u32>, Using)>,
     /// Those that hold for the whole project.
     pub globals: Vec<Using>,
     pub kinds: Vec<Kind>,
@@ -140,6 +159,7 @@ pub(super) struct Unit {
     /// Libraries of other languages that it calls.
     pub native: Vec<Word>,
     pub left_out: Option<&'static str>,
+    pub read_bodies: bool,
     /// Algorithms by the numbers that they need, and the type and line they are in.
     /// Code can stand outside of all types.
     pub marks: Vec<(&'static str, Option<u32>, u32)>,
@@ -192,20 +212,22 @@ impl Code {
         self.what(at) == What::Name(word)
     }
 
-    pub fn root_alias(&self, at: usize) -> bool {
+    pub fn root(&self, at: usize) -> Root {
         let What::Name(word) = self.what(at) else {
-            return false;
+            return Root::Relative;
         };
         if word == GLOBAL && self.is(at + 1, SCOPE) {
-            return true;
+            return Root::Global;
         }
-        if !matches!(self.what(at + 1), What::Sign(SCOPE | b'.')) {
-            return false;
+        if matches!(self.what(at + 1), What::Sign(SCOPE | b'.'))
+            && self.extern_roots.get(&word).is_some_and(|scopes| {
+                let after = scopes.partition_point(|scope| scope.start <= at);
+                after > 0 && scopes[after - 1].contains(&at)
+            })
+        {
+            return Root::External(word);
         }
-        self.extern_roots.get(&word).is_some_and(|scopes| {
-            let after = scopes.partition_point(|scope| scope.start <= at);
-            after > 0 && scopes[after - 1].contains(&at)
-        })
+        Root::Relative
     }
 
     pub fn line(&self, at: usize) -> u32 {
@@ -244,14 +266,17 @@ impl Code {
         if depth > MAX_TYPES {
             return None;
         }
-        let mut written = Written::default();
+        let mut written = Written {
+            at: at as u32,
+            ..Written::default()
+        };
         let mut is_built_in = false;
         if self.is(at, b'(') && is_whole {
             at = self.close(at) + 1;
         } else {
-            if self.root_alias(at) {
+            written.root = self.root(at);
+            if written.root != Root::Relative {
                 at += 2;
-                written.is_global = true;
             }
             loop {
                 budget.spend(4)?;
@@ -385,6 +410,7 @@ pub(super) fn from_tokens(
         at: 0,
         unit: Unit {
             left_out,
+            read_bodies: is_telling || basic,
             ..Unit::default()
         },
         words,
@@ -400,9 +426,6 @@ pub(super) fn from_tokens(
     parser.marked(left, None);
     let Parser { code, mut unit, .. } = parser;
     unit.code = code;
-    if !is_telling && !basic {
-        unit.shorten()?;
-    }
     Ok(unit)
 }
 
@@ -452,22 +475,8 @@ impl Unit {
             + self.fields.len() * (size_of::<Field>() + 32)
             + self.methods.len() * (size_of::<Method>() + 128)
             + self.bodies.len() * (size_of::<Body>() + 64)
+            + self.scoped_usings.len() * (size_of::<(Range<u32>, Using)>() + 64)
             + size_of_val(self.marks.as_slice())
-    }
-
-    /// Only keeps what other files can ask for. It has no code of interest.
-    fn shorten(&mut self) -> std::result::Result<(), &'static str> {
-        self.bodies.clear();
-        let mut kept = Vec::new();
-        for field in &mut self.fields {
-            if let Some((from, to)) = &mut field.constant {
-                let start = kept.len() as u32;
-                kept.extend(&self.code.tokens[*from as usize..*to as usize]);
-                (*from, *to) = (start, kept.len() as u32);
-            }
-        }
-        self.code = Code::new(kept)?;
-        Ok(())
     }
 }
 
@@ -571,6 +580,7 @@ impl Parser<'_> {
         if depth > MAX_OUTER {
             return Err(NOT_WHOLE);
         }
+        let mut scope = (depth > 0).then_some(self.at as u32..end as u32);
         while self.at < self.end() && !self.is(b'}') {
             self.budget.spend(1).ok_or(SPENT)?;
             let start = self.at;
@@ -593,7 +603,7 @@ impl Parser<'_> {
                 self.finish();
                 continue;
             }
-            if self.using() {
+            if self.using(scope.as_ref()) {
                 continue;
             }
             if self.is_word(NAMESPACE) {
@@ -607,6 +617,8 @@ impl Parser<'_> {
                     self.spaces(depth + 1, end)?;
                     self.at += 1;
                     self.space.truncate(before);
+                } else if self.is(b';') {
+                    scope = Some(self.at as u32 + 1..end as u32);
                 }
                 continue;
             }
@@ -676,7 +688,7 @@ impl Parser<'_> {
         });
     }
 
-    fn using(&mut self) -> bool {
+    fn using(&mut self, scope: Option<&Range<u32>>) -> bool {
         let start = self.at;
         let is_global = self.is_word(GLOBAL) && self.code.is_word(self.at + 1, USING);
         self.at += usize::from(is_global);
@@ -703,11 +715,14 @@ impl Parser<'_> {
         let using = match alias {
             Some(alias) => Using::Alias(alias, written),
             None if is_static => Using::Static(written),
-            None => Using::Space(written.path),
+            None => Using::Space(written),
         };
-        match is_global {
-            true => self.unit.globals.push(using),
-            false => self.unit.usings.push(using),
+        if is_global {
+            self.unit.globals.push(using);
+        } else if let Some(scope) = scope {
+            self.unit.scoped_usings.push((scope.clone(), using));
+        } else {
+            self.unit.usings.push(using);
         }
         true
     }

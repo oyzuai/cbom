@@ -9,7 +9,9 @@ use super::{
     api::{self, Constant, Overload, API},
     basic, checks, cipher,
     commands::{Kind, Text, INTERACTION},
-    declare::{declared, Body, Code, Form, Made, Method, Span, Unit, Using, Written, MAX_TYPES},
+    declare::{
+        declared, Body, Code, Form, Made, Method, Root, Span, Unit, Using, Written, MAX_TYPES,
+    },
     derives, implements, libraries, numbers, pages, password_work,
     tokens::*,
     Member, Reader, CRYPTOGRAPHY, OWN,
@@ -476,12 +478,11 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
             continue;
         };
         let words = &mut into.dotnet.words;
-        let path: Vec<Word> = path
-            .split('.')
-            .map(|part| words.number(part.trim()))
-            .collect();
         let written = Written {
-            path: path.clone(),
+            path: path
+                .split('.')
+                .map(|part| words.number(part.trim()))
+                .collect(),
             ..Written::default()
         };
         let using = match value("Alias") {
@@ -489,7 +490,7 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
             None if value("Static").is_some_and(|is| is.eq_ignore_ascii_case("true")) => {
                 Using::Static(written)
             }
-            None => Using::Space(path),
+            None => Using::Space(written),
         };
         into.dotnet.globals.push((folder.to_owned(), using));
     }
@@ -520,6 +521,7 @@ struct Place {
     word: Word,
     /// The type of .NET that it is.
     known: Option<usize>,
+    namespace: bool,
     /// Where the checkout declares it, which can be in several files.
     kinds: Vec<At>,
 }
@@ -540,6 +542,7 @@ struct Type {
     arguments: Rc<[Type]>,
     arrays: u8,
     external: Option<Rc<str>>,
+    reference: Option<Word>,
     depth: usize,
 }
 
@@ -553,6 +556,7 @@ impl Type {
             arguments: NONE.with(Rc::clone),
             arrays: 0,
             external: None,
+            reference: None,
             depth: 0,
         }
     }
@@ -656,6 +660,7 @@ struct Follower<'a> {
     nodes: Vec<Vec<Node>>,
     /// The usings of each file.
     usings: Vec<Vec<&'a Using>>,
+    read_bodies: Vec<bool>,
     /// Libraries available in the file being read. The flag means a static import.
     imported: BTreeMap<&'static str, bool>,
     bound: RefCell<BTreeSet<&'static str>>,
@@ -739,6 +744,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         for part in known.path.split('.') {
             let word = all.words.number(part);
             node = place(&mut places, &mut below, node, word);
+            places[node as usize].namespace |= !known.library;
         }
         places[node as usize].known = Some(at);
     }
@@ -759,6 +765,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         below,
         nodes: Vec::new(),
         usings: Vec::new(),
+        read_bodies: Vec::new(),
         imported: BTreeMap::new(),
         bound: RefCell::default(),
         fields: HashMap::new(),
@@ -780,7 +787,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         basic_unbound: Cell::new(false),
     };
     follower.addresses.get_mut().notes.is_on = is_started;
-    follower.declare(&all.projects, &all.globals, &all.basic_projects);
+    follower.declare(into, &all.projects, &all.globals, &all.basic_projects);
     let mut is_spent = vec![false; all.sources.len()];
     let mut unbound = vec![false; all.sources.len()];
     for step in [Follower::ciphers, Follower::uses] {
@@ -839,24 +846,41 @@ fn place(
 }
 
 impl<'a> Follower<'a> {
+    fn usings(&self, file: usize, at: u32) -> impl Iterator<Item = &'a Using> + '_ {
+        self.unit(file)
+            .scoped_usings
+            .iter()
+            .rev()
+            .map(|(scope, using)| (scope.contains(&at), using))
+            .chain(self.usings[file].iter().map(|&using| (true, using)))
+            .scan((), |_, (in_scope, using)| {
+                self.budget.spend(8)?;
+                Some(in_scope.then_some(using))
+            })
+            .flatten()
+    }
+
     /// An import names a dependency even when no call to it could be bound.
     fn libraries(&self, into: &mut Cryptography, file: usize) -> BTreeMap<&'static str, bool> {
         let source = &self.files[file];
         let mut imported = BTreeMap::new();
-        for using in &self.usings[file] {
+        let scoped = source.unit.scoped_usings.iter().map(|(_, using)| using);
+        for using in self.usings[file].iter().copied().chain(scoped) {
             if self.budget.spend(4).is_none() {
                 break;
             }
             let path = match using {
-                Using::Space(path) | Using::Basic(Written { path, .. }) => {
-                    let Some(name) = self.path_name(path) else {
+                Using::Space(written) | Using::Basic(written) => {
+                    let Some(name) = self.path_name(&written.path) else {
                         continue;
                     };
                     if let Some(library) = libraries::catalog(&name) {
                         imported.entry(library).or_insert(false);
                         continue;
                     }
-                    if !libraries::unlisted(&name) || self.space(ROOT, path).flatten().is_some() {
+                    if !libraries::unlisted(&name)
+                        || self.space(ROOT, &written.path).flatten().is_some()
+                    {
                         continue;
                     }
                     name
@@ -926,22 +950,15 @@ impl<'a> Follower<'a> {
         Some(path)
     }
 
-    fn unresolved(&self, file: usize, path: &[Word], is_global: bool) -> Option<Rc<str>> {
+    fn unresolved(&self, file: usize, path: &[Word], root: Root, at: u32) -> Option<Rc<str>> {
         let [word] = path else {
             return self.external_path(path, false).map(Rc::from);
         };
-        if is_global {
+        if root != Root::Relative {
             return None;
         }
-        for using in &self.usings[file] {
-            self.budget.spend(4)?;
-            if let Using::Alias(alias, written) = using {
-                if alias == word {
-                    return self.external_path(&written.path, false).map(Rc::from);
-                }
-            }
-        }
-        None
+        let written = self.alias_target(file, *word, at)?;
+        self.external_path(&written.path, false).map(Rc::from)
     }
 
     fn bind(&self, of: &Type) {
@@ -969,6 +986,7 @@ impl<'a> Follower<'a> {
     /// Give everything that is declared its place.
     fn declare(
         &mut self,
+        into: &mut Cryptography,
         projects: &BTreeSet<String>,
         globals: &'a [(String, Using)],
         basic_projects: &'a BTreeMap<String, BasicProject>,
@@ -1014,13 +1032,16 @@ impl<'a> Follower<'a> {
                 }
             }
             let mut at = folder(&source.path);
+            let mut read_bodies = unit.read_bodies;
             loop {
                 let all = shared.get(at).map_or(&[][..], Vec::as_slice);
                 let razor = source
                     .razor
                     .and_then(|razor| razor_imports[razor.index()].get(at))
                     .map_or(&[][..], |imports| imports.as_slice());
+                read_bodies |= !all.is_empty() || !razor.is_empty();
                 if self.budget.spend(8 + all.len() + razor.len()).is_none() {
+                    into.missed(&source.path, SPENT);
                     break;
                 }
                 usings.extend(all);
@@ -1031,12 +1052,14 @@ impl<'a> Follower<'a> {
                 at = folder(at);
             }
             self.usings.push(usings);
+            self.read_bodies.push(read_bodies);
             let mut nodes = Vec::new();
             for (number, kind) in unit.kinds.iter().enumerate() {
                 let mut node = ROOT;
                 self.budget.spend(kind.path.len() * 4);
                 for word in &kind.path {
                     node = place(&mut self.places, &mut self.below, node, *word);
+                    self.places[node as usize].namespace = true;
                 }
                 self.places[node as usize].kinds.push((file, number));
                 nodes.push(node);
@@ -1116,12 +1139,17 @@ impl<'a> Follower<'a> {
         name: Word,
         count: usize,
         depth: usize,
+        offset: u32,
     ) -> Option<Node> {
         self.budget.spend(8)?;
         let mut at = node;
+        let mut catalog = None;
         loop {
             if let Some(found) = self.below(at, name, count) {
-                return Some(found);
+                if self.is_type(found) || self.places[found as usize].namespace {
+                    return Some(found);
+                }
+                catalog.get_or_insert(found);
             }
             if !self.places[at as usize].kinds.is_empty() && depth == 0 {
                 for above in self.line(at).iter() {
@@ -1139,17 +1167,19 @@ impl<'a> Follower<'a> {
             self.budget.spend(4)?;
             at = self.places[at as usize].up;
         }
-        for using in &self.usings[file] {
-            self.budget.spend(8)?;
+        for using in self.usings(file, offset) {
             let found = match using {
                 Using::Alias(alias, written) if *alias == name && depth < 4 => {
-                    self.walk(file, ROOT, written, depth + 1)
+                    return self.walk(file, ROOT, written, depth + 1);
                 }
                 Using::Alias(..) => None,
-                Using::Space(path) | Using::Basic(Written { path, .. }) => {
-                    let space = self.space(node, path)?;
+                Using::Space(written) | Using::Basic(written) => {
+                    let space = self.space(node, &written.path)?;
                     space
                         .and_then(|space| self.below(space, name, count))
+                        .filter(|found| {
+                            !matches!(written.root, Root::External(_)) || self.in_reference(*found)
+                        })
                         .filter(|found| self.files[file].basic || self.is_type(*found))
                 }
                 Using::Static(written) if depth < 4 => {
@@ -1162,7 +1192,11 @@ impl<'a> Follower<'a> {
                 return found;
             }
         }
-        None
+        catalog
+    }
+
+    fn in_reference(&self, node: Node) -> bool {
+        self.places[node as usize].kinds.is_empty()
     }
 
     /// A namespace by its whole name, or by what is behind the one around it.
@@ -1196,19 +1230,19 @@ impl<'a> Follower<'a> {
             true => written.arguments.len(),
             false => 0,
         };
-        if written.is_global {
+        let external = matches!(written.root, Root::External(_));
+        if written.root != Root::Relative {
             return self
                 .below(ROOT, *first, count(0))
-                .and_then(|found| self.path_after(found, rest, count));
+                .and_then(|found| self.path_after(found, rest, count, external));
         }
         let found = self
-            .find(file, node, *first, count(0), depth)
-            .and_then(|found| self.path_after(found, rest, count));
+            .find(file, node, *first, count(0), depth, written.at)
+            .and_then(|found| self.path_after(found, rest, count, false));
         if found.is_some() || !self.files[file].basic || rest.is_empty() {
             return found;
         }
-        for using in &self.usings[file] {
-            self.budget.spend(8)?;
+        for using in self.usings(file, written.at) {
             let Using::Basic(import) = using else {
                 continue;
             };
@@ -1217,7 +1251,7 @@ impl<'a> Follower<'a> {
             };
             if let Some(found) = self
                 .below(namespace, *first, count(0))
-                .and_then(|found| self.path_after(found, rest, count))
+                .and_then(|found| self.path_after(found, rest, count, false))
             {
                 return Some(found);
             }
@@ -1230,10 +1264,17 @@ impl<'a> Follower<'a> {
         mut found: Node,
         rest: &[Word],
         count: impl Fn(usize) -> usize,
+        external: bool,
     ) -> Option<Node> {
+        if external && !self.in_reference(found) {
+            return None;
+        }
         for (at, word) in (1..).zip(rest) {
             self.budget.spend(4)?;
             found = self.below(found, *word, count(at))?;
+            if external && !self.in_reference(found) {
+                return None;
+            }
         }
         Some(found)
     }
@@ -1275,13 +1316,22 @@ impl<'a> Follower<'a> {
             None => {
                 // What is called so without saying where it is from.
                 Type::of(Is::Outside(match written.path.len() {
-                    1 => self.alias(file, *last),
+                    1 if written.root == Root::Relative => self.alias(file, *last, written.at),
                     _ => *last,
                 }))
             }
         };
         if found.is_none() && !is_built_in(*last) {
-            out.external = self.unresolved(file, &written.path, written.is_global);
+            out.external = self.unresolved(file, &written.path, written.root, written.at);
+            let root = match (written.root, written.path.as_slice()) {
+                (Root::Relative, [name]) => self
+                    .alias_target(file, *name, written.at)
+                    .map_or(Root::Relative, |alias| alias.root),
+                (root, _) => root,
+            };
+            if let Root::External(reference) = root {
+                out.reference = Some(reference);
+            }
         }
         // `global using Key = System.Security.Cryptography.RSA;`
         if !written.arguments.is_empty() {
@@ -1311,17 +1361,17 @@ impl<'a> Follower<'a> {
 
     /// The last name of what a file calls so, for a type that isn't of interest by
     /// itself: `using Runs = System.Diagnostics.Process;`
-    fn alias(&self, file: usize, name: Word) -> Word {
-        let usings = &self.usings[file];
-        if self.budget.spend(4 * usings.len()).is_none() {
-            return name;
-        }
-        let mut usings = usings.iter();
-        let of = usings.find_map(|using| match using {
-            Using::Alias(alias, written) if *alias == name => written.path.last(),
+    fn alias_target(&self, file: usize, name: Word, at: u32) -> Option<&'a Written> {
+        self.usings(file, at).find_map(|using| match using {
+            Using::Alias(alias, written) if *alias == name => Some(written),
             _ => None,
-        });
-        of.copied().unwrap_or(name)
+        })
+    }
+
+    fn alias(&self, file: usize, name: Word, at: u32) -> Word {
+        self.alias_target(file, name, at)
+            .and_then(|written| written.path.last().copied())
+            .unwrap_or(name)
     }
 
     /// Whether it is made from .NET's `Process`, and so starts itself.
@@ -1475,6 +1525,9 @@ impl<'a> Follower<'a> {
 
     /// Which methods make one kind of cipher and give it back.
     fn ciphers(&mut self, _: &mut Cryptography, file: usize) {
+        if !self.read_bodies[file] {
+            return;
+        }
         for body in &self.unit(file).bodies {
             if self.budget.spend(4).is_none() {
                 return;
@@ -1712,7 +1765,7 @@ impl<'a> Follower<'a> {
         self.bound.get_mut().clear();
         self.imported = self.libraries(into, file);
         let unit = self.unit(file);
-        if !self.imported.is_empty() {
+        if self.read_bodies[file] && !self.imported.is_empty() {
             for field in &unit.fields {
                 self.bind(&self.resolve(file, self.nodes[file][field.kind as usize], &field.of));
             }
@@ -1776,14 +1829,17 @@ impl<'a> Follower<'a> {
             let algorithm = rust::algorithm(name).expect("marks have known names");
             into.found(algorithm, None, place);
         }
-        let others = self.usings[file].iter().filter_map(|using| match using {
+        let alias = |using: &'a Using| match using {
             Using::Alias(name, of) => Some((*name, of)),
             _ => None,
-        });
-        let names = checks::Names::new(self.words, others);
+        };
+        let names = checks::Names::new(
+            self.words,
+            self.usings[file].iter().copied().filter_map(alias),
+        );
         self.hashed.borrow_mut().clear();
         self.inner.borrow_mut().clear();
-        for body in &unit.bodies {
+        for body in unit.bodies.iter().filter(|_| self.read_bodies[file]) {
             let symbol = self.symbol(file, body.kind);
             if self.budget.spend(16 + symbol.len()).is_none() {
                 return;
@@ -1811,7 +1867,16 @@ impl<'a> Follower<'a> {
                 cipher: None,
                 derived: None,
             };
-            let unchecked = checks::written(&names, body, code, self.words, &self.budget);
+            let scoped = (!unit.scoped_usings.is_empty()).then(|| {
+                checks::Names::new(self.words, self.usings(file, body.code.0).filter_map(alias))
+            });
+            let unchecked = checks::written(
+                scoped.as_ref().unwrap_or(&names),
+                body,
+                code,
+                self.words,
+                &self.budget,
+            );
             for found in unchecked.unwrap_or_default() {
                 reader.unchecked(&found);
             }
@@ -3084,13 +3149,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 self.function(wanted, None)
             }
             What::Name(_)
-                if self.ahead(1) == What::Sign(SCOPE) && self.code.root_alias(self.at) =>
+                if self.ahead(1) == What::Sign(SCOPE)
+                    && self.code.root(self.at) != Root::Relative =>
             {
+                let root = self.code.root(self.at);
                 self.at += 1;
-                Value {
-                    space: Some(ROOT),
-                    ..Value::unknown()
-                }
+                Self::root_value(root)
             }
             What::Name(word) => {
                 if self.ahead(1) == What::Sign(ARROW) {
@@ -3600,23 +3664,22 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             node = self.all.places[node as usize].up;
         }
         let count = arguments.len();
-        if self.is(b'.')
-            && self
-                .at
-                .checked_sub(1)
-                .is_some_and(|at| self.code.root_alias(at))
-        {
-            return self.at_node(ROOT);
+        if self.is(b'.') {
+            let root = self.code.root(self.at.saturating_sub(1));
+            if root != Root::Relative {
+                return Self::root_value(root);
+            }
         }
         if self.all.files[self.file].basic && self.is(b'.') {
             if let Some(value) = self.basic_qualified(name) {
                 return value;
             }
         }
-        if let Some(found) = self.all.find(self.file, self.node, name, count, 0) {
+        let at = self.at as u32;
+        if let Some(found) = self.all.find(self.file, self.node, name, count, 0, at) {
             return self.at_node(found);
         }
-        for using in &self.all.usings[self.file] {
+        for using in self.all.usings(self.file, at) {
             let (Using::Static(written) | Using::Basic(written)) = using else {
                 continue;
             };
@@ -3641,8 +3704,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 return Value::kind(Type::of(Is::Outside(owner)));
             }
         }
-        let mut of = Type::of(Is::Outside(self.all.alias(self.file, name)));
-        of.external = self.all.unresolved(self.file, &[name], false);
+        let mut of = Type::of(Is::Outside(self.all.alias(self.file, name, at)));
+        of.external = self.all.unresolved(self.file, &[name], Root::Relative, at);
+        if let Some(Written {
+            root: Root::External(reference),
+            ..
+        }) = self.all.alias_target(self.file, name, at)
+        {
+            of.reference = Some(*reference);
+        }
         let qualified = if self.is(b'.') || self.is(SCOPE) {
             vec![name]
         } else {
@@ -3652,6 +3722,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             // A type that isn't known, or a name of the namespace it is in.
             is_type: true,
             qualified,
+            ..Value::of(of)
+        }
+    }
+
+    fn root_value(root: Root) -> Value {
+        let mut of = Type::unknown();
+        if let Root::External(reference) = root {
+            of.reference = Some(reference);
+        }
+        Value {
+            space: Some(ROOT),
             ..Value::of(of)
         }
     }
@@ -3831,7 +3912,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             node = self.all.places[node as usize].up;
         }
-        for using in &self.all.usings[self.file] {
+        for using in self.all.usings(self.file, self.at as u32) {
             let (Using::Static(written) | Using::Basic(written)) = using else {
                 continue;
             };
@@ -3928,10 +4009,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let is_call = self.is(b'(');
         if let Some(space) = value.space.filter(|_| !is_call) {
-            if let Some(node) = self.all.below(space, name, types.len()) {
-                return self.at_node(node);
+            let reference = value.of.reference;
+            if let Some(node) = self
+                .all
+                .below(space, name, types.len())
+                .filter(|&node| reference.is_none() || self.all.in_reference(node))
+            {
+                let mut child = self.at_node(node);
+                child.of.reference = reference;
+                return child;
             }
-            if !value.is_type {
+            if !value.is_type || reference.is_some() {
                 // `System.Net.WebRequest`, of which nothing else is known.
                 let text = self.all.words.text(name);
                 let visual_basic = self
@@ -3946,9 +4034,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         return Value::kind(Type::of(Is::Outside(owner)));
                     }
                 }
-                let is_known = matches!(text, "Uri" | PROCESS | STARTS);
                 let mut qualified = self.all.path_to(space).unwrap_or_default();
                 qualified.push(name);
+                if reference.is_some() {
+                    let mut of = Type::unknown();
+                    of.reference = reference;
+                    return Value {
+                        qualified,
+                        ..Value::of(of)
+                    };
+                }
+                let is_known = matches!(text, "Uri" | PROCESS | STARTS);
                 if !is_known && self.all.files[self.file].basic && self.all.in_cryptography(space) {
                     self.all.basic_unbound.set(true);
                 }
@@ -4143,7 +4239,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             !(all.files[self.file].basic && of.is == Is::Outside(OBJECT) && of.arrays == 0)
         }) {
             if let Some(node) = all
-                .find(self.file, self.node, local, 0, 0)
+                .find(self.file, self.node, local, 0, 0, self.at as u32)
                 .filter(|&node| all.is_type(node))
             {
                 let owner = all.type_of(node);
@@ -4512,6 +4608,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         };
         let path = path.as_deref().or(on.of.external.as_deref());
         let Some(path) = path else {
+            if on.of.reference.is_some() {
+                reader.into.missed(
+                    &reader.place.location,
+                    "uses an unresolved assembly reference",
+                );
+                return true;
+            }
             // A simple name could come from a known import or another reference.
             let unknown_type = matches!(on.of.is, Is::Outside(word) if self.all.words.text(word).starts_with(char::is_uppercase));
             if unknown_type || on.space.is_some_and(|node| node != ROOT && !on.is_type) {
