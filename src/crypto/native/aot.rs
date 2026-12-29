@@ -11,11 +11,13 @@ use crate::{
 };
 use aho_corasick::AhoCorasick;
 use flate2::bufread::GzDecoder;
-use object::{BinaryFormat, Object, ObjectSection, ObjectSegment};
+use object::{BinaryFormat, FileKind, Object, ObjectKind, ObjectSection, ObjectSegment};
 use serde::Deserialize;
 use std::{collections::BTreeSet, io::Read, ops::Range, sync::LazyLock};
 
 static HEAP_NAME: [u8; 8] = turned(b".svm_hea");
+static ELF: LazyLock<AhoCorasick> =
+    LazyLock::new(|| AhoCorasick::new([b"\x7fELF"]).expect("fixed ELF mark"));
 static RUNTIME: LazyLock<AhoCorasick> = LazyLock::new(|| {
     static RTR: [u8; 4] = turned(b"RTR\0");
     static JAVA_VERSION: [u8; 36] = turned(b"com.oracle.svm.core.VM.Java.Version\0");
@@ -34,17 +36,21 @@ static JAVA: LazyLock<AhoCorasick> = LazyLock::new(|| {
     static JCE: [u8; 24] = turned(b"com.sun.crypto.provider.");
     AhoCorasick::new([&mark(&SUN)[..], &mark(&JCE)[..]]).expect("fixed provider prefixes")
 });
+const UNOWNED: &str = "has runtime metadata whose owning image could not be read";
 
 #[derive(Default)]
 struct Runtimes {
     dotnet: Option<Dotnet>,
     graal: bool,
+    loaded: Vec<Range<usize>>,
+    unowned: bool,
 }
 
 struct Dotnet {
     frozen: Option<Range<u64>>,
     /// Other bytes look like a module header too, and only one of them can be it.
     is_unsure: bool,
+    loaded: Vec<Range<usize>>,
 }
 
 /// Read the module table from loadable bytes, even in an ELF without sections.
@@ -58,12 +64,18 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
     }
     file.budget
         .begin_aot(file.bytes.len().saturating_mul(3).saturating_add(4096));
+    let embedded = if object.format() == BinaryFormat::Elf {
+        embedded_elfs(file)?
+    } else {
+        Vec::new()
+    };
+    runtimes.unowned = embedded
+        .iter()
+        .any(|range| RUNTIME.is_match(&file.bytes[range.clone()]));
+    runtimes.loaded = loaded_ranges(object, file, &embedded)?;
     let (mut version, mut platform) = (false, false);
-    for segment in object.segments() {
-        file.budget.spend_aot(32).ok_or(SPENT)?;
-        let Ok(bytes) = segment.data() else {
-            continue;
-        };
+    for range in &runtimes.loaded {
+        let bytes = &file.bytes[range.clone()];
         file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
         for hit in RUNTIME.find_iter(bytes) {
             file.budget.spend_aot(16).ok_or(SPENT)?;
@@ -81,17 +93,96 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
             }
         }
     }
-    if version && platform {
-        runtimes.graal = true;
-        return Ok(runtimes);
-    }
+    runtimes.graal = version && platform;
     // Older images can still name their heap even if they lack these properties.
     // Look for the spelling before following the section-name table.
-    file.budget.spend_aot(file.bytes.len()).ok_or(SPENT)?;
-    if contains(file.bytes, &mark(&HEAP_NAME)) {
-        runtimes.graal = section(object, file, is_heap)?.is_some();
+    if !runtimes.graal {
+        file.budget.spend_aot(file.bytes.len()).ok_or(SPENT)?;
+        if contains(file.bytes, &mark(&HEAP_NAME)) {
+            runtimes.graal = section(object, file, is_heap)?.is_some();
+        }
+    }
+    if let Some(dotnet) = &mut runtimes.dotnet {
+        dotnet.loaded.clone_from(&runtimes.loaded);
     }
     Ok(runtimes)
+}
+
+fn embedded_elfs(file: &File) -> Result<Vec<Range<usize>>, &'static str> {
+    let mut images: Vec<Range<usize>> = Vec::new();
+    for marker in ELF.find_iter(file.bytes) {
+        let start = marker.start();
+        if start == 0 || images.last().is_some_and(|image| start < image.end) {
+            continue;
+        }
+        file.budget.spend_aot(32).ok_or(SPENT)?;
+        let data = &file.bytes[start..];
+        if !matches!(FileKind::parse(data), Ok(FileKind::Elf32 | FileKind::Elf64)) {
+            continue;
+        }
+        file.budget.spend_aot(data.len()).ok_or(SPENT)?;
+        let image = object::File::parse(data).map_err(|_| UNOWNED)?;
+        if !matches!(image.kind(), ObjectKind::Executable | ObjectKind::Dynamic)
+            || image.segments().next().is_none()
+        {
+            continue;
+        }
+        let ranges = image.segments().map(|part| part.file_range());
+        let sections = image.sections().filter_map(|part| part.file_range());
+        let mut end = 0;
+        for (at, size) in ranges.chain(sections) {
+            file.budget.spend_aot(32).ok_or(SPENT)?;
+            if size != 0 {
+                end = end.max(at.checked_add(size).ok_or(UNOWNED)?);
+            }
+        }
+        let length = usize::try_from(end).map_err(|_| UNOWNED)?;
+        if length == 0 || length > data.len() {
+            return Err(UNOWNED);
+        }
+        if images.len() >= 128 {
+            return Err(SPENT);
+        }
+        images.push(start..start + length);
+    }
+    Ok(images)
+}
+
+fn loaded_ranges(
+    object: &object::File,
+    file: &File,
+    embedded: &[Range<usize>],
+) -> Result<Vec<Range<usize>>, &'static str> {
+    let mut ranges = Vec::new();
+    for segment in object.segments() {
+        file.budget.spend_aot(32).ok_or(SPENT)?;
+        let Ok(data) = segment.data() else {
+            continue;
+        };
+        let mut start = usize::try_from(segment.file_range().0).map_err(|_| UNOWNED)?;
+        let end = start.checked_add(data.len()).ok_or(UNOWNED)?;
+        if end > file.bytes.len() {
+            return Err(UNOWNED);
+        }
+        let first = embedded.partition_point(|image| image.end <= start);
+        for image in embedded[first..]
+            .iter()
+            .take_while(|image| image.start < end)
+        {
+            file.budget.spend_aot(32).ok_or(SPENT)?;
+            if start < image.start {
+                ranges.push(start..image.start);
+            }
+            start = image.end;
+        }
+        if start < end {
+            ranges.push(start..end);
+        }
+        if ranges.len() > 4096 {
+            return Err(SPENT);
+        }
+    }
+    Ok(ranges)
 }
 
 /// Native AOT module headers differ from the ReadyToRun headers in CLI assemblies.
@@ -139,6 +230,7 @@ fn module(bytes: &[u8], wide: bool, file: &File) -> Result<Option<Dotnet>, &'sta
     Ok((manager && has_frozen).then_some(Dotnet {
         frozen,
         is_unsure: false,
+        loaded: Vec::new(),
     }))
 }
 
@@ -196,6 +288,9 @@ pub(super) fn read(
     names: &Names,
 ) -> Look {
     let runtimes = identify(object, file)?;
+    if runtimes.unowned {
+        into.missed(file.path, UNOWNED);
+    }
     if runtimes.dotnet.is_none() && !runtimes.graal {
         return Ok(());
     }
@@ -216,16 +311,15 @@ pub(super) fn read(
             file.path,
             "has GraalVM Native Image code, whose application calls are not read",
         );
-        if let Err(why) = heap(object, file, &mut found) {
+        if let Err(why) = heap(file, &runtimes.loaded, &mut found) {
             into.missed(file.path, why);
         } else if let Err(why) = names.sbom.read(into, file, object) {
             into.missed(file.path, why);
         }
     }
     for (algorithm, symbol) in found {
-        into.found(
+        into.found_aot(
             algorithm,
-            None,
             Occurrence {
                 evidence: Evidence::Linked,
                 location: file.path.to_owned(),
@@ -248,7 +342,7 @@ fn read_dotnet(
     found: &mut BTreeSet<(Algorithm, String)>,
 ) -> Result<(), &'static str> {
     if object.format() == BinaryFormat::Elf {
-        return shims(into, object, file, names, found);
+        return shims(into, file, names, &dotnet.loaded, found);
     }
     if !names.bcrypt_open {
         return Ok(());
@@ -267,9 +361,9 @@ fn read_dotnet(
 
 fn shims(
     into: &mut Cryptography,
-    object: &object::File,
     file: &File,
     names: &Names,
+    loaded: &[Range<usize>],
     found: &mut BTreeSet<(Algorithm, String)>,
 ) -> Result<(), &'static str> {
     let prefix = mark(&SHIM);
@@ -305,11 +399,8 @@ fn shims(
         add(name);
     }
     let search = AhoCorasick::new([prefix]).expect("fixed shim prefix");
-    for segment in object.segments() {
-        file.budget.spend_aot(32).ok_or(SPENT)?;
-        let Ok(bytes) = segment.data() else {
-            continue;
-        };
+    for range in loaded {
+        let bytes = &file.bytes[range.clone()];
         file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
         for hit in search.find_iter(bytes) {
             // NativeFormat writes short string lengths as a byte with its low bit clear.
@@ -564,7 +655,6 @@ fn support_shim(suffix: &str) -> bool {
             | "GetPkcs7Certificates"
             | "GetPkcs7DerSize"
             | "GetPkcs8PrivateKeySize"
-            | "GetRandomBytes"
             | "GetSubjectPublicKeyInfoSize"
             | "HmacCopy"
             | "HmacDestroy"
@@ -823,12 +913,13 @@ fn frozen_cng_names_include_the_windows_aliases() {
 }
 
 fn heap(
-    object: &object::File,
     file: &File,
+    loaded: &[Range<usize>],
     found: &mut BTreeSet<(Algorithm, String)>,
 ) -> Result<(), &'static str> {
     let mut seen = BTreeSet::new();
-    let mut read = |bytes: &[u8]| {
+    for range in loaded {
+        let bytes = &file.bytes[range.clone()];
         file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
         for hit in JAVA.find_iter(bytes) {
             file.budget.spend_aot(64).ok_or(SPENT)?;
@@ -854,13 +945,6 @@ fn heap(
                     found.insert((algorithm, name));
                 }
             }
-        }
-        Ok(())
-    };
-    for segment in object.segments() {
-        file.budget.spend_aot(32).ok_or(SPENT)?;
-        if let Ok(bytes) = segment.data() {
-            read(bytes)?;
         }
     }
     Ok(())

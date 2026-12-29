@@ -59,6 +59,7 @@ const MAX_CERTIFICATES: usize = 5_000;
 const MAX_REASONS: usize = 1_000;
 /// All texts of the artifact that are kept, in bytes.
 const MAX_KEPT: usize = 256 << 20;
+const MAX_AOT_KEPT: usize = 8 << 20;
 /// The longest name of a function, class or certificate that is kept whole.
 const MAX_NAME: usize = 1 << 10;
 
@@ -333,6 +334,7 @@ struct Finding {
     protocols: BTreeSet<&'static str>,
     is_used_elsewhere: bool,
     places: Places,
+    aot_places: Places,
 }
 
 impl Finding {
@@ -519,6 +521,7 @@ pub struct Cryptography {
     notes: Reasons,
     /// The bytes of the texts in all of these.
     kept: usize,
+    aot_kept: usize,
     /// Something had no room, also if some was given back since.
     #[serde(skip)]
     is_full: bool,
@@ -729,6 +732,23 @@ impl Cryptography {
         place: Occurrence,
     ) -> &mut Finding {
         self.found_in(algorithm, function, place, &BTreeSet::new())
+    }
+
+    fn found_aot(&mut self, algorithm: Algorithm, place: Occurrence) {
+        let path = place.location.clone();
+        if self.aot_kept + Places::size(&place, &[]) > MAX_AOT_KEPT {
+            self.missed(&path, MORE_AOT_PLACES);
+            return;
+        }
+        let finding = self.findings.entry(algorithm).or_default();
+        finding.is_used_elsewhere = true;
+        finding.functions.extend(algorithm.only_function());
+        if !finding
+            .aot_places
+            .add(place, Checks::Unseen, &mut self.aot_kept)
+        {
+            self.missed(&path, MORE_AOT_PLACES);
+        }
     }
 
     /// TLS in a place that shows how it checks certificates.
@@ -1050,6 +1070,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 /// Finding nothing in one of these must not look as if nothing was there.
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
+const MORE_AOT_PLACES: &str = "has more native runtime evidence than is listed";
 
 impl Cryptography {
     fn look(&mut self, file: &File) -> Look {
@@ -1325,6 +1346,9 @@ impl Detector for Cryptography {
             if !self.assemblies.contains(&launcher) {
                 self.missed(&launcher, LAUNCHES);
             }
+        }
+        for finding in self.findings.values_mut() {
+            finding.places.join(std::mem::take(&mut finding.aot_places));
         }
         let (libraries, unread) = self.libraries.report(&self.findings);
         self.library_report = libraries;

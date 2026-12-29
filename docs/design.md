@@ -667,8 +667,10 @@ refer to the named evidence in the table, rather than to application calls.
   ML-DSA, SLH-DSA, TLS and SHA-1 for X.509 thumbprints, issuer-name hashes and
   OCSP certificate IDs. The reader reports generic
   EVP digest, cipher, MAC and KEM operations as unread when their algorithm
-  depends on an argument, context, key or managed binding. Known support shims
-  for data, diagnostics and resource lifetime do not add an unread report.
+  depends on an argument, context, key or managed binding. The random-number
+  shim also reports an unresolved algorithm when the provider cannot be read.
+  Known support shims for data, diagnostics and resource lifetime do not add
+  an unread report.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
   On Windows, a CNG import can name an algorithm
   when the native reader recovers the argument, or when the image also retains
