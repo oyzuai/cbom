@@ -380,6 +380,10 @@ const ALGORITHMS: &[Row] = &[
     ("ElGamal", "pke", Some("ElGamal"), None),
     // Of OpenSSL, which CycloneDX has no family for.
     ("EVP_BytesToKey", "kdf", None, None),
+    ("GOST R 34.10-2001", "signature", None, None),
+    ("GOST R 34.10-2012", "signature", None, None),
+    ("GOST R 34.11-94", "hash", None, None),
+    ("GOST R 34.11-2012-256", "hash", None, None),
     ("HKDF", "kdf", Some("HKDF"), None),
     ("HKDF-SHA-256", "kdf", Some("HKDF"), Some("SHA-256")),
     ("HKDF-SHA-512", "kdf", Some("HKDF"), Some("SHA-512")),
@@ -423,6 +427,7 @@ const ALGORITHMS: &[Row] = &[
     ("ML-KEM-1024", "kem", Some("ML-KEM"), Some("1024")),
     ("ML-KEM-512", "kem", Some("ML-KEM"), Some("512")),
     ("ML-KEM-768", "kem", Some("ML-KEM"), Some("768")),
+    ("MTL-ML-DSA-44", "signature", None, None),
     ("PBES1", "other", Some("PBES1"), None),
     ("PBES2", "other", Some("PBES2"), None),
     ("PBKDF1", "kdf", Some("PBKDF1"), None),

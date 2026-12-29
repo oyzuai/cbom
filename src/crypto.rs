@@ -21,6 +21,7 @@ mod beam;
 mod checks;
 mod dart;
 mod derivations;
+mod dns;
 mod dotnet;
 mod go;
 mod java;
@@ -1452,6 +1453,17 @@ impl Cryptography {
             self.read += 1;
             return Ok(());
         }
+        let redacted = if let Some(key) = dns::private_key(self, file) {
+            if key.whole {
+                self.read += 1;
+                return Ok(());
+            }
+            key.redacted
+        } else {
+            None
+        };
+        let masked = redacted.as_deref().map(|bytes| File { bytes, ..*file });
+        let file = masked.as_ref().unwrap_or(file);
         let extension = material::extension::format(file)
             .map(|signature| material::extension::read(self, file, signature));
         if extension.is_some() {
@@ -1462,6 +1474,16 @@ impl Cryptography {
             read?;
             self.read += 1;
             return Ok(());
+        }
+        if matches!(kind, Kind::Text | Kind::Settings(_)) {
+            // The DNS reader knows which parts are settings and which are data.
+            // Lines that it can't read can be the settings of something else.
+            if let Some(whole) = dns::read(self, file, marks.ssh) {
+                self.read += 1;
+                if whole {
+                    return Ok(());
+                }
+            }
         }
         match kind {
             Kind::Go => {
