@@ -828,7 +828,7 @@ fn code(
             + place.symbol.len()
             + size_of_val(&*found.work)
             + callers.len() * size_of::<(Arc<str>, map::Place)>();
-        let start = at(found.token).filter(|_| into.has_room(size + one));
+        let start = at(found.token).filter(|_| into.make_room(size + one));
         let Some(start) = start else {
             place.caller = named_well(callers.into_iter().map(&name));
             found.report(into, place);

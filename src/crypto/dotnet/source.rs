@@ -2197,6 +2197,7 @@ impl<'a> Follower<'a> {
 #[derive(Default)]
 struct Given {
     values: Vec<Value>,
+    method_group: bool,
     /// Those that are lists, of which all is given: `[..words]`.
     spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
@@ -4457,9 +4458,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 ..Value::of(self.type_of_member(of, name))
             };
         }
-        let given = Given::default();
         let gets = format!("get_{text}");
         let is_method = line_of().any(|of| of.members.contains_key(text));
+        let given = Given {
+            method_group: is_method,
+            ..Given::default()
+        };
         let gives = match is_method {
             // `keys.Select(SHA256.HashData)`
             true => {
@@ -4538,13 +4542,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             ) => Some(only),
             _ => None,
         };
-        if external {
-            self.arguments(&[]);
-            return Value::of(generic.cloned().unwrap_or_else(Type::unknown));
-        }
         // A name can also name a class with a member the local's type lacks.
         if let Some(local) = on.local.filter(|_| {
-            !(all.files[self.file].basic && of.is == Is::Outside(OBJECT) && of.arrays == 0)
+            !(external
+                || all.files[self.file].basic && of.is == Is::Outside(OBJECT) && of.arrays == 0)
         }) {
             if let Some(node) = all
                 .find(self.file, self.node, local, 0, 0, self.at as u32)
@@ -4575,16 +4576,21 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let function =
             all.with_arguments(Type::of(Is::Outside(DELEGATE)), [element.clone(), element]);
         let given = self.arguments_for(|_| Some(function.clone()));
-        let noted = self.noted(on, text, &given, line);
-        if let Some(value) = self.outside(on, text, &given, line) {
-            return Value {
-                from: value.from.told(noted),
-                ..value
-            };
-        }
-        if of.arguments.is_empty() {
-            self.untold(of, text, line);
-        }
+        let noted = if external {
+            Text::Open
+        } else {
+            let noted = self.noted(on, text, &given, line);
+            if let Some(value) = self.outside(on, text, &given, line) {
+                return Value {
+                    from: value.from.told(noted),
+                    ..value
+                };
+            }
+            if of.arguments.is_empty() {
+                self.untold(of, text, line);
+            }
+            noted
+        };
         let element = || of.element();
         let of = match text {
             "Select" | "SelectMany" | "ConvertAll" | "Run" | "FromResult" | "StartNew"
@@ -5026,7 +5032,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             namespace: of.space.to_owned(),
             kind: of.name.to_owned(),
             name: name.to_owned(),
-            arguments: Some(count),
+            arguments: (!given.method_group).then_some(count),
             ends_with_choice: overload.takes.last() == Some(&"bool"),
             takes_value_type: overload.has_value,
             library_options_known,

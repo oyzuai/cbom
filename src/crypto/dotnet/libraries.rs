@@ -760,6 +760,9 @@ pub(super) fn checks_variant(space: &str, kind: &str, name: &str) -> bool {
             ],
             name,
         )
+        || matches(names![b"Isopoh.Cryptography.Argon2"], space)
+            && matches(names![b"Argon2"], kind)
+            && matches(names![b"Verify"], name)
 }
 
 pub(super) fn is_prf(space: &str, kind: &str) -> bool {
