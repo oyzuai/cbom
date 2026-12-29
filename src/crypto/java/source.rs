@@ -395,8 +395,14 @@ const OTHER_CALLS: &[(&str, &[&str])] = &[
         "javax/security/sasl/Sasl",
         &["createSaslClient", "createSaslServer"],
     ),
-    ("javax/security/sasl/SaslClient", &["wrap", "unwrap"]),
-    ("javax/security/sasl/SaslServer", &["wrap", "unwrap"]),
+    (
+        "javax/security/sasl/SaslClient",
+        &["evaluateChallenge", "wrap", "unwrap"],
+    ),
+    (
+        "javax/security/sasl/SaslServer",
+        &["evaluateResponse", "wrap", "unwrap"],
+    ),
     ("javax/xml/crypto/dsig/Reference", &["validate"]),
     ("javax/xml/crypto/dsig/XMLSignature", &["sign", "validate"]),
     (
@@ -424,12 +430,16 @@ const OTHER_CALLS: &[(&str, &[&str])] = &[
 /// A type of the platform whose meaning is known here.
 fn is_platform_name(path: &str) -> bool {
     PLATFORM.contains(&path)
-        || OTHER_CALLS.iter().any(|(class, _)| *class == path)
+        || is_other_owner(path)
         || libraries::has_methods(path)
         || library_type(path)
         || external_type(path)
         || is_to_connect(path)
         || commands::STARTERS.contains(&path)
+}
+
+fn is_other_owner(path: &str) -> bool {
+    OTHER_CALLS.iter().any(|(class, _)| *class == path)
 }
 
 fn is_other_call(path: &str, name: &str) -> bool {
@@ -460,6 +470,19 @@ fn platform_type(path: &str) -> bool {
 
 fn platform_security_type(path: &str) -> bool {
     path.starts_with("java/security/") || base_security_type(path) || other_platform_module(path)
+}
+
+fn platform_method(owner: &str, name: &str, arguments: usize) -> bool {
+    is_other_call(owner, name)
+        || asks(owner, name, TAKES, 1).is_some()
+        || libraries::by_call(owner, name).is_some()
+        || made_by(owner, name).is_some()
+        || commands::starts(owner, name).is_some()
+        || opened(owner, name).is_some()
+        || plain_tls(owner, name).is_some()
+        || checks::setting(Some(owner), name, arguments).is_some()
+        || name == "<init>" && checks::open_class(owner, None).is_some()
+        || (owner, name) == ("java/lang/System", "setProperty")
 }
 
 pub(super) fn module_packages(module: &str) -> impl Iterator<Item = &'static str> + '_ {
@@ -547,9 +570,14 @@ const KTOR_URL: &str = "HttpRequestBuilder.url";
 const URI_BUILDER: &str = "org/apache/http/client/utils/URIBuilder";
 const URI_BUILDER_5: &str = "org/apache/hc/core5/net/URIBuilder";
 
-/// The class of what a call on the way to an address gives back.
+/// The class that a known call gives back.
 fn made_by(owner: &str, name: &str) -> Option<&'static str> {
     Some(match (owner, name) {
+        ("javax/xml/crypto/dsig/XMLSignature", "getSignatureValue") => {
+            "javax/xml/crypto/dsig/XMLSignature$SignatureValue"
+        }
+        ("javax/security/sasl/Sasl", "createSaslClient") => "javax/security/sasl/SaslClient",
+        ("javax/security/sasl/Sasl", "createSaslServer") => "javax/security/sasl/SaslServer",
         ("java/net/URI", "create" | "normalize" | "resolve" | "relativize")
         | ("java/net/URL", "toURI") => "java/net/URI",
         ("java/net/URI", "toURL") => "java/net/URL",
@@ -639,7 +667,6 @@ impl<'a> Index<'a> {
             for (at, class) in (0..).zip(&unit.classes) {
                 all.classes.insert(class.path, (file, at));
             }
-            // The files still have bodies to read. Their types use platform meanings.
             let on_platform = platform_type(&unit.package);
             for (alias, kind) in &unit.aliases {
                 let path = format!("{}{}", unit.package, program.name(*alias));
@@ -650,9 +677,6 @@ impl<'a> Index<'a> {
                 let path = program.number(&path);
                 all.aliases.insert(path, ((file, 0), kind.name));
             }
-            if on_platform {
-                continue;
-            }
             for (at, field) in (0..).zip(&unit.fields) {
                 all.fields
                     .insert((path(field.class), field.name), (file, at));
@@ -661,8 +685,18 @@ impl<'a> Index<'a> {
                 }
             }
             for (at, method) in (0..).zip(&unit.methods) {
+                let owner = path(method.class);
+                if on_platform
+                    && platform_method(
+                        program.name(owner),
+                        program.name(method.name),
+                        method.parameters.len(),
+                    )
+                {
+                    continue;
+                }
                 if !method.is_made_up {
-                    let methods = all.methods.entry((path(method.class), method.name));
+                    let methods = all.methods.entry((owner, method.name));
                     methods.or_default().push((file, at));
                     all.by_name.entry(method.name).or_default().push((file, at));
                     if unit.classes[method.class as usize].is_file {
@@ -1260,6 +1294,7 @@ impl<'a> Follower<'a> {
         }
         let on_platform = |path: &str| {
             PLATFORM.contains(&path)
+                || is_other_owner(path)
                 || path.starts_with(KEY_STORE)
                 || is_to_connect(path)
                 || commands::STARTERS.contains(&path)
@@ -1280,10 +1315,11 @@ impl<'a> Follower<'a> {
                 if let Some(found) = is_known(program, path) {
                     return Some(below(program, found));
                 }
+                if outside.is_none() && on_platform(path) {
+                    outside = Some(path.clone());
+                }
             }
-            if outside.is_none() && on_platform(&package) {
-                outside = Some(package);
-            } else if library.is_none() && library_type(&package) {
+            if library.is_none() && library_type(&package) {
                 library = Some(package);
             } else if external.is_none() && external_type(&package) {
                 external = Some(package);
@@ -1362,9 +1398,6 @@ impl<'a> Follower<'a> {
 
     /// What each class is made from.
     fn above(&mut self, into: &mut Cryptography, file: usize) {
-        if platform_type(&self.unit(file).package) {
-            return;
-        }
         for (at, class) in (0..).zip(&self.unit(file).classes) {
             let program = &mut into.java.program;
             let mut all = Vec::new();
@@ -1651,7 +1684,10 @@ impl<'a> Follower<'a> {
                     }
                     let path = format!("{}${}", program.name(class), program.name(name));
                     self.budget.spend(path.len());
-                    if libraries::has_constants(&path) || PLATFORM.contains(&path.as_str()) {
+                    if libraries::has_constants(&path)
+                        || PLATFORM.contains(&path.as_str())
+                        || is_other_owner(&path)
+                    {
                         return (Kind::Class(program.number(&path)), None);
                     }
                     let path = program.find(&path);
@@ -2202,6 +2238,7 @@ impl<'a> Follower<'a> {
             }
             let is_known = |program: &Program| {
                 libraries::by_call(program.name(class), program.name(own)).is_some()
+                    || is_other_call(program.name(class), program.name(own))
             };
             if let Some(owner) = self
                 .factory(program, class, own)

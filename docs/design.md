@@ -269,9 +269,9 @@ A name in a package of the Java platform is the platform's type. This applies
 to names in the current package, explicit and wildcard imports, qualified and
 nested names, aliases, and types reached through inheritance. The source reader
 reads method bodies in platform source trees. The modules for Kerberos, SASL and
-XML signatures choose their algorithms by themselves or in a document. The calls
-that start or use cryptography there are reported as unread, and what a name, a
-ticket or an element says about itself is not.
+XML signatures choose their algorithms by themselves or in a document. The
+source reader reports calls that start or use cryptography in these modules as
+unread. Queries about a name, a ticket or an element don't add a finding.
 
 A cryptography library can offer several algorithms through one call. The reader
 reports a known owner and member as unread when the arguments, provider, negotiated
