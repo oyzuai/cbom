@@ -9,12 +9,23 @@ class Interfaces(unittest.TestCase):
         groups = api.measured(sample, ["c"])
         self.assertEqual(groups, {"a": "known", "b": "unknown", "c": "nothing", "d": "unknown"})
 
+    def test_unsupported_and_generic_names(self):
+        self.assertEqual(api.measured({"name": "Unknown cipher-CBC"}, []), {"name": "unknown"})
+        self.assertEqual(api.native(["crypto_scalarmult_ed25519", "crypto_box_seedbytes"]),
+                         {"crypto_scalarmult_ed25519": "unknown", "crypto_box_seedbytes": "nothing"})
+
     def test_exact_comparison(self):
         old = {"a": (10001, 20003)}
         api.guard(old, old)
         for new in ({}, {"a": (10000, 20003)}, {"a": (0, 0)}):
             with self.assertRaises(ValueError):
                 api.guard(old, new)
+
+    def test_bad_baseline(self):
+        for row in ("| x | Class | 1 | 4 | -1 | 1 | 4 | -33.33% |",
+                    "| x | Class | 1 | 4 | 1 | 1 | 2 | 100.00% |"):
+            with self.assertRaises(ValueError):
+                api.counts(row)
 
     def test_no_choices(self):
         self.assertEqual(api.share(0, 0), "—")
