@@ -526,14 +526,16 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         .collect();
     let mut section = "default";
     let mut groups = BTreeMap::new();
+    let mut included_at = None;
     for (line, row) in &rows {
         let row = row.trim();
         // OpenSSL has the first, with or without `=`, and MySQL the others.
         let include = [".include", "!includedir", "!include"]
             .iter()
             .find_map(|word| row.strip_prefix(word))
-            .filter(|path| path.starts_with([' ', '\t', '=']));
+            .filter(|path| path.is_empty() || path.starts_with([' ', '\t', '=']));
         if let Some(path) = include {
+            included_at.get_or_insert(*line);
             let path = path.trim_start_matches([' ', '\t', '=']);
             reader.includes(&variables(uncommented(path)), *line);
             continue;
@@ -589,8 +591,20 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             beside: &alone,
         });
     }
+    if let Some(line) = included_at.filter(|_| !groups.is_empty()) {
+        reader.missed_at(
+            ".include",
+            line,
+            "leaves the effective OpenSSL groups unresolved",
+        );
+    }
     for (value, name, line) in groups.into_values() {
-        super::tls_groups::offers(reader, &variables(value), name, line, true);
+        let value = variables(value);
+        if included_at.is_some() {
+            super::tls_groups::group_inventory(reader, &value, name, line);
+        } else {
+            super::tls_groups::offers(reader, &value, name, line, true);
+        }
     }
 }
 

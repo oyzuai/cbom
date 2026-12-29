@@ -3,8 +3,10 @@
 
 use super::{
     meaning::{alone, is_open, names_any, Reader, Setting, BROKEN, CHOSEN, KEYED, OPEN, UNKNOWN},
-    names,
+    names, tls_groups,
 };
+
+const DEFAULT_BIND_CURVES: &str = "ssl-default-bind-curves";
 
 const SECTIONS: &[&str] = &[
     "acme",
@@ -150,6 +152,7 @@ fn is_section(word: &str) -> bool {
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let mut section = String::new();
     let mut key: Option<NewKey> = None;
+    let mut bind_default = None;
     for (line, row) in (1..).zip(text.lines()) {
         let Some(words) = words(row) else {
             reader.missed("", line, BROKEN);
@@ -158,6 +161,20 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         let Some((name, values)) = words.split_first() else {
             continue;
         };
+        if name == DEFAULT_BIND_CURVES {
+            if let [curves] = values {
+                if section == "global" {
+                    if let Some(default) = bind_default.replace((curves.clone(), line, false)) {
+                        tell_bind_default(reader, default);
+                    }
+                } else {
+                    tls_groups::openssl_inventory(reader, curves, name, line);
+                }
+            } else {
+                reader.missed(name, line, BROKEN);
+            }
+            continue;
+        }
         if is_section(name) {
             if let Some(key) = key.take() {
                 key.tell(reader, true);
@@ -174,10 +191,25 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             key.options(values, line);
             key.tell(reader, false);
         }
-        directive(reader, name, values, line);
+        let default_used = bind_default
+            .as_mut()
+            .filter(|_| matches!(section.as_str(), "frontend" | "listen" | "peers"))
+            .map(|(_, _, used)| used);
+        directive(reader, name, values, line, default_used);
     }
     if let Some(key) = key {
         key.tell(reader, true);
+    }
+    if let Some(default) = bind_default {
+        tell_bind_default(reader, default);
+    }
+}
+
+fn tell_bind_default(reader: &mut Reader, (value, line, used): (String, u32, bool)) {
+    if used {
+        tls_groups::offers(reader, &value, DEFAULT_BIND_CURVES, line, true);
+    } else {
+        tls_groups::openssl_inventory(reader, &value, DEFAULT_BIND_CURVES, line);
     }
 }
 
@@ -217,11 +249,8 @@ fn words(row: &str) -> Option<Vec<String>> {
 }
 
 fn setting(reader: &mut Reader, name: &str, shown: &str, value: &str, line: u32) {
-    if matches!(
-        name,
-        "curves" | "ssl-default-bind-curves" | "ssl-default-server-curves"
-    ) {
-        return super::tls_groups::offers(reader, value, shown, line, true);
+    if matches!(name, "curves" | "ssl-default-server-curves") {
+        return tls_groups::offers(reader, value, shown, line, true);
     }
     reader.setting(&Setting {
         name,
@@ -235,11 +264,19 @@ fn setting(reader: &mut Reader, name: &str, shown: &str, value: &str, line: u32)
     });
 }
 
-fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
+fn directive(
+    reader: &mut Reader,
+    name: &str,
+    values: &[String],
+    line: u32,
+    default_used: Option<&mut bool>,
+) {
     let first = values.first().map_or("", String::as_str);
     let from = |start: usize| values.get(start..).unwrap_or_default();
     match name {
-        "ssl-default-bind-options" | "ssl-default-server-options" => options(reader, values, line),
+        "ssl-default-bind-options" | "ssl-default-server-options" => {
+            options(reader, values, line, None)
+        }
         _ if name.starts_with("ssl-default-") => {
             setting(reader, name, name, &values.join(" "), line);
         }
@@ -262,13 +299,13 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
             if first.starts_with("quic") && first.contains('@') {
                 reader.tls("bind quic", line).versions.insert("1.3");
             }
-            options(reader, from(1), line);
+            options(reader, from(1), line, default_used);
         }
         // Their own name and address come first.
-        "server" => options(reader, from(2), line),
-        "server-template" => options(reader, from(3), line),
-        "default-server" | "ssl-f-use" => options(reader, values, line),
-        "tcp-check" | "http-check" if first == "connect" => options(reader, from(1), line),
+        "server" => options(reader, from(2), line, None),
+        "server-template" => options(reader, from(3), line, None),
+        "default-server" | "ssl-f-use" => options(reader, values, line, None),
+        "tcp-check" | "http-check" if first == "connect" => options(reader, from(1), line, None),
         "option" if first == "ssl-hello-chk" => {
             reader.tls("ssl-hello-chk", line).versions.insert("SSL 3.0");
         }
@@ -304,12 +341,14 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
 }
 
 /// What `bind` and `server` have behind their address.
-fn options(reader: &mut Reader, words: &[String], line: u32) {
+fn options(reader: &mut Reader, words: &[String], line: u32, default_used: Option<&mut bool>) {
     let mut words = words.iter().map(String::as_str);
     let (mut curves, mut ecdhe) = (None, None);
+    let (mut tls_bind, mut known_bind) = (false, true);
     while let Some(word) = words.next() {
         match word {
             "ssl" | "check-ssl" => {
+                tls_bind |= word == "ssl";
                 reader.tls(word, line);
             }
             "ciphers" | "ciphersuites" | "sigalgs" | "client-sigalgs" => {
@@ -322,12 +361,16 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
                     &mut ecdhe
                 };
                 if let Some(earlier) = selected.replace(words.next().unwrap_or_default()) {
-                    super::tls_groups::group_inventory(reader, earlier, word, line);
+                    tls_groups::group_inventory(reader, earlier, word, line);
                 }
             }
             "ssl-min-ver" | "ssl-max-ver" => {
                 let value = words.next().unwrap_or_default();
                 setting(reader, "MinProtocol", word, value, line);
+            }
+            "crt-list" => {
+                known_bind = false;
+                words.next();
             }
             _ if WITH_VALUE.contains(&word) => {
                 words.next();
@@ -336,17 +379,32 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
                 let version = word.strip_prefix("force-");
                 if let Some(version) = version.and_then(|name| names::version(name, false)) {
                     reader.tls(word, line).versions.insert(version);
+                } else {
+                    known_bind = false;
                 }
             }
         }
     }
+    let uses_default = tls_bind && curves.is_none() && default_used.is_some();
+    if uses_default {
+        if let Some(used) = default_used {
+            *used |= known_bind;
+        }
+        if !known_bind {
+            reader.missed("bind", line, "leaves the bind's TLS groups unresolved");
+        }
+    }
     if let Some(curves) = curves {
         if let Some(ecdhe) = ecdhe {
-            super::tls_groups::group_inventory(reader, ecdhe, "ecdhe", line);
+            tls_groups::group_inventory(reader, ecdhe, "ecdhe", line);
         }
         setting(reader, "curves", "curves", curves, line);
     } else if let Some(ecdhe) = ecdhe {
-        setting(reader, "curves", "ecdhe", ecdhe, line);
+        if uses_default {
+            tls_groups::group_inventory(reader, ecdhe, "ecdhe", line);
+        } else {
+            setting(reader, "curves", "ecdhe", ecdhe, line);
+        }
     }
 }
 

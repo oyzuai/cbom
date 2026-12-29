@@ -125,7 +125,7 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
         ),
         (
             "haproxy.cfg",
-            "global\n ssl-default-bind-curves SecP384r1MLKEM1024\n",
+            "global\n ssl-default-bind-curves SecP384r1MLKEM1024\nfrontend example\n bind :443 ssl\n",
             "SecP384r1MLKEM1024",
             "secp384r1 + ML-KEM-1024",
         ),
