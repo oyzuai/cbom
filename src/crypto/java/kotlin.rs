@@ -2438,7 +2438,11 @@ impl<'a> Parser<'a, '_> {
             Some(variable) => Node::Local(variable),
             None => {
                 let node = Node::Name(self.number_of(name));
-                return Ok(self.reference(node, line));
+                let id = self.reference(node, line);
+                if let Some(&on) = self.receivers.last() {
+                    self.unit.receivers.insert(id, on);
+                }
+                return Ok(id);
             }
         };
         Ok(self.node(node))

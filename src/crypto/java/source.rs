@@ -1584,7 +1584,7 @@ impl<'a> Follower<'a> {
             }
             let at = (file, class);
             let (kind, field) = if self.budget.spend(4).is_some() {
-                self.know_one(program, &known, at, *node)
+                self.know_one(program, &known, at, id, *node)
             } else {
                 (Kind::Unknown, None)
             };
@@ -1625,6 +1625,7 @@ impl<'a> Follower<'a> {
         program: &mut Program,
         known: &Known,
         at: At,
+        id: Id,
         node: Node,
     ) -> (Kind, Option<At>) {
         let unit = self.unit(at.0);
@@ -1665,6 +1666,16 @@ impl<'a> Follower<'a> {
                 }
             }
             Node::Name(name) => {
+                let receiver = unit.receivers.get(&id).filter(|&&on| {
+                    program.name(name) == "signatureValue"
+                        && matches!(known.kinds[on as usize], Kind::Of(_, 0))
+                });
+                if let Some(&on) = receiver {
+                    let property = self.know_one(program, known, at, id, Node::Field(on, name));
+                    if property.0 != Kind::Unknown || property.1.is_some() {
+                        return property;
+                    }
+                }
                 if let Some(field) = self.named(program, at, name) {
                     return of_field(program, field);
                 }
@@ -2163,7 +2174,9 @@ impl<'a> Follower<'a> {
             .into_iter()
             .filter(|method| {
                 let given = arguments.len() + usize::from(self.is_extended(unit, *method));
-                self.budget.spend(8).is_some() && self.all.method(*method).fits(given)
+                self.budget.spend(8).is_some()
+                    && self.all.method(*method).fits(given)
+                    && self.arguments_fit(program, known, (file, call), *method)
             })
             .collect();
         if fits.is_empty() {
@@ -2207,6 +2220,48 @@ impl<'a> Follower<'a> {
         };
         let suiting: Vec<_> = fits.iter().filter(suits).copied().collect();
         Target::Methods(if suiting.is_empty() { fits } else { suiting })
+    }
+
+    /// Known arrays cannot be given where a primitive or String is required,
+    /// or the other way around. Other types may accept arrays.
+    fn arguments_fit(
+        &self,
+        program: &mut Program,
+        known: &Known,
+        (file, call): At,
+        method: At,
+    ) -> bool {
+        let unit = self.unit(file);
+        let arguments = unit.list(unit.calls[call as usize].arguments);
+        let about = self.all.method(method);
+        let is_array = |id: &Id| matches!(known.kinds[*id as usize], Kind::Of(_, rank) if rank > 0);
+        if !about.parameters.iter().any(|kind| kind.arrays > 0) && !arguments.iter().any(is_array) {
+            return true;
+        }
+        if self.budget.spend(arguments.len()).is_none() {
+            return true;
+        }
+        let is_scalar =
+            |name: &str| name == "java/lang/String" || parse::PRIMITIVES.contains(&name);
+        self.given(file, call, method)
+            .into_iter()
+            .all(|(id, index)| {
+                let Kind::Of(actual, rank) = known.kinds[id as usize] else {
+                    return true;
+                };
+                let expected = about.parameters[index];
+                if about.takes_more && index + 1 == about.parameters.len() {
+                    return true;
+                }
+                match (rank, expected.arrays) {
+                    (0, 0) => true,
+                    (0, _) => !is_scalar(program.name(actual)),
+                    (_, 0) => self
+                        .resolve(program, (method.0, about.class), expected.name)
+                        .is_none_or(|path| !is_scalar(program.name(path))),
+                    _ => true,
+                }
+            })
     }
 
     /// Whether a call here writes the first parameter before the name.

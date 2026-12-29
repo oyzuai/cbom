@@ -519,6 +519,8 @@ pub(super) struct Unit {
     pub defaults: Vec<(u32, Id, u32)>,
     /// Arguments that say which parameter they are for.
     pub named: HashMap<Id, Name>,
+    /// Bare names with a receiver in scope.
+    pub receivers: HashMap<Id, Id>,
     /// Algorithms by the numbers that they need, and the class and line they are in.
     pub marks: Vec<(&'static str, u32, u32)>,
     /// Classes that have something made of a type, as in `Supplier<Mac>`, and that type.
