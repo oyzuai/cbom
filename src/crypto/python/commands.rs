@@ -102,6 +102,15 @@ pub(super) struct Settings {
     pub is_open: bool,
 }
 
+#[cfg(test)]
+impl Settings {
+    fn words<'a>(&'a self, _names: &'a super::Names) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.all
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+}
+
 impl Program<'_> {
     /// Every command that a call can stand for, and `None` for one that can't be
     /// told.
@@ -593,4 +602,36 @@ fn filled(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Budget;
+
+    #[test]
+    fn repeated_environment_values_share_text() {
+        let text = "import subprocess\nsubprocess.run(['echo'], env={'FIRST': 'same', 'SECOND': 'same'})\n";
+        let budget = Budget::of(1 << 20);
+        let file = super::super::File {
+            path: "program.py",
+            bytes: text.as_bytes(),
+            budget: &budget,
+        };
+        let mut cryptography = super::super::Cryptography::new([]);
+        super::super::source(&mut cryptography, &file, text).unwrap();
+        let later = &mut cryptography.python;
+        let mut program = Program::new(
+            &later.modules,
+            later.folders.as_ref().unwrap(),
+            &mut later.names,
+            std::mem::take(&mut later.loose),
+        );
+
+        let settings = program.environment((0, 0), Takes::Whole);
+        assert!(!settings.is_open);
+        let words: Vec<_> = settings.words(program.names).collect();
+        assert_eq!(words, [("FIRST", "same"), ("SECOND", "same")]);
+        assert!(std::ptr::eq(words[0].1, words[1].1));
+    }
 }
