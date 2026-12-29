@@ -794,7 +794,7 @@ fn small_files_cannot_ask_for_much() {
 
 #[test]
 fn many_empty_lzip_members_end_somewhere() {
-    is_cheap("empty.lz", &lzip(b"").repeat(50_000));
+    assert!(is_cheap("empty.lz", &lzip(b"").repeat(50_000)).contains("too much work"));
 }
 
 /// Two names that aren't text can look the same.

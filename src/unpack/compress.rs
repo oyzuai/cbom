@@ -709,11 +709,12 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 None => matches!(kind, Kind::Lz4 | Kind::Zstandard),
                 Some(known) => known == kind,
             };
-            if !is_same || needs(kind, head) > self.needs {
+            let required = needs(kind, head);
+            if !is_same || required > self.needs {
                 return self.end();
             }
             self.kind = Some(kind);
-            self.meter.pay(kind.tables())?;
+            self.meter.pay(kind.tables(required))?;
             break;
         }
         let (Some(kind), Some(input)) = (self.kind, self.next.take()) else {
@@ -795,9 +796,11 @@ impl<'a, R: Read + 'a> Read for Streams<'a, R> {
 
 impl Kind {
     /// What it costs to begin a stream, whatever its size.
-    fn tables(self) -> usize {
+    fn tables(self, required: u64) -> usize {
         match self {
             Self::Bzip2 => 256 << 10,
+            // Even an empty lzip member starts with a fresh dictionary.
+            Self::Lzip => required as usize,
             _ => 32 << 10,
         }
     }
