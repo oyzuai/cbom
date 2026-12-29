@@ -121,12 +121,15 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
     };
     let one = |tag: elf::DynamicTag| all(tag).next();
     let strings = at(one(elf::DT_STRTAB)?)?;
-    let text = |start: u64| {
+    let mut room = super::MAX_NAMES;
+    let mut text = |start: u64| {
         let rest = strings.get(usize::try_from(start).ok()?..)?;
         let rest = &rest[..rest.len().min(MAX_TEXT)];
         let end = rest.iter().position(|byte| *byte == 0)?;
         budget.spend(end + 32)?;
-        Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+        let name = String::from_utf8_lossy(&rest[..end]);
+        super::keep(&mut room, &name).ok()?;
+        Some(name.into_owned())
     };
     for name in all(elf::DT_NEEDED) {
         let name = text(name)?;
@@ -136,7 +139,7 @@ fn fill<Elf: FileHeader<Endian = Endianness>>(
             .needs
             .extend(Some(name).filter(|name| !name.is_empty()));
     }
-    found.own = one(elf::DT_SONAME).and_then(text);
+    found.own = one(elf::DT_SONAME).and_then(&mut text);
     if one(elf::DT_SYMTAB).is_none() {
         return Some(());
     }

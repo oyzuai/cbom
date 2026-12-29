@@ -11163,6 +11163,25 @@ fn libraries_are_listed_where_the_one_who_loads_them_looks() {
     );
 }
 
+#[test]
+fn distinct_native_names_that_share_their_bytes_are_bounded() {
+    // Suffixes of the same half-megabyte name, each one a different symbol.
+    let mut names = vec![b'a'; 1 << 19];
+    names[0] = 0;
+    names.push(0);
+    let mut rows = vec![0; 24];
+    for at in 1..=300_u32 {
+        rows.extend(at.to_le_bytes());
+        rows.extend([0x12, 0, 0, 0]);
+        rows.extend([0; 16]);
+    }
+    let parts = [(3, 0, &names[..], 0, 0), (11, 2, &rows[..], 1, 24)];
+    let mut program = library(62, &parts);
+    // Enough work is allowed to read all the names.
+    program.resize(6 << 20, 0);
+    is_reported("tool", &program, "has more names than can be kept");
+}
+
 /// Names that end late, or are not text, or don't end.
 #[test]
 fn many_symbols_with_one_long_name_end_somewhere() {

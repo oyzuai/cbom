@@ -56,6 +56,33 @@ const BY_PROCESSOR: &str =
     "uses the AES instructions of the processor, for encryption or only to spread a hash table";
 /// The names of a file are read once, and no real one has this many.
 const MAX_SYMBOLS: usize = 4_000_000;
+/// Different symbols may name overlapping parts of a single string table.
+const MAX_NAMES: usize = 128 << 20;
+const MORE_NAMES: &str = "has more names than can be kept";
+
+/// Charge for an owned string and its entry in a tree or list.
+fn keep(room: &mut usize, name: &str) -> Result<(), &'static str> {
+    *room = room.checked_sub(name.len() + 64).ok_or(MORE_NAMES)?;
+    Ok(())
+}
+
+fn insert(names: &mut BTreeSet<String>, room: &mut usize, name: &str) -> Result<(), &'static str> {
+    if !names.contains(name) {
+        keep(room, name)?;
+        names.insert(name.to_owned());
+    }
+    Ok(())
+}
+
+fn plain(name: &str, apple: bool) -> &str {
+    let name = if apple {
+        name.strip_prefix('_').unwrap_or(name)
+    } else {
+        name
+    };
+    name.split('@').next().unwrap_or(name)
+}
+
 const MAX_PROCESSORS: usize = 32;
 /// The same for the libraries it needs.
 const MAX_NEEDS: usize = 4_096;
@@ -305,14 +332,7 @@ impl Names {
             owners: BTreeMap::new(),
         };
         let apple = object.format() == object::BinaryFormat::MachO;
-        let plain = |name: &str| -> String {
-            let name = if apple {
-                name.strip_prefix('_').unwrap_or(name)
-            } else {
-                name
-            };
-            name.split('@').next().unwrap_or(name).to_owned()
-        };
+        let mut room = MAX_NAMES;
         let relocatable = object.kind() == ObjectKind::Relocatable;
         let mut count = 0;
         let all = object.symbols().map(|symbol| (symbol, false));
@@ -327,17 +347,23 @@ impl Names {
                 continue;
             }
             if symbol.is_undefined() {
-                names.calls.insert(plain(name));
+                insert(&mut names.calls, &mut room, plain(name, apple))?;
             } else if symbol.is_definition() {
                 let is_code = symbol.kind() == SymbolKind::Text;
                 // Those it offers stay when the others are taken out. A program
                 // for macOS has both in one list.
                 let offered = is_dynamic || apple && symbol.is_global();
                 if (offered || relocatable) && symbol.is_global() {
-                    names.offers.insert(plain(name));
+                    insert(&mut names.offers, &mut room, plain(name, apple))?;
                 } else if is_code && !name.ends_with("__thunk") {
                     // A thunk is the linker's way to somewhere far.
-                    names.has.insert(plain(name), symbol.address());
+                    let key = plain(name, apple);
+                    if let Some(address) = names.has.get_mut(key) {
+                        *address = symbol.address();
+                    } else {
+                        keep(&mut room, key)?;
+                        names.has.insert(key.to_owned(), symbol.address());
+                    }
                 }
             }
         }
@@ -351,25 +377,31 @@ impl Names {
             let name = symbol.name();
             let name = String::from_utf8_lossy(name.name().unwrap_or_default());
             file.budget.spend(name.len() + 32).ok_or(WORK)?;
-            names.offers.insert(plain(&name));
+            insert(&mut names.offers, &mut room, plain(&name, apple))?;
         }
         if object.format() == object::BinaryFormat::Pe {
             let all = calls::imports(file.bytes, file.budget).ok_or(WORK)?;
             for (library, name) in all.functions {
-                names.windows(name, &String::from_utf8_lossy(library), file)?;
+                names.windows(name, &String::from_utf8_lossy(library), file, &mut room)?;
             }
             let libraries: BTreeSet<_> = all.libraries.into_iter().collect();
             let libraries = libraries.into_iter().map(String::from_utf8_lossy);
-            names.needs = libraries.map(Cow::into_owned).collect();
+            for library in libraries {
+                keep(&mut room, &library)?;
+                names.needs.push(library.into_owned());
+            }
             names.is_unclear |= all.is_unclear;
         } else if let Some(loaded) = loaded::read(object, file.budget) {
             names.is_unclear |= loaded.is_unclear;
-            names
-                .calls
-                .extend(loaded.calls.iter().map(|name| plain(name)));
-            names
-                .offers
-                .extend(loaded.offers.iter().map(|name| plain(name)));
+            for name in loaded.calls {
+                insert(&mut names.calls, &mut room, plain(&name, apple))?;
+            }
+            for name in loaded.offers {
+                insert(&mut names.offers, &mut room, plain(&name, apple))?;
+            }
+            for name in loaded.needs.iter().chain(&loaded.own) {
+                keep(&mut room, name)?;
+            }
             names.needs = loaded.needs;
             names.itself = loaded.own;
         } else if apple {
@@ -380,7 +412,11 @@ impl Names {
             for library in all.into_iter().flatten() {
                 match library {
                     Ok(library) => {
-                        found.insert(String::from_utf8_lossy(library.name()).into_owned());
+                        insert(
+                            &mut found,
+                            &mut room,
+                            &String::from_utf8_lossy(library.name()),
+                        )?;
                     }
                     Err(_) => names.is_unclear = true,
                 }
@@ -414,7 +450,11 @@ impl Names {
                     .ok_or(WORK)?;
                 let name = String::from_utf8_lossy(name);
                 let owner = system::Library::of(&String::from_utf8_lossy(library));
-                names.owners.insert(plain(&name), owner);
+                let key = plain(&name, apple);
+                if !names.owners.contains_key(key) {
+                    keep(&mut room, key)?;
+                }
+                names.owners.insert(key.to_owned(), owner);
             }
         }
         let offered = std::mem::take(&mut names.offers);
@@ -425,12 +465,19 @@ impl Names {
             .iter()
             .any(|name| is_one_of(name, TOMCRYPT_LIBRARIES))
         {
-            names.descriptor_copies(object, file).ok_or(WORK)?;
+            names
+                .descriptor_copies(object, file, &mut room)
+                .ok_or(WORK)?;
         }
         Ok(names)
     }
 
-    fn descriptor_copies(&mut self, object: &object::File, file: &File) -> Option<()> {
+    fn descriptor_copies(
+        &mut self,
+        object: &object::File,
+        file: &File,
+        room: &mut usize,
+    ) -> Option<()> {
         if object.format() != object::BinaryFormat::Elf {
             return Some(());
         }
@@ -460,7 +507,8 @@ impl Names {
             let name = calls::name(&symbol, file.bytes.len(), file.budget)?;
             if name.len() <= 64 && name.ends_with("_desc") {
                 let name = super::name(name);
-                self.calls.insert(name.clone());
+                insert(&mut self.calls, room, &name).ok()?;
+                keep(room, &name).ok()?;
                 self.descriptors.insert(address, name);
             }
         }
@@ -473,6 +521,7 @@ impl Names {
         name: Option<&[u8]>,
         library: &str,
         file: &File,
+        room: &mut usize,
     ) -> Result<(), Cow<'static, str>> {
         let length = name.map_or(0, <[u8]>::len) + library.len();
         file.budget.spend(length + 32).ok_or(WORK)?;
@@ -486,11 +535,13 @@ impl Names {
                         .filter(|loader| *loader == name),
                 );
             }
-            self.owners
-                .insert(name.clone(), system::Library::of(library));
-            self.calls.insert(name);
+            insert(&mut self.calls, room, &name)?;
+            if !self.owners.contains_key(&name) {
+                keep(room, &name)?;
+            }
+            self.owners.insert(name, system::Library::of(library));
         } else if is_known(library) {
-            self.by_number.insert(library.to_ascii_lowercase());
+            insert(&mut self.by_number, room, &library.to_ascii_lowercase())?;
         }
         Ok(())
     }
