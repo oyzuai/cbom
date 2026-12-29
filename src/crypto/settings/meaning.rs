@@ -702,7 +702,11 @@ impl Reader<'_, '_> {
             of: setting,
         };
         let checks = checks::is_setting(&low);
-        if value.len() <= MAX_VALUE && checks {
+        if value.len() > MAX_VALUE {
+            if let Some(checks) = checks::by_presence(&low) {
+                return self.checked(checks, setting.shown, setting.line, Evidence::Config);
+            }
+        } else if checks {
             if is_open(value) {
                 return self.missed(setting.shown, setting.line, checks::MAYBE);
             }
@@ -722,6 +726,7 @@ impl Reader<'_, '_> {
                 || chooses(setting.name)
                 || names_any(setting.name)
                 || is_secure_address(value)
+                || value.contains("://") && tls_parameters(value).next().is_some()
                 || word_or_group(value.as_bytes()).is_some()
             {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
@@ -857,27 +862,17 @@ impl Reader<'_, '_> {
         } else if addresses.any(is_secure_address) {
             self.missed(shown, line, TOO_MUCH);
         }
-        if value.starts_with("http") {
-            return;
-        }
-        let parts = value.split(['?', '&', ';']).skip(1);
-        for (index, part) in parts.enumerate() {
-            let Some((name, value)) = part.split_once('=') else {
-                continue;
-            };
-            let low = low(name);
-            if checks::is_setting(&low) || PARAMETERS.contains(&&*low) {
-                if index >= MAX_ADDRESSES {
-                    return self.missed(shown, line, TOO_MUCH);
-                }
-                self.setting(&Setting {
-                    name,
-                    value,
-                    tls: true,
-                    beside: &alone,
-                    ..*setting
-                });
+        for (index, name, value) in tls_parameters(value) {
+            if index >= MAX_ADDRESSES {
+                return self.missed(shown, line, TOO_MUCH);
             }
+            self.setting(&Setting {
+                name,
+                value,
+                tls: true,
+                beside: &alone,
+                ..*setting
+            });
         }
     }
 
@@ -1689,6 +1684,23 @@ const PARAMETERS: &[&str] = &[
     "tlsversions",
     "usessl",
 ];
+
+fn tls_parameters(value: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+    let value = if value.starts_with("http") { "" } else { value };
+    value
+        .split(['?', '&', ';'])
+        .skip(1)
+        .enumerate()
+        .filter_map(|(index, part)| {
+            let (name, value) = part.split_once('=')?;
+            if name.len() > MAX_VALUE {
+                return None;
+            }
+            let low = low(name);
+            (checks::is_setting(&low) || PARAMETERS.contains(&&*low))
+                .then_some((index, name, value))
+        })
+}
 
 const ALGORITHM: &[&str] = &[
     "algorithm",

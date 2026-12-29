@@ -42,17 +42,22 @@ pub(super) const MAYBE: &str =
 pub(super) const ADDRESS_UNCHECKED: &str =
     "connects to an address that is only known when it runs, maybe with TLS and then without a check of the certificate";
 
+pub(super) fn by_presence(low: &str) -> Option<Checks> {
+    (low == "gitsslnoverify").then_some(Checks::Off)
+}
+
 /// Settings that turn the check off, whatever reads them, and the values with
 /// which they do. Names are in lower case and have only letters and digits.
 pub(super) fn setting(low: &str, value: &str) -> Checks {
+    if let Some(checks) = by_presence(low) {
+        return checks;
+    }
     let value = value.to_ascii_lowercase();
     let is_off = matches!(&*value, "0" | "false" | "no" | "off" | "none");
     let is_on = matches!(&*value, "1" | "true" | "yes" | "on");
     match low {
         // Node has only this one value for it.
         "nodetlsrejectunauthorized" if value == "0" => Checks::Off,
-        // Git doesn't look at the value.
-        "gitsslnoverify" => Checks::Off,
         _ if is_off && ON.contains(&low) || is_on && OFF.contains(&low) => Checks::Off,
         _ if is_off && HOSTNAME.contains(&low) => Checks::HostnameOff,
         _ => Checks::Unseen,
@@ -62,7 +67,7 @@ pub(super) fn setting(low: &str, value: &str) -> Checks {
 /// Whether a setting is about the check, whatever its value.
 pub(super) fn is_setting(low: &str) -> bool {
     low == "nodetlsrejectunauthorized"
-        || low == "gitsslnoverify"
+        || by_presence(low).is_some()
         || [ON, OFF, HOSTNAME].iter().any(|all| all.contains(&low))
 }
 
