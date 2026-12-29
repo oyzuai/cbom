@@ -3276,7 +3276,7 @@ fn a_small_python_program_cannot_take_forever() {
             let times = &times;
             scope.spawn(move || {
                 for (what, program) in some {
-                    let said = is_cheap_as("a.py", program.as_bytes(), false, Some(times));
+                    let said = timed_scan("a.py", program.as_bytes(), false, Some(times));
                     assert!(said.contains("a.py"), "{what}: {said}");
                 }
             });
@@ -4187,17 +4187,21 @@ fn many_sums_of_a_long_list_end_somewhere() {
 /// The whole program reads this in little time and memory, and has an answer.
 /// It returns what it says to a person.
 fn is_cheap(name: &str, bytes: &[u8]) -> String {
-    is_cheap_as(name, bytes, false, None)
+    is_cheap_as(name, bytes, false)
 }
 
 /// The same for a checkout.
 fn is_cheap_source(name: &str, bytes: &[u8]) -> String {
-    is_cheap_as(name, bytes, true, None)
+    is_cheap_as(name, bytes, true)
+}
+
+fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
+    timed_scan(name, bytes, is_source, None)
 }
 
 type ScanTimes = std::sync::Mutex<std::collections::BTreeMap<String, (u128, u128)>>;
 
-fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool, times: Option<&ScanTimes>) -> String {
+fn timed_scan(name: &str, bytes: &[u8], is_source: bool, times: Option<&ScanTimes>) -> String {
     // Tests run beside each other, in one process or in many, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
