@@ -2438,7 +2438,7 @@ impl<'a> Reader<'a, '_> {
         let mut values = [0; 3];
         for (value, pair) in values
             .iter_mut()
-            .zip(self.all[start..start + 6].chunks_exact(2))
+            .zip(self.all[start..start + 6].as_chunks::<2>().0)
         {
             let (Sign(b','), Number(n)) = (&pair[0].kind, &pair[1].kind) else {
                 return Some(Meaning::Later);
