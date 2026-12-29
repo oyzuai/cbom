@@ -625,6 +625,16 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   List positions start at 1, including the 2.4 name `ncp-ciphers`.
   Optional entries are candidates. No negotiation or defaults are inferred.
   Embedded certificates and keys use the existing material reader.
+- Fedora and RHEL system crypto policies identify DEFAULT, LEGACY, FUTURE,
+  FIPS and known modules such as DEFAULT:SHA1 in `/etc/crypto-policies/config`.
+  Only explicit back-end lists supply algorithms. OpenSSL, GnuTLS, NSS,
+  OpenSSH, Kerberos, BIND and Java settings retain their policy context.
+  Matching packaged profiles in `/usr/share/crypto-policies` are labelled
+  as templates with unknown activation when the corresponding generated
+  file is unavailable. Libreswan, custom modules and unresolved selectors
+  remain outside this inventory. Java and BIND exclusions appear in notes
+  only.
+  Policy names imply no release defaults.
 - [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)
   settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and
   triple-DES encryption types in default ticket, permitted and supported

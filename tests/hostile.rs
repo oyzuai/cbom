@@ -15275,3 +15275,49 @@ fn zig_computed_standard_library_selection_reports_uncertainty() {
     let answer = scan("other.zig", other, Limits::default());
     assert_eq!(state(&answer), "covered", "{answer}");
 }
+
+#[test]
+fn system_crypto_policy_reads_only_selected_lists() {
+    let files = made::zip(&[
+        (
+            "etc/crypto-policies/back-ends/gnutls.config",
+            b"[overrides]\nsecure-hash = SHA256",
+        ),
+        (
+            "etc/crypto-policies/back-ends/nss.config",
+            b"config=\"disallow=ALL allow=SHA384\"",
+        ),
+        ("etc/crypto-policies/back-ends/libreswan.config", b"ignored"),
+        ("etc/crypto-policies/config", b"DEFAULT\n"),
+        ("etc/crypto-policies/back-ends/.config", b"FIPS"),
+        (
+            "usr/share/crypto-policies/DEFAULT/gnutls.txt",
+            b"[overrides]\nsecure-hash = SHA512",
+        ),
+        (
+            "usr/share/crypto-policies/DEFAULT/openssh.txt",
+            b"Ciphers aes128-ctr",
+        ),
+        (
+            "usr/share/crypto-policies/LEGACY/openssh.txt",
+            b"Ciphers 3des-cbc",
+        ),
+    ]);
+    let answer = scan("root.zip", &files, Limits::default());
+    let found = answer["findings"]["cryptography"].to_string();
+    for term in ["SHA-256", "SHA-384", "AES", "system crypto policy DEFAULT"] {
+        assert!(found.contains(term), "{answer}");
+    }
+    assert!(
+        !found.contains("3DES") && !found.contains("SHA-512"),
+        "{answer}"
+    );
+    assert!(found.contains("activation unknown"), "{answer}");
+    assert!(unread(&answer).contains("Libreswan"), "{answer}");
+    let repeated = "secure-hash = SHA256\n".repeat(5000);
+    let files = made::zip(&[(
+        "etc/crypto-policies/back-ends/gnutls.config",
+        repeated.as_bytes(),
+    )]);
+    assert!(is_cheap("root.zip", &files).contains("system crypto policy"));
+}
