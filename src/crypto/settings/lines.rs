@@ -11,7 +11,7 @@ use super::{
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
 };
 
 const MAX_ROWS: usize = 1 << 16;

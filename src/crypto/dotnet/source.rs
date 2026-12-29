@@ -1751,7 +1751,6 @@ struct Given {
     /// Some say which argument they are, and can come in another order.
     named: Vec<(usize, Word)>,
     iterations: Option<usize>,
-    named: Vec<(usize, Word)>,
 }
 
 impl Given {
