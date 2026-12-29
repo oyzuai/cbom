@@ -718,8 +718,8 @@ refer to the named evidence in the table, rather than to application calls.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
   On Windows, the native reader can name a CNG algorithm at a call when it
   recovers the provider argument. A named CNG import can also give `library-name`
-  evidence from PE data and Native AOT frozen strings. Provider arguments that
-  the reader cannot recover are reported as unread.
+  evidence from complete strings in PE data and length-prefixed Native AOT
+  frozen strings. The reader reports unread provider arguments and data sections.
 - GraalVM can be recognised by Substrate VM properties in the loaded image or
   by its heap section name. Provider class names in loaded segments can
   distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.

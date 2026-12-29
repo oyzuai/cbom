@@ -173,14 +173,12 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
             into.missed(file.path, why);
         }
         if !names.cng.is_empty() {
-            file.budget
-                .begin_aot(file.bytes.len().saturating_mul(2).saturating_add(1));
-            if candidates(into, &object, file, true, |size| {
-                file.budget.spend_aot(size.saturating_mul(2))
-            })
-            .is_none()
-            {
-                into.missed(file.path, WORK);
+            let mut remaining = file.bytes.len();
+            for reason in candidates(into, &object, file, true, |size| {
+                remaining = remaining.checked_sub(size)?;
+                Some(())
+            }) {
+                into.missed(file.path, reason);
             }
         }
     }
@@ -508,9 +506,11 @@ impl Names {
         file.budget.spend(length + 32).ok_or(WORK)?;
         if let Some(name) = name {
             let name = String::from_utf8_lossy(name).into_owned();
-            if let Some((selector, _)) =
-                cng_selector(&name).filter(|(_, dll)| library.as_bytes().eq_ignore_ascii_case(dll))
-            {
+            if let Some((selector, _)) = cng_selector(&name).filter(|(_, libraries)| {
+                libraries
+                    .iter()
+                    .any(|dll| library.as_bytes().eq_ignore_ascii_case(dll))
+            }) {
                 self.cng.insert(selector);
             }
             if calls::windows_loader_library(library.as_bytes()) {
@@ -1078,10 +1078,10 @@ const WINDOWS_LOADS: &[(&str, usize, bool)] = &[
     ("LoadPackagedLibrary", 0, true),
 ];
 
-fn cng_selector(name: &str) -> Option<(&'static str, &'static [u8])> {
+fn cng_selector(name: &str) -> Option<(&'static str, &'static [&'static [u8]])> {
     match name {
-        aot::CNG_OPEN => Some((aot::CNG_OPEN, b"bcrypt.dll")),
-        "NCryptCreatePersistedKey" => Some(("NCryptCreatePersistedKey", b"ncrypt.dll")),
+        aot::CNG_OPEN => Some((aot::CNG_OPEN, &[b"bcrypt.dll", b"ncrypt.dll"])),
+        "NCryptCreatePersistedKey" => Some(("NCryptCreatePersistedKey", &[b"ncrypt.dll"])),
         _ => None,
     }
 }
@@ -1395,10 +1395,10 @@ fn candidates(
     file: &File,
     include_wide: bool,
     spend: impl FnMut(usize) -> Option<()>,
-) -> Option<()> {
+) -> BTreeSet<&'static str> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    let complete = texts(object, spend, |text, address| {
+    let unread = texts(object, spend, |text, address| {
         if (!include_wide && address.is_none()) || text.len() > 48 || found.contains_key(text) {
             return;
         }
@@ -1426,7 +1426,7 @@ fn candidates(
             );
         }
     }
-    complete
+    unread
 }
 
 /// Each text in the data of a program, up to the length of a long name, and the address
@@ -1435,8 +1435,10 @@ fn texts(
     object: &object::File,
     mut spend: impl FnMut(usize) -> Option<()>,
     mut each: impl FnMut(&str, Option<u64>),
-) -> Option<()> {
+) -> BTreeSet<&'static str> {
     const MOST: usize = 128;
+    let is_windows = object.format() == object::BinaryFormat::Pe;
+    let mut unread = BTreeSet::new();
     let data = [
         SectionKind::ReadOnlyString,
         SectionKind::ReadOnlyData,
@@ -1444,13 +1446,22 @@ fn texts(
     ];
     for section in object.sections().filter(|part| data.contains(&part.kind())) {
         let Ok(bytes) = section.data() else {
+            unread.insert("has a data section that could not be read");
             continue;
         };
-        spend(bytes.len())?;
+        if spend(bytes.len()).is_none() {
+            unread.insert(WORK);
+            break;
+        }
         let mut next = section.address();
-        for text in bytes.split(|byte| *byte == 0) {
+        for text in bytes.split_inclusive(|byte| *byte == 0) {
             let address = next;
-            next = next.wrapping_add(text.len() as u64 + 1);
+            next = next.wrapping_add(text.len() as u64);
+            let text = match text.strip_suffix(&[0]) {
+                Some(text) => text,
+                None if !is_windows => text,
+                None => break,
+            };
             let begins = |first: &u8| first.is_ascii_alphanumeric() || *first == b'/';
             if (3..=MOST).contains(&text.len()) && text.first().is_some_and(begins) {
                 if let Ok(text) = std::str::from_utf8(text) {
@@ -1459,17 +1470,20 @@ fn texts(
             }
         }
         // Those of Windows, in letters of two bytes.
-        if object.format() == object::BinaryFormat::Pe {
+        if is_windows {
             let letters = bytes.as_chunks::<2>().0;
             let boundary = |letter: &[u8; 2]| {
-                letter[1] != 0 || !(letter[0].is_ascii_graphic() || letter[0].is_ascii_whitespace())
+                char::from_u32(u32::from(u16::from_le_bytes(*letter)))
+                    .is_some_and(|ch| ch.is_control() && !ch.is_whitespace())
             };
             for text in letters.split_inclusive(boundary) {
                 let Some(text) = text.strip_suffix(&[[0, 0]]) else {
                     continue;
                 };
                 if (2..=MOST).contains(&text.len())
-                    && text.iter().all(|letter| letter[0].is_ascii_graphic())
+                    && text
+                        .iter()
+                        .all(|letter| letter[1] == 0 && letter[0].is_ascii_graphic())
                 {
                     let text: String = text.iter().map(|letter| char::from(letter[0])).collect();
                     each(&text, None);
@@ -1477,7 +1491,7 @@ fn texts(
             }
         }
     }
-    Some(())
+    unread
 }
 
 /// The version that a library writes into what it is linked into.

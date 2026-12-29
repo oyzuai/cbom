@@ -783,8 +783,12 @@ fn windows_slots<Pe: ImageNtHeaders>(
                     let is_lookup = super::WINDOWS_LOADS
                         .iter()
                         .any(|(loader, ..)| *loader == name);
-                    let is_cng = super::cng_selector(name).is_none_or(|(_, dll)| {
-                        library.is_some_and(|library| library.eq_ignore_ascii_case(dll))
+                    let is_cng = super::cng_selector(name).is_none_or(|(_, libraries)| {
+                        library.is_some_and(|library| {
+                            libraries
+                                .iter()
+                                .any(|dll| library.eq_ignore_ascii_case(dll))
+                        })
                     });
                     if let Some(wanted) = wanted
                         .get(name)
