@@ -153,3 +153,14 @@ fn scala_imports_literals_and_unknowns() {
         assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
     }
 }
+
+#[test]
+fn scala_qualified_tls_setters_remain_unresolved() {
+    for method in ["setEnabledProtocols", "setEnabledCipherSuites"] {
+        let code = format!("def f(s: Session) = s.engine.{method}(privateMarker)");
+        let report = source("Session.scala", &code);
+        assert!(names(&report).is_empty(), "{report}");
+        assert_eq!(report["detectors"][0]["state"], "partial", "{report}");
+        assert!(!report.to_string().contains("privateMarker"));
+    }
+}
