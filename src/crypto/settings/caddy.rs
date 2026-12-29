@@ -772,7 +772,6 @@ fn read_file(reader: &mut Reader, text: &str) {
                     block.opaque_transport = args.first().is_none_or(|word| word.text != "http");
                     block.proxy = None;
                 }
-                (Scope::Proxy, "import") => block.opaque_transport = true,
                 (Scope::Proxy, name) if variable(name) => block.opaque_transport = true,
                 _ => {}
             }

@@ -270,6 +270,9 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     value,
                     line,
                 );
+                if service.psk == Some(true) {
+                    reader.missed_at("PSKsecrets", line, "names a key file that was not read");
+                }
             }
             "ticketkeysecret" | "ticketmacsecret" => {
                 let symbol = if known == "ticketkeysecret" {
@@ -291,9 +294,19 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 "default" | "base" | "fips" | "null" => {}
                 _ => reader.missed(name, line, option_reason(value)),
             },
-            "curve" | "curves" | "ciphers" | "ciphersuites" | "securitylevel" => {
+            "curve" | "curves" => {
+                let inherited = defaults
+                    .as_ref()
+                    .and_then(|section| section.choices.get("curves"));
+                let previous = service.choices.insert("curves", (name, value, line));
+                if let Some((name, value, line)) =
+                    previous.filter(|row| !row.1.is_empty() && inherited != Some(row))
+                {
+                    super::tls_groups::group_inventory(reader, &variables(value), name, line);
+                }
+            }
+            "ciphers" | "ciphersuites" | "securitylevel" => {
                 let key = match known.as_str() {
-                    "curve" | "curves" => "curves",
                     "ciphers" => "ciphers",
                     "ciphersuites" => "ciphersuites",
                     _ => "securitylevel",
@@ -353,6 +366,13 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         }
     }
     service.write(reader, header, &mut seen, included);
+    if let Some(&(name, value, line)) = defaults
+        .as_ref()
+        .and_then(|section| section.choices.get("curves"))
+        .filter(|row| !seen.contains(&row.2) && !row.1.is_empty())
+    {
+        super::tls_groups::openssl_inventory(reader, &variables(value), name, line);
+    }
 }
 
 fn option_reason(value: &str) -> &'static str {

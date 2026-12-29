@@ -248,7 +248,7 @@ pub(in crate::crypto::settings) fn references(reader: &mut Reader, words: &[Stri
         }
         if operand {
             operand = false;
-        } else if main_argument(word) {
+        } else if main_argument(word) && !is_open(word) {
             break;
         } else {
             operand = takes_word(word);
