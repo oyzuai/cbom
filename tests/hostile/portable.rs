@@ -6,6 +6,59 @@ fn word(n: usize) -> [u8; 4] {
 }
 
 #[test]
+fn portable_pdb_locates_calls_in_three_compiler_outputs() {
+    use super::{fs, made::zip, walk, Cryptography, Path};
+    let file = |name: &str| fs::read(Path::new("tests/made/pdb").join(name)).unwrap();
+    let locate = |bytes: &[u8]| {
+        let answer = scan("calls.zip", bytes, Limits::default());
+        let digest = answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "SHA-256")
+            .unwrap_or_else(|| panic!("{answer}"));
+        digest["occurrences"][0]["source"].clone()
+    };
+    for (lang, ext) in [("CS", "cs"), ("VB", "vb"), ("FS", "fs")] {
+        let program = file(&format!("{lang}.dll"));
+        let symbols = file(&format!("{lang}.pdb"));
+        let source = String::from_utf8(file(&format!("Hash.{ext}"))).unwrap();
+        let line = source
+            .lines()
+            .position(|s| s.contains("SHA256.HashData"))
+            .unwrap()
+            + 1;
+        let wanted = format!("Hash.{ext}:{line}");
+        if lang != "FS" {
+            let mut detector = Cryptography::of_source([]);
+            let answer = walk::bytes(
+                source.as_bytes(),
+                &format!("Hash.{ext}"),
+                &mut [&mut detector],
+                Limits::default(),
+            );
+            assert_eq!(
+                answer["findings"]["cryptography"][0]["occurrences"][0]["line"], line,
+                "{answer}"
+            );
+        }
+        for archive in [
+            zip(&[("x.dll", &program), ("x.pdb", &symbols)]),
+            zip(&[
+                ("A.snupkg", &zip(&[("lib/x.pdb", &symbols)])),
+                ("Z.dll", &program),
+            ]),
+        ] {
+            assert_eq!(locate(&archive), wanted);
+        }
+    }
+    assert_eq!(
+        locate(&zip(&[("embedded.dll", &file("embedded.dll"))])),
+        "Hash.cs:4"
+    );
+}
+
+#[test]
 fn portable_pdb_cli_uses_only_supplied_symbols_in_either_order() {
     use std::{fs, process::Command};
     let dir = super::folder("portable-pdb-arguments");
