@@ -2045,13 +2045,13 @@ impl Reader<'_, '_> {
             return (None, false);
         };
         let &(_, end) = found.arguments.last().expect("the first option exists");
-        match self.program.option(from, end, key) {
+        match self.program.ruby_symbol_option(from, end, key) {
             (range, false) => (range, false),
             (_, true) if first_end == end => {
                 let values = self.program.value_of(from, end);
                 if !values.open && !values.usual && values.known.len() == 1 {
                     if let Some(Value::List(from, to)) = values.known.first() {
-                        let (range, open) = self.program.option(*from, *to, key);
+                        let (range, open) = self.program.ruby_symbol_option(*from, *to, key);
                         return (if open { None } else { range }, open);
                     }
                 }

@@ -258,13 +258,20 @@ fn tomcat_keeps_iterations_when_values_or_algorithms_are_open() {
         [("PBKDF2-SHA-1".into(), json!("chosen when it runs"))],
         "{answer}"
     );
-    assert_eq!(
-        work(&answer, "PBES1", "iterations"),
-        [("PBES1".into(), json!(4000))],
+    assert!(work(&answer, "PBES1", "iterations").is_empty(), "{answer}");
+    assert!(
+        answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["name"] == "PBES1"),
         "{answer}"
     );
     let notes = reasons(&answer);
-    assert!(notes.contains("CredentialHandler.iterations"), "{answer}");
+    assert!(
+        notes.contains("sets iterations for a handler without a supported work parameter"),
+        "{answer}"
+    );
     assert!(
         !notes.contains("names cryptography in a way that is not known"),
         "{answer}"

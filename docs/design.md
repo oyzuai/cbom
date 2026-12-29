@@ -331,9 +331,8 @@ mode and configurable options determine which settings are used. The IL
 reader reports work parameters from supported derivation calls. An Identity
 type reference alone gives no fixed hash or iteration count.
 In C# source, Identity configuration through a service collection can use
-explicit imports or the imports supplied by a Web SDK project that enables
-`ImplicitUsings`. Without those imports, an unresolved Identity configuration
-receiver leaves an unread reason.
+explicit imports or the imports supplied by the Web SDK project. Unresolved
+configuration calls leave an unread reason.
 
 The JavaScript reader looks for PBKDF2, scrypt and Argon2 work options on
 resolved `@noble/hashes` calls, including renamed imports and their async
@@ -345,6 +344,7 @@ references whose calls cannot be followed give an unread reason.
 
 Ruby's Argon2 gem supplies passes and lanes directly and expresses its memory
 option as a base-two exponent. The reader converts that exponent to KiB.
+It leaves work values open where the options cannot be resolved.
 The scrypt gem can take explicit `n`, `r` and `p` values or a cost string
 containing those three numbers. Its configured costs are chosen at runtime.
 An Argon2 call without cost options uses the library defaults.

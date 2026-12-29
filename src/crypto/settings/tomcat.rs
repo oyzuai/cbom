@@ -199,7 +199,7 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
                 if let Some(algorithms) = names::algorithms(configured.trim()) {
                     let mut used = false;
                     for algorithm in algorithms {
-                        if matches!(algorithm.family, Some("PBKDF2" | "PBES1" | "PBES2")) {
+                        if algorithm.family == Some("PBKDF2") {
                             used = true;
                             reader.set_iterations(
                                 algorithm,
@@ -215,7 +215,7 @@ fn open(reader: &mut Reader, off: bool, name: &str, attributes: &[Attribute], li
                         reader.missed(
                             "CredentialHandler.iterations",
                             at,
-                            "sets iterations for a handler without a known password derivation",
+                            "sets iterations for a handler without a supported work parameter",
                         );
                     }
                 } else if let Some((_, at)) = raw {

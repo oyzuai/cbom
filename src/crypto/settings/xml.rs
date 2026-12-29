@@ -3,9 +3,14 @@
 
 use super::meaning::OPEN;
 
-/// Whether a Web SDK project explicitly enables its implicit imports.
-pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget) -> Option<bool> {
+pub(in crate::crypto) const DEPENDENCY_INJECTION: &str = "Microsoft.Extensions.DependencyInjection";
+pub(in crate::crypto) const WEB_USINGS: [&str; 2] =
+    ["Microsoft.AspNetCore.Builder", DEPENDENCY_INJECTION];
+
+/// A bit for each Web SDK import that the project supplies.
+pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget) -> Option<u8> {
     budget.spend(1 + text.len() / 4)?;
+    let mut imports = (1 << WEB_USINGS.len()) - 1;
     let mut depth = 0;
     let mut web = false;
     let mut group = false;
@@ -34,6 +39,24 @@ pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget)
                         property = true;
                         enabled = false;
                     }
+                    (_, name) if name.eq_ignore_ascii_case("Using") => {
+                        for removal in attributes
+                            .iter()
+                            .filter(|a| a.name.eq_ignore_ascii_case("Remove"))
+                        {
+                            for value in removal.value.split(';').map(str::trim) {
+                                budget.spend(1)?;
+                                if value.contains(['$', '@', '%', '*', '?']) {
+                                    imports = 0;
+                                } else if let Some(index) = WEB_USINGS
+                                    .iter()
+                                    .position(|namespace| namespace.eq_ignore_ascii_case(value))
+                                {
+                                    imports &= !(1 << index);
+                                }
+                            }
+                        }
+                    }
                     (_, "Import" | "ImportGroup") => return None,
                     _ if property => return None,
                     _ => {}
@@ -50,7 +73,7 @@ pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget)
             }
         }
     }
-    Some(web && enabled)
+    Some(if web && enabled { imports } else { 0 })
 }
 
 pub(in crate::crypto) enum Event<'a> {

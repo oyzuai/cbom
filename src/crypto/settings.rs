@@ -33,7 +33,7 @@ mod tree;
 mod web;
 mod wildfly;
 pub(super) mod xml;
-pub(super) use xml::web_implicit_usings;
+pub(super) use xml::{web_implicit_usings, DEPENDENCY_INJECTION, WEB_USINGS};
 mod yaml;
 
 use super::{algorithms::size, material, Cryptography, File};

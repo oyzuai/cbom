@@ -1394,6 +1394,46 @@ impl<'a> Program<'a> {
         (found, others)
     }
 
+    /// A Ruby option given by a symbol key.
+    pub fn ruby_symbol_option(&self, from: u32, to: u32, name: &str) -> (Option<(u32, u32)>, bool) {
+        let (mut found, mut open) = (None, false);
+        for (from, to) in self.parts(from, to) {
+            if from == to {
+                continue;
+            }
+            let Some(sign) = self
+                .pair_sign(from, to)
+                .filter(|&sign| self.next(from) == sign)
+            else {
+                open = true;
+                continue;
+            };
+            let text = self.text(from);
+            let key = if self.is_sign(sign, b":") {
+                if self.kind(from) == Some(Kind::Name) {
+                    Some(text)
+                } else {
+                    self.fixed(from).map(str::as_bytes)
+                }
+            } else if text.starts_with(b":") {
+                self.fixed(from).map(str::as_bytes)
+            } else if text.starts_with(b"\"")
+                || text.starts_with(b"'")
+                || self.kind(from) == Some(Kind::Number)
+            {
+                continue;
+            } else {
+                None
+            };
+            match key {
+                Some(key) if key == name.as_bytes() => found = Some((sign + 1, to)),
+                Some(_) => {}
+                None => open = true,
+            }
+        }
+        (found, open || self.budget.is_spent())
+    }
+
     /// What a function is given, where the file has all calls.
     fn given(
         &self,
