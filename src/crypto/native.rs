@@ -852,7 +852,7 @@ fn found(
                 }
             }
             Meaning::Chooses(argument, by) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && *by != By::WideName;
                 let mut all_told = !calls.is_empty();
                 for call in &calls {
                     let told = match by {
@@ -911,7 +911,7 @@ fn found(
                 any = true;
             }
             Some(Meaning::Chooses(_, by)) => {
-                chooses |= !by.is_system();
+                chooses |= !by.is_system() && by != By::WideName;
                 any = true;
             }
             Some(Meaning::Later) => offers_unnamed = true,
@@ -1367,8 +1367,8 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 fn candidates(object: &object::File, file: &File) -> BTreeMap<String, Vec<Known>> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    texts(object, file, |text, _| {
-        if text.len() > 48 || found.contains_key(text) {
+    texts(object, file, |text, address| {
+        if address.is_none() || text.len() > 48 || found.contains_key(text) {
             return;
         }
         let mut all = spelled(text);
