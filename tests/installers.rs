@@ -662,7 +662,11 @@ fn a_damaged_folder_does_not_hide_the_next_one() {
         ];
         let archive = seven(&all, &list.concat());
         is_reported("a.7z", &archive, "(folder 1)");
-        is_reported("a.7z", &archive, "(file 2)");
+        is_reported(
+            "a.7z",
+            &archive,
+            "2 times, such as in a.7z!/(file 1): is in a damaged folder",
+        );
         is_shown("a.7z", &archive, "a.7z!/(file 3)");
     }
 }
