@@ -27,8 +27,10 @@ them into a draft. Nothing is published until an owner publishes the draft.
 
    Check that `previous.txt` names the last published release. Keep it unchanged if
    you repeat a draft build. Commit both lists together in the last pull request
-   before publication. They do not change what is built. While GitHub returns 404
-   for the new download, the action tries only the previous list and checks its digest.
+   before publication. They do not change what is built. Only when GitHub returns 404
+   for both the new download and its release page does the action try the previous
+   list and check its digest. A missing asset on a published release, a failed
+   publication check or a digest mismatch stops the action.
 4. Once that is merged, start Release again with *draft*. It builds everything anew, stops
    if a single byte differs from the list, signs it, and checks its own signatures.
 5. An owner reads the [draft](https://github.com/oyzuai/cbom/releases) and publishes it,
