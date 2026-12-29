@@ -695,9 +695,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   library for it, is recognised only in native code, by the names of its
   functions or by its fixed tables. RC4 and X25519 have none.
 - Code sections can supply nearby fixed numbers through A32 MOVW and MOVT,
-  MIPS32 LUI and ORI, PowerPC32 LIS and ORI, and RISC-V LUI and ADDI or
-  RV64 ADDIW. The pairs must be adjacent except for a MIPS return with
-  an ORI delay slot. Thumb and arbitrary register flows are not followed.
+  MIPS32 LUI and ORI or ADDIU, PowerPC32 LIS and ORI or ADDIS and ADDI,
+  and RISC-V LUI and ADDI or RV64 ADDIW. The second part must be within
+  eight instructions. Only known independent writes, compressed stores
+  and the MIPS return delay slot are followed. Thumb and arbitrary
+  register flows are not read.
   Shared stream constants alone cannot distinguish ChaCha20 from Salsa20.
 - Of WebAssembly only names, fixed numbers and tables are told, and always that
   there can be more. A module in a script is found in base64, hex, a list of

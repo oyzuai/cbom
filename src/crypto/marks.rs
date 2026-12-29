@@ -911,8 +911,8 @@ enum Pair {
 }
 
 impl Pair {
-    // Decode only complete adjacent materializations, never carry register
-    // state across an unknown instruction or a section boundary.
+    // The caller charges for every byte of code. Only producers look ahead,
+    // by at most eight instructions, within the same section.
     fn read(self, code: &[u8], little: bool, each: &mut dyn FnMut(usize, u64)) {
         let word = |b: &[u8]| {
             let bytes = b.get(..4)?.try_into().ok()?;
@@ -937,20 +937,74 @@ impl Pair {
                 }
             }
             at += 4;
-            let Some(mut second) = word(&code[at..]) else {
-                break;
+            let reg = match self {
+                Self::Arm if first >> 20 == 0xe30 => first >> 12 & 15,
+                Self::Mips if first >> 21 == 0x1e0 => first >> 16 & 31,
+                Self::Power if first >> 26 == 15 => first >> 21 & 31,
+                Self::Riscv { .. } if first & 127 == 0x37 => first >> 7 & 31,
+                _ => continue,
             };
-            // Classic MIPS permits the OR in the return's one delay slot.
-            if matches!(self, Self::Mips) && second == 0x03e0_0008 {
-                let Some(slot) = word(&code[at + 4..]) else {
+            let mut next = at;
+            for i in 0..8 {
+                let Some(second) = word(&code[next..]) else {
                     break;
                 };
-                second = slot;
-            }
-            if let Some(number) = self.value(first, second) {
-                each(start, u64::from(number));
+                // Classic MIPS permits the low part in the return's one delay slot.
+                if matches!(self, Self::Mips) && second == 0x03e0_0008 && i < 7 {
+                    if let Some(number) =
+                        word(&code[next + 4..]).and_then(|slot| self.value(first, slot))
+                    {
+                        each(start, u64::from(number));
+                    }
+                    break;
+                }
+                if let Some(number) = self.value(first, second) {
+                    each(start, u64::from(number));
+                    break;
+                }
+                let Some(size) = self.independent(second, reg) else {
+                    break;
+                };
+                next += size;
             }
         }
+    }
+
+    // GCC and Clang schedule unrelated writes between the two parts. Stop on
+    // any branch, unknown effect or overwrite of the producer's destination.
+    fn independent(self, w: u32, reg: u32) -> Option<usize> {
+        let mut size = 4;
+        let dest = match self {
+            Self::Arm
+                if matches!(w >> 20, 0xe30 | 0xe34 | 0xe28 | 0xe24 | 0xe3a | 0xe3e)
+                    && w >> 12 & 15 != 15 =>
+            {
+                w >> 12 & 15
+            }
+            Self::Mips => match w >> 26 {
+                9 | 13 | 15 => w >> 16 & 31,
+                0 if matches!(w & 63, 0 | 33 | 37) => w >> 11 & 31,
+                _ => return None,
+            },
+            Self::Power => match w >> 26 {
+                14 | 15 | 32 => w >> 21 & 31,
+                21 | 24 => w >> 16 & 31,
+                31 if matches!(w >> 1 & 1023, 28 | 316 | 444) => w >> 16 & 31,
+                _ => return None,
+            },
+            Self::Riscv { .. } if w & 3 != 3 => {
+                size = 2;
+                match w & 0xe003 {
+                    0xc000 | 0xe000 | 0xc002 | 0xe002 => return Some(size), // stores
+                    0 if w & 0x1fe0 != 0 => 8 + (w >> 2 & 7),               // c.addi4spn
+                    0x8002 if w & 0x7c != 0 && w & 0x1000 == 0 => w >> 7 & 31, // c.mv
+                    _ => return None,
+                }
+            }
+            Self::Riscv { .. } if w & 0x707f == 0x13 || w & 127 == 0x37 => w >> 7 & 31,
+            _ => return None,
+        };
+        (dest != reg).then_some(size)
     }
 
     fn value(self, a: u32, b: u32) -> Option<u32> {
@@ -965,15 +1019,28 @@ impl Pair {
                 let half = |x: u32| (x >> 4 & 0xf000) | (x & 0xfff);
                 Some(half(a) | half(b) << 16)
             }
-            // MIPS32 LUI followed by ORI using the register just written.
+            // MIPS32 LUI followed by ORI or ADDIU using the register just written.
             Self::Mips
                 if a >> 21 == 0x1e0
-                    && b >> 26 == 0x0d
+                    && matches!(b >> 26, 9 | 13)
                     && a >> 16 & 31 != 0
                     && b >> 16 & 31 != 0
                     && a >> 16 & 31 == b >> 21 & 31 =>
             {
-                Some(a << 16 | b & 0xffff)
+                if b >> 26 == 9 {
+                    Some((a << 16).wrapping_add_signed(b as i16 as i32))
+                } else {
+                    Some(a << 16 | b & 0xffff)
+                }
+            }
+            // Power can add a constant offset in two signed steps.
+            Self::Power
+                if a >> 26 == 15
+                    && b >> 26 == 14
+                    && b >> 16 & 31 != 0
+                    && a >> 21 & 31 == b >> 16 & 31 =>
+            {
+                Some((a << 16).wrapping_add_signed(b as i16 as i32))
             }
             // Power ISA addis with RA=0 (lis), followed by ori.
             Self::Power
