@@ -19,7 +19,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$here/built
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-rm -rf "$out" && mkdir -p "$out"
+# build-aot.py builds these images with its own pinned toolchains.
+mkdir -p "$out"
+find "$out" -mindepth 1 -maxdepth 1 \
+  ! -name dotnet-aot-linux-x64-clean.zst \
+  ! -name dotnet-aot-linux-x64-planted.zst \
+  ! -name graal-aot-linux-x64-planted.zst \
+  -exec rm -rf -- {} +
 python3 -I "$here/aot-layouts.py"
 python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }

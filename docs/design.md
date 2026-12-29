@@ -663,9 +663,11 @@ refer to the named evidence in the table, rather than to application calls.
 - .NET Native AOT is identified by its runtime module header and section table.
   Known OpenSSL shims say which algorithm they provide in their function symbols
   or length-prefixed metadata names. These include digest and cipher selectors,
-  RSA, DSA, EC, ECDSA, ECDH, HMAC, HKDF, SP800-108 counter-mode HMAC, KMAC,
-  ML-DSA, SLH-DSA, ML-KEM and TLS. Other shims are reported as unread
-  unless they only handle data, diagnostics or resource lifetime.
+  RSA, DSA, EC, ECDSA, ECDH, HMAC, HKDF, SP800-108 counter-mode HMAC,
+  ML-DSA, SLH-DSA, TLS and the SHA-1 X.509 thumbprint. The reader reports generic
+  EVP MAC and KEM shims as unread because it cannot recover their algorithm
+  selector, key or managed binding. Other shims are reported as unread unless
+  they only handle data, diagnostics or resource lifetime.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
   On Windows, a CNG import can name an algorithm
   when the native reader recovers the argument, or when the image also retains

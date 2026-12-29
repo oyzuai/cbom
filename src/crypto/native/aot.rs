@@ -7,7 +7,7 @@ use super::{
 use crate::{
     contains,
     crypto::algorithms::{hash, hmac, named, tls, Algorithm},
-    mark, turned, Look, SPENT,
+    mark, turned, Budget, Look, SPENT,
 };
 use aho_corasick::AhoCorasick;
 use flate2::bufread::GzDecoder;
@@ -53,6 +53,11 @@ fn identify(object: &object::File, file: &File) -> Result<Runtimes, &'static str
     {
         return Ok(runtimes);
     }
+    let budget = Budget::of(file.bytes.len().saturating_mul(3).saturating_add(4096));
+    let file = &File {
+        budget: &budget,
+        ..*file
+    };
     let (mut version, mut platform) = (false, false);
     for segment in object.segments() {
         file.budget.spend(32).ok_or(SPENT)?;
@@ -244,17 +249,8 @@ fn read_dotnet(
     if !names.bcrypt_open {
         return Ok(());
     }
-    if dotnet.is_unsure {
-        for segment in object.segments() {
-            file.budget.spend(32).ok_or(SPENT)?;
-            if let Ok(bytes) = segment.data() {
-                cng(file, bytes, found)?;
-            }
-        }
-        return Ok(());
-    }
     let mut bytes = None;
-    if let Some(region) = dotnet.frozen {
+    if let Some(region) = dotnet.frozen.filter(|_| !dotnet.is_unsure) {
         if let Ok(size) = usize::try_from(region.end - region.start) {
             bytes = data_at(object, file, region.start, size)?;
         }
@@ -356,19 +352,7 @@ fn shim(suffix: &str) -> Option<Algorithm> {
         | "SlhDsaSignPure"
         | "SlhDsaVerifyPreEncoded"
         | "SlhDsaVerifyPure" => return named("SLH-DSA"),
-        // EVP is generic. The managed interop selects ML-KEM and KMAC.
-        "EvpKemAvailable"
-        | "EvpKemDecapsulate"
-        | "EvpKemEncapsulate"
-        | "EvpKemExportDecapsulationKey"
-        | "EvpKemExportEncapsulationKey"
-        | "EvpKemExportPrivateSeed"
-        | "EvpKemGeneratePkey"
-        | "EvpKemGetPalId" => {
-            return named("ML-KEM");
-        }
-        "EvpMacCurrent" | "EvpMacFetch" | "EvpMacFinal" | "EvpMacInit" | "EvpMacOneShot"
-        | "EvpMacReset" | "EvpMacUpdate" => return named("KMAC"),
+        "GetX509Thumbprint" => return hash("SHA-1"),
         "Pbkdf2" => return named("PBKDF2"),
         "EvpPKeyCreateRsa" | "RsaDecrypt" | "RsaEncrypt" | "RsaGenerateKey" | "RsaSignHash"
         | "RsaVerifyHash" => return named("RSA"),
@@ -496,8 +480,10 @@ fn support_shim(suffix: &str) -> bool {
                 .filter(|line| !line.is_empty() && !line.starts_with('#'))
                 .collect()
         });
-        return !matches!(suffix, "X509VerifyCert" | "X509ChainVerifyOcsp")
-            && EXPORTS.contains(suffix);
+        return !matches!(
+            suffix,
+            "GetX509Thumbprint" | "X509VerifyCert" | "X509ChainVerifyOcsp"
+        ) && EXPORTS.contains(suffix);
     }
     matches!(
         suffix,
