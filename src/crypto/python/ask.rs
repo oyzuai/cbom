@@ -901,15 +901,21 @@ impl Asker<'_, '_> {
             matches!(pass, Pass::Name(name)
                 if matches!(self.program.names.text(*name), "stdin" | "input"))
         });
-        let commands = self.program.commands((self.module, number), takes);
-        let settings = self.program.environment((self.module, number), takes);
-        self.set(&settings);
-        for command in commands {
-            match command {
-                Some(command) => self.started(Some(command), is_fed, &[]),
-                None => self.missed(COMMANDS),
+        let commands = super::time_resolution("prepare-commands", || {
+            self.program.commands((self.module, number), takes)
+        });
+        let settings = super::time_resolution("prepare-environment", || {
+            self.program.environment((self.module, number), takes)
+        });
+        super::time_resolution("read-environment", || self.set(&settings));
+        super::time_resolution("read-commands", || {
+            for command in commands {
+                match command {
+                    Some(command) => self.started(Some(command), is_fed, &[]),
+                    None => self.missed(COMMANDS),
+                }
             }
-        }
+        });
     }
 
     /// Settings for the programs that this one starts, or for itself.

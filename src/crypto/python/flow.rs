@@ -681,7 +681,9 @@ impl<'p> Program<'p> {
                     }
                 }
             }
-            Node::Join(from, count) => self.join(module, here.part(from, count), out),
+            Node::Join(from, count) => super::time_resolution("join-values", || {
+                self.join(module, here.part(from, count), out)
+            }),
             Node::Percent(template, value) => {
                 let terms = self.terms(module, template);
                 if let [Term::Text(text)] = terms.as_slice() {
