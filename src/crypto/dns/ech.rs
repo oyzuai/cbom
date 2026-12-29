@@ -60,7 +60,7 @@ pub(super) fn read(
             continue;
         }
         let decoded;
-        let payload = if wire && list(&bytes).is_some() {
+        let payload = if wire {
             Some(bytes.as_slice())
         } else if base64_digits(bytes.iter().copied()) {
             decoded = material::base64(&bytes);
@@ -99,6 +99,9 @@ pub(super) fn read(
                     missed(into, file, line, UNREAD);
                 }
                 for algorithm in algorithms.into_iter().flatten() {
+                    found(into, file, line, &label, algorithm);
+                }
+                if let Some(algorithm) = kem_kdf(kem) {
                     found(into, file, line, &label, algorithm);
                 }
             } else {
@@ -229,6 +232,16 @@ fn kdf_algorithm(code: u16) -> Option<Algorithm> {
         _ => return None,
     };
     named("HKDF").map(|algorithm| algorithm.with(Some(hash)))
+}
+
+fn kem_kdf(code: u16) -> Option<Algorithm> {
+    match code {
+        0x0010 | 0x0013 | 0x0016 | 0x0020 | 0x0022 => kdf_algorithm(1),
+        0x0011 | 0x0014 => kdf_algorithm(2),
+        0x0012 | 0x0015 | 0x0021 => kdf_algorithm(3),
+        0x0050 | 0x0051 | 0x647a => named("SHA3-256"),
+        _ => None,
+    }
 }
 
 fn aead_algorithm(code: u16) -> Option<Algorithm> {
