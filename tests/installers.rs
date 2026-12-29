@@ -670,6 +670,35 @@ fn a_damaged_folder_does_not_hide_the_next_one() {
             "2 times, such as in a.7z!/(file 1): is in a damaged folder",
         );
         is_shown("a.7z", &archive, "a.7z!/(file 3)");
+
+        // Also force the inner archive to be read by replaying the outer
+        // decoder. A failure must leave it positioned for the next folder.
+        use oyzu_cbom::{
+            crypto::Cryptography,
+            walk::{self, Limits},
+        };
+        let packed = one(&[3, 4, 1, 8], &deflated(&archive), archive.len() as u64);
+        let limits = Limits {
+            file: CERTIFICATE.len() as u64,
+            ..Limits::default()
+        };
+        assert!(packed.len() < CERTIFICATE.len() && CERTIFICATE.len() < archive.len());
+        let answer = walk::bytes(
+            &packed,
+            "outer.7z",
+            &mut [&mut Cryptography::new([])],
+            limits,
+        );
+        assert!(
+            unread(&answer).contains("(folder 1): is damaged"),
+            "{answer}"
+        );
+        assert!(
+            answer["findings"]
+                .to_string()
+                .contains("outer.7z!/(file without a name)!/(file 3)"),
+            "{answer}"
+        );
     }
 }
 
@@ -1027,8 +1056,7 @@ fn authenticode(length: usize) -> Vec<u8> {
 
 #[test]
 fn windows_signatures_list_certificates_and_algorithms() {
-    let exe = |signature: &[u8]| {
-        let mut bytes = program();
+    let sign = |mut bytes: Vec<u8>, signature: &[u8]| {
         let start = u32::from_le_bytes(*bytes[60..].first_chunk().unwrap()) as usize;
         let at = start + 24 + if bytes[start + 25] == 2 { 144 } else { 128 };
         let length = signature.len() + 8;
@@ -1041,6 +1069,29 @@ fn windows_signatures_list_certificates_and_algorithms() {
         bytes.resize(bytes.len() + length.next_multiple_of(8) - length, 0);
         bytes
     };
+    // A self-extracting program can carry both an archive and a signature.
+    // Only a separate, unexplained trailer should cause an attachment report.
+    let archive = one(
+        &[3, 4, 1, 8],
+        &deflated(CERTIFICATE),
+        CERTIFICATE.len() as u64,
+    );
+    let mut installer = [program(), archive].concat();
+    installer.resize(installer.len().next_multiple_of(8), 0);
+    let mut installer = sign(installer, &authenticode(64));
+    let answer = scan("a.exe", &installer);
+    let findings = answer["findings"].to_string();
+    assert!(findings.contains("Authenticode file digest"), "{answer}");
+    assert!(
+        findings.contains("a.exe!/(file without a name)"),
+        "{answer}"
+    );
+    let reason = "unknown attachment behind the program";
+    assert!(!unread(&answer).contains(reason), "{answer}");
+    installer.extend(b"trailing data");
+    is_reported("a.exe", &installer, reason);
+
+    let exe = |signature: &[u8]| sign(program(), signature);
     let msi = |signature: &[u8]| ole(&[("\u{5}DigitalSignature", signature)]);
     for (name, make) in [
         ("a.exe", &exe as &dyn Fn(&[u8]) -> Vec<u8>),

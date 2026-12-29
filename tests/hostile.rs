@@ -3354,6 +3354,36 @@ fn a_tar_shows_extended_attributes_of_files_and_folders() {
         assert!(findings.contains(r#""kind":"certificate""#), "{answer}");
         assert!(findings.contains("in/a (attribute user.cert)"), "{answer}");
     }
+    // Percent decoding precedes display escaping. A literal escape sequence
+    // and the corresponding invisible code point are still distinct names.
+    let header = [
+        line("LIBARCHIVE.xattr.user%2E%E2%80%AE", "a=bad"),
+        line("LIBARCHIVE.xattr.user%2E%5Cu{202e}", "a=bad"),
+    ]
+    .concat();
+    let bytes = tar(&[("x", b'x', &header), ("file", b'0', b"")]);
+    let mut detector = Cryptography::new([]).tracking_paths();
+    let mut answer = walk::bytes(&bytes, "a.tar", &mut [&mut detector], Limits::default());
+    answer["unread_paths"] = detector.unread_paths();
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "a.tar",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let encoded = String::from_utf8(cyclonedx::encode(&bill).unwrap()).unwrap();
+    assert!(!encoded.contains('\u{202e}'));
+    let decoded: Value = serde_json::from_str(&encoded).unwrap();
+    let paths = decoded["components"][0]["properties"].as_array().unwrap();
+    for key in ["user.\u{202e}", r"user.\u{202e}"] {
+        let path = format!("a.tar!/file (attribute {key})");
+        assert!(
+            paths
+                .iter()
+                .any(|v| v["name"] == "oyzu-cbom:unread-path" && v["value"] == path),
+            "{encoded}"
+        );
+    }
     let header = [
         line("SCHILY.xattr.security.ima", "\x03\0\n="),
         line("LIBARCHIVE.xattr.security.evm", "BQ=="),
