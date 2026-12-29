@@ -2375,9 +2375,20 @@ impl<'a, 'b> Reading<'a, 'b> {
                     .is_some_and(|class| is_pbkdf2(class))
     }
 
-    fn password_receiver(of: &Member<'a>, flow: &Flow<'a>, call: &Call<'a>) -> Option<Source<'a>> {
+    fn password_receiver(
+        &self,
+        of: &Member<'a>,
+        flow: &Flow<'a>,
+        call: &Call<'a>,
+    ) -> Option<Source<'a>> {
         match call.arguments.first()? {
-            Value::One(receiver @ Source::Made(at)) if !flow.calls.contains_key(at) => {
+            Value::One(receiver @ Source::Made(at))
+                if flow.calls.get(at).is_none_or(|made| {
+                    password::pbkdf2_preset(made.name).is_some()
+                        && password::encoder(&self.original(made.owner))
+                            == Some(password::Encoder::Pbkdf2)
+                }) =>
+            {
                 Some(*receiver)
             }
             Value::One(Source::Parameter(0)) if of.name == "<init>" => Some(Source::Parameter(0)),
@@ -2407,7 +2418,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 if budget.spend(flow.calls.len()).is_none()
                     || flow.calls.values().any(|call| {
                         self.sets_password_prf(call.owner, call.name)
-                            && Self::password_receiver(method, &flow, call).is_none()
+                            && self.password_receiver(method, &flow, call).is_none()
                     })
                 {
                     return true;
@@ -2479,7 +2490,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 }
             }
             if self.sets_password_prf(call.owner, call.name) {
-                if let Some(receiver) = Self::password_receiver(of, flow, call) {
+                if let Some(receiver) = self.password_receiver(of, flow, call) {
                     prf_receivers.insert(receiver);
                 } else {
                     open_prf = true;
@@ -2578,14 +2589,17 @@ impl<'a, 'b> Reading<'a, 'b> {
                     continue;
                 }
                 let mutable_prf = encoder == password::Encoder::Pbkdf2
-                    && called == "<init>"
                     && (open_prf
                         || self.class_changes_password_prf()
-                        || call.arguments.first().is_some_and(|value| match value {
-                            Value::One(Source::Parameter(0)) => true,
-                            Value::One(receiver) => prf_receivers.contains(receiver),
-                            _ => false,
-                        }));
+                        || if called == "<init>" {
+                            call.arguments.first().is_some_and(|value| match value {
+                                Value::One(Source::Parameter(0)) => true,
+                                Value::One(receiver) => prf_receivers.contains(receiver),
+                                _ => false,
+                            })
+                        } else {
+                            prf_receivers.contains(&Source::Made(*at))
+                        });
                 encoder.reads(
                     into,
                     called,

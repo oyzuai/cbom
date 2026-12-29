@@ -54,6 +54,14 @@ pub(super) fn encoder(owner: &str) -> Option<Encoder> {
     }
 }
 
+pub(super) fn pbkdf2_preset(method: &str) -> Option<(&'static str, u64)> {
+    match method {
+        "defaultsForSpringSecurity_v5_5" => Some(("SHA-1", 185000)),
+        "defaultsForSpringSecurity_v5_8" => Some(("SHA-256", 310000)),
+        _ => None,
+    }
+}
+
 const API: &str = "https://docs.spring.io/spring-security/site/docs/6.4.2/api/index-all.html";
 const BCRYPT_API: &str = "https://docs.spring.io/spring-security/site/docs/6.4.2/api/org/springframework/security/crypto/bcrypt/BCryptPasswordEncoder.html";
 fn version(owner: &str) -> bool {
@@ -210,20 +218,19 @@ impl Encoder {
             (Self::Pbkdf2, "<init>", 3) => (None, iterations(number(1))),
             (Self::Pbkdf2, "<init>", 4) => {
                 let last = argument(3);
-                let digest = if mutable_prf {
-                    None
-                } else if last.integer || last.number.is_some() {
+                let digest = if last.integer || last.number.is_some() {
                     Some("SHA-1")
                 } else {
                     last.digest
                 };
                 (digest, iterations(number(2)))
             }
-            (Self::Pbkdf2, "defaultsForSpringSecurity_v5_5", 0) => {
-                (Some("SHA-1"), iterations(default(185000)))
-            }
-            (Self::Pbkdf2, "defaultsForSpringSecurity_v5_8", 0) => {
-                (Some("SHA-256"), iterations(default(310000)))
+            (Self::Pbkdf2, preset, 0) => {
+                let Some((digest, rounds)) = pbkdf2_preset(preset) else {
+                    self.unrecognized(into, at);
+                    return;
+                };
+                (Some(digest), iterations(default(rounds)))
             }
             (Self::Scrypt, "<init>", 0) => (
                 None,
@@ -252,6 +259,7 @@ impl Encoder {
                 return;
             }
         };
+        let digest = if mutable_prf { None } else { digest };
         into.found_with_work(self.algorithm().with(digest), None, at, work);
     }
 }

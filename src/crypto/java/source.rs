@@ -1590,7 +1590,9 @@ impl<'a> Follower<'a> {
                     || path == "java/lang/String"
                     || program.name(name) == "getInstance"
                     || is_builder(path) && program.name(name) == "append"
-                    || is_key_builder(path) && program.name(name).starts_with("set");
+                    || is_key_builder(path) && program.name(name).starts_with("set")
+                    || password::encoder(path) == Some(password::Encoder::Pbkdf2)
+                        && password::pbkdf2_preset(program.name(name)).is_some();
                 if let Some(class) = libraries::returns(path, program.name(name)) {
                     Kind::Of(program.number(&class), 0)
                 } else if let Some(class) = made_by(path, program.name(name)) {
@@ -3295,7 +3297,6 @@ impl<'a> Follower<'a> {
                         })
                         .collect();
                     let mutable_prf = encoder == password::Encoder::Pbkdf2
-                        && called == "<init>"
                         && self.password_prf_can_change(&mut into.java.program, file, call);
                     encoder.reads(
                         into,
@@ -4680,7 +4681,17 @@ impl<'a> Follower<'a> {
                     };
                     match receiver {
                         Node::Call(made) => {
-                            unit.calls[made as usize].made?;
+                            let creation = &unit.calls[made as usize];
+                            if creation.made.is_none()
+                                && !matches!(
+                                    self.target(program, &self.known[file], file, made),
+                                    Target::Outside(owner)
+                                        if password::encoder(program.name(owner)) == Some(password::Encoder::Pbkdf2)
+                                            && password::pbkdf2_preset(program.name(self.own_name(program, file, made, owner))).is_some()
+                                )
+                            {
+                                return None;
+                            }
                             setters.calls.insert(made);
                         }
                         Node::This => {
