@@ -2149,6 +2149,22 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - WireGuard configuration with both `[Interface]` and `[Peer]` identifies\n\
+         \x20 the fixed X25519, ChaCha20-Poly1305 and BLAKE2s suite\n\
+         \x20 ([WireGuard protocol](https://www.wireguard.com/protocol/)).\n\
+         - [OpenVPN 2.6](https://openvpn.net/community-docs/community-articles/openvpn-2-6-manual.html)\n\
+         \x20 profiles (`.ovpn`, OpenVPN `.conf` and distinctive options in plain\n\
+         \x20 `.conf`) report cipher, data-ciphers, data-ciphers-fallback, auth,\n\
+         \x20 tls-version-min, tls-cipher, tls-ciphersuites, dh and ecdh-curve.\n\
+         \x20 List positions start at 1, including the 2.4 name `ncp-ciphers`.\n\
+         \x20 Optional entries are candidates. No negotiation or defaults are inferred.\n\
+         \x20 Embedded certificates and keys use the existing material reader.\n\
+         - [MIT Kerberos 1.21](https://web.mit.edu/kerberos/krb5-1.21/doc/admin/conf_files/krb5_conf.html)\n\
+         \x20 settings in `krb5.conf` and `kdc.conf` cover explicit AES, RC4 and\n\
+         \x20 triple-DES encryption types in default ticket, permitted and supported\n\
+         \x20 lists. Salt types and MAC truncation are outside this inventory.\n\
+         \x20 Enabling `allow_weak_crypto` permits choices without selecting any,\n\
+         \x20 so the report explains this limit. Includes are not followed.\n\
          - Groovy's `md5`, `sha256` and `digest` extensions are followed on known text or byte\n\
          \x20 arrays. An unknown receiver or an argument chosen at run time can leave the call open.\n\
          - Groovy 2.5 and 3 legacy call-site arrays are reported when they name a recognizable\n\
