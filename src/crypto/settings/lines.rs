@@ -670,23 +670,40 @@ pub(super) fn variables(value: &str) -> String {
     out
 }
 
-/// `sshd_config` and `ssh_config`.
-pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
-    let mut is_first = true;
-    for (line, row) in (1..).zip(text.lines()) {
+fn ssh_rows(text: &str) -> impl Iterator<Item = (u32, &str, &str)> {
+    (1..).zip(text.lines()).filter_map(|(line, row)| {
         let row = row.trim();
         if row.is_empty() || row.starts_with('#') {
-            continue;
+            return None;
         }
         let end = row.find([' ', '\t', '=']).unwrap_or(row.len());
         let (name, value) = row.split_at(end);
-        if is_first || name.eq_ignore_ascii_case("KexAlgorithms") {
-            // Whatever it sets, it is for this.
-            reader.found(ssh(), None, name, line, Evidence::Config);
-            is_first = false;
-        }
         let value = value.trim_start_matches([' ', '\t', '=']);
-        let value = uncommented(value).trim().trim_matches('"');
+        Some((line, name, uncommented(value).trim().trim_matches('"')))
+    })
+}
+
+/// `sshd_config` and `ssh_config`.
+pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
+    // Look ahead for the first unconditional list, which also covers earlier lines.
+    let global = if reader.file.budget.spend(text.len()).is_some() {
+        ssh_rows(text)
+            .take_while(|(_, name, _)| {
+                !["Host", "Match", "Include"]
+                    .iter()
+                    .any(|word| word.eq_ignore_ascii_case(name))
+            })
+            .find(|(_, name, _)| name.eq_ignore_ascii_case("KexAlgorithms"))
+            .map(|(line, name, value)| {
+                (line, ssh_list(reader, name, value, line, Evidence::Config))
+            })
+    } else {
+        reader.missed("", 0, TOO_MUCH);
+        None
+    };
+    let mut is_first = true;
+    for (line, name, value) in ssh_rows(text) {
+        let covered = global.is_some_and(|(_, complete)| complete);
         match &*low(name) {
             "ciphers"
             | "macs"
@@ -699,7 +716,22 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
             | "pubkeyacceptedkeytypes"
             | "casignaturealgorithms"
             | "gssapikexalgorithms" => {
-                ssh_list(reader, name, value, line, Evidence::Config);
+                let listed = match global {
+                    Some((at, complete)) if at == line => complete,
+                    _ => ssh_list(reader, name, value, line, Evidence::Config),
+                };
+                let known = if name.eq_ignore_ascii_case("KexAlgorithms") {
+                    listed
+                } else {
+                    covered
+                };
+                reader.found(
+                    ssh(),
+                    known.then_some("key-exchange"),
+                    name,
+                    line,
+                    Evidence::Config,
+                );
             }
             "fingerprinthash" => match super::names::algorithms(value) {
                 Some(hash) => reader.set(&hash, name, line),
@@ -714,6 +746,16 @@ pub(super) fn ssh_settings(reader: &mut Reader, text: &str) {
             _ if names_any(name) => reader.missed(name, line, UNKNOWN),
             _ => {}
         }
+        if is_first && !name.eq_ignore_ascii_case("KexAlgorithms") {
+            reader.found(
+                ssh(),
+                covered.then_some("key-exchange"),
+                name,
+                line,
+                Evidence::Config,
+            );
+        }
+        is_first = false;
     }
 }
 

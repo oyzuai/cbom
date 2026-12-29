@@ -22,7 +22,7 @@ struct Options {
     check: bool,
     rules: Option<PathBuf>,
     show: Option<PathBuf>,
-    as_of: Option<Date>,
+    as_of: Option<Result<Date, String>>,
     date_from_today: bool,
     strict: bool,
     paths: Vec<PathBuf>,
@@ -161,11 +161,12 @@ fn options() -> Result<Option<Options>, String> {
                     .and_then(|date| date.to_str())
                     .ok_or("--as-of takes a date in YYYY-MM-DD form")?;
                 options.date_from_today = date == "today";
-                options.as_of = Some(if options.date_from_today {
-                    Date::today().map_err(|error| format!("--as-of: {error}"))?
+                let date = if options.date_from_today {
+                    Date::today()
                 } else {
-                    date.parse().map_err(|error| format!("--as-of: {error}"))?
-                });
+                    date.parse()
+                };
+                options.as_of = Some(date.map_err(|error| format!("--as-of: {error}")));
             }
             Some("--strict") if !diff => options.strict = true,
             Some("--output" | "-o") => {
@@ -191,6 +192,13 @@ fn options() -> Result<Option<Options>, String> {
             }
             _ => options.paths.push(argument.into()),
         }
+    }
+    if let Some(Err(error)) = options
+        .as_of
+        .as_ref()
+        .filter(|_| options.format != Some(Format::Reports))
+    {
+        return Err(error.clone());
     }
     if options.show.is_some() {
         if !options.check
@@ -307,14 +315,15 @@ fn run(options: &Options) -> Result<u8, String> {
     let rules = options
         .rules
         .as_deref()
-        .map(Rules::load)
-        .transpose()
-        .map(|rules| {
-            rules.map(|rules| match options.as_of {
+        .map(|path| -> Result<_, String> {
+            let date = options.as_of.clone().transpose()?;
+            let rules = Rules::load(path)?;
+            Ok(match date {
                 Some(date) if options.date_from_today => rules.as_of_today(date),
                 date => rules.as_of(date),
             })
-        });
+        })
+        .transpose();
     if options.check {
         let rules = rules?.ok_or("check requires --rules")?;
         let report = rules.check(&options.paths[0], options.strict)?;

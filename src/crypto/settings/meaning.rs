@@ -7,7 +7,7 @@
 
 use super::{
     super::{
-        algorithms::{curve, size, ssh, tls, Algorithm},
+        algorithms::{curve, size, tls, Algorithm},
         checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, TlsVersions, WorkParameters, WorkValue,
         NO_SETTINGS,
@@ -2383,7 +2383,7 @@ pub(super) fn ssh_list(
     line: u32,
     how: Evidence,
 ) -> bool {
-    reader.found(ssh(), None, name, line, how);
+    let exchange = name.eq_ignore_ascii_case("KexAlgorithms");
     let mut records_exchange = false;
     if value.starts_with('-') {
         // It leaves the rest of the program's own list.
@@ -2397,13 +2397,23 @@ pub(super) fn ssh_list(
     for word in value.trim_start_matches(['+', '^']).split([',', ' ']) {
         match word {
             "" => {}
-            _ if word.starts_with('!') => {}
+            _ if word.starts_with('!') => {
+                complete = false;
+                if exchange {
+                    reader.missed(name, line, LEFT);
+                }
+            }
             _ if word.contains('*') => {
                 complete = false;
                 reader.missed(name, line, LEFT);
             }
             _ => match names::ssh_any(word) {
-                Some(algorithms) => {
+                Some(algorithms)
+                    if !exchange
+                        || algorithms
+                            .iter()
+                            .any(|algorithm| algorithm.primitive == Some("key-agree")) =>
+                {
                     for algorithm in algorithms {
                         let kex = (algorithm.primitive == Some("key-agree")).then_some(
                             if names::ssh_hybrid(word) {
@@ -2416,16 +2426,12 @@ pub(super) fn ssh_list(
                         reader.found(algorithm, kex, name, line, how);
                     }
                 }
-                None => {
+                _ => {
                     complete = false;
                     reader.missed(name, line, reason(word));
                 }
             },
         }
     }
-    let named = records_exchange && complete && low(name).ends_with("kexalgorithms");
-    if named {
-        reader.found(ssh(), Some("key-exchange"), name, line, how);
-    }
-    named
+    records_exchange && complete && exchange
 }

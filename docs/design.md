@@ -1249,9 +1249,12 @@ digest. These are the forms the readers can follow:
 At an OpenSSH key-exchange list, recognized hybrids mark their classical
 component at the occurrence. A standalone offer keeps its own evidence
 even when it shares an asset and line with a hybrid. Explicit TLS group
-settings retain a fact when every choice is a recognized classical group
-in scope. Defaults, modifications to defaults, mixed lists and unresolved
-entries leave the transition answer open.
+settings record whether the complete list is classical-only. Defaults
+and unresolved entries leave the transition answer open. A complete
+mixed list also leaves the answer open because the negotiated group is
+unknown. An unconditional SSH key-exchange list supplies context for the
+other findings in the same configuration file. A command-line list
+supplies context for its SSH invocation.
 
 When a CBOM carries an aggregate list of allowed TLS groups and separate
 group findings, the gate joins their configuration occurrences by location,

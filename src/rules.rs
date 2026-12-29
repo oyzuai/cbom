@@ -22,8 +22,8 @@ const WORK: usize =
     MAX_RULES.saturating_mul(cyclonedx::DOCUMENT_BYTES + 256 * cyclonedx::DOCUMENT_TOKENS);
 const EXAMPLES: usize = 5;
 const GROUPS_SHOWN: usize = 64;
-const OPEN_USE: u16 = 1 << 15;
-const KEY_DERIVATION: u16 = 1 << 14;
+const OPEN_USE: u32 = 1 << 31;
+const KEY_DERIVATION: u32 = 1 << 30;
 const MODES: &[&str] = &[
     "cbc", "ccm", "cfb", "ctr", "cts", "eax", "ecb", "gcm", "gcm-siv", "ocb", "ofb", "siv", "xts",
 ];
@@ -633,7 +633,7 @@ struct Asset<'a> {
     bits: Option<u32>,
     level: Option<u64>,
     reported_version: Option<u8>,
-    functions: u16,
+    functions: u32,
     rsa_signature: bool,
     protocol: Option<bool>,
     combined: bool,
@@ -641,7 +641,7 @@ struct Asset<'a> {
     hpke_ecdh: Option<bool>,
 }
 
-fn functions(list: &Value) -> u16 {
+fn functions(list: &Value) -> u32 {
     list.as_array().into_iter().flatten().fold(0, |mask, word| {
         let bit = match word.as_str() {
             Some("keyderive") => KEY_DERIVATION,
@@ -929,7 +929,7 @@ struct Place<'a> {
     ships: Option<&'a str>,
     check: Option<&'a str>,
     password: bool,
-    uses: Option<u16>,
+    uses: Option<u32>,
     versions: TlsVersions,
     offer: Option<TlsOffer>,
     tls_rule_applies: bool,
@@ -941,15 +941,14 @@ const SHIPS_FIELD: u8 = 1 << 2;
 const CHECK_FIELD: u8 = 1 << 3;
 
 impl<'a> Place<'a> {
-    fn for_asset(component: &'a Value, asset: &Asset<'_>) -> Self {
+    fn for_asset(component: &'a Value, asset: &Asset<'_>, check: Option<&'a str>) -> Self {
         if asset.combined {
             return Self::default();
         }
         Self {
             evidence: only(properties(component, "oyzu-cbom:evidence")),
             ships: only(properties(component, "oyzu-cbom:ships")),
-            check: only(properties(component, "oyzu-cbom:certificate-check"))
-                .filter(|word| !matches!(*word, "off" | "hostname-off")),
+            check,
             uses: Some(asset.functions),
             ..Self::default()
         }
@@ -1124,7 +1123,7 @@ impl Rule {
                 if protocol {
                     asset.algorithm.map(|item| item.name == "TLS")
                 } else {
-                    Some(false)
+                    (self.tls_classical_groups.is_none() || asset.name.is_some()).then_some(false)
                 }
             })));
         }
@@ -1875,9 +1874,10 @@ struct OfferSite {
     set: usize,
     groups: u32,
     classical: Option<bool>,
+    complete: bool,
 }
 
-fn tls_list_fact(uses: u16) -> Option<bool> {
+fn tls_list_fact(uses: u32) -> Option<bool> {
     match (
         uses & crypto::use_bit("tls-classical-groups") != 0,
         uses & crypto::use_bit("tls-other-groups") != 0,
@@ -2002,14 +2002,20 @@ impl<'a> OfferIndex<'a> {
                 }
                 if let Some(key) = offer_key(place).filter(|_| index.sites.len() < OFFER_PLACES) {
                     spend(key.2.len() + key.3.len())?;
-                    let classical = facts
+                    let uses = facts
                         .get(&(position as u64))
                         .filter(|facts| !facts.invalid)
-                        .and_then(|facts| tls_list_fact(facts.uses?));
+                        .and_then(|facts| facts.uses)
+                        .unwrap_or(0);
+                    let classical = tls_list_fact(uses);
+                    let complete = classical == Some(true)
+                        || classical == Some(false)
+                            && uses & crypto::use_bit("tls-groups-complete") != 0;
                     let site = OfferSite {
                         set: id,
                         groups: 0,
                         classical,
+                        complete,
                     };
                     if let Some(previous) = index.sites.insert(key, site) {
                         if previous.set != id {
@@ -2332,7 +2338,7 @@ impl<'a> OfferIndex<'a> {
                 || set.named != set.allowed
                 || set.allowed & self.unplaced != 0
                 || groups == 0
-                || site.classical.is_none() && self.coverage_open(set, *key)
+                || !site.complete && self.coverage_open(set, *key)
             {
                 return Some(TlsOffer::Open);
             }
@@ -2634,7 +2640,8 @@ impl Evaluation<'_> {
                             .collect(),
                     )
                 });
-            let mut asset_place = Place::for_asset(component, &asset);
+            let mut asset_place =
+                Place::for_asset(component, &asset, check.filter(|_| aggregate.is_none()));
             if places.is_empty() {
                 asset_place.offer = offers.at(tls_offer, group, &Value::Null, asset_place.evidence);
                 self.observe(&asset, &asset_place, fallback)?;

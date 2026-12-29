@@ -195,8 +195,9 @@ unknown, even if the CBOM lists each group as a separate finding. When
 those findings cannot be joined to the setting by occurrence, the
 answer explains that the association is unknown. An independent
 program call still gets its own answer.
-Recorded list facts apply at their own setting. When those facts are
-absent, the gate uses coverage notes that could refer to that setting.
+A recorded complete list applies only at its own setting. When
+completeness is unknown, the gate uses coverage notes that could refer
+to that setting. A list read only in part leaves the answer unknown.
 A single located note applies at its own place. A note with several
 occurrences may have a wider scope than its example.
 A custom ECDH or FFDH family rule can match an offered classical group
@@ -214,8 +215,14 @@ In an SSH list, a standalone
 `curve25519-sha256` entry is evaluated separately from the classical
 component of a hybrid on the same line.
 An SSH finding without an identified key-exchange list leaves the
-key-agreement rules open. An explicit list supplies its own algorithm
-findings. A generic HPKE finding leaves the ECDH choice open. A recorded
+key-agreement rules open. A complete global `KexAlgorithms` list also
+answers for the other settings in that file. A list inside a `Host` or
+`Match` block cannot answer for other blocks. A complete
+`ssh -o KexAlgorithms=…` list answers for that call, including its cipher
+and MAC options. A list that changes the defaults or contains an
+unresolved name leaves the key-exchange choice open.
+
+A generic HPKE finding leaves the ECDH choice open. A recorded
 post-quantum or hybrid choice is outside the standalone ECDH rule.
 Public-key transition rows leave key derivation, message authentication
 and hashes outside their scope. Digest rules still evaluate each hash

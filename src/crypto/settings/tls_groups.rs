@@ -2,7 +2,7 @@
 
 use super::{
     super::{
-        algorithms::{ffdhe, named, Algorithm},
+        algorithms::{ffdhe, named, tls, Algorithm},
         Evidence,
     },
     meaning::{is_open, Reader, CHOSEN, LEFT, MAX_VALUE, TOO_MUCH, UNKNOWN},
@@ -177,6 +177,7 @@ fn read_offers(
         return false;
     }
     let mut allowed = BTreeSet::new();
+    let mut complete = true;
     let words = value
         .split(|c: char| {
             matches!(c, ':' | '/') || !openssl && (c == ',' || c.is_ascii_whitespace())
@@ -215,11 +216,13 @@ fn read_offers(
                     reader.missed(shown, line, UNKNOWN);
                     return false;
                 }
+                complete = false;
                 reader.missed(shown, line, LEFT);
                 continue;
             }
             word = name;
         } else if word.starts_with(['?', '*', '+', '-']) {
+            complete = false;
             reader.missed(shown, line, UNKNOWN);
             continue;
         }
@@ -238,15 +241,36 @@ fn read_offers(
             None if !openssl
                 && (word.eq_ignore_ascii_case("auto") || word.eq_ignore_ascii_case("default")) =>
             {
+                complete = false;
                 reader.missed(shown, line, LEFT);
             }
             None => {
+                complete = false;
                 reader.missed(shown, line, if is_open(word) { CHOSEN } else { UNKNOWN });
                 if openssl && !optional {
                     return false;
                 }
             }
         }
+    }
+    if is_selected && complete && !allowed.is_empty() {
+        let classical = allowed.iter().all(|group| {
+            agreement(group)
+                .is_some_and(|algorithm| matches!(algorithm.family, Some("ECDH" | "FFDH")))
+        });
+        let kind = if classical {
+            "tls-classical-groups"
+        } else {
+            "tls-other-groups"
+        };
+        reader.found(tls(), Some(kind), shown, line, Evidence::Config);
+        reader.found(
+            tls(),
+            Some("tls-groups-complete"),
+            shown,
+            line,
+            Evidence::Config,
+        );
     }
     for group in allowed {
         if is_selected {

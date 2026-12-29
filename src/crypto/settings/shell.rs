@@ -1750,7 +1750,15 @@ fn ssh_keygen(reader: &mut Reader, call: &Call) {
 
 /// `ssh -c aes256-ctr -o KexAlgorithms=...`
 fn connect(reader: &mut Reader, call: &Call) {
-    reader.found(ssh(), None, &call.shown, call.line, Evidence::OwnCall);
+    let call = Call {
+        words: if matches!(call.name, "ssh" | "autossh") {
+            &call.words[..call.words.len() - remote(call.words).len()]
+        } else {
+            call.words
+        },
+        shown: call.shown.clone(),
+        ..*call
+    };
     let mut exchange = None;
     let mut list = |name: &str, value: &str| {
         let named = super::meaning::ssh_list(reader, name, value, call.line, Evidence::OwnCall);
@@ -1784,15 +1792,13 @@ fn connect(reader: &mut Reader, call: &Call) {
             list(name, value);
         }
     }
-    if exchange == Some(true) {
-        reader.found(
-            ssh(),
-            Some("key-exchange"),
-            &call.shown,
-            call.line,
-            Evidence::OwnCall,
-        );
-    }
+    reader.found(
+        ssh(),
+        (exchange == Some(true)).then_some("key-exchange"),
+        &call.shown,
+        call.line,
+        Evidence::OwnCall,
+    );
 }
 
 fn gpg(reader: &mut Reader, call: &Call) {

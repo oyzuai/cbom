@@ -210,10 +210,11 @@ pub(crate) const USES: &[&str] = &[
     "standalone-key-exchange",
     "tls-classical-groups",
     "tls-other-groups",
+    "tls-groups-complete",
     "tls-offer",
 ];
 
-pub(crate) fn use_bit(word: &str) -> u16 {
+pub(crate) fn use_bit(word: &str) -> u32 {
     match word {
         "signature" => 1,
         "key-exchange" | "keyagree" | "encapsulate" | "decapsulate" => 2,
@@ -229,11 +230,12 @@ pub(crate) fn use_bit(word: &str) -> u16 {
         "tls-classical-groups" => 1 << 11,
         "tls-other-groups" => 1 << 12,
         "tls-offer" => 1 << 13,
+        "tls-groups-complete" => 1 << 14,
         _ => 0,
     }
 }
 
-pub(crate) fn use_bits(word: &str) -> u16 {
+pub(crate) fn use_bits(word: &str) -> u32 {
     use_bit(word)
         | use_bit(match word {
             "sign" | "verify" => "signature",
@@ -378,7 +380,7 @@ impl TlsVersions {
 #[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
 struct PlaceFacts {
     checks: Checks,
-    uses: u16,
+    uses: u32,
     #[serde(default, skip_serializing_if = "tls_unseen")]
     versions: TlsVersions,
 }
@@ -1238,6 +1240,7 @@ impl Cryptography {
                     | "standalone-key-exchange"
                     | "tls-classical-groups"
                     | "tls-other-groups"
+                    | "tls-groups-complete"
                     | "tls-offer"
             )
         }));

@@ -309,6 +309,11 @@ digest that a signature uses. An empty array leaves the use open, even
 if the asset has aggregate functions. A separate digest call is kept
 separate when the same digest also appears in a signature.
 
+For a TLS setting, `tls-groups-complete` records that the reader knows
+the full list of allowed groups at that occurrence. `tls-classical-groups`
+means the list is classical-only and `tls-other-groups` means it includes
+other groups. The allowed groups also appear in the TLS asset's properties.
+
 `oyzu-cbom:occurrence-ships` and `oyzu-cbom:occurrence-certificate-check` use
 the same index and a `value` string. `oyzu-cbom:occurrence-versions` uses that
 index and a `versions` object with a complete `list`, a `min`, a `max`, or
