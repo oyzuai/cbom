@@ -2303,6 +2303,11 @@ the lists under the table say what is known to go wrong.
          \x20 argument unpacking and dynamically selected members can leave the choice open.\n\
          - A compiled Python file that was made by the date of its source is taken for that\n\
          \x20 source when the source is there and as long as the compiled file says.\n\
+         - Linux ELF reports distinguish a filled AF_ALG socket address from a socket call\n\
+         \x20 with separate algorithm strings. On x86-64 an ELF .ko module can also name\n\
+         \x20 an algorithm through a read-only literal loaded immediately before a direct\n\
+         \x20 crypto_alloc_* call or tail jump. Other module call sequences and architectures\n\
+         \x20 leave the choice unread.\n\
          - The source of C is read as C99 or later, where `//` starts a comment.\n\
          - The source of C and C++ is read without the headers of others and without\n\
          \x20 knowing how it is built: both sides of an `#ifdef` count, and a constant or\n\

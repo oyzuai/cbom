@@ -840,9 +840,17 @@ fn found(
     let lines = lines::of(object, &at, file.budget);
     let include_wide = contents != Contents::None;
     let mut chooses = false;
+    let module = object.format() == object::BinaryFormat::Elf
+        && object.kind() == ObjectKind::Relocatable
+        && file.path.ends_with(".ko");
+    let mut allocations = BTreeSet::new();
     let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {
         any = true;
+        if module && name.starts_with("crypto_alloc_") && names.calls.contains(*name) {
+            allocations.insert(*name);
+            continue;
+        }
         let calls = by_name.remove(&index).unwrap_or_default();
         let caller = |call: &calls::Call| -> Site {
             let function = code.as_ref().and_then(|code| code.function(call.at));
@@ -986,6 +994,11 @@ fn found(
         }
     }
 
+    if !allocations.is_empty() {
+        if let Err(reason) = linux_kernel::module(into, file, object, used, &mut allocations) {
+            reasons.insert(reason);
+        }
+    }
     let mut offers_unnamed = false;
     // What it offers to others is there, and nothing shows a use.
     for name in &names.offers {

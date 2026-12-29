@@ -47,6 +47,10 @@
       {"name": "BLAKE2s", "kind": "digest", "evidence": "linked"},
       {"name": "scrypt", "kind": "password", "evidence": "linked"}
     ],
+    "kernel-module": [
+      {"name": "AES-CBC", "kind": "cipher", "evidence": "own-call"},
+      {"name": "HMAC-SHA-256", "kind": "digest", "evidence": "own-call"}
+    ],
     "linux-kernel": [
       {"name": "AES-CBC", "kind": "cipher", "in": "cipher.c"},
       {"name": "HMAC-SHA-1", "kind": "digest", "in": "digest.cpp"},
@@ -3908,6 +3912,14 @@
       "shape": "BIND without keys",
       "planted": [],
       "coverage": "covered"
+    },
+    {
+      "artifact": "kernel-module.ko",
+      "stack": "Linux kernel cryptography",
+      "shape": "x86-64 ELF module with direct allocator relocations",
+      "planted": ["kernel-module"],
+      "coverage": "partial",
+      "unread": ["has code of its own"]
     },
     {
       "artifact": "linux-kernel-source.tar",

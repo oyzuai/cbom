@@ -17,6 +17,7 @@ the lists under the table say what is known to go wrong.
 | DNSSEC | Unsigned zone | Yes | – | – | – | – | – | – | – | – | – |
 | DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | 1 of 1 | – |
 | DNSSEC | BIND without keys | Yes | – | – | – | – | – | – | – | – | – |
+| Linux kernel cryptography | x86-64 ELF module with direct allocator relocations | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – | – |
 | Linux kernel cryptography | C, C++, Rust, Go and Python sources using AF_ALG | Yes | 4 of 4 | 2 of 2 | – | – | – | – | – | – | – |
 | Linux kernel cryptography | Sources using ordinary socket addresses | Yes | – | – | – | – | – | – | – | – | – |
 | Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
@@ -477,7 +478,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
-| Linux kernel cryptography | ELF programs | Not yet | **Started** |
+| Linux kernel cryptography | ELF programs and kernel modules | **Started** | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Source and Linux ELF with Zig function names | **Started** | **Started** |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
@@ -727,6 +728,11 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   argument unpacking and dynamically selected members can leave the choice open.
 - A compiled Python file that was made by the date of its source is taken for that
   source when the source is there and as long as the compiled file says.
+- Linux ELF reports distinguish a filled AF_ALG socket address from a socket call
+  with separate algorithm strings. On x86-64 an ELF .ko module can also name
+  an algorithm through a read-only literal loaded immediately before a direct
+  crypto_alloc_* call or tail jump. Other module call sequences and architectures
+  leave the choice unread.
 - The source of C is read as C99 or later, where `//` starts a comment.
 - The source of C and C++ is read without the headers of others and without
   knowing how it is built: both sides of an `#ifdef` count, and a constant or
