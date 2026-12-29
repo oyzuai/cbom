@@ -16,7 +16,7 @@ binary=$2
 [[ $(ip -o link show | wc -l) == 1 ]]
 openssl version
 nginx -v
-go version
+env GOENV=off GOTOOLCHAIN=local go version
 scratch=$(mktemp -d)
 child=
 cleanup() {
@@ -141,6 +141,11 @@ error_log $scratch/nginx.log;
 events {}
 http {
     access_log off;
+    client_body_temp_path $scratch/client-body;
+    proxy_temp_path $scratch/proxy;
+    fastcgi_temp_path $scratch/fastcgi;
+    uwsgi_temp_path $scratch/uwsgi;
+    scgi_temp_path $scratch/scgi;
     ssl_certificate $scratch/cert.pem;
     ssl_certificate_key $scratch/key.pem;
     ssl_protocols TLSv1.2;
@@ -152,7 +157,7 @@ http {
     }
 }
 EOF
-nginx -p "$scratch/" -c "$scratch/nginx.conf" > server.log 2>&1 &
+nginx -p "$scratch/" -c "$scratch/nginx.conf" -e stderr > server.log 2>&1 &
 child=$!
 compare nginx "127.0.0.1:$listen" 'TLS 1.2' 1 -tls1_2 -cipher ECDHE-RSA-AES128-GCM-SHA256
 stop_peer
