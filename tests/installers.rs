@@ -601,6 +601,31 @@ fn cabinet(how: u16, blocks: &[(&[u8], usize)], name: &str, kept: [&[u8]; 2]) ->
 }
 
 #[test]
+fn a_wrong_cabinet_checksum_does_not_hide_the_files() {
+    let mut cab = image("zip.cab");
+    let start = u32::from_le_bytes(cab[36..40].try_into().unwrap()) as usize;
+    assert_ne!(&cab[start..start + 4], &[0; 4]);
+    assert!(!unread(&scan("a.cab", &cab)).contains("checksum"));
+    cab[start] ^= 1;
+    is_reported("a.cab", &cab, "(folder 1, block 1): has a wrong checksum");
+    is_shown("a.cab", &cab, "cert.pem");
+    cab[start..start + 4].fill(0);
+    assert!(!unread(&scan("a.cab", &cab)).contains("checksum"));
+    is_shown("a.cab", &cab, "cert.pem");
+}
+
+#[test]
+fn cabinet_checksums_include_reserved_bytes_and_a_short_last_word() {
+    let mut cab = cabinet(0, &[(b"hello", 5)], "a.txt", [&[], b"AB"]);
+    let start = cab.len() - 15;
+    let sum = 0x0005_0005_u32 ^ 0x4142 ^ 0x6c6c_6568 ^ 0x6f;
+    cab[start..start + 4].copy_from_slice(&sum.to_le_bytes());
+    assert!(!unread(&scan("a.cab", &cab)).contains("checksum"));
+    cab[start + 8] ^= 1;
+    is_reported("a.cab", &cab, "wrong checksum");
+}
+
+#[test]
 fn a_cabinet_cannot_hide_a_file() {
     let plain = cabinet(0, &[(b"hello", 5)], "a.txt", [&[], &[]]);
     assert!(!unread(&scan("a.cab", &plain)).contains("(folder"));
