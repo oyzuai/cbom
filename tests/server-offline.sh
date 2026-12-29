@@ -66,9 +66,10 @@ offline 0 scan --format cyclonedx -- "$sample"
 cp "$scratch/out" "$scratch/new.json"
 offline 0 scan --source tests/corpus/src
 offline 0 scan --source tests/corpus/src --kept "$scratch/kept" -o "$scratch/report.json" "$sample"
-for format in sarif text; do
+for format in csv html markdown sarif text; do
     offline 0 scan "$sample" --format "$format"
 done
+offline 0 scan "$sample" --format reports --spec-version 1.6 --output "$scratch/reports"
 for format in json markdown sarif text; do
     offline 0 scan --baseline "$scratch/baseline.json" --format "$format" "$sample"
     offline 0 diff "$scratch/baseline.json" "$scratch/new.json" --format "$format"
