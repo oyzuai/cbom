@@ -153,6 +153,24 @@ fn state(answer: &Value) -> &str {
 }
 
 #[test]
+fn linux_kernel_module_invalid_argument_relocation() {
+    let mut object = include_bytes!("corpus/built/kernel-module.ko").to_vec();
+    // ELF64 RELA addend for the first literal. Its section has no such byte.
+    let at = object
+        .windows(16)
+        .position(|r| r[..8] == 7u64.to_le_bytes() && r[8..12] == 11u32.to_le_bytes())
+        .unwrap();
+    object[at + 16..at + 24].copy_from_slice(&i64::MAX.to_le_bytes());
+    let answer = scan("kernel-module.ko", &object, Limits::default());
+    assert!(
+        unread(&answer).contains("Linux kernel algorithm"),
+        "{answer}"
+    );
+    assert!(!answer.to_string().contains("AES-CBC"));
+    assert!(answer.to_string().contains("HMAC-SHA-256"));
+}
+
+#[test]
 fn linux_kernel_algorithm_names_have_a_limit() {
     let name = "a".repeat(64 * 1024);
     let source = format!(
@@ -15274,22 +15292,4 @@ fn zig_computed_standard_library_selection_reports_uncertainty() {
         fn f(row: anytype) void { _ = @field(row, "crypto"); }"#;
     let answer = scan("other.zig", other, Limits::default());
     assert_eq!(state(&answer), "covered", "{answer}");
-}
-
-#[test]
-fn linux_kernel_module_invalid_argument_relocation() {
-    let mut object = include_bytes!("corpus/built/kernel-module.ko").to_vec();
-    // ELF64 RELA addend for the first literal. Its section has no such byte.
-    let at = object
-        .windows(16)
-        .position(|r| r[..8] == 7u64.to_le_bytes() && r[8..12] == 11u32.to_le_bytes())
-        .unwrap();
-    object[at + 16..at + 24].copy_from_slice(&i64::MAX.to_le_bytes());
-    let answer = scan("kernel-module.ko", &object, Limits::default());
-    assert!(
-        unread(&answer).contains("Linux kernel algorithm"),
-        "{answer}"
-    );
-    assert!(!answer.to_string().contains("AES-CBC"));
-    assert!(answer.to_string().contains("HMAC-SHA-256"));
 }
