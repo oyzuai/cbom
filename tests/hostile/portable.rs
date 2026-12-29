@@ -170,12 +170,15 @@ fn embedded_portable_pdb_lines_require_the_build_id() {
 fn declared_broken_portable_pdb_is_reported_without_losing_calls() {
     let mut broken = sample("Here.cs", 2, None);
     let payload = broken.windows(4).rposition(|w| w == b"MPDB").unwrap();
+    let mut invalid_stream = broken.clone();
+    invalid_stream[payload + 8] = 0xff; // DEFLATE reserved block type
     broken[payload] = 0;
     let mut outside = sample("Here.cs", 2, None);
     let directory = u32::from_le_bytes(outside[232..236].try_into().unwrap()) as usize - 0xc00;
     outside[directory + 52..directory + 56].copy_from_slice(&u32::MAX.to_le_bytes());
     for data in [
         broken,
+        invalid_stream,
         outside,
         sample("Here.cs", 2, Some((8 << 20) + 1)),
         sample_points("Here.cs", 2, None, &[0, 0, 0xff]),

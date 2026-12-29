@@ -1,7 +1,7 @@
 //! dotnet/runtime v10.0.0 docs/design/specs/{PE-COFF,PortablePdb-Metadata}.md.
 //! Only supplied bytes. Never open CodeView paths, Source Link or embedded source.
 use super::{compressed, u16_at, u32_at, Budget, Image, METHOD};
-use std::io::Read;
+use flate2::{Decompress, FlushDecompress, Status};
 
 const MAX: usize = 8 << 20;
 const POINTS: usize = 131072;
@@ -52,6 +52,7 @@ impl Lines {
 
 struct Directory<'a> {
     id: [u8; 20],
+    // Keep the declaration even when its pointer or size is invalid.
     embedded: Option<&'a [u8]>,
 }
 
@@ -77,8 +78,8 @@ fn directory<'a>(image: &Image<'a>) -> Option<Directory<'a>> {
         if !matches!(kind, 2 | 17) {
             continue;
         }
-        let data = bytes.get(u32_at(row, 24)?..)?.get(..u32_at(row, 16)?)?;
         if kind == 2 {
+            let data = bytes.get(u32_at(row, 24)?..)?.get(..u32_at(row, 16)?)?;
             if id.is_some()
                 || u16_at(row, 10)? != 0x504d
                 || !data.starts_with(b"RSDS")
@@ -93,7 +94,7 @@ fn directory<'a>(image: &Image<'a>) -> Option<Directory<'a>> {
                 return None;
             }
             id = Some(ident);
-        } else if embedded.replace(data).is_some() {
+        } else if embedded.replace(row.as_slice()).is_some() {
             return None;
         }
     }
@@ -106,23 +107,42 @@ pub(super) fn identifier(image: &Image<'_>) -> Option<[u8; 20]> {
     directory.embedded.is_none().then_some(directory.id)
 }
 
-pub(super) fn embedded(image: &Image, budget: &Budget) -> Option<Lines> {
-    let Directory { id, embedded } = directory(image)?;
-    let payload = embedded?.strip_prefix(b"MPDB")?;
-    let size = u32_at(payload, 0)?;
+pub(super) fn embedded(image: &Image, budget: &Budget) -> Result<Lines, &'static str> {
+    const BAD: &str = "has an unreadable or oversized embedded Portable PDB";
+    let Some(Directory {
+        id,
+        embedded: Some(row),
+    }) = directory(image)
+    else {
+        return Ok(Lines::default());
+    };
+    let offset = u32_at(row, 24).ok_or(BAD)?;
+    let length = u32_at(row, 16).ok_or(BAD)?;
+    let payload = image
+        .bytes
+        .get(offset..)
+        .and_then(|rest| rest.get(..length))
+        .and_then(|data| data.strip_prefix(b"MPDB"))
+        .ok_or(BAD)?;
+    let size = u32_at(payload, 0).ok_or(BAD)?;
     if size > MAX || payload.len() > MAX {
-        return None;
+        return Err(BAD);
     }
-    budget.spend(size * 2 + payload.len())?;
-    let mut pdb = Vec::new();
-    flate2::read::DeflateDecoder::new(payload.get(4..)?)
-        .take(size as u64 + 1)
-        .read_to_end(&mut pdb)
-        .ok()?;
-    if pdb.len() != size {
-        return None;
+    budget.spend(size * 2 + payload.len()).ok_or(BAD)?;
+    // One spare byte distinguishes an exact fit from truncated output.
+    let mut pdb = vec![0; size + 1];
+    let mut decoder = Decompress::new(false);
+    let status = decoder
+        .decompress(&payload[4..], &mut pdb, FlushDecompress::Finish)
+        .map_err(|_| BAD)?;
+    if status != Status::StreamEnd || decoder.total_out() != size as u64 {
+        return Err(BAD);
     }
-    tables(&pdb, &id, budget)
+    let streams = streams(&pdb[..size]).ok_or(BAD)?;
+    if streams.id != id {
+        return Ok(Lines::default());
+    }
+    tables(streams, budget).ok_or(BAD)
 }
 
 struct Streams<'a> {
@@ -178,14 +198,14 @@ pub(crate) fn external(pdb: &[u8], id: &[u8; 20], budget: &Budget) -> Option<Lin
         return None;
     }
     budget.spend(pdb.len() * 2)?;
-    tables(pdb, id, budget)
-}
-
-fn tables(pdb: &[u8], id: &[u8; 20], budget: &Budget) -> Option<Lines> {
     let streams = streams(pdb)?;
     if &streams.id != id {
         return None;
     }
+    tables(streams, budget)
+}
+
+fn tables(streams: Streams<'_>, budget: &Budget) -> Option<Lines> {
     let t = streams.tables;
     let blobs = streams.blobs;
     let flags = *t.get(6)?;

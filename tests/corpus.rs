@@ -2342,6 +2342,8 @@ the lists under the table say what is known to go wrong.
          - Portable PDBs can identify a .NET call by file name and line when\n\
          \x20 the build identifiers match. The reader stops at 8 MiB per symbol stream\n\
          \x20 and 131072 sequence points. Hidden instructions keep method locations.\n\
+         \x20 A damaged or oversized embedded payload leaves the method location\n\
+         \x20 and a reason that the symbols could not be read.\n\
          \x20 Embedded symbols take priority. Separate PDBs in the same artifact and\n\
          \x20 explicit .pdb or .snupkg inputs use the CodeView identifier and stamp.\n\
          \x20 Repeated identifiers are ignored. At most 256 tables and 16 MiB of line\n\
