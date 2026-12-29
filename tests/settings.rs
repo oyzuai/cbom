@@ -72,7 +72,7 @@ fn ipsec_reports_configured_public_keys() {
     let config = concat!(
         "config setup\n",
         "conn configured\n",
-        "    authby=rsasig\n",
+        "    leftauth=rsa\n",
         "    leftrsasigkey=0s",
         "AQOm9dY/449sAWr8e3xtV4tJOQ1396zihfGYHkttpT6zlprRmVq8EPKX3vIo+V+SCfDI1BLkYG6cYJgQAX0m",
         "t4+VYi2H3c3e9tOPNbBQ0Bj1mfgE8f9hW7x/H8AE2OSMrDStesHaPC2MMK7WPFmxOpTT1Spzkb1ZXz5yv0ob",

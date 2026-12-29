@@ -5,7 +5,7 @@ use super::{
         algorithms::{hash, named, size, Algorithm},
         material, Evidence,
     },
-    meaning::{is_open, Reader, CHOSEN, TOO_MUCH, UNKNOWN},
+    meaning::{is_open, Reader, CHOSEN, LEFT, TOO_MUCH, UNKNOWN},
 };
 use crate::{mark, turned};
 
@@ -147,7 +147,7 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
         const SHA2: &[&str] = &["SHA-256", "SHA-384", "SHA-512"];
         let (algorithm, digests): (&str, &[&str]) = match method {
             "rsa" | "rsasig" | "xauthrsasig" => ("RSA", &[]),
-            "ecdsa" | "ecdsasig" if peer => ("ECDSA", &[]),
+            "ecdsa" | "ecdsasig" => ("ECDSA", &[]),
             "ecdsa-sha2" if !peer => ("ECDSA", SHA2),
             "ecdsa-sha2_256" => ("ECDSA", &["SHA-256"]),
             "ecdsa-sha2_384" => ("ECDSA", &["SHA-384"]),
@@ -164,6 +164,9 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
                 continue;
             }
         };
+        if !peer && digests.is_empty() && matches!(algorithm, "RSA" | "ECDSA") {
+            reader.missed(name, line, LEFT);
+        }
         if let Some(algorithm) = named(algorithm) {
             for digest in digests.iter().filter_map(|digest| named(digest)) {
                 reader.set(&[digest], name, line);
