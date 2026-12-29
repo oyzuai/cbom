@@ -1009,7 +1009,9 @@ fn ima_and_evm_hashes_are_read_from_binary_attributes() {
 
 #[test]
 fn ima_type_four_reports_the_named_digest_only_at_its_declared_length() {
-    // Linux include/uapi/linux/hash_info.h in enum order.
+    // Linux v6.12 include/uapi/linux/hash_info.h and crypto/hash_info.c
+    // give the IDs, kernel names and widths. crypto/wp512.c and v4.19 crypto/tgr192.c
+    // define truncated outputs. crypto/streebog_generic.c uses GOST R 34.11-2012.
     let known = [
         ("MD4", 16),
         ("MD5", 16),
@@ -1057,7 +1059,14 @@ fn ima_type_four_reports_the_named_digest_only_at_its_declared_length() {
                 !answer["findings"].to_string().contains("security.ima"),
                 "{name}: {answer}"
             );
-            assert!(unread(&answer).contains("checksum"), "{name}: {answer}");
+            // Beyond the maximum digest length the attribute still goes
+            // through ordinary file detection, which reports its own reason.
+            let reason = if wrong > 64 {
+                "its format is not known"
+            } else {
+                "checksum"
+            };
+            assert!(unread(&answer).contains(reason), "{name}: {answer}");
         }
     }
     is_reported("a.tar", &archive(127, 32), "checksum");
