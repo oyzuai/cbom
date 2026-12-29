@@ -21,6 +21,9 @@ use std::{
     sync::LazyLock,
 };
 
+mod linux_kernel;
+mod tls;
+
 /// No source that people write goes deeper into its `use` lines.
 const MAX_DEPTH: usize = 32;
 /// Parts of one path, what is looked at between two angle brackets or
@@ -36,6 +39,7 @@ const MAX_TOKENS: usize = 4 << 20;
 enum Kind<'a> {
     Word(&'a str),
     Number(u64),
+    Text(&'a [u8]),
     /// Two colons.
     Path,
     Sign(u8),
@@ -57,7 +61,7 @@ struct Tokens<'a> {
     includes: bool,
 }
 
-/// The words, numbers and signs, without comments, texts and lifetimes. `None`
+/// The words, numbers, texts and signs, without comments and lifetimes. `None`
 /// if it is too much, a name is longer than any that people or tools write, or
 /// a comment or text has no end.
 fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
@@ -104,6 +108,10 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             let length = text.windows(end.len()).position(|part| part == end)?;
             constants.extend(&text[..length]);
             includes |= is_included(&all, &text[..length]);
+            all.push(Token {
+                kind: Kind::Text(&text[..length]),
+                line,
+            });
             at += opens + length + end.len();
         } else if byte == b'"' || matches!(rest, [b'b' | b'c', b'"', ..]) {
             at += 1 + usize::from(byte != b'"');
@@ -113,6 +121,10 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             }
             constants.extend(&bytes[text..at]);
             includes |= is_included(&all, &bytes[text..at]);
+            all.push(Token {
+                kind: Kind::Text(&bytes[text..at]),
+                line,
+            });
             at += 1;
         } else if byte == b'\'' || rest.starts_with(b"b'") {
             at += 1 + usize::from(byte == b'b');
@@ -556,12 +568,21 @@ impl<'a> Source<'a> {
                     break;
                 }
                 Kind::Path => at += 1,
-                Kind::Sign(b'$') if path.first().is_some_and(|of| is_crate(of)) => {
+                Kind::Sign(b'$')
+                    if path
+                        .first()
+                        .is_some_and(|of| is_crate(of) || tls::is_crate(of)) =>
+                {
                     self.open = Some(BY_MACRO);
                     break;
                 }
                 Kind::Sign(b'*') => {
                     // Every name is looked for in all of them.
+                    if path.first().is_some_and(|first| tls::is_crate(first))
+                        && !tls::is_harmless(path)
+                    {
+                        self.open = Some(tls::GLOB);
+                    }
                     if path
                         .first()
                         .is_some_and(|first| PUBLIC_NAMES.crates.contains(*first))
@@ -606,9 +627,9 @@ impl<'a> Source<'a> {
             };
             let arrow = index > 0 && self.kind(index - 1) == Some(Kind::Sign(b'-'));
             match (open, sign) {
-                (b'<', b'<') | (b'(', b'(') => depth += 1,
+                (b'<', b'<') | (b'(', b'(') | (b'[', b'[') | (b'{', b'{') => depth += 1,
                 (b'<', b'>') if !arrow => depth -= 1,
-                (b'(', b')') => depth -= 1,
+                (b'(', b')') | (b'[', b']') | (b'{', b'}') => depth -= 1,
                 (b'<', b'{' | b'}' | b';' | b'|') => return None,
                 _ => {}
             }
@@ -1079,7 +1100,9 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
         };
         let is_macro = source.kind(written.end) == Some(Kind::Path)
             && source.kind(written.end + 1) == Some(Kind::Sign(b'$'));
-        if is_macro && source.is_of_crate(&written, at, is_crate) {
+        if is_macro
+            && source.is_of_crate(&written, at, |name| is_crate(name) || tls::is_crate(name))
+        {
             source.open = Some(BY_MACRO);
         }
         let last = written.parts.last();
@@ -1327,7 +1350,7 @@ pub(in crate::crypto) fn manifest(
 
 /// Whether a crate is known for cryptography, or is called like one.
 fn may_be(name: &str) -> bool {
-    is_known(name) || is_telling(name)
+    is_known(name) || is_telling(name) || tls::is_crate(name)
 }
 
 fn is_telling(name: &str) -> bool {
@@ -1339,6 +1362,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let text = std::str::from_utf8(file.bytes).map_err(|_| BROKEN)?;
     let tokens = tokens(text, file.budget).ok_or(BROKEN)?;
     let mut source = Source::new(tokens.all, file.budget);
+    linux_kernel::read(into, file, &source).ok_or(crate::SPENT)?;
     let mut found = uses(&mut source).ok_or(crate::SPENT)?;
     if crate::crypto::libraries::own_source(file.path) {
         file.budget.spend(source.tokens.len()).ok_or(crate::SPENT)?;
@@ -1376,13 +1400,16 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             .unwrap_or((&import.target, ""));
         let is_module = !rest.contains("::") && !rest.contains(|c: char| c.is_ascii_uppercase());
         import.is_public
-            && is_module
-            && PUBLIC_NAMES.crates.contains(first)
-            && says_of(&import.target).is_empty()
-            && !NEUTRAL.contains(&rest)
-            && first != "rand"
+            && (tls::is_crate(first)
+                || is_module
+                    && PUBLIC_NAMES.crates.contains(first)
+                    && says_of(&import.target).is_empty()
+                    && !NEUTRAL.contains(&rest)
+                    && first != "rand")
     });
     connections(into, file, &source, &tokens.constants, &tokens.lines)?;
+    // What is found besides stays, also when this takes too long.
+    let tls = tls::read(into, file, &source);
     let includes = tokens.includes.then_some(INCLUDES);
     let hands_on = hands_on.then_some(HANDS_ON);
     for why in [hands_on, includes, source.open].into_iter().flatten() {
@@ -1412,7 +1439,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     if !found.is_empty() {
         into.rust.uses.push((file.path.to_owned(), found));
     }
-    Ok(())
+    tls
 }
 
 /// Crates that bring TLS themselves, and use it if an address says so.

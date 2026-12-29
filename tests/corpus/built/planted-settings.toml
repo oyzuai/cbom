@@ -1,0 +1,3 @@
+[[workers]]
+jobs = 2
+integrity.hash = ["SHA-256"]

@@ -2,7 +2,7 @@
 //! and numbers by which those libraries know algorithms.
 
 use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
-use super::{apple, swift};
+use super::{apple, swift, system};
 
 /// An algorithm, and what is done with it where that is known.
 pub(in crate::crypto) type Known = (Algorithm, Option<&'static str>);
@@ -38,10 +38,32 @@ pub(in crate::crypto) enum By {
     /// The size of a key for this algorithm.
     Bits(&'static str),
     Number(&'static [(i64, &'static str)]),
+    Nss(system::Nss),
+    BotanName,
+    BotanCppName,
+    CryptSetting,
+    Descriptor(system::Registry),
+    RegistryName(system::Registry),
+    Index(system::Registry, Option<&'static str>),
     /// One of Apple's ciphers, with its mode in this argument.
     InMode(u8),
     /// The same, with the mode among the options in this argument.
     WithOptions(u8),
+}
+
+impl By {
+    pub(super) fn is_system(self) -> bool {
+        matches!(
+            self,
+            Self::Nss(_)
+                | Self::BotanName
+                | Self::BotanCppName
+                | Self::CryptSetting
+                | Self::Descriptor(_)
+                | Self::RegistryName(_)
+                | Self::Index(..)
+        )
+    }
 }
 
 pub(in crate::crypto) const LATER: &str =
@@ -178,7 +200,7 @@ const STARTS: &[Row] = &[
     ("crypto_auth_hmacsha512", &["HMAC-SHA-512"], None),
     ("crypto_box", &["X25519", "XSalsa20-Poly1305"], None),
     (
-        "crypto_box_curve25519xchacha20",
+        "crypto_box_curve25519xchacha20poly1305",
         &["X25519", "XChaCha20-Poly1305"],
         None,
     ),
@@ -189,6 +211,8 @@ const STARTS: &[Row] = &[
     ("crypto_hash", &["SHA-512"], None),
     ("crypto_hash_sha256", &["SHA-256"], None),
     ("crypto_hash_sha512", &["SHA-512"], None),
+    ("crypto_hashblocks_sha256", &["SHA-256"], None),
+    ("crypto_hashblocks_sha512", &["SHA-512"], None),
     ("crypto_kdf_blake2b", &["BLAKE2b"], None),
     ("crypto_kdf_derive", &["BLAKE2b"], None),
     ("crypto_kdf_hkdf", &["HKDF"], None),
@@ -360,7 +384,12 @@ const STARTS: &[Row] = &[
     ("nettle_cmac", &["CMAC"], None),
     ("nettle_des3", &["3DES"], None),
     ("nettle_des_", &["DES"], None),
+    ("nettle_dsa_sha1_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_sha1_verify", &["DSA"], Some("verify")),
+    ("nettle_dsa_sha256_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_sha256_verify", &["DSA"], Some("verify")),
     ("nettle_dsa_sign", &["DSA"], Some("sign")),
+    ("nettle_dsa_signature", &[], None),
     ("nettle_dsa_verify", &["DSA"], Some("verify")),
     ("nettle_ecdsa_sign", &["ECDSA"], Some("sign")),
     ("nettle_ecdsa_verify", &["ECDSA"], Some("verify")),
@@ -387,6 +416,7 @@ const STARTS: &[Row] = &[
     ("nettle_rsa_pkcs1_verify", &["RSASSA-PKCS1"], Some("verify")),
     ("nettle_rsa_pss_", &["RSASSA-PSS"], None),
     ("nettle_salsa20", &["Salsa20"], None),
+    ("nettle_salsa20r12", &["Salsa20"], None),
     ("nettle_serpent", &["Serpent"], None),
     ("nettle_sha1", &["SHA-1"], None),
     ("nettle_sha224", &["SHA-224"], None),
@@ -620,6 +650,17 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
+    system::function(name).or_else(|| exact(name)).or_else(|| {
+        // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
+        if name.starts_with("CRYPTO_") && name.contains("128_") {
+            Some(Meaning::Later)
+        } else {
+            start(name)
+        }
+    })
+}
+
+fn exact(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
     if let Some(rest) = name.strip_prefix("EVP_") {
@@ -629,10 +670,6 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
                 return Some(Meaning::Uses(all));
             }
         }
-    }
-    // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
-    if name.starts_with("CRYPTO_") && name.contains("128_") {
-        return Some(Later);
     }
     if let Some((_, version)) = VERSIONS.iter().find(|(start, _)| {
         name.strip_prefix(start)
@@ -732,8 +769,7 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
         | "EVP_PKEY_decrypt" | "EVP_PKEY_derive" | "EVP_PKEY_encapsulate"
         | "EVP_PKEY_decapsulate" | "PKCS7_sign" | "PKCS7_encrypt" | "PKCS7_verify"
         | "PKCS7_decrypt" | "CMS_sign" | "CMS_encrypt" | "CMS_verify" | "CMS_decrypt"
-        // Which hash of a password it is stands before the hash.
-        | "crypt" | "crypt_r" | "crypt_rn" | "crypt_ra" | "fcrypt"
+        | "fcrypt"
         | "mbedtls_md_info_from_type" | "mbedtls_md_info_from_string"
         | "mbedtls_cipher_info_from_type" | "mbedtls_cipher_info_from_values"
         | "mbedtls_cipher_info_from_string" | "mbedtls_pk_sign" | "mbedtls_pk_verify"
@@ -748,10 +784,7 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
         | "gnutls_pubkey_verify_hash2" | "gnutls_pubkey_encrypt_data"
         | "gnutls_privkey_decrypt_data" | "gnutls_privkey_generate" | "gnutls_privkey_generate2"
         | "gnutls_x509_privkey_generate" | "gnutls_x509_privkey_generate2" | "gnutls_pbkdf2"
-        | "wc_HashInit" | "wc_Hash" | "PK11_CreateContextBySymKey" | "PK11_KeyGen"
-        | "PK11_Encrypt" | "PK11_Decrypt" | "PK11_HashBuf" | "PK11_CreateDigestContext"
-        | "PK11_GenerateKeyPair" | "PK11_Sign" | "PK11_Verify" | "HASH_Create"
-        | "HASH_HashBuf" | "CryptEncrypt" | "CryptDecrypt" | "CryptSignHashA"
+        | "wc_HashInit" | "wc_Hash" | "CryptEncrypt" | "CryptDecrypt" | "CryptSignHashA"
         | "CryptSignHashW" | "CryptVerifySignatureA" | "CryptVerifySignatureW"
         | "CryptProtectData" | "CryptUnprotectData" | "CryptSignMessage" | "BCryptHash"
         | "BCryptGenerateSymmetricKey" | "BCryptGenerateKeyPair" | "NCryptSignHash"
@@ -770,7 +803,7 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
         "AcquireCredentialsHandleA" | "AcquireCredentialsHandleW" => {
             Unread("uses TLS or another protocol of Windows, which is not read yet")
         }
-        _ => return start(name),
+        _ => return None,
     })
 }
 
@@ -797,21 +830,28 @@ pub(super) fn version(number: i64) -> Option<&'static str> {
     })
 }
 
+/// Whether a name is one that the tables here have, and not only the start of it.
+pub(super) fn is_whole(name: &str) -> bool {
+    STARTS.iter().any(|row| row.0 == name) || start(name).is_none() && function(name).is_some()
+}
+
+pub(super) fn has_exact_name(name: &str) -> bool {
+    STARTS.iter().any(|row| row.0 == name) || system::exact(name).is_some() || exact(name).is_some()
+}
+
+/// Whether a name that is whole by itself is also what longer names begin with, and this
+/// is how one of those goes on.
+pub(super) fn goes_on(name: &str, rest: &str) -> bool {
+    let digit = |letter: char| letter.is_ascii_digit();
+    name.ends_with('_')
+        || rest.starts_with('_')
+        || name.trim_end_matches(digit).ends_with("_cfb") && rest.starts_with(digit)
+        || name.ends_with("_Verify") && (rest.starts_with("Check") || rest.starts_with("Inline"))
+}
+
 fn start(name: &str) -> Option<Meaning> {
     if let Some(meaning) = swift::function(name).or_else(|| apple::constant(name)) {
         return Some(meaning);
-    }
-    // Mangled names of C++ have those of the namespace in them.
-    for (part, what) in [
-        (
-            "8CryptoPP",
-            "uses Crypto++, whose algorithms are not listed yet",
-        ),
-        ("5Botan", "uses Botan, whose algorithms are not listed yet"),
-    ] {
-        if name.starts_with("_Z") && name.contains(part) {
-            return Some(Meaning::Unread(what));
-        }
     }
     // Functions that only tell a size.
     if name.starts_with("crypto_") && (name.ends_with("bytes") || name.ends_with("_primitive")) {
@@ -832,11 +872,15 @@ fn row(name: &str) -> Option<&'static Row> {
 
 /// Whether more letters follow right behind a name that ends in small letters or
 /// digits. Rust and Go write texts without an end, so the next one follows, as in
-/// `crypto_sign_openis_used`.
+/// `crypto_sign_openis_used`. A program that compares with `X25519DiffieHellman`
+/// can hold its first 16 letters alone, and those run on, too.
 pub(super) fn runs_on(name: &str) -> bool {
     row(name).is_some_and(|(start, ..)| {
-        start.ends_with(|last: char| last.is_ascii_lowercase() || last.is_ascii_digit())
-            && name[start.len()..].starts_with(|next: char| next.is_ascii_lowercase())
+        let rest = &name[start.len()..];
+        rest.strip_prefix("DiffieHell")
+            .is_some_and(|rest| !rest.starts_with("man"))
+            || start.ends_with(|last: char| last.is_ascii_lowercase() || last.is_ascii_digit())
+                && rest.starts_with(|next: char| next.is_ascii_lowercase())
     })
 }
 
@@ -1055,12 +1099,10 @@ pub(super) fn readable(name: &str) -> String {
         };
         let mut parts: Vec<&str> = Vec::new();
         loop {
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 {
+            if !rest.as_bytes().first().is_some_and(u8::is_ascii_digit) {
                 break;
             }
-            let length: usize = rest[..digits].parse().ok()?;
-            let (part, behind) = rest[digits..].split_at_checked(length)?;
+            let (part, behind) = system::identifier(rest)?;
             parts.push(match part {
                 "_GLOBAL__N_1" => "(anonymous namespace)",
                 _ => part,
@@ -1184,6 +1226,47 @@ const IMPLEMENTED: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
+    #[test]
+    fn exact_algorithm_names_are_not_split() {
+        let mut names: std::collections::BTreeSet<_> =
+            [include_str!("names.rs"), include_str!("system.rs")]
+                .into_iter()
+                .flat_map(|source| source.split('"'))
+                .filter(|word| {
+                    !word.is_empty()
+                        && word
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                })
+                .map(str::to_owned)
+                .collect();
+        for (start, _) in VERSIONS {
+            for ending in ["method", "client_method", "server_method"] {
+                names.insert(format!("{start}{ending}"));
+            }
+        }
+        let mut checked = 0;
+        for name in names {
+            let reports_algorithm = match function(&name) {
+                Some(Meaning::Tls(_)) => true,
+                Some(Meaning::Uses(all)) => !all.is_empty(),
+                _ => false,
+            };
+            if !reports_algorithm || !has_exact_name(&name) {
+                continue;
+            }
+            checked += 1;
+            for at in 0_u64..64 {
+                let len = name.len() as u64;
+                if matches!(len, 8 | 16 | 32) && at.is_multiple_of(len) {
+                    continue;
+                }
+                assert!(!super::super::is_joined(&name, at), "{name} at {at}");
+            }
+        }
+        assert!(checked > 0);
+    }
+
     fn names(all: &[Known]) -> Vec<String> {
         all.iter().map(|(one, _)| one.full_name()).collect()
     }
@@ -1295,6 +1378,11 @@ mod tests {
         for (name, expected) in [
             ("crypto_sign_openis_used_elsewhere", true),
             ("crypto_sign_open", false),
+            ("X25519", false),
+            ("X25519_keypair", false),
+            ("X25519Kyber768Draft00", false),
+            ("X25519DiffieHellman", false),
+            ("X25519DiffieHellgnutls_hmac_init", true),
             ("crypto_sign_open_detached", false),
             ("crypto_auth_hmacsha512256", false),
             ("AES_cbc_encrypt", false),

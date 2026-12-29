@@ -357,7 +357,7 @@ fn sip_hash(rounds: usize, key: u64, bytes: &[u8]) -> u64 {
 
 /// The text of a source, whatever it is written in. Encodings in which a byte of
 /// ASCII can be a part of another letter could hide what is there.
-fn decoded(bytes: &[u8]) -> Result<String, String> {
+fn decoded(bytes: &[u8]) -> Result<String, &'static str> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut declared = bytes.split(|byte| *byte == b'\n').take(2).flat_map(|line| {
         let line = String::from_utf8_lossy(line.trim_ascii_start()).into_owned();
@@ -386,10 +386,9 @@ fn decoded(bytes: &[u8]) -> Result<String, String> {
         {
             Some(bytes.iter().copied().map(char::from).collect())
         }
-        _ => return Err("is written in an encoding that is not read".to_owned()),
+        _ => return Err("is written in an encoding that is not read"),
     };
-    text.filter(|text| !text.contains('\0'))
-        .ok_or_else(|| DAMAGED.to_owned())
+    text.filter(|text| !text.contains('\0')).ok_or(DAMAGED)
 }
 
 /// Whether anything in it could be about cryptography, or about code that is only
@@ -575,6 +574,21 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
     }
     file.budget.spend(text.len()).ok_or(crate::SPENT)?;
     let tokens = lexer::tokens(text).map_err(|_| DAMAGED)?;
+    use super::linux_kernel::source_code as kernel;
+    if kernel::interested(text.as_bytes()) {
+        let tokens = tokens.iter().map(|token| {
+            let raw = &text[token.start as usize..token.end as usize];
+            match token.kind {
+                lexer::Kind::Name => kernel::Token::Word(raw),
+                lexer::Kind::Number => kernel::number(raw),
+                lexer::Kind::Op => kernel::Token::Sign(raw),
+                lexer::Kind::Newline => kernel::Token::End,
+                _ => kernel::Token::Other,
+            }
+        });
+        kernel::look(into, file, tokens, 0)?;
+    }
+    file.budget.spend(tokens.len()).ok_or(crate::SPENT)?;
     let words = || {
         let names = tokens
             .iter()
@@ -589,7 +603,15 @@ fn source(into: &mut Cryptography, file: &File, text: &str) -> Look {
         !word.is_ascii() && spelled(word) != word
             || matches!(
                 word,
-                "exec" | "eval" | "globals" | "locals" | "vars" | "modules" | "builtins"
+                "exec"
+                    | "eval"
+                    | "globals"
+                    | "locals"
+                    | "vars"
+                    | "modules"
+                    | "builtins"
+                    | "socket"
+                    | "AF_ALG"
             )
             || word == "__builtins__"
             || is_command(word)
