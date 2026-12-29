@@ -580,12 +580,13 @@ fn legacy_properties_preserve_newer_fields() {
         (0, "primitive", json!("key-wrap")),
         (1, "tlsGroups", json!(["X25519"])),
     ] {
+        let expected = expected.to_string();
+        let key = format!("oyzu-cbom:cdx-1.7:{field}");
         assert!(assets[i]["properties"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|p| p["name"] == format!("oyzu-cbom:cdx-1.7:{field}")
-                && p["value"] == expected.to_string()));
+            .any(|p| p["name"] == key && p["value"] == expected));
     }
     assert_eq!(
         assets[1]["cryptoProperties"]["protocolProperties"]["cipherSuites"],
