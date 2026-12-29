@@ -350,6 +350,14 @@ fn read_file(reader: &mut Reader, text: &str) {
                 Some(block) if block.scope == Scope::EmptyTls => {
                     reader.missed_at("tls", block.line, BROKEN);
                 }
+                Some(block) if block.scope == Scope::Http => {
+                    if let Some(proxy) = blocks
+                        .last_mut()
+                        .filter(|block| block.scope == Scope::Proxy)
+                    {
+                        proxy.curves = block.curves;
+                    }
+                }
                 Some(block) => {
                     if let Some((line, args)) = block.curves {
                         list(reader, "tls_curves", &args, line, false);
@@ -392,6 +400,14 @@ fn read_file(reader: &mut Reader, text: &str) {
         }
         let name = words.first().map_or("", |word| &*word.text);
         let args = words.get(1..).unwrap_or_default();
+        if let Some(proxy) = blocks
+            .last_mut()
+            .filter(|block| block.scope == Scope::Proxy)
+        {
+            if matches!(name, "transport" | "import") || variable(name) {
+                proxy.curves = None;
+            }
+        }
         if let Some(block) = blocks
             .last_mut()
             .filter(|block| block.scope == Scope::EmptyTls)
