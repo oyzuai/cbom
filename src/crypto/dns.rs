@@ -24,9 +24,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, ssh: bool) -> Option<bo
     // Comments and names can be in an older encoding.
     let text = String::from_utf8_lossy(file.bytes);
     let text = text.trim_start_matches('\u{feff}');
-    let Some(whole) = zone::read(into, file, text) else {
-        return bind::read(into, file, text);
-    };
+    let whole = zone::read(into, file, text).or_else(|| bind::read(into, file, text))?;
     if whole && ssh {
         if file.budget.spend(file.bytes.len()).is_none() {
             into.missed(file.path, SPENT);
