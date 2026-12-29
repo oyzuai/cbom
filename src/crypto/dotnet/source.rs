@@ -1969,7 +1969,9 @@ impl<'a> Follower<'a> {
             let place = &self.places[scope as usize];
             self.budget.spend(1 + place.kinds.len())?;
             for &(file, at) in &place.kinds {
-                types.extend(self.unit(file).kinds[at].path.last().copied());
+                let path = &self.unit(file).kinds[at].path;
+                self.budget.spend(path.len())?;
+                types.extend(path.iter().copied());
             }
             scope = place.up;
         }
@@ -1979,9 +1981,17 @@ impl<'a> Follower<'a> {
             for (file, source) in self.files.iter().enumerate() {
                 self.budget.spend(1 + source.unit.kinds.len())?;
                 for kind in &source.unit.kinds {
-                    if !kind.bases.is_empty()
-                        && kind.path.last().is_some_and(|word| types.contains(word))
+                    if !kind.path.last().is_some_and(|word| types.contains(word)) {
+                        continue;
+                    }
+                    if source.unit.left_out.is_some()
+                        && (source.configuration.open || source.configuration.symbols != 0)
                     {
+                        return None;
+                    }
+                    self.budget.spend(kind.path.len())?;
+                    types.extend(kind.path.iter().copied());
+                    if !kind.bases.is_empty() {
                         imports.insert(file);
                         for base in &kind.bases {
                             self.lookup_type_names(base, &mut types)?;
