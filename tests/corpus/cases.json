@@ -12,7 +12,8 @@
       {"name": "TLS", "kind": "protocol", "evidence": "config"}
     ],
     "bind-tsig": [
-      {"name": "HMAC-MD5", "kind": "digest", "evidence": "config"}
+      {"name": "HMAC-MD5", "kind": "digest", "evidence": "config"},
+      {"name": "HMAC-MD5 secret key", "kind": "private key", "evidence": "config"}
     ],
     "cipher-marks": [
       {"name": "ChaCha20", "kind": "cipher", "evidence": "linked"},

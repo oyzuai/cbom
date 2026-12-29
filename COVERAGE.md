@@ -13,7 +13,7 @@ the lists under the table say what is known to go wrong.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | DNSSEC | Zone | Yes | – | 4 of 4 | 4 of 4 | – | – | 1 of 1 | – | – | – |
 | DNSSEC | Unsigned zone | Yes | – | – | – | – | – | – | – | – | – |
-| DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | 1 of 1 | – |
 | DNSSEC | BIND without keys | Yes | – | – | – | – | – | – | – | – | – |
 | Linux kernel cryptography | C, C++, Rust, Go and Python sources using AF_ALG | Yes | 4 of 4 | 2 of 2 | – | – | – | – | – | – | – |
 | Linux kernel cryptography | Sources using ordinary socket addresses | Yes | – | – | – | – | – | – | – | – | – |

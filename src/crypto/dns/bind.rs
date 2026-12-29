@@ -1,7 +1,10 @@
 //! The key and view.key blocks from the BIND 9 configuration reference.
 
-use super::{found, missed, zone, Cryptography, File, Lexer, Syntax, Token};
-use crate::crypto::algorithms::{named, Algorithm};
+use super::{found, missed, place, zone, Cryptography, File, Lexer, Syntax, Token};
+use crate::crypto::{
+    algorithms::{named, Algorithm},
+    material,
+};
 
 const OTHER: &str = "has other BIND statements that are not read";
 
@@ -24,7 +27,35 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> Option<b
         0,
         &mut Lexer::new(text, Syntax::Bind),
         |line, event| match event {
-            Ok(Setting::Tsig(algorithm)) => found(into, file, line, "BIND TSIG", algorithm),
+            Ok(Setting::Tsig(setting, secret)) => {
+                let label = "BIND TSIG";
+                match setting {
+                    Ok(algorithm) => found(into, file, line, label, algorithm),
+                    Err(reason) => missed(into, file, line, reason),
+                }
+                if let Some(secret) = secret {
+                    if file.budget.spend(secret.text.len()).is_none() {
+                        into.missed(file.path, crate::SPENT);
+                    } else if !valid_secret(secret.text) {
+                        missed(
+                            into,
+                            file,
+                            secret.line,
+                            "has a BIND TSIG secret that is not read",
+                        );
+                    } else {
+                        let key =
+                            setting.map_or_else(|_| "unknown".to_owned(), Algorithm::full_name);
+                        material::key_at(
+                            into,
+                            &key,
+                            "secret-key",
+                            false,
+                            place(file, secret.line, label),
+                        );
+                    }
+                }
+            }
             Ok(Setting::Anchor(digest, fields)) => {
                 zone::trust_anchor(into, file, line, digest, fields)
             }
@@ -64,7 +95,7 @@ fn anchors(text: &str) -> bool {
 }
 
 enum Setting<'a> {
-    Tsig(Algorithm),
+    Tsig(Result<Algorithm, &'static str>, Option<Token<'a>>),
     Anchor(bool, [&'a str; 4]),
 }
 
@@ -167,7 +198,7 @@ fn key(
     emit: &mut impl FnMut(u32, Event<'_>),
 ) -> Result<(), u32> {
     let mut algorithm = None;
-    let mut secret = false;
+    let mut secret = None;
     loop {
         let clause = lexer.next()?.ok_or(line)?;
         if work != 0 {
@@ -180,8 +211,8 @@ fn key(
         expect(lexer, ";", clause.line)?;
         if word!(clause.text, b"algorithm") && algorithm.is_none() {
             algorithm = Some(value);
-        } else if word!(clause.text, b"secret") && !secret {
-            secret = true;
+        } else if word!(clause.text, b"secret") && secret.is_none() {
+            secret = Some(value);
         } else {
             emit(
                 clause.line,
@@ -190,19 +221,43 @@ fn key(
         }
     }
     expect(lexer, ";", line)?;
-    match algorithm {
-        Some(token) => emit(
-            token.line,
-            hmac(token.text)
-                .map(Setting::Tsig)
-                .ok_or("has an unknown BIND TSIG algorithm"),
-        ),
-        None => emit(line, Err("has a BIND key without an algorithm")),
-    }
-    if !secret {
+    if secret.is_none() {
         emit(line, Err("has a BIND key without a secret clause"));
     }
+    let setting = match algorithm {
+        Some(token) => hmac(token.text).ok_or("has an unknown BIND TSIG algorithm"),
+        None => Err("has a BIND key without an algorithm"),
+    };
+    emit(
+        algorithm.map_or(line, |token| token.line),
+        Ok(Setting::Tsig(setting, secret)),
+    );
     Ok(())
+}
+
+fn valid_secret(text: &str) -> bool {
+    let text = text
+        .strip_prefix('"')
+        .and_then(|text| text.strip_suffix('"'))
+        .unwrap_or(text);
+    let (mut count, mut padding, mut last) = (0usize, 0usize, 0);
+    let digits = text
+        .bytes()
+        .filter(|&byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
+    zone::base64_digits(digits.inspect(|&byte| {
+        count += 1;
+        if byte == b'=' {
+            padding += 1;
+        } else {
+            last = byte;
+        }
+    })) && count.is_multiple_of(4)
+        && match padding {
+            0 => true,
+            1 => b"AEIMQUYcgkosw048".contains(&last),
+            2 => b"AQgw".contains(&last),
+            _ => false,
+        }
 }
 
 fn hmac(mut text: &str) -> Option<Algorithm> {

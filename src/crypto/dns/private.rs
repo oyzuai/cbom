@@ -2,7 +2,7 @@
 
 use super::{
     algorithm, found, missed, place,
-    zone::{base64_digits, signature_names},
+    zone::{base64_len, signature_names},
     Cryptography, File, SPENT,
 };
 use crate::crypto::{algorithms::size, material};
@@ -40,6 +40,13 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     let mut line = 1;
     let mut repeated = false;
     let mut has_material = false;
+    let mut external = None;
+    let mut label = false;
+    let mut private_bytes = None;
+    let mut exponent = false;
+    let mut secret = false;
+    let mut legacy_private = false;
+    let mut gost = None;
     for (index, row) in (2..).zip(rows) {
         let row = row.trim_ascii();
         if row.is_empty() {
@@ -75,12 +82,28 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                     }))
         } else if material_tag(tag) {
             has_material = true;
-            if word!(tag, b"Modulus") {
+            let length = value_len(value);
+            if word!(tag, b"Modulus") && length.is_some() {
                 repeated |= modulus.is_some();
                 modulus.get_or_insert(value);
+            } else if word!(tag, b"PrivateKey") {
+                repeated |= private_bytes.is_some();
+                private_bytes = private_bytes.or(length);
+            } else if word!(tag, b"PrivateExponent") {
+                exponent |= length.is_some();
+            } else if word!(tag, b"Key") {
+                secret |= length.is_some();
+            } else if word!(tag, b"Private_value(x)") {
+                legacy_private |= length.is_some();
+            } else if word!(tag, b"GostAsn1", b"Gost12Asn1") && length.is_some() {
+                gost = Some(if word!(tag, b"GostAsn1") { 12 } else { 23 });
+            } else if word!(tag, b"Label") {
+                label |= length.is_some();
             }
-            base64_value(value)
+            length.is_some()
         } else if word!(tag, b"External") {
+            repeated |= external.is_some();
+            external.get_or_insert(value.is_empty());
             value.is_empty()
         } else {
             version == b"v1.3" && metadata(tag, value)
@@ -109,17 +132,56 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     if file.budget.is_spent() {
         into.missed(file.path, SPENT);
     }
-    if whole || line != 1 || has_material {
-        identity(into, file, line, code, modulus);
+    if whole || line != 1 || has_material || external.is_some() {
+        let tsig = matches!(code, Some(157 | 161..=165));
+        let reference = match external {
+            Some(true) => {
+                !has_material && code.is_some_and(|code| !signature_names(code).is_empty())
+            }
+            Some(false) => false,
+            None => label && matches!(code, Some(1 | 5 | 7 | 8 | 10 | 13..=16)),
+        };
+        let local = external.is_none()
+            && !reference
+            && match code {
+                Some(1 | 5 | 7 | 8 | 10) => modulus.is_some() && exponent,
+                Some(2 | 3 | 6) => legacy_private,
+                Some(12 | 23) => code == gost,
+                Some(13 | 15 | 17..=19) => private_bytes == Some(32),
+                Some(14) => private_bytes == Some(48),
+                Some(16) => private_bytes == Some(57),
+                _ => tsig && secret,
+            };
+        if !local && !reference && code.is_some() {
+            missed(into, file, line, "has BIND key material that is not read");
+            whole = false;
+        }
+        let label = if tsig {
+            "BIND TSIG"
+        } else if reference {
+            "BIND DNSSEC external key reference"
+        } else {
+            "BIND DNSSEC"
+        };
+        let key = identity(into, file, line, code, modulus, label);
+        if let (true, Some(key)) = (local, key) {
+            let kind = if tsig { "secret-key" } else { "private-key" };
+            material::key_at(into, &key, kind, false, place(file, line, label));
+        }
     }
     whole &= code.is_some();
-    let redacted = (!whole && has_material && code.is_some()).then(|| {
+    let redacted = (!whole && (has_material || external.is_some())).then(|| {
         let mut bytes = file.bytes.to_vec();
         for row in bytes.split_mut(|&byte| byte == b'\n') {
             let Some((tag, value)) = field(row) else {
                 continue;
             };
-            if material_tag(tag) && base64_value(value) {
+            if word!(tag, b"External")
+                || material_tag(tag)
+                    && (!word!(tag, b"Key", b"Bits")
+                        || matches!(code, Some(157 | 161..=165))
+                        || value_len(value).is_some())
+            {
                 let from = row.len() - value.len();
                 row[from..].fill(b' ');
             }
@@ -135,8 +197,8 @@ fn field(row: &[u8]) -> Option<(&str, &[u8])> {
     Some((tag, &row[colon + 1..]))
 }
 
-fn base64_value(value: &[u8]) -> bool {
-    base64_digits(
+fn value_len(value: &[u8]) -> Option<usize> {
+    base64_len(
         value
             .iter()
             .copied()
@@ -159,6 +221,7 @@ fn material_tag(tag: &str) -> bool {
         b"Key",
         b"Bits",
         b"GostAsn1",
+        b"Gost12Asn1",
         b"Engine",
         b"Label",
         b"Prime(p)",
@@ -195,7 +258,8 @@ fn identity(
     line: u32,
     code: Option<u8>,
     modulus: Option<&[u8]>,
-) {
+    label: &str,
+) -> Option<String> {
     let names = match code {
         Some(157) => &["HMAC-MD5"][..],
         Some(161) => &["HMAC-SHA-1"][..],
@@ -205,12 +269,7 @@ fn identity(
         Some(165) => &["HMAC-SHA-512"][..],
         _ => code.map(signature_names).unwrap_or_default(),
     };
-    let (label, kind) = if names.first().is_some_and(|name| name.starts_with("HMAC-")) {
-        ("BIND TSIG", "secret-key")
-    } else {
-        ("BIND DNSSEC", "private-key")
-    };
-    let mut key = "unknown".to_owned();
+    let mut key = None;
     if let Some((primary, more)) = names.split_first() {
         let rsa = *primary == "RSASSA-PKCS1";
         let bits = modulus
@@ -218,16 +277,16 @@ fn identity(
             .and_then(material::base64)
             .as_deref()
             .and_then(material::bit_length);
-        if rsa && bits.is_none() {
+        if rsa && bits.is_none() && label == "BIND DNSSEC" {
             missed(into, file, line, "has a BIND RSA key size that is not read");
         }
         if let Some(algorithm) = algorithm(primary) {
             let parameter = bits.and_then(size);
             let place = bits
                 .filter(|_| parameter.is_none())
-                .map(|bits| format!("BIND DNSSEC ({bits}-bit RSA)"));
+                .map(|bits| format!("{label} ({bits}-bit RSA)"));
             let algorithm = algorithm.with(parameter);
-            key = algorithm.full_name();
+            key = Some(algorithm.full_name());
             found(
                 into,
                 file,
@@ -254,5 +313,5 @@ fn identity(
             "has a BIND private key without a readable algorithm number",
         );
     }
-    material::key_at(into, &key, kind, false, place(file, line, label));
+    key
 }
