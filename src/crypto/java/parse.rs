@@ -521,6 +521,8 @@ pub(super) struct Unit {
     pub named: HashMap<Id, Name>,
     /// Bare names with a receiver in scope.
     pub receivers: HashMap<Id, Ids>,
+    /// The type qualifier of a Java `this` expression.
+    pub qualified_this: HashMap<Id, Id>,
     /// The declared type of an array creation expression.
     pub arrays: HashMap<Id, Type>,
     /// Algorithms by the numbers that they need, and the class and line they are in.
@@ -2487,7 +2489,12 @@ impl<'a> Parser<'a, '_> {
                     value = match word {
                         "new" => self.creation(line)?,
                         "class" => self.node(Node::Class(value)),
-                        "this" | "super" if !self.is(b'(') => self.node(Node::This),
+                        "this" if !self.is(b'(') => {
+                            let receiver = self.node(Node::This);
+                            self.unit.qualified_this.insert(receiver, value);
+                            receiver
+                        }
+                        "super" if !self.is(b'(') => self.node(Node::This),
                         _ if self.is(b'(') => {
                             let arguments = self.arguments()?;
                             self.call(Some(value), None, word, arguments, line)

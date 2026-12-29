@@ -1659,7 +1659,17 @@ impl<'a> Follower<'a> {
                 Kind::Unknown
             }
             Node::Text(_) | Node::Join(_) => Kind::Of(program.number("java/lang/String"), 0),
-            Node::This => Kind::Of(unit.classes[at.1 as usize].path, 0),
+            Node::This => {
+                let class = match unit
+                    .qualified_this
+                    .get(&id)
+                    .map(|on| known.kinds[*on as usize])
+                {
+                    Some(Kind::Class(class)) => class,
+                    _ => unit.classes[at.1 as usize].path,
+                };
+                Kind::Of(class, 0)
+            }
             Node::Any(all) | Node::List(all) => {
                 let first = unit.list(all).first();
                 first.map_or(Kind::Unknown, |id| known.kinds[*id as usize])
@@ -2098,23 +2108,24 @@ impl<'a> Follower<'a> {
         own.map_or(about.name, |(_, own)| *own)
     }
 
-    /// The methods that a name alone can call.
-    fn called(&self, program: &mut Program, at: At, name: Name) -> Vec<At> {
-        let mut around = self.all.around(at).map(|class| class.path);
-        let found = around
-            .find_map(|class| Some(self.methods(class, name)).filter(|found| !found.is_empty()));
-        if let Some(found) = found {
-            return found;
+    /// The methods that a name alone can call and the scope that provides them.
+    fn called(&self, program: &mut Program, at: At, name: Name) -> (Vec<At>, Option<Name>) {
+        let is_java = !self.unit(at.0).is_kotlin;
+        for class in self.all.around(at).map(|class| class.path) {
+            let found = self.methods(class, name);
+            if !found.is_empty() || is_java && self.sasl_owner(program, class, name).is_some() {
+                return (found, Some(class));
+            }
         }
         let mut out = Vec::new();
         for (class, name) in self.imported(program, at.0, name) {
             out.extend(self.methods(class, name));
             // Java takes the first class that has it.
-            if !out.is_empty() && !self.unit(at.0).is_kotlin {
+            if !out.is_empty() && is_java {
                 break;
             }
         }
-        out
+        (out, None)
     }
 
     /// The methods of a class by their name, with those from above.
@@ -2144,12 +2155,13 @@ impl<'a> Follower<'a> {
         let at = (file, class);
         let nowhere = program.number("");
         let init = program.number("<init>");
+        let mut enclosing = None;
         let (methods, owner) = if let Some(made) = about.made {
             let path = self.resolve(program, at, made.name);
             let path = path.unwrap_or(nowhere);
             let mut methods = self.own(path, init);
             if unit.is_kotlin && !self.all.owns(program, path) {
-                methods = self.called(program, at, about.name);
+                (methods, _) = self.called(program, at, about.name);
             }
             (methods, path)
         } else if let Some(on) = about.on {
@@ -2183,7 +2195,7 @@ impl<'a> Follower<'a> {
                     // meant, unless the type has one of its own.
                     let mut found = Vec::new();
                     if unit.is_kotlin && self.all.extensions.contains_key(&about.name) {
-                        found = self.called(program, at, about.name);
+                        (found, _) = self.called(program, at, about.name);
                         found.retain(|method| self.all.method(*method).is_extension);
                     }
                     if found.is_empty() {
@@ -2202,7 +2214,8 @@ impl<'a> Follower<'a> {
                     (self.own(above, init), above)
                 }
                 _ => {
-                    let found = self.called(program, at, about.name);
+                    let (found, scope) = self.called(program, at, about.name);
+                    enclosing = scope;
                     // `cipher.apply { init(mode, key) }`
                     let on = about.receiver.filter(|_| found.is_empty());
                     match on.map(|on| known.kinds[on as usize]) {
@@ -2227,7 +2240,7 @@ impl<'a> Follower<'a> {
             .collect();
         let mut possible = None;
         if !fits.is_empty() {
-            possible = self.sasl_overload(program, known, (file, call), &mut fits);
+            possible = self.sasl_overload(program, known, (file, call), enclosing, &mut fits);
             if let Some(owner) = possible.filter(|_| fits.is_empty()) {
                 return Target::Outside(owner);
             }
@@ -2280,16 +2293,12 @@ impl<'a> Follower<'a> {
         program: &mut Program,
         known: &Known,
         (file, call): At,
+        enclosing: Option<Name>,
         methods: &mut Vec<At>,
     ) -> Option<Name> {
         let unit = self.unit(file);
         let about = &unit.calls[call as usize];
-        if about.made.is_some()
-            || !matches!(
-                program.name(about.name),
-                "evaluateChallenge" | "evaluateResponse" | "wrap" | "unwrap"
-            )
-        {
+        if about.made.is_some() {
             return None;
         }
         let class = match about
@@ -2298,10 +2307,12 @@ impl<'a> Follower<'a> {
             .map(|id| known.kinds[id as usize])
         {
             Some(Kind::Of(class, 0)) => class,
-            None => unit.classes[unit.methods[about.method as usize].class as usize].path,
+            None => enclosing.unwrap_or_else(|| {
+                unit.classes[unit.methods[about.method as usize].class as usize].path
+            }),
             _ => return None,
         };
-        let owner = self.outside_method(program, class, about.name)?;
+        let owner = self.sasl_owner(program, class, about.name)?;
         let parameters = sasl_parameters(program.name(owner), program.name(about.name))?;
         let arguments = unit.list(about.arguments);
         if arguments.len() != parameters.len()
@@ -2346,6 +2357,18 @@ impl<'a> Follower<'a> {
                 && self.matches_signature(program, *method, parameters)
         });
         (!implemented).then_some(owner)
+    }
+
+    fn sasl_owner(&self, program: &Program, class: Name, name: Name) -> Option<Name> {
+        let member = program.name(name);
+        if !matches!(
+            member,
+            "evaluateChallenge" | "evaluateResponse" | "wrap" | "unwrap"
+        ) {
+            return None;
+        }
+        let owner = self.outside_method(program, class, name)?;
+        sasl_parameters(program.name(owner), member).map(|_| owner)
     }
 
     fn matches_signature(
