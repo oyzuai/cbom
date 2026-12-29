@@ -1,10 +1,6 @@
 //! ECH configuration lists in service binding records (RFC 9848 and RFC 9849).
 
-use super::{
-    character_bytes, found, missed,
-    zone::{base64_digits, number},
-    Cryptography, File,
-};
+use super::{character_bytes, found, missed, zone::base64_digits, Cryptography, File};
 use crate::crypto::{
     algorithms::{named, Algorithm},
     material,
@@ -14,11 +10,7 @@ const UNREAD: &str = "has an ECH configuration that is not read";
 
 pub(super) fn parameter(text: &str) -> Option<(bool, &str)> {
     let (key, value) = text.split_once('=').unwrap_or((text, ""));
-    let code = key
-        .split_at_checked(3)
-        .filter(|(word, _)| word!(word, b"key"))
-        .and_then(|(_, code)| number::<u16>(code));
-    if code == Some(5) {
+    if word!(key, b"key5") {
         Some((true, value))
     } else if word!(key, b"ech", b"echconfig") {
         Some((false, value))
@@ -34,6 +26,12 @@ pub(super) fn malformed(text: &str) -> bool {
         || !key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        || key.split_at_checked(3).is_some_and(|(prefix, digits)| {
+            word!(prefix, b"key")
+                && digits.len() > 1
+                && digits.starts_with('0')
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 pub(super) fn read(
