@@ -9,10 +9,10 @@ use super::{
     lines::{joined, variables},
     meaning::{
         alone, is_open, low, names_any, switch, CipherList, Reader, Setting, CHOSEN, KEYED, LEFT,
-        MAX_BLOCKS, TOO_MUCH, UNKNOWN,
+        MAX_BLOCKS, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN,
     },
     names::{self, Algorithms},
-    template::{BRANCH_END, BRANCH_START},
+    template::{BRANCH_END, BRANCH_START, TEMPLATE_OUTPUT},
     tls_groups,
 };
 use std::borrow::Cow;
@@ -122,6 +122,12 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     for (line, row) in joined(text) {
         let (row, templated) = template_row(&row, &mut branch_depth);
         let row = row.trim();
+        if row.contains(TEMPLATE_OUTPUT) || row.starts_with([OPEN, OPEN_NAMED]) {
+            ambiguous_groups = true;
+            scopes.iter_mut().rev().flatten().next().unwrap().reopen();
+            reader.missed("", line, CHOSEN);
+            continue;
+        }
         if row.is_empty() || row.starts_with('#') {
             continue;
         }
@@ -193,10 +199,7 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         match &*known {
             "include" | "includeoptional" => {
                 ambiguous_groups = true;
-                let scope = scopes.iter_mut().rev().flatten().next().unwrap();
-                for (_, _, facts, _, _) in scope.directives.iter_mut().flatten() {
-                    *facts = TlsVersions::Open(0);
-                }
+                scopes.iter_mut().rev().flatten().next().unwrap().reopen();
             }
             "sessioncryptopassphrase" | "sessioncryptopassphrasefile" => {
                 secret.get_or_insert(line);
@@ -279,6 +282,12 @@ struct ProtocolScope {
 }
 
 impl ProtocolScope {
+    fn reopen(&mut self) {
+        for (_, _, facts, _, _) in self.directives.iter_mut().flatten() {
+            *facts = TlsVersions::Open(0);
+        }
+    }
+
     fn tell(self, reader: &mut Reader, incomplete: bool) {
         for (name, line, fact, versions, missed) in self.directives.into_iter().flatten() {
             if let Some(reason) = missed {

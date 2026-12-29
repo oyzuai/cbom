@@ -110,6 +110,7 @@ const WITH_VALUE: &[&str] = &[
     "slowstart",
     "socks4",
     "source",
+    "usesrc",
     "thread",
     "track",
     "weight",
@@ -426,7 +427,7 @@ fn options(
     let (mut min, mut max, mut forced) = (None, None, None);
     let (mut min_open, mut max_open, mut open) = (false, false, split);
     let mut versions = std::collections::BTreeSet::new();
-    let (mut excluded, mut tls) = (0, None);
+    let mut excluded = 0;
     let mut symbol = None;
     let option_version = |word| match word {
         "sslv3" => Some("SSL 3.0"),
@@ -439,13 +440,12 @@ fn options(
     let mut words = words.iter().map(String::as_str);
     let (mut curves, mut ecdhe) = (None, None);
     let (mut tls_bind, mut known_bind) = (false, !split);
+    let mut check_ssl = false;
     let mut cert_list = false;
     while let Some(word) = words.next() {
         match word {
-            "ssl" | "check-ssl" => {
-                tls_bind |= word == "ssl";
-                tls = Some(word);
-            }
+            "ssl" => tls_bind = true,
+            "check-ssl" => check_ssl = true,
             "ciphers" | "ciphersuites" | "sigalgs" | "client-sigalgs" => {
                 setting(reader, word, word, words.next().unwrap_or_default(), line);
             }
@@ -483,7 +483,12 @@ fn options(
                 known_bind = false;
                 words.next();
             }
-            _ if WITH_VALUE.contains(&word) => {
+            _ if WITH_VALUE.contains(&word)
+                || word == "set-proxy-v2-tlv-fmt"
+                || word
+                    .strip_prefix("set-proxy-v2-tlv-fmt(")
+                    .is_some_and(|id| id.ends_with(')')) =>
+            {
                 words.next();
             }
             _ if is_open(word) => {
@@ -534,7 +539,18 @@ fn options(
             setting(reader, "curves", "ecdhe", ecdhe, line);
         }
     }
-    let Some(symbol) = symbol.or(tls) else { return };
+    if tls_bind && check_ssl {
+        reader.tls("ssl", line);
+        if symbol.is_some() {
+            reader.tls("check-ssl", line);
+        }
+    }
+    let Some(symbol) = symbol
+        .or(check_ssl.then_some("check-ssl"))
+        .or(tls_bind.then_some("ssl"))
+    else {
+        return;
+    };
     let facts = if min_open || max_open || open {
         reader.missed(symbol, line, CHOSEN);
         if open {

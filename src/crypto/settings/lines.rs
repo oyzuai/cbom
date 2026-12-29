@@ -521,31 +521,41 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
     const MAX_SECTIONS: usize = 4096;
     const MAX_COMMANDS: usize = 8192;
     let rows = joined(text);
-    let mut sections = HashMap::new();
+    let mut sections = HashMap::from([("default", 0)]);
     let mut headers = VecDeque::new();
     let mut last = HashMap::new();
     let mut section = 0;
+    let mut has_sections = false;
+    let mut declared_default = false;
     let mut limit = None;
     for (line, row) in &rows {
         let row = row.trim();
         if let Some((name, _)) = row.strip_prefix('[').and_then(|tail| tail.split_once(']')) {
-            let next = sections.len() + 1;
-            section = *sections.entry(name.trim()).or_insert(next);
+            let next = sections.len();
+            let name = name.trim();
+            section = *sections.entry(name).or_insert(next);
+            declared_default |= name == "default";
+            has_sections = true;
             if section > MAX_SECTIONS || headers.len() == MAX_COMMANDS {
                 limit = Some(*line);
                 break;
             }
             headers.push_back((*line, section));
         } else if let Some((name, _)) = row.split_once('=') {
-            let name = name.trim();
-            if !name.starts_with(['#', ';', '.', '['])
+            let (target, name) = openssl_assignment(name);
+            if !row.starts_with(['#', ';', '['])
                 && matches!(
                     &*low(command_name(name)),
                     "protocol" | "minprotocol" | "maxprotocol"
                 )
             {
-                last.insert((section, name), *line);
-                if last.len() > MAX_COMMANDS {
+                let target = target.map_or(section, |name| {
+                    has_sections = true;
+                    let next = sections.len();
+                    *sections.entry(name).or_insert(next)
+                });
+                last.insert((target, name), *line);
+                if target > MAX_SECTIONS || last.len() > MAX_COMMANDS {
                     limit = Some(*line);
                     break;
                 }
@@ -555,7 +565,6 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
     let mut section = 0;
     let mut bounds: BTreeMap<usize, TlsBounds> = BTreeMap::new();
     let mut groups = BTreeMap::new();
-    let default_section = sections.get("default").copied().unwrap_or(0);
     let mut included_at = None;
     for (line, row) in &rows {
         if limit == Some(*line) {
@@ -578,57 +587,40 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             reader.includes(&variables(uncommented(path)), *line);
             continue;
         }
-        if row.is_empty() || row.starts_with(['#', ';', '[', '.']) {
+        if row.is_empty() || row.starts_with(['#', ';', '[']) {
             continue;
         }
         let Some((name, value)) = row.split_once('=') else {
-            if names_any(row) {
+            if !row.starts_with('.') && names_any(row) {
                 // It could be the rest of a password, so none of it is told.
                 reader.missed("", *line, UNKNOWN);
             }
             continue;
         };
-        let written_name = name.trim();
-        let value = setting_value(uncommented(value));
-        let (group_section, command) = written_name.split_once("::").map_or_else(
-            || {
-                (
-                    Ok(if section == 0 {
-                        default_section
-                    } else {
-                        section
-                    }),
-                    written_name,
-                )
-            },
-            |(name, command)| {
-                let id = if name == "default" {
-                    Ok(default_section)
-                } else {
-                    sections.get(name).copied().ok_or(name)
-                };
-                (id, command)
-            },
-        );
-        let command = command.split_once('.').map_or(command, |(_, name)| name);
+        let (target, written_name) = openssl_assignment(name);
+        let target = target.map_or(Ok(section), |name| sections.get(name).copied().ok_or(name));
+        let literal = setting_value(uncommented(value));
+        let command = written_name
+            .split_once('.')
+            .map_or(written_name, |(_, name)| name);
         if super::tls_groups::is_openssl_command(command) {
-            if let Some((previous, name, line)) =
-                groups.insert(group_section, (value, command, *line))
-            {
+            if let Some((previous, name, line)) = groups.insert(target, (literal, command, *line)) {
                 super::tls_groups::group_inventory(reader, &variables(previous), name, line);
             }
             continue;
         }
         let name = command_name(written_name);
-        if sections.contains_key(value) {
-            continue;
-        }
-        let effective = last
-            .get(&(section, written_name))
-            .is_none_or(|end| line == end);
-        let value = variables(value);
+        let value = variables(literal);
         let key = low(name);
+        let effective = target
+            .ok()
+            .and_then(|id| last.get(&(id, written_name)))
+            .is_none_or(|end| line == end);
         if matches!(&*key, "minprotocol" | "maxprotocol") {
+            let Ok(section) = target else {
+                reader.missed(name, *line, UNKNOWN);
+                continue;
+            };
             let minimum = key == "minprotocol";
             let pair = bounds.entry(section).or_default();
             if !reader.value_fits(&value) {
@@ -654,7 +646,11 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             pair.add(minimum, version, place);
             continue;
         }
-        if key == "protocol" && !sections.is_empty() {
+        if key == "protocol" && has_sections {
+            let Ok(section) = target else {
+                reader.missed(name, *line, UNKNOWN);
+                continue;
+            };
             let pair = bounds.entry(section).or_default();
             if !reader.value_fits(&value) {
                 if effective {
@@ -670,7 +666,7 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             if !effective {
                 continue;
             }
-            if let Some(complete) = edits {
+            if let Some(complete) = edits.or_else(|| (!pair.names.is_empty()).then_some(false)) {
                 if pair.place.is_none() {
                     pair.place = Some(reader.place(name, *line, Evidence::Config));
                 }
@@ -680,7 +676,9 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
                 continue;
             }
         }
-        if !effective {
+        let section_name =
+            (literal != "default" || declared_default) && sections.contains_key(literal);
+        if !effective || written_name.starts_with('.') || section_name {
             continue;
         }
         let is_command = COMMANDS.contains(&&*key);
@@ -725,6 +723,12 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
             super::tls_groups::offers(reader, &value, name, line, true);
         }
     }
+}
+
+fn openssl_assignment(name: &str) -> (Option<&str>, &str) {
+    let name = name.trim();
+    name.split_once("::")
+        .map_or((None, name), |(section, key)| (Some(section), key))
 }
 
 fn command_name(name: &str) -> &str {

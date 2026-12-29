@@ -9,6 +9,7 @@ use super::{
 
 pub(super) const BRANCH_START: char = '\u{2}';
 pub(super) const BRANCH_END: char = '\u{3}';
+pub(super) const TEMPLATE_OUTPUT: char = '\u{4}';
 
 /// The text with a mark for whatever Helm, Jinja or GitHub put into it, and what
 /// the functions of the template do themselves. `None` if one of them never ends.
@@ -62,6 +63,7 @@ pub(super) fn fill(
                 out.extend(match keyword {
                     Some("if" | "for") => Some(BRANCH_START),
                     Some("endif" | "endfor") => Some(BRANCH_END),
+                    Some("include") => Some(TEMPLATE_OUTPUT),
                     _ => None,
                 });
             }
