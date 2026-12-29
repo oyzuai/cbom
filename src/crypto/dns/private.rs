@@ -47,7 +47,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     let mut label = false;
     let mut private_bytes = None;
     let mut rsa_fields = 0;
-    let mut secret = false;
+    let mut secret = None;
     let mut bits = None;
     let mut legacy_private = false;
     let mut gost = None;
@@ -98,7 +98,8 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 repeated |= private_bytes.is_some();
                 private_bytes = private_bytes.or(length);
             } else if word!(tag, b"Key") {
-                secret |= length.is_some();
+                repeated |= secret.is_some();
+                secret = Some(secret.is_none() && length.is_some());
             } else if word!(tag, b"Bits") {
                 repeated |= bits.is_some();
                 bits.get_or_insert(length == Some(2));
@@ -141,8 +142,8 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     if file.budget.is_spent() {
         into.missed(file.path, SPENT);
     }
+    let tsig = matches!(code, Some(157 | 161..=165));
     if whole || line != 1 || has_material || external.is_some() {
-        let tsig = matches!(code, Some(157 | 161..=165));
         let reference = match external {
             Some(true) => {
                 !has_material && code.is_some_and(|code| !signature_names(code).is_empty())
@@ -168,8 +169,8 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 Some(13 | 15 | 17..=19) => private_bytes == Some(32),
                 Some(14) => private_bytes == Some(48),
                 Some(16) => private_bytes == Some(57),
-                Some(157) => secret && bits.unwrap_or(true),
-                Some(161..=165) => secret && bits == Some(true),
+                Some(157) => secret == Some(true) && bits.unwrap_or(true),
+                Some(161..=165) => secret == Some(true) && bits == Some(true),
                 _ => false,
             };
         if !local && !reference && code.is_some() {
@@ -198,10 +199,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
             };
             if rsa_field(tag) != 0
                 || word!(tag, b"External")
-                || material_tag(tag)
-                    && (!word!(tag, b"Key", b"Bits")
-                        || matches!(code, Some(157 | 161..=165))
-                        || value_len(value).is_some())
+                || material_tag(tag) && (tsig || !word!(tag, b"Key", b"Bits"))
             {
                 let from = row.len() - value.len();
                 row[from..].fill(b' ');
