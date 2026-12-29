@@ -234,6 +234,7 @@ fn algorithm(kind: &'static str, name: &'static str, parameter: Option<&'static 
         family,
         parameter,
         mode: None,
+        in_signature: false,
     }
 }
 
