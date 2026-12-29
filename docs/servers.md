@@ -527,12 +527,18 @@ The example returns exit 5 and keeps all three entries in the CBOM.
 The implementation tests use peers that the test starts on `127.0.0.1` with
 `--allow-private`. Use an injected resolver and dialer to test address decisions
 without live DNS or external connections. Compare the results from local
-containers for OpenSSL, nginx, Go, and OpenSSH with those from local
-`openssl s_client` and `ssh -vv` using the same offers. Disable external network
-access in the containers. Try a server limited to TLS 1.0 and one limited to TLS 1.1 with
+containers for OpenSSL, nginx, Go, and OpenSSH with local `openssl s_client`
+or `ssh -vv` only when the reference client can send a matching offer.
+Compare what the initial replies show. Disable external network access in the
+containers. Try a server limited to TLS 1.0 and one limited to TLS 1.1 with
 `-cipher 'ALL:@SECLEVEL=0'` and a separate TLS 1.2 server limited to CBC with
 `-cipher 'ECDHE-RSA-AES128-SHA:@SECLEVEL=0'`. A test of each limit must fail if
 the implementation removes it. [OpenSSL server options][opensslserver].
+
+For TLS 1.3 offers 2–4, use a loopback wire fixture. Capture a HelloRetryRequest
+from a real local TLS server for each offer. Verify the ClientHello bytes,
+including the empty `key_share` list. Replay the captured reply and check the
+reported version, suite, and group. Check that no second ClientHello is sent.
 
 | Risk | What stops it | Planned test |
 | --- | --- | --- |
