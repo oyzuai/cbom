@@ -6,7 +6,10 @@
 //!
 //! Both answers should name every place, see [`crate::crypto::Cryptography::naming_all`].
 
-use crate::{crypto::ADDRESS, cyclonedx::record};
+use crate::{
+    crypto::{ADDRESS, TLS_PROTOCOL_CALL, TLS_PROTOCOL_VALUE},
+    cyclonedx::record,
+};
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
@@ -137,11 +140,15 @@ pub fn join(source: &mut Value, artifacts: &mut [(String, &mut Value)]) {
         let record = record(artifact);
         if record["state"] != "covered" {
             let parts = record["parts"].as_array().map_or(&[][..], Vec::as_slice);
-            let is_address =
-                |part: &Value| part.as_str().is_some_and(|part| part.ends_with(ADDRESS));
-            // An address that isn't known can only hide a use of TLS.
+            let is_tls = |part: &Value| {
+                part.as_str().is_some_and(|part| {
+                    [ADDRESS, TLS_PROTOCOL_CALL, TLS_PROTOCOL_VALUE]
+                        .into_iter()
+                        .any(|reason| part.ends_with(reason))
+                })
+            };
             any_tls = true;
-            complete &= !parts.is_empty() && parts.iter().all(is_address);
+            complete &= !parts.is_empty() && parts.iter().all(is_tls);
         }
         let built = places(artifact, false, &mut texts);
         let matching = Matching {

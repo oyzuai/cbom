@@ -22,6 +22,7 @@ mod checks;
 mod dart;
 mod derivations;
 mod dotnet;
+pub(crate) use dotnet::{TLS_PROTOCOL_CALL, TLS_PROTOCOL_VALUE};
 mod go;
 mod java;
 mod knowledge;
@@ -338,10 +339,14 @@ impl TlsVersions {
         }
     }
 
-    fn restrict(self, enabled: u16, excluded: u16) -> Self {
-        let excluded = (0..TLS_VERSIONS.len() as u8)
+    fn exclusions(self) -> u16 {
+        (0..TLS_VERSIONS.len() as u8)
             .filter(|&version| self.answer(version) == Some(false))
-            .fold(excluded, |bits, version| bits | (1 << version));
+            .fold(0, |bits, version| bits | (1 << version))
+    }
+
+    fn restrict(self, enabled: u16, excluded: u16) -> Self {
+        let excluded = self.exclusions() | excluded;
         let named = (self.explicit() | enabled) & !excluded;
         // A merged setting keeps only explicit allowances.
         let inferred = self.allowed() & !(excluded | named);
@@ -443,58 +448,109 @@ impl TlsVersions {
     }
 }
 
-/// Bounds belonging to one context or one configuration section.
+/// Bounds for one protocol family.
 #[derive(Default)]
-struct TlsBounds {
+struct TlsRange {
     min: Option<TlsVersions>,
     max: Option<TlsVersions>,
     place: Option<Occurrence>,
-    group: Option<u32>,
-    names: BTreeSet<&'static str>,
-    excluded: u16,
-    enabled: u16,
 }
 
-impl TlsBounds {
-    fn add(&mut self, minimum: bool, version: Option<&'static str>, place: Occurrence) {
-        let slot = if minimum {
+impl TlsRange {
+    fn bound(&mut self, minimum: bool) -> &mut Option<TlsVersions> {
+        if minimum {
             &mut self.min
         } else {
             &mut self.max
-        };
-        let fact = version.map_or(TlsVersions::Open(0), |word| {
-            TlsVersions::bound(word, minimum)
-        });
-        *slot = Some(slot.map_or(fact, |earlier| earlier.merge(fact)));
-        self.place.get_or_insert(place);
-        self.names.extend(version);
+        }
     }
 
-    fn tell(self, into: &mut Cryptography, incomplete: bool) {
-        let Some(place) = self.place else { return };
-        let fact = match (self.min, self.max) {
+    fn versions(&self) -> TlsVersions {
+        match (self.min, self.max) {
             (Some(TlsVersions::Bounds { min, .. }), Some(TlsVersions::Bounds { max, .. })) => {
                 TlsVersions::bounds(min, max)
             }
             (Some(min), Some(max)) => min.merge(max),
             (Some(one), None) | (None, Some(one)) => one,
             (None, None) => TlsVersions::Open(0),
-        };
-        let fact = if incomplete {
-            TlsVersions::Open(fact.explicit() | self.enabled)
-        } else if self.enabled == 0 {
-            fact.with_exclusions(self.excluded)
+        }
+    }
+}
+
+/// Protocol settings belonging to one configuration section.
+#[derive(Default)]
+struct TlsBounds {
+    ranges: [TlsRange; 2],
+    place: Option<Occurrence>,
+    group: Option<u32>,
+    names: BTreeSet<&'static str>,
+    excluded: u16,
+    enabled: u16,
+    unread: bool,
+}
+
+impl TlsBounds {
+    fn add(&mut self, minimum: bool, version: Option<&'static str>, place: Occurrence) {
+        let fact = version.map_or(TlsVersions::Open(0), |word| {
+            TlsVersions::bound(word, minimum)
+        });
+        let family = version.map(|word| usize::from(word.starts_with("DTLS ")));
+        for (index, range) in self.ranges.iter_mut().enumerate() {
+            if family.is_some_and(|family| family != index) {
+                continue;
+            }
+            if family.is_some() {
+                range.place.get_or_insert_with(|| place.clone());
+            }
+            let slot = range.bound(minimum);
+            *slot = Some(slot.map_or(fact, |earlier| earlier.merge(fact)));
+        }
+        self.place.get_or_insert(place);
+        self.names.extend(version);
+    }
+
+    fn clear(&mut self, minimum: bool, place: Occurrence) {
+        for range in &mut self.ranges {
+            *range.bound(minimum) = None;
+        }
+        self.place.get_or_insert(place);
+    }
+
+    fn versions(&self, range: &TlsRange, mask: u16, incomplete: bool) -> TlsVersions {
+        let fact = range.versions();
+        let enabled = self.enabled & mask;
+        let excluded = self.excluded & mask;
+        if self.unread {
+            let excluded = if incomplete { 0 } else { fact.exclusions() };
+            TlsVersions::Open(0).with_exclusions(excluded)
+        } else if incomplete {
+            TlsVersions::Open(fact.explicit() | enabled)
+        } else if enabled == 0 {
+            fact.with_exclusions(excluded)
         } else {
-            fact.restrict(self.enabled, self.excluded)
-        };
-        let finding = into.found_versions(place, fact);
-        finding.versions.extend(self.names);
-        finding.versions.extend(
-            TLS_VERSIONS
-                .iter()
-                .enumerate()
-                .filter_map(|(index, word)| (self.enabled & (1 << index) != 0).then_some(*word)),
-        );
+            fact.restrict(enabled, excluded)
+        }
+    }
+
+    fn tell(self, into: &mut Cryptography, incomplete: bool) {
+        let Some(place) = &self.place else { return };
+        if let [Some(tls), Some(dtls)] = self.ranges.each_ref().map(|range| range.place.as_ref()) {
+            let tls_mask = (1 << 6) - 1;
+            for (index, (place, mask)) in
+                [(tls, tls_mask), (dtls, !tls_mask)].into_iter().enumerate()
+            {
+                let facts = self.versions(&self.ranges[index], mask, incomplete);
+                into.found_versions(place.clone(), facts)
+                    .versions
+                    .extend(self.names.iter().copied());
+            }
+        } else {
+            let index = usize::from(self.ranges[1].place.is_some());
+            let facts = self.versions(&self.ranges[index], u16::MAX, incomplete);
+            into.found_versions(place.clone(), facts)
+                .versions
+                .extend(self.names);
+        }
     }
 }
 

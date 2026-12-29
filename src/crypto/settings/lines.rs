@@ -1,7 +1,7 @@
 //! Line-based settings, including OpenSSL and SSH.
 
 use super::{
-    super::{algorithms::ssh, tls_version, Evidence, TlsBounds, TlsVersions},
+    super::{algorithms::ssh, tls_version, Evidence, TlsBounds},
     meaning::{
         alone, begins_kept, has_kept, is_crypto, is_open, lists_packages, low, may_be_kept,
         names_any, setting_value, ssh_list, ssl_protocol_version, Reader, Setting, SettingPath,
@@ -426,12 +426,7 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
                 continue;
             }
             if value.eq_ignore_ascii_case("none") {
-                if minimum {
-                    pair.min = None;
-                } else {
-                    pair.max = None;
-                }
-                pair.place.get_or_insert(place);
+                pair.clear(minimum, place);
                 continue;
             }
             let version = ssl_protocol_version(&value, true);
@@ -444,24 +439,22 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
         if key == "protocol" && !sections.is_empty() {
             let pair = bounds.entry(section).or_default();
             if !reader.value_fits(&value) {
-                pair.excluded = 0;
-                reader.missed(name, *line, TOO_MUCH);
-                continue;
-            }
-            let (excluded, enabled, complete) = protocol_edits(&value, pair.excluded, pair.enabled);
-            if complete || enabled != pair.enabled || is_open(&value) {
-                (pair.excluded, pair.enabled) = (excluded, enabled);
+                pair.unread = true;
                 if pair.place.is_none() {
                     pair.place = Some(reader.place(name, *line, Evidence::Config));
                 }
-                if complete && excluded == 0 && enabled == 0 {
-                    pair.group = Some(*line);
-                } else if !complete {
+                reader.missed(name, *line, TOO_MUCH);
+                continue;
+            }
+            if let Some(complete) = protocol_edits(&value, pair, *line) {
+                if pair.place.is_none() {
+                    pair.place = Some(reader.place(name, *line, Evidence::Config));
+                }
+                if !complete {
                     reader.missed(name, *line, if is_open(&value) { CHOSEN } else { UNKNOWN });
                 }
                 continue;
             }
-            pair.excluded = 0;
         }
         let is_command = COMMANDS.contains(&&*key);
         reader.setting(&Setting {
@@ -477,12 +470,8 @@ pub(super) fn openssl(reader: &mut Reader, text: &str) {
     }
     for pair in bounds.into_values() {
         if let Some(line) = pair.group {
-            let bounded = pair
-                .min
-                .into_iter()
-                .chain(pair.max)
-                .any(|fact| matches!(fact, TlsVersions::Bounds { .. }));
-            if !bounded {
+            let versions = pair.versions(&pair.ranges[0], u16::MAX, limit.is_some());
+            if (1..6).any(|version| versions.answer(version).is_none()) {
                 reader.missed("Protocol", line, LEFT);
             }
         }
@@ -500,22 +489,27 @@ fn command_name(name: &str) -> &str {
     })
 }
 
-fn protocol_edits(value: &str, mut excluded: u16, mut enabled: u16) -> (u16, u16, bool) {
+fn protocol_edits(value: &str, pair: &mut TlsBounds, line: u32) -> Option<bool> {
+    let mut recognized = false;
     for word in value.split(',').map(str::trim) {
         let version = word.strip_prefix(['+', '-']).unwrap_or(word);
         if version.eq_ignore_ascii_case("all") {
             if word.starts_with('-') {
-                excluded = 0b1111_1110;
-                enabled = 0;
+                pair.excluded = 0b1111_1110;
+                pair.enabled = 0;
+                pair.group = None;
             } else {
-                excluded = 0;
+                pair.excluded = 0;
+                pair.group = Some(line);
             }
+            recognized = true;
             continue;
         }
         let Some((version, index)) = super::names::version(version, false)
             .and_then(|version| Some((version, tls_version(version)?)))
         else {
-            return (0, enabled, false);
+            pair.unread = true;
+            return (recognized || is_open(value)).then_some(false);
         };
         let bit = 1 << index;
         let sibling = match version {
@@ -527,14 +521,16 @@ fn protocol_edits(value: &str, mut excluded: u16, mut enabled: u16) -> (u16, u16
         };
         let mask = bit | tls_version(sibling).map_or(0, |index| 1 << index);
         if word.starts_with('-') {
-            excluded |= mask;
-            enabled &= !mask;
+            pair.excluded |= mask;
+            pair.enabled &= !mask;
         } else {
-            excluded &= !mask;
-            enabled |= bit;
+            pair.excluded &= !mask;
+            pair.enabled |= bit;
+            pair.names.insert(version);
         }
+        recognized = true;
     }
-    (excluded, enabled, true)
+    Some(true)
 }
 
 /// The value without what is said about it behind a `#`.

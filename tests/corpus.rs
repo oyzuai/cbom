@@ -48,14 +48,12 @@ struct Joined {
     /// The folder in `src/joined`.
     source: String,
     artifact: String,
-    #[serde(default)]
-    partial_binary: bool,
 }
 
 impl Joined {
     /// A partial binary leaves shipment open when there is no matching finding.
     fn tells_what_is_missing(&self) -> bool {
-        !self.partial_binary && !matches!(&*self.stack, "Rust" | "C and C++")
+        !matches!(&*self.stack, "Rust" | "C and C++")
     }
 }
 

@@ -1006,10 +1006,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
     if openings.protocol_arguments_unread {
-        into.missed(
-            file.path,
-            "sets .NET TLS protocols in a call that could not be read",
-        );
+        into.missed(file.path, TLS_PROTOCOL_CALL);
     }
     for (method, token, value) in openings.protocols {
         let member = &assembly.members[&token];
@@ -1539,6 +1536,10 @@ fn is_tls_authentication(member: &Member) -> bool {
         )
 }
 
+pub(crate) const TLS_PROTOCOL_CALL: &str =
+    "sets .NET TLS protocols in a call that could not be read";
+pub(crate) const TLS_PROTOCOL_VALUE: &str = "sets .NET TLS protocols that could not be read";
+
 fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>) {
     let read = value.filter(|bits| {
         bits & !0x3ffc == 0
@@ -1547,10 +1548,7 @@ fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>)
                 .all(|(mask, _)| bits & mask == 0 || bits & mask == *mask)
     });
     if read.is_none() {
-        into.missed(
-            &place.location,
-            "sets .NET TLS protocols that could not be read",
-        );
+        into.missed(&place.location, TLS_PROTOCOL_VALUE);
     }
     let versions = versions(read.unwrap_or(0));
     let facts = if read.unwrap_or(0) == 0 {
