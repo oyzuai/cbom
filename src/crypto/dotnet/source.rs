@@ -124,6 +124,7 @@ struct Source {
     path: String,
     unit: Unit,
     basic: bool,
+    configuration: basic::Configuration,
     format: DotnetSource,
     razor: Option<Razor>,
 }
@@ -186,9 +187,8 @@ pub(in crate::crypto) fn read(
     let mut open_condition = None;
     let read = match source {
         DotnetSource::OtherPage => return Err("has ASP.NET source in a format that is not read"),
-        DotnetSource::Csharp => {
-            declared(&text, &mut files.words, file.budget).map(|unit| (vec![unit], false))
-        }
+        DotnetSource::Csharp => declared(&text, &mut files.words, file.budget)
+            .map(|unit| (vec![(unit, basic::Configuration::default())], false)),
         DotnetSource::Basic => {
             basic_units(&text, files, file.budget, &mut open_condition).map(|units| (units, true))
         }
@@ -201,7 +201,7 @@ pub(in crate::crypto) fn read(
             &mut files.basic_names,
             file.budget,
         )
-        .map(|(unit, basic)| (vec![unit], basic)),
+        .map(|(unit, basic)| (vec![(unit, basic::Configuration::default())], basic)),
     };
     let kept = files.words.kept + files.basic_names.kept - before;
     if let Some(line) = open_condition {
@@ -215,13 +215,14 @@ pub(in crate::crypto) fn read(
     }
     let (units, basic) = read?;
     let mut sources = Vec::new();
-    for (index, unit) in units.into_iter().enumerate() {
+    for (index, (unit, configuration)) in units.into_iter().enumerate() {
         let source = source_of(
             into,
             file,
             source,
             unit,
             basic,
+            configuration,
             if index == 0 && !is_new { kept } else { 0 },
         );
         match source {
@@ -252,6 +253,7 @@ fn source_of(
     source: DotnetSource,
     unit: Unit,
     basic: bool,
+    configuration: basic::Configuration,
     kept: usize,
 ) -> Result<Option<Source>, &'static str> {
     let words = &into.dotnet.words;
@@ -276,13 +278,14 @@ fn source_of(
     if let Some(reason) = unit.left_out {
         into.missed(file.path, reason);
     }
-    if !into.keep(file.path.len() + kept + unit.size()) {
+    if !into.keep(file.path.len() + kept + unit.size() + size_of::<basic::Configuration>()) {
         return Err(MORE_PLACES);
     }
     Ok(Some(Source {
         path: file.path.to_owned(),
         unit,
         basic,
+        configuration,
         format: source,
         razor: matches!(source, DotnetSource::Razor).then_some(
             if file.name().to_ascii_lowercase().ends_with(".razor") {
@@ -299,7 +302,7 @@ fn basic_units(
     files: &mut Files,
     budget: &Budget,
     open_condition: &mut Option<u32>,
-) -> Result<Vec<Unit>, &'static str> {
+) -> Result<Vec<(Unit, basic::Configuration)>, &'static str> {
     let variants = basic::variants(text, budget)?;
     *open_condition = variants.open_line;
     let mut incomplete = variants.incomplete;
@@ -314,7 +317,7 @@ fn basic_units(
         match unit {
             Ok((unit, recovered)) => {
                 incomplete |= conditional && recovered;
-                units.push(unit);
+                units.push((unit, variants.configuration(index)));
             }
             Err(SPENT) if !units.is_empty() => {
                 exhausted = true;
@@ -324,15 +327,15 @@ fn basic_units(
             Err(why) => return Err(why),
         }
     }
-    let first = units.first().ok_or(basic::CONDITIONAL)?;
+    let (first, _) = units.first().ok_or(basic::CONDITIONAL)?;
     incomplete |= variants.uncertain
-        && units.iter().skip(1).any(|unit| {
+        && units.iter().skip(1).any(|(unit, _)| {
             unit.usings != first.usings
                 || different_declarations(unit, first)
                 || different_constants(unit, first)
         });
     if exhausted || incomplete {
-        units[0].left_out = Some(if exhausted { SPENT } else { basic::CONDITIONAL });
+        units[0].0.left_out = Some(if exhausted { SPENT } else { basic::CONDITIONAL });
     }
     Ok(units)
 }
@@ -836,10 +839,12 @@ struct Follower<'a> {
     generic: RefCell<HashMap<(Word, usize), Option<Word>>>,
     constants: RefCell<HashMap<At, Value>>,
     constant_readers: Option<&'a RefCell<BTreeMap<(usize, usize), u32>>>,
+    basic_membership: &'a [Option<&'a BasicProject>],
+    conditional_reads: RefCell<BTreeMap<usize, u32>>,
     depth: Cell<usize>,
     is_deep: Cell<bool>,
     /// Methods that make one kind of cipher and give it back.
-    made: HashMap<(Node, Word), Option<Algorithm>>,
+    made: HashMap<(Node, Word), (Option<Algorithm>, usize)>,
     /// Where addresses go, and the calls that open one.
     addresses: RefCell<Program>,
     openings: RefCell<Vec<(Occurrence, From)>>,
@@ -890,10 +895,19 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         .chain(all.basic_variants.iter().flat_map(|(_, variants)| variants))
         .map(|source| source.unit.size() as u64);
     let work = sizes.sum::<u64>().saturating_mul(WORK_PER_BYTE);
+    let basic_membership: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            matches!(source.format, DotnetSource::Basic)
+                .then(|| basic_project_of(&all.basic_projects, &source.path))
+                .flatten()
+        })
+        .collect();
     let imports = SourceImports {
         projects: &all.projects,
         globals: &all.globals,
         basic_projects: &all.basic_projects,
+        basic_membership: &basic_membership,
     };
     let constant_readers = RefCell::new(BTreeMap::new());
     let mut budget = follow_sources(
@@ -950,27 +964,68 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 index += 1;
             }
         }
-        let readers = RefCell::new(BTreeMap::new());
         for variant in variants {
             if budget.is_over() {
                 into.missed(&primary.path, SPENT);
                 break;
             }
             sources[*at] = variant;
+            let mut paired = Vec::new();
+            let mut reading = selected.clone();
+            let configuration = variant.configuration;
+            let project = basic_membership[*at];
+            if project.is_some() && configuration.symbols != 0 {
+                budget.begin(sources.len());
+                for (other, choices) in &all.basic_variants {
+                    if budget.spend(1 + choices.len()).is_none() {
+                        skipped.insert(*at);
+                        break;
+                    }
+                    if other == at || !same_project(project, basic_membership[*other]) {
+                        continue;
+                    }
+                    let current = sources[*other].configuration;
+                    let values = current.symbols & configuration.values;
+                    if values == current.values {
+                        continue;
+                    }
+                    if let Some(choice) = choices
+                        .iter()
+                        .find(|choice| choice.configuration.values == values)
+                    {
+                        sources[*other] = choice;
+                        paired.push(*other);
+                        if !seen.contains(other) {
+                            reading.push(*other);
+                        }
+                    }
+                }
+            }
+            let readers = RefCell::new(BTreeMap::new());
             budget = follow_sources(
                 into,
                 &sources,
                 &mut all.words,
                 &imports,
-                &selected,
+                &reading,
                 budget,
                 Some(&readers),
             );
-        }
-        for (edge, line) in readers.into_inner() {
-            let read = alternate_reads.entry(edge).or_insert((Some(*at), line));
-            if read.0 != Some(*at) {
-                read.0 = None;
+            for (edge, line) in readers.into_inner() {
+                let provider = sources[edge.0].configuration;
+                if paired.binary_search(&edge.0).is_ok()
+                    && !provider.open
+                    && provider.symbols & !configuration.symbols == 0
+                {
+                    continue;
+                }
+                let read = alternate_reads.entry(edge).or_insert((Some(*at), line));
+                if read.0 != Some(*at) {
+                    read.0 = None;
+                }
+            }
+            for other in paired {
+                sources[other] = &all.sources[other];
             }
         }
         if budget.is_over() && changing.contains(at) {
@@ -1021,6 +1076,7 @@ struct SourceImports<'a> {
     projects: &'a BTreeSet<String>,
     globals: &'a [(String, Using)],
     basic_projects: &'a BTreeMap<String, BasicProject>,
+    basic_membership: &'a [Option<&'a BasicProject>],
 }
 
 fn follow_sources(
@@ -1083,6 +1139,8 @@ fn follow_sources(
         generic: RefCell::default(),
         constants: RefCell::default(),
         constant_readers,
+        basic_membership: imports.basic_membership,
+        conditional_reads: RefCell::default(),
         depth: Cell::new(0),
         is_deep: Cell::new(false),
         made: HashMap::new(),
@@ -1125,8 +1183,18 @@ fn follow_sources(
             }
         }
     }
+    for (&file, &line) in follower.conditional_reads.get_mut().iter() {
+        into.missed(
+            &sources[file].path,
+            format!("conditional value not resolved at line {line}"),
+        );
+    }
     follower.connections(into);
     follower.budget
+}
+
+fn same_project(left: Option<&BasicProject>, right: Option<&BasicProject>) -> bool {
+    left.map(std::ptr::from_ref) == right.map(std::ptr::from_ref)
 }
 
 fn basic_project_of<'a>(
@@ -1732,9 +1800,9 @@ impl<'a> Follower<'a> {
             let only = first.filter(|first| made.all(|other| other == *first));
             let only = only.or(gives.and_then(|gives| cipher(gives.name)));
             let node = self.nodes[file][body.kind as usize];
-            let known = self.made.entry((node, body.name)).or_insert(only);
-            if *known != only {
-                *known = None;
+            let known = self.made.entry((node, body.name)).or_insert((only, file));
+            if known.0 != only {
+                known.0 = None;
             }
         }
     }
@@ -2274,7 +2342,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let line_above = self.all.line(self.node);
         if let Some(node) = line_above.first().and_then(|above| self.all.own(above)) {
             let methods = self.all.methods.get(&(node, CTOR));
-            self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given);
+            self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given, line);
         }
         if let Some(above) = above {
             self.known(above, ".ctor", &given, line);
@@ -3558,7 +3626,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             true => self.arguments(methods.map_or(&[], Vec::as_slice)),
             false => Given::default(),
         };
-        self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given);
+        self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given, line);
         let object = Value::of(of.clone());
         let text = match of.is {
             Is::Outside(_) => self.noted(&object, ".ctor", &given, line),
@@ -3987,8 +4055,32 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
+    fn agrees_with(&self, provider: usize, line: u32) -> bool {
+        let membership = self.all.basic_membership;
+        if provider != self.file
+            && (membership[provider].is_none()
+                || membership[self.file].is_none()
+                || same_project(membership[provider], membership[self.file]))
+            && !self.all.files[self.file]
+                .configuration
+                .agrees(self.all.files[provider].configuration)
+        {
+            self.all
+                .conditional_reads
+                .borrow_mut()
+                .entry(self.file)
+                .or_insert(line);
+            return false;
+        }
+        true
+    }
+
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
         let about = &self.all.unit(field.0).fields[field.1];
+        if !self.agrees_with(field.0, line) {
+            self.reads_value(field.0, line);
+            return Value::unknown();
+        }
         if let Some(constant) = about.constant {
             self.reads_value(field.0, line);
             let value = self.all.constant(field, constant);
@@ -3999,7 +4091,12 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         // A property can make a cipher too.
         if !self.is_set() {
-            self.makes_cipher(self.all.nodes[field.0][about.kind as usize], name, true);
+            self.makes_cipher(
+                self.all.nodes[field.0][about.kind as usize],
+                name,
+                true,
+                line,
+            );
         }
         Value {
             slot: Some(Slot {
@@ -4016,7 +4113,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
-    fn makes_cipher(&mut self, node: Node, name: Word, is_property: bool) {
+    fn makes_cipher(&mut self, node: Node, name: Word, is_property: bool, line: u32) {
         let name = match is_property {
             true => {
                 let name = format!("get_{}", self.all.words.text(name));
@@ -4025,7 +4122,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             false => Some(name),
         };
         let made = name.and_then(|name| self.all.made.get(&(node, name)));
-        if let (Some(Some(cipher)), Some(reader)) = (made, &mut self.reader) {
+        let Some((Some(cipher), provider)) = made else {
+            return;
+        };
+        if !self.agrees_with(*provider, line) {
+            return;
+        }
+        if let Some(reader) = &mut self.reader {
             reader.cipher = Some(*cipher);
         }
     }
@@ -4353,8 +4456,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if let Some(node) = all.own(of) {
             if let Some((node, methods)) = all.methods(node, name) {
                 let given = self.arguments(methods);
-                self.makes_cipher(node, name, false);
-                let method = self.gives_to(methods, None, &given);
+                self.makes_cipher(node, name, false, line);
+                let method = self.gives_to(methods, None, &given, line);
                 return self.back(method, line);
             }
             if let Some(field) = all.field(node, name) {
@@ -4371,10 +4474,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         // `certificate.GetRSAPrivateKey()`
         if let Some(extends) = all.extensions.get(&name) {
             let given = self.arguments(&[]);
-            let method = self.gives_to(extends, Some(on), &given);
+            let method = self.gives_to(extends, Some(on), &given, line);
             if let Some(method) = method {
                 let node = all.nodes[method.0][all.method(method).kind as usize];
-                self.makes_cipher(node, name, false);
+                self.makes_cipher(node, name, false, line);
             }
             return self.back(method, line);
         }
@@ -4483,8 +4586,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let all = self.all;
         if let Some((node, methods)) = all.own(of).and_then(|node| all.methods(node, name)) {
-            let called = self.gives_to(methods, None, &Given::default())?;
-            self.makes_cipher(node, name, false);
+            let called = self.gives_to(methods, None, &Given::default(), line)?;
+            self.makes_cipher(node, name, false, line);
             return Some(self.back(Some(called), line));
         }
         let known = all.known(of)?;
@@ -4546,10 +4649,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// Give a method of the checkout its arguments, and say which one it is.
-    fn gives_to(&mut self, methods: &[At], on: Option<&Value>, given: &Given) -> Option<At> {
+    fn gives_to(
+        &mut self,
+        methods: &[At],
+        on: Option<&Value>,
+        given: &Given,
+        line: u32,
+    ) -> Option<At> {
         let mut all: Vec<&Value> = on.into_iter().chain(&given.values).collect();
         let at = self.all.fitting(methods, all.len())?;
         let method = self.all.method(at);
+        if !self.agrees_with(at.0, line) {
+            self.reads_value(at.0, line);
+            return None;
+        }
         let takes = &method.takes;
         // `Run("openssl", "dgst", "-md5")`, for one that takes `params string[]`.
         let rest;

@@ -355,10 +355,26 @@ struct Branch {
     remaining: Option<Guard>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Configuration {
+    pub symbols: u8,
+    pub values: u8,
+    pub open: bool,
+}
+
+impl Configuration {
+    pub fn agrees(self, other: Self) -> bool {
+        (self.values ^ other.values) & (self.symbols & other.symbols) == 0
+            && !(self.open && (other.open || other.symbols != 0) || other.open && self.symbols != 0)
+    }
+}
+
 pub(super) struct Variants<'a> {
     parts: Vec<Part<'a>>,
     lines: Vec<(std::ops::Range<usize>, Guard)>,
     choices: Vec<u64>,
+    project_bits: [u64; 2],
+    project_open: bool,
     pub opaque: bool,
     pub incomplete: bool,
     pub uncertain: bool,
@@ -368,6 +384,23 @@ pub(super) struct Variants<'a> {
 impl<'a> Variants<'a> {
     pub fn len(&self) -> usize {
         self.choices.len().max(1)
+    }
+
+    pub fn configuration(&self, index: usize) -> Configuration {
+        let choice = self.choices.get(index).copied().unwrap_or(0);
+        let mut configuration = Configuration {
+            open: self.project_open,
+            ..Configuration::default()
+        };
+        for (symbol, bit) in self.project_bits.into_iter().enumerate() {
+            if bit != 0 {
+                configuration.symbols |= 1 << symbol;
+            }
+            if bit & choice != 0 {
+                configuration.values |= 1 << symbol;
+            }
+        }
+        configuration
     }
 
     pub fn select<'b>(
@@ -400,6 +433,8 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
         parts,
         lines: Vec::new(),
         choices: Vec::new(),
+        project_bits: [0; 2],
+        project_open: false,
         opaque,
         incomplete: false,
         uncertain: false,
@@ -456,14 +491,25 @@ pub(super) fn variants<'a>(text: &'a str, budget: &Budget) -> Result<Variants<'a
                     (closed, Guard::default())
                 }
             } else {
-                if negated || !sdk_condition(condition, &constants) {
+                let sdk = !negated && sdk_condition(condition, &constants);
+                if !sdk {
                     result.open_line.get_or_insert(head[1].line);
                 }
-                predicate(condition, negated, &mut predicates, &mut result.uncertain)
-                    .unwrap_or_else(|| {
-                        result.incomplete = true;
-                        (closed, closed)
-                    })
+                let (yes, no) =
+                    predicate(condition, negated, &mut predicates, &mut result.uncertain)
+                        .unwrap_or_else(|| {
+                            result.incomplete = true;
+                            (closed, closed)
+                        });
+                if remaining.possible() {
+                    match condition {
+                        [name] if sdk && yes.possible() => {
+                            result.project_bits[usize::from(name.is("trace"))] = yes.yes;
+                        }
+                        _ => result.project_open = true,
+                    }
+                }
+                (yes, no)
             };
             current = remaining.and(yes);
             *remaining = remaining.and(no);
