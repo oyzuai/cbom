@@ -222,6 +222,8 @@ pub(super) const CHANGES: u8 = 143;
 pub(super) const RESIZES: u8 = 144;
 pub(super) const PRESERVES: u8 = 145;
 pub(super) const FLOAT_DIV: u8 = 146;
+pub(super) const INT_DIV: u8 = 147;
+pub(super) const BASIC_MOD: u8 = 148;
 
 const SIGNS: &[(&str, u8)] = &[
     // What was there stays possible either way.

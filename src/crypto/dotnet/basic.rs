@@ -220,10 +220,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
             .copied()
             .filter(|part: &Part<'_>| part.kind != Kind::Break)
             .or(continued);
-        if first == '<'
-            && text[1..].starts_with(char::is_alphabetic)
-            && previous.is_some_and(|part| part.is("(") || part.is(","))
-        {
+        if starts_xml(text) && previous.is_some_and(|part| part.is("(") || part.is(",")) {
             budget.spend(out.len() - start).ok_or(SPENT)?;
         }
         let (kind, len) = match first {
@@ -236,7 +233,7 @@ fn lex<'a>(mut text: &'a str, mut line: u32, budget: &Budget) -> Result<(Vec<Par
                 text = &text[text.find('\n').unwrap_or(text.len())..];
                 continue;
             }
-            '<' if text[1..].starts_with(char::is_alphabetic)
+            '<' if starts_xml(text)
                 && previous.is_some_and(|part| {
                     part.is("=")
                         || part.is("return")
@@ -627,15 +624,25 @@ fn sdk_condition(parts: &[Part<'_>], constants: &BTreeMap<String, Option<Conditi
         [name] if name.is("debug") || name.is("trace") => {
             !constants.contains_key(&conditional_name(*name))
         }
-        [name, sign, value]
-            if name.is("_mytype")
-                && (sign.is("=") || sign.is("<>"))
-                && value.kind == Kind::Text =>
-        {
+        [name, ..] if project_type_test(parts).is_some() => {
             !constants.contains_key(&conditional_name(*name))
         }
         _ => false,
     }
+}
+
+fn project_type_test(parts: &[Part<'_>]) -> Option<bool> {
+    let [name, sign, value] = parts else {
+        return None;
+    };
+    if name.is("_mytype") && value.kind == Kind::Text {
+        return match sign.text {
+            "=" => Some(false),
+            "<>" => Some(true),
+            _ => None,
+        };
+    }
+    None
 }
 
 fn predicate(
@@ -645,17 +652,21 @@ fn predicate(
     uncertain: &mut bool,
 ) -> Option<(Guard, Guard)> {
     *uncertain |= parts.len() != 1 || !parts[0].named();
+    let project_type = project_type_test(parts);
     let key = parts
         .iter()
-        .map(|part| {
-            if part.named() {
+        .enumerate()
+        .map(|(at, part)| {
+            if at == 1 && project_type.is_some() {
+                "=".to_owned()
+            } else if part.named() {
                 conditional_name(*part)
             } else {
                 part.text.to_owned()
             }
         })
         .collect::<Vec<_>>();
-    let key = (negated, key);
+    let key = (negated && project_type.is_none(), key);
     let next = 1_u64.checked_shl(predicates.len() as u32);
     let bit = match predicates.get(&key) {
         Some(&bit) => bit,
@@ -667,7 +678,13 @@ fn predicate(
     };
     let yes = Guard { yes: bit, no: 0 };
     let no = Guard { yes: 0, no: bit };
-    Some((yes, no))
+    Some(
+        if project_type.is_some_and(|different| different != negated) {
+            (no, yes)
+        } else {
+            (yes, no)
+        },
+    )
 }
 
 fn without_break<'a, 'p>(line: &'a [Part<'p>]) -> &'a [Part<'p>] {
@@ -684,6 +701,15 @@ fn directive(line: &[Part<'_>], name: &str) -> bool {
 
 fn end_if(line: &[Part<'_>]) -> bool {
     directive(line, "end") && line.get(2).is_some_and(|part| part.is("if"))
+}
+
+pub(in crate::crypto) fn starts_xml(text: &str) -> bool {
+    text.strip_prefix('<').is_some_and(|after| {
+        after.starts_with(|c: char| c == '_' || c.is_alphabetic())
+            || after
+                .strip_prefix("?xml")
+                .is_some_and(|tail| tail.starts_with(char::is_whitespace))
+    })
 }
 
 pub(in crate::crypto) fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
@@ -2461,7 +2487,7 @@ impl<'a> Lower<'a> {
                                     "orelse" => EITHER,
                                     "xor" => b'^',
                                     "not" => b'!',
-                                    "mod" => b'%',
+                                    "mod" => BASIC_MOD,
                                     "is" => SAME,
                                     _ => OTHER_SIGN,
                                 };
@@ -2576,7 +2602,7 @@ impl<'a> Lower<'a> {
                         }
                         "&" => b'+',
                         "/" => FLOAT_DIV,
-                        "\\" => b'/',
+                        "\\" => INT_DIV,
                         "^" => OTHER_SIGN,
                         "&=" | "+=" | "-=" => CHANGES,
                         "=" if braces.last() == Some(&Some(parens))

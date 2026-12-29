@@ -1,7 +1,10 @@
 //! Source evidence for Linux socket addresses.
 
 use super::{checksum, class, CHOSEN, FAMILY};
-use crate::crypto::{dotnet::xml_literal, name, Cryptography, File, MORE_PLACES};
+use crate::crypto::{
+    dotnet::{starts_xml, xml_literal},
+    name, Cryptography, File, MORE_PLACES,
+};
 use crate::{Budget, SPENT};
 use aho_corasick::AhoCorasick;
 use std::{
@@ -298,11 +301,7 @@ fn scan_raw(
                 continue;
             }
         }
-        if std::mem::take(&mut starts_value)
-            && byte == b'<'
-            && extension == "vb"
-            && rest[1..].starts_with(|c: char| c == '_' || c.is_alphabetic())
-        {
+        if std::mem::take(&mut starts_value) && extension == "vb" && starts_xml(rest) {
             let head = &rest[..rest.floor_char_boundary(64 << 10)];
             match xml_literal(head, file.budget) {
                 Ok(Some(length)) => {

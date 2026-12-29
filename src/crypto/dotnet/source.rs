@@ -882,6 +882,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     let mut first_change = BTreeMap::new();
     let mut combinations = BTreeMap::new();
     let mut alternate_reads = BTreeMap::new();
+    let mut skipped = BTreeSet::new();
     for (at, variants) in &all.basic_variants {
         let primary = sources[*at];
         let bindings_change = variants
@@ -889,36 +890,32 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             .any(|variant| different_declarations(&variant.unit, &primary.unit));
         let mut selected = vec![*at];
         let mut seen = BTreeSet::from([*at]);
-        let mut callers = Vec::new();
         if sources.len() > 1 && bindings_change {
             into.missed(&primary.path, basic::CONDITIONAL);
         }
         if sources.len() > 1
             && (bindings_change
-                || variants
-                    .iter()
-                    .any(|variant| different_constants(&variant.unit, &primary.unit)))
+                || variants.iter().any(|variant| {
+                    variant.unit.usings != primary.unit.usings
+                        || different_constants(&variant.unit, &primary.unit)
+                }))
         {
             changing.insert(*at);
             let mut index = 0;
             budget.begin(sources.len());
-            while let Some(&source) = selected.get(index) {
+            'callers: while let Some(&source) = selected.get(index) {
                 for (&(_, caller), &line) in
                     constant_readers.range((source, 0)..=(source, usize::MAX))
                 {
                     if budget.spend(1).is_none() {
-                        into.missed(
-                            &sources[caller].path,
-                            format!("conditional value not resolved at line {line}"),
-                        );
-                        break;
+                        skipped.insert(*at);
+                        break 'callers;
                     }
                     if seen.insert(caller) {
                         if *first_change.entry(caller).or_insert(*at) != *at {
                             combinations.entry(caller).or_insert(line);
                         }
                         selected.push(caller);
-                        callers.push((caller, line));
                     }
                 }
                 index += 1;
@@ -947,13 +944,8 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
                 read.0 = None;
             }
         }
-        if budget.is_over() {
-            for (caller, line) in callers {
-                into.missed(
-                    &sources[caller].path,
-                    format!("conditional value not resolved at line {line}"),
-                );
-            }
+        if budget.is_over() && changing.contains(at) {
+            skipped.insert(*at);
         }
         sources[*at] = primary;
     }
@@ -971,11 +963,28 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     for (caller, line) in open {
         combinations.entry(caller).or_insert(line);
     }
+    unresolved_callers(&constant_readers, skipped, &mut combinations);
     for (caller, line) in combinations {
         into.missed(
             &sources[caller].path,
             format!("conditional value not resolved at line {line}"),
         );
+    }
+}
+
+fn unresolved_callers(
+    readers: &BTreeMap<(usize, usize), u32>,
+    mut seen: BTreeSet<usize>,
+    unresolved: &mut BTreeMap<usize, u32>,
+) {
+    let mut pending: Vec<_> = seen.iter().copied().collect();
+    while let Some(source) = pending.pop() {
+        for (&(_, caller), &line) in readers.range((source, 0)..=(source, usize::MAX)) {
+            unresolved.entry(caller).or_insert(line);
+            if seen.insert(caller) {
+                pending.push(caller);
+            }
+        }
     }
 }
 
@@ -2826,8 +2835,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 b'<' | b'>' | LESS | MORE => 10,
                 SHIFT => 11,
                 b'+' | b'-' => 12,
-                b'*' | b'/' | b'%' | FLOAT_DIV => 13,
-                RANGE => 14,
+                BASIC_MOD => 13,
+                INT_DIV => 14,
+                b'*' | b'/' | b'%' | FLOAT_DIV => 15,
+                RANGE => 16,
                 _ => break,
             };
             if strength < least {
@@ -2901,8 +2912,21 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             b'+' => a.checked_add(b),
             b'-' => a.checked_sub(b),
             b'*' => a.checked_mul(b),
-            b'/' => a.checked_div(b),
-            b'%' => a.checked_rem(b),
+            b'/' | INT_DIV => a.checked_div(b),
+            b'%' | BASIC_MOD => a.checked_rem(b),
+            FLOAT_DIV
+                if !left.is_choice
+                    && !right.is_choice
+                    && matches!(left.of.is, Is::Outside(INT))
+                    && matches!(right.of.is, Is::Outside(INT))
+                    && a.unsigned_abs() <= 1 << 53
+                    && b.unsigned_abs() <= 1 << 53
+                    && a.checked_rem(b) == Some(0) =>
+            {
+                a.checked_div(b)
+                    .and_then(|value| i32::try_from(value).ok())
+                    .map(i64::from)
+            }
             SHIFT => a.checked_shl(u32::try_from(b).ok()?),
             _ => None,
         });
@@ -2921,7 +2945,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             from,
             ..Value::of(match sign {
                 b'|' | b'&' | b'^' => of,
-                b'+' | b'-' | b'*' | b'/' | b'%' | SHIFT if number.is_some() => {
+                b'+' | b'-' | b'*' | b'/' | b'%' | INT_DIV | BASIC_MOD | SHIFT
+                    if number.is_some() =>
+                {
                     Type::of(Is::Outside(INT))
                 }
                 _ => Type::unknown(),
@@ -2950,7 +2976,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             if let Some(name) = left.local {
                 if self.scoped {
                     if let Some(local) = self.locals.get_mut(&name) {
-                        *local = Value::of(left.of.clone());
+                        local.from.merge(&From::open());
+                        (local.number, local.text) = (None, None);
                     }
                     if let Some(reader) = &mut self.reader {
                         let line = self.code.line(self.at.saturating_sub(1));

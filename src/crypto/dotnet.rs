@@ -14,7 +14,7 @@ mod runtime;
 mod source;
 mod tokens;
 
-pub(super) use basic::xml_literal;
+pub(super) use basic::{starts_xml, xml_literal};
 pub(super) use source::{
     basic_project, follow as finish, project, read as source, DotnetSource, Files,
 };
