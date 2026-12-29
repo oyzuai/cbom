@@ -310,9 +310,9 @@ fn directive(
     };
     match base {
         "include" => {
+            *included = true;
             let file = value.rsplit('/').next().unwrap_or(&value);
             if !OWN_FILES.contains(&file) {
-                *included = true;
                 reader.includes(&value, line);
             }
         }
