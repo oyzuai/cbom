@@ -152,6 +152,16 @@ pub(super) fn android_pins(reader: &mut Reader, text: &str) {
                     }
                     Some(DebugOverrides) if name == trust_anchors => DebugAnchors,
                     Some(DebugAnchors) if name == certificates => {
+                        if let Some(attr) = attributes
+                            .iter()
+                            .find(|attr| attr.name.as_bytes() == src && attr.value == "user")
+                        {
+                            reader.missed(
+                                "certificates.src",
+                                attr.line,
+                                "trust in user certificates depends on the build mode",
+                            );
+                        }
                         let overrides = attributes
                             .iter()
                             .find(|attr| attr.name.as_bytes() == override_pins)
