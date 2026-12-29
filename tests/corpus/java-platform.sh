@@ -4,9 +4,10 @@
 set -euo pipefail
 before=${1:?pass the baseline scanner}
 after=${2:?pass the current scanner}
-here=$(cd "$(dirname "$0")" && pwd)
-work="$here/../../target/java-platform"
-mkdir -p "$work/classes" "$work/inputs"
+here=$(cd "$(dirname "$0")" && pwd -P)
+work=$(mktemp -d "$here/.java-platform.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/classes" "$work/inputs"
 
 javac --release 17 -g:source,lines -d "$work/classes" "$here/src/java/pieces/pieces/Pieces.java"
 jar --create --file "$work/inputs/pieces.jar" -C "$work/classes" .
@@ -30,7 +31,6 @@ scan() {
       --source "$work/inputs/$name-sources.jar" "$work/inputs/$name.jar"
   done
 }
-rm -f "$work"/before-*.sarif "$work"/after-*.sarif
 scan "$before" "$work/before"
 scan "$after" "$work/after"
 
