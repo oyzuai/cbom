@@ -24,37 +24,48 @@ pub(super) fn parameter(text: &str) -> Option<(bool, &str)> {
     }
 }
 
-pub(super) fn missing_required(parameters: &[&str], has_ech: bool) -> bool {
+pub(super) fn parameter_issue(parameters: &[&str], has_ech: bool) -> Option<&'static str> {
     let fields = parameters
         .iter()
         .map(|&text| text.split_once('=').unwrap_or((text, "")));
     let mut lists = fields
         .clone()
         .filter(|(key, _)| word!(key, b"mandatory", b"key0"));
-    if lists.clone().next().is_none() {
-        return false;
+    if !has_ech && lists.clone().next().is_none() {
+        return None;
     }
 
     let mut codes = BTreeSet::new();
     let mut names = BTreeSet::new();
     for (key, _) in fields {
-        if let Some(code) = key_code(key) {
-            codes.insert(code);
+        let first = if let Some(code) = key_code(key) {
+            codes.insert(code)
         } else if has_ech {
-            names.insert(key.to_ascii_lowercase());
+            names.insert(key.to_ascii_lowercase())
+        } else {
+            true
+        };
+        if has_ech && !first {
+            return Some("has a repeated DNS service parameter");
         }
     }
 
-    let missing_code = |code| (has_ech || code == 5) && !codes.contains(&code);
-    lists.any(|(key, value)| {
+    let mut invalid_code = |code| {
+        if has_ech {
+            code == 0 || !codes.remove(&code)
+        } else {
+            code == 5 && !codes.contains(&code)
+        }
+    };
+    let invalid = lists.any(|(key, value)| {
         if word!(key, b"mandatory") {
             let value = value
                 .strip_prefix('"')
                 .and_then(|value| value.strip_suffix('"'))
                 .unwrap_or(value);
             value.split(',').any(|key| match key_code(key) {
-                Some(code) => missing_code(code),
-                None => has_ech && !names.contains(&key.to_ascii_lowercase()),
+                Some(code) => invalid_code(code),
+                None => has_ech && !names.remove(&key.to_ascii_lowercase()),
             })
         } else {
             let mut bytes = Vec::new();
@@ -67,9 +78,10 @@ pub(super) fn missing_required(parameters: &[&str], has_ech: bool) -> bool {
                     .iter()
                     .copied()
                     .map(u16::from_be_bytes)
-                    .any(missing_code)
+                    .any(&mut invalid_code)
         }
-    })
+    });
+    invalid.then_some("has a mandatory service parameter that is missing or not read")
 }
 
 fn key_code(key: &str) -> Option<u16> {

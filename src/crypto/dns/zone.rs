@@ -259,9 +259,9 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         let has_ech = parameters
             .iter()
             .any(|value| ech::parameter(value).is_some());
-        let missing_required = ech::missing_required(parameters, has_ech);
-        if has_ech || missing_required {
-            Some(Action::Ech(parameters, missing_required))
+        let issue = ech::parameter_issue(parameters, has_ech);
+        if has_ech || issue.is_some() {
+            Some(Action::Ech(parameters, issue))
         } else {
             return Row::Plain(true);
         }
@@ -590,7 +590,7 @@ enum Action<'a> {
     Nsec(u8, bool),
     Tlsa(u8, u8, u8, usize),
     Sshfp(u8, u8, usize),
-    Ech(&'a [&'a str], bool),
+    Ech(&'a [&'a str], Option<&'static str>),
     Delete,
 }
 
@@ -934,14 +934,9 @@ impl Action<'_> {
                     );
                 }
             }
-            Self::Ech(parameters, missing_required) => {
-                if missing_required {
-                    missed(
-                        into,
-                        file,
-                        line,
-                        "has a mandatory service parameter that is missing or not read",
-                    );
+            Self::Ech(parameters, issue) => {
+                if let Some(issue) = issue {
+                    missed(into, file, line, issue);
                 }
                 ech::read(into, file, line, &label, parameters);
             }
