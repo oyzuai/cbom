@@ -85,6 +85,7 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
     let unread_algorithm = certificate.signature.is_err()
         || certificate.key.algorithm.is_err()
         || certificate.key.unread;
+    let unknown_curve = certificate.key.unknown_curve();
     Some(ServerCertificate {
         fingerprint: crate::contents::sha256(der),
         public_fingerprint: certificate
@@ -93,10 +94,7 @@ pub(crate) fn server_certificate(der: &[u8]) -> Option<ServerCertificate> {
             .map(|key| key.as_str().to_owned()),
         algorithms,
         gaps: [
-            certificate
-                .key
-                .unknown_curve()
-                .then_some("certificate has an elliptic curve that is not known"),
+            unknown_curve.then_some("certificate has an elliptic curve that is not known"),
             certificate
                 .chrome_unread
                 .then_some("certificate has extensions or a signature that could not be read"),

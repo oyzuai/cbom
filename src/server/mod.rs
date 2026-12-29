@@ -57,8 +57,10 @@ temporarily block your address. --no-legacy sends only the four modern offers.
 --ip-ms N                  Lower the TCP work allowance per IP (45000 ms).
 --ip-bytes N               Lower the TCP payload cap per IP (1300000 bytes).
 --ip-timeouts N            Lower the consecutive timeout limit per IP (2).
---run-ms N                 Lower the run deadline (900000 ms).
---run-bytes N              Lower the run TCP payload cap (26000000 bytes).";
+--run-ms N                 Limit preflight and TLS probes (900000 ms).
+--run-bytes N              Lower the run TCP payload cap (26000000 bytes).
+
+The deadline ends before report output.";
 
 #[derive(Clone, Copy)]
 enum Format {

@@ -295,6 +295,7 @@ fn server_report_keeps_refusal_separate_from_unknown_and_escapes_output() {
                     Err(error) => panic!("no TLS connection: {error}"),
                 }
             };
+            client.set_nonblocking(false).unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
@@ -420,6 +421,7 @@ fn cleartext_certificate_evidence_links_the_service_and_offer() {
                 Err(error) => panic!("no TLS connection: {error}"),
             }
         };
+        socket.set_nonblocking(false).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
