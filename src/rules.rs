@@ -1321,6 +1321,8 @@ struct Row<'a> {
     scheduled_at: Vec<String>,
     unknown_at: Vec<String>,
     #[serde(skip)]
+    active_unknown: bool,
+    #[serde(skip)]
     displayed: usize,
 }
 
@@ -1551,28 +1553,36 @@ impl<'a> Evaluation<'a> {
             .enumerate()
         {
             let mut answer = rule.ask(asset, place, self.rules.library_unknown);
-            let mut active = row.active;
-            if answer == Answer::Broken && active == Some(false) && row.two_key_active == Some(true)
-            {
+            let active = if row.active == Some(false) && row.two_key_active == Some(true) {
                 match asset.bits {
-                    Some(112 | 128) => active = Some(true),
-                    Some(168 | 192) => {}
-                    _ => answer = Answer::Unknown,
+                    Some(112 | 128) => true,
+                    Some(168 | 192) => false,
+                    _ => {
+                        if answer == Answer::Broken {
+                            answer = Answer::Unknown;
+                        }
+                        true
+                    }
                 }
-            }
+            } else {
+                row.active != Some(false)
+            };
             let (count, places) = match (answer, active) {
                 (Answer::Kept, _) => {
                     row.kept = row.kept.saturating_add(observations);
                     continue;
                 }
-                (Answer::Broken, Some(false)) => (&mut row.scheduled, &mut row.scheduled_at),
+                (Answer::Broken, false) => (&mut row.scheduled, &mut row.scheduled_at),
                 (Answer::Broken, _) => {
                     if self.record_occurrences {
                         breaks |= 1 << index;
                     }
                     (&mut row.broken, &mut row.broken_at)
                 }
-                (Answer::Unknown, _) => (&mut row.unknown, &mut row.unknown_at),
+                (Answer::Unknown, _) => {
+                    row.active_unknown |= active;
+                    (&mut row.unknown, &mut row.unknown_at)
+                }
             };
             *count = count.saturating_add(observations);
             if places.len() < EXAMPLES {
@@ -1643,11 +1653,7 @@ impl<'a> Evaluation<'a> {
         self.report.status = if self.report.rules.iter().any(|row| row.broken != 0) {
             3
         } else if (strict || self.rules.fail_unsure)
-            && (self.report.unread != 0
-                || self.report.rules.iter().any(|row| {
-                    (row.active != Some(false) || row.two_key_active == Some(true))
-                        && row.unknown != 0
-                }))
+            && (self.report.unread != 0 || self.report.rules.iter().any(|row| row.active_unknown))
         {
             4
         } else {
