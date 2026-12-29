@@ -34,7 +34,7 @@ enum Kind {
     Tls,
     Utls,
     ClientHello,
-    HttpTransport,
+    HttpConfig(&'static str),
     Certificate,
     CertificateRequest,
     RevocationList,
@@ -183,8 +183,8 @@ fn walk(
         changed: HashSet::new(),
         indirect: HashSet::new(),
         callbacks: HashSet::new(),
-        open_callbacks: false,
-        config_field_writes: false,
+        limited_callbacks: false,
+        config_writes: HashMap::new(),
         imports,
         standard_tls: source.paths.contains(&"crypto/tls"),
         dots: source.open.iter().fold(0, |bits, import| {
@@ -202,7 +202,7 @@ fn walk(
     };
     if let Some(at) = reader.scopes.limited_writes {
         report.mark(UNREAD, source.tokens[at].line);
-        reader.open_callbacks = reader.untracked_callbacks()?;
+        reader.limited_callbacks = reader.untracked_callbacks()?;
         return read_fields(&reader, room, report, false);
     }
     reader.mutations(report)?;
@@ -308,6 +308,7 @@ fn read_fields(
                         } else {
                             reader.storage(target.receiver)?
                         },
+                        receiver_expr: (!limited).then_some(target.receiver),
                         caller: &caller,
                         room,
                         report,
@@ -372,6 +373,7 @@ fn read_fields(
                     at,
                     field,
                     receiver: Some(open),
+                    receiver_expr: None,
                     caller: &caller,
                     room,
                     report,
@@ -403,10 +405,18 @@ struct Target {
     owner: Option<Kind>,
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Storage<'a> {
+    Object(usize),
+    ConfigField(usize, &'a str),
+    Name(&'a str),
+}
+
 struct Site<'a> {
     at: usize,
     field: Field,
     receiver: Option<usize>,
+    receiver_expr: Option<Span>,
     caller: &'a Option<Rc<str>>,
     room: &'a mut dyn FnMut(Field, &Found) -> bool,
     report: &'a mut Settings,
@@ -419,9 +429,9 @@ struct Reader<'s, 'a> {
     results: HashMap<&'a str, Span>,
     changed: HashSet<Span>,
     indirect: HashSet<(Field, usize)>,
-    callbacks: HashSet<usize>,
-    open_callbacks: bool,
-    config_field_writes: bool,
+    callbacks: HashSet<Storage<'a>>,
+    limited_callbacks: bool,
+    config_writes: HashMap<(usize, &'a str), Vec<Option<Span>>>,
     imports: u8,
     standard_tls: bool,
     dots: u8,
@@ -490,7 +500,6 @@ impl<'a> Reader<'_, 'a> {
         }
         if to == from + 3
             && source.is(from + 1, b'.')
-            && self.syntax.name(from + 2) == Some("Transport")
             && self
                 .syntax
                 .name(from)
@@ -498,7 +507,11 @@ impl<'a> Reader<'_, 'a> {
                 .is_some_and(|import| import.path == "net/http")
             && self.local(from)?.is_none()
         {
-            return Some(Some((Kind::HttpTransport, 0)));
+            match self.syntax.name(from + 2) {
+                Some("Transport") => return Some(Some((Kind::HttpConfig("TLSClientConfig"), 0))),
+                Some("Server") => return Some(Some((Kind::HttpConfig("TLSConfig"), 0))),
+                _ => {}
+            }
         }
         match self.member((from, to), Field::Suites)? {
             Some("Config") => {
@@ -676,7 +689,7 @@ impl<'a> Reader<'_, 'a> {
         if to >= from + 3 && source.is(to - 2, b'.') {
             if let Some(name) = self.syntax.name(to - 1) {
                 return match self.receiver((from, to - 2), steps + 1)? {
-                    Some((Kind::HttpTransport, 0)) if name == "TLSClientConfig" => {
+                    Some((Kind::HttpConfig(field), 0)) if name == field => {
                         Some(Some((Kind::Tls, 0)))
                     }
                     Some((Kind::Struct(body), 0)) => self.declared_field(body, name, steps + 1),
@@ -803,7 +816,11 @@ impl<'a> Reader<'_, 'a> {
 
     fn storage(&self, span: Span) -> Option<Option<usize>> {
         let mut storage = None;
-        self.visit_storage(span, 0, false, &mut |at, _| storage = at)?;
+        self.visit_storage(span, 0, false, &mut |at, _| {
+            if let Some(Storage::Object(at)) = at {
+                storage = Some(at);
+            }
+        })?;
         Some(storage)
     }
 
@@ -813,7 +830,7 @@ impl<'a> Reader<'_, 'a> {
         span: Span,
         steps: usize,
         possible: bool,
-        visit: &mut dyn FnMut(Option<usize>, bool),
+        visit: &mut dyn FnMut(Option<Storage<'a>>, bool),
     ) -> Option<()> {
         self.work.spend(1)?;
         let (from, to) = self.syntax.bare(span, &self.work)?;
@@ -831,6 +848,11 @@ impl<'a> Reader<'_, 'a> {
         }
         if to == from + 1 {
             let Some(local) = self.local(from)? else {
+                if let Some(name) = self.syntax.name(from).filter(|&name| name != "nil") {
+                    if possible {
+                        visit(Some(Storage::Name(name)), true);
+                    }
+                }
                 return Some(());
             };
             let reaching = self.scopes.reaching(local, from);
@@ -853,13 +875,12 @@ impl<'a> Reader<'_, 'a> {
             }
             if !matched || (possible && reaching.is_none()) {
                 let pointer = local.ty.is_some_and(|(at, _)| source.is(at, b'*'));
-                visit(Some(local.declaration), pointer);
+                visit(Some(Storage::Object(local.declaration)), pointer);
             }
         } else if let Some(field) = self.config_field((from, to)) {
-            if self.config_field_writes
-                || !self
-                    .receiver((from, to), steps + 1)?
-                    .is_some_and(|(kind, depth)| depth == 0 && Field::Checks.belongs(kind))
+            if !self
+                .receiver((from, to), steps + 1)?
+                .is_some_and(|(kind, depth)| depth == 0 && Field::Checks.belongs(kind))
             {
                 visit(None, true);
                 return Some(());
@@ -872,14 +893,30 @@ impl<'a> Reader<'_, 'a> {
                 visit(None, true);
             }
             for base in bases {
-                let value = match base {
-                    Some(open) => self.keyed_value(open, field)?,
-                    None => None,
-                };
-                if let Some(value) = value {
-                    self.visit_storage(value, steps + 1, possible, visit)?;
-                } else {
+                let Some(Storage::Object(base)) = base else {
                     visit(None, true);
+                    continue;
+                };
+                if possible {
+                    visit(Some(Storage::ConfigField(base, field)), true);
+                }
+                let writes = self.config_writes.get(&(base, field));
+                if possible || writes.is_none() {
+                    if let Some(value) = self.keyed_value(base, field)? {
+                        self.visit_storage(value, steps + 1, possible, visit)?;
+                    }
+                }
+                if possible {
+                    for &value in writes.into_iter().flatten() {
+                        self.work.spend(1)?;
+                        match value {
+                            Some(value) if value.0 < from => {
+                                self.visit_storage(value, steps + 1, true, visit)?;
+                            }
+                            None => visit(None, true),
+                            _ => {}
+                        }
+                    }
                 }
             }
         } else if source.is(to - 1, b'}') {
@@ -888,7 +925,7 @@ impl<'a> Reader<'_, 'a> {
                 .mate(to - 1)
                 .filter(|&open| open > from && open < to - 1)
             {
-                visit(Some(open), false);
+                visit(Some(Storage::Object(open)), false);
             }
         }
         Some(())
@@ -983,17 +1020,27 @@ impl<'a> Reader<'_, 'a> {
     }
 
     fn has_callback(&self, site: &Site<'_>) -> Option<bool> {
-        if self.open_callbacks {
+        if self.limited_callbacks {
             return Some(true);
         }
-        if let Some(receiver) = site.receiver {
+        let mut receivers = HashSet::new();
+        if let Some(span) = site.receiver_expr {
+            self.visit_storage(span, 0, true, &mut |receiver, _| {
+                receivers.extend(receiver);
+            })?;
+        } else {
+            receivers.extend(site.receiver.map(Storage::Object));
+        }
+        for receiver in receivers {
             if self.callbacks.contains(&receiver) {
                 return Some(true);
             }
-            for field in ["VerifyConnection", "VerifyPeerCertificate"] {
-                if let Some(value) = self.keyed_value(receiver, field)? {
-                    if !self.is_nil(value)? {
-                        return Some(true);
+            if let Storage::Object(open) = receiver {
+                for field in ["VerifyConnection", "VerifyPeerCertificate"] {
+                    if let Some(value) = self.keyed_value(open, field)? {
+                        if !self.is_nil(value)? {
+                            return Some(true);
+                        }
                     }
                 }
             }
@@ -1039,6 +1086,7 @@ impl<'a> Reader<'_, 'a> {
     fn mutations(&mut self, report: &mut Settings) -> Option<()> {
         let source = self.syntax.source;
         let mut callback_sites = Vec::new();
+        let mut config_writes = Vec::new();
         for (at, token) in source.tokens.iter().enumerate() {
             self.work.spend(1)?;
             match token.what {
@@ -1051,13 +1099,16 @@ impl<'a> Reader<'_, 'a> {
                         for (index, target) in targets.into_iter().enumerate() {
                             let target = self.syntax.bare(target, &self.work)?;
                             let (first, end) = target;
-                            self.config_field_writes |= self.config_field(target).is_some();
+                            let config = self.config_field(target);
                             let rebind = plain
                                 && end == first + 1
                                 && self.syntax.name(first).is_some_and(|name| name != "_")
                                 && !self.scopes.declares(first);
                             let callback = self.callback_receiver(target);
-                            if plain && (rebind || callback.is_some()) && values.is_none() {
+                            if plain
+                                && (rebind || callback.is_some() || config.is_some())
+                                && values.is_none()
+                            {
                                 let end = self.syntax.statement(
                                     at + 1,
                                     source.tokens.len(),
@@ -1071,6 +1122,13 @@ impl<'a> Reader<'_, 'a> {
                                 {
                                     self.record_mutation(value, at, 0, report)?;
                                 }
+                            }
+                            if let Some(field) = config {
+                                let value = values
+                                    .as_ref()
+                                    .filter(|values| values.len() == count)
+                                    .map(|values| values[index]);
+                                config_writes.push(((first, end - 2), field, value));
                             }
                             if let Some(receiver) = callback {
                                 let nil = match &values {
@@ -1140,7 +1198,9 @@ impl<'a> Reader<'_, 'a> {
                 }
                 What::Sign(b'&') if self.unary_address(at) => {
                     let operand = self.address_operand(at)?;
-                    self.config_field_writes |= self.config_field(operand).is_some();
+                    if let Some(field) = self.config_field(operand) {
+                        config_writes.push(((operand.0, operand.1 - 2), field, None));
+                    }
                     callback_sites.extend(self.callback_receiver(operand));
                     if let Some(target) = self.target(operand)? {
                         self.indirect_write(report, target.field, target.receiver, target.at)?;
@@ -1186,8 +1246,17 @@ impl<'a> Reader<'_, 'a> {
                 _ => {}
             }
         }
+        let mut writes = HashMap::<_, Vec<_>>::new();
+        for (base, field, value) in config_writes {
+            self.visit_storage(base, 0, true, &mut |receiver, _| {
+                if let Some(Storage::Object(base)) = receiver {
+                    writes.entry((base, field)).or_default().push(value);
+                }
+            })?;
+        }
+        self.config_writes = writes;
+
         let mut callbacks = HashSet::new();
-        let mut open_callbacks = false;
         for span in callback_sites {
             let selected = self.selected(self.receiver(span, 0)?, Field::Checks, 0)?;
             let relevant = match selected {
@@ -1198,20 +1267,21 @@ impl<'a> Reader<'_, 'a> {
                 _ => false,
             };
             if relevant {
-                let mut located = false;
+                let (mut located, mut open) = (false, false);
                 self.visit_storage(span, 0, true, &mut |receiver, _| {
                     if let Some(receiver) = receiver {
+                        located |= matches!(receiver, Storage::Object(_));
                         callbacks.insert(receiver);
-                        located = true;
                     } else {
-                        open_callbacks = true;
+                        open = true;
                     }
                 })?;
-                open_callbacks |= !located;
+                if !located || open {
+                    report.mark(UNREAD, source.tokens[span.0].line);
+                }
             }
         }
         self.callbacks = callbacks;
-        self.open_callbacks = open_callbacks;
         Some(())
     }
 
