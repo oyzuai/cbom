@@ -102,11 +102,7 @@ fn valid_alpn(key: &str, value: &str) -> bool {
                     continue;
                 }
                 b',' => return false,
-                b'\\' => {
-                    if !matches!(list.next(), Some(b'\\' | b',')) {
-                        return false;
-                    }
-                }
+                b'\\' if !matches!(list.next(), Some(b'\\' | b',')) => return false,
                 _ => {}
             }
             length += 1;
