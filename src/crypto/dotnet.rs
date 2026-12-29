@@ -1008,7 +1008,9 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
         }
         let mut text = None;
-        let mut has_argument_text = false;
+        // Offset of the last literal and the number of boolean constants
+        // immediately following it, for Type.GetType(string, bool[, bool]).
+        let mut literal: Option<(usize, usize)> = None;
         // Where jumps of the method lead, once a text needs it.
         let mut joins = None;
         let mut number = None;
@@ -1028,14 +1030,35 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                             .spend(member.namespace.len() + member.kind.len() + member.name.len())
                             .ok_or(SPENT)?;
                         // `isOld ? "SHA-1" : "SHA-256"` leaves one of two.
-                        let is_only = has_argument_text && text.is_some() && {
+                        let lookup = member.namespace == "System"
+                            && member.kind == "Type"
+                            && member.name == "GetType";
+                        let argument = literal.filter(|&(_, flags)| {
+                            if !lookup {
+                                return flags == 0;
+                            }
+                            assembly.shapes.get(&token).is_some_and(|shape| {
+                                shape.arguments.len() == flags + 1
+                                    && shape.arguments[0] == 0x0e
+                                    && shape.arguments[1..].iter().all(|&arg| arg == 2)
+                            })
+                        });
+                        let argument_text = if let Some((start, _)) = argument {
                             if joins.is_none() {
                                 file.budget.spend(4 * method.code.len()).ok_or(SPENT)?;
                             }
                             let joins = joins.get_or_insert_with(|| jumps(method.code));
-                            !joins.contains(&offset)
+                            text.as_deref()
+                                .filter(|_| joins.range(start + 1..=offset).next().is_none())
+                        } else {
+                            None
                         };
-                        let argument_text = text.as_deref().filter(|_| is_only);
+                        if lookup {
+                            if let Some(text) = argument_text {
+                                reader.reflected(text);
+                            }
+                        }
+                        let argument_text = argument_text.filter(|_| !lookup);
                         reader.member(member, number, bits, text.as_deref(), argument_text, None);
                         if let Some(found) = reader.derived.take() {
                             derived.push(((index, offset), member, found));
@@ -1094,7 +1117,13 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 Step::Member(_) | Step::Store(_) => text = None,
                 _ => {}
             }
-            has_argument_text = matches!(step, Step::Text(_));
+            literal = match step {
+                Step::Text(_) if text.is_some() => Some((offset, 0)),
+                Step::Number(0 | 1) => literal
+                    .filter(|&(_, count)| count < 2)
+                    .map(|(start, count)| (start, count + 1)),
+                _ => None,
+            };
             if let (Step::Store(variable), Some(number)) = (&step, number) {
                 *variables.entry(*variable).or_insert(0) |= number;
             }
@@ -1375,11 +1404,6 @@ impl Reader<'_> {
         work: Option<WorkValue>,
     ) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
-        if (namespace, kind, name) == ("System", "Type", "GetType") {
-            if let Some(text) = argument_text {
-                self.reflected(text);
-            }
-        }
         let class = libraries::class(namespace, kind);
         let library = || {
             libraries::catalog(namespace)
