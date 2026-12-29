@@ -1167,6 +1167,21 @@ impl<'a> Follower<'a> {
             self.budget.spend(4)?;
             at = self.places[at as usize].up;
         }
+        if let Some(namespace) = catalog {
+            let path = self.path_to(namespace)?;
+            let imported = self.usings(file, offset).any(|using| {
+                let written = match using {
+                    Using::Space(written)
+                    | Using::Basic(written)
+                    | Using::Static(written)
+                    | Using::Alias(_, written) => written,
+                };
+                !matches!(written.root, Root::External(_)) && written.path.starts_with(&path)
+            });
+            if imported {
+                return Some(namespace);
+            }
+        }
         for using in self.usings(file, offset) {
             let found = match using {
                 Using::Alias(alias, written) if *alias == name && depth < 4 => {
