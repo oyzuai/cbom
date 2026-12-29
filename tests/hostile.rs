@@ -12056,6 +12056,7 @@ fn repeated_external_csharp_names_take_bounded_work() {
     assert!(said.contains("External.Cryptography.Tool"), "{said}");
 }
 
+#[test]
 fn dotnet_source_reports_unread_expressions() {
     for (name, code) in [
         (
