@@ -39,7 +39,7 @@ use object::{
 pub(super) use source::by_argument;
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 };
 
 const BROKEN: &str = "is not a program that can be read";
@@ -742,6 +742,7 @@ fn found(
     }
     // A lookup that is kept for later can be called where that isn't seen.
     let mut keeps_lookups = false;
+    let mut keeps_cng = false;
     let socket = linux_kernel::socket_index(
         object,
         names,
@@ -770,7 +771,23 @@ fn found(
                 }
             }
         }
-        code.calls(&slots, starts, file.budget)
+        let decoded = code.calls(&slots, starts, file.budget)?;
+        if !names.cng.is_empty() {
+            let providers: HashSet<_> = slots
+                .iter()
+                .filter(|(_, index)| {
+                    called
+                        .get(**index)
+                        .is_some_and(|(name, ..)| names.cng.contains(*name))
+                })
+                .map(|(&slot, _)| slot)
+                .collect();
+            if !providers.is_empty() {
+                let work = crate::Budget::of(file.bytes.len().saturating_mul(3).saturating_add(1));
+                keeps_cng = code.keeps(&providers, &work) != Some(false);
+            }
+        }
+        Some(decoded)
     });
     if code.is_some() && calls.is_none() {
         reasons.insert(WORK);
@@ -891,7 +908,9 @@ fn found(
             }
             Meaning::Chooses(argument, by) => {
                 chooses |= !by.is_system() && *by != By::WideName;
-                let mut all_told = !calls.is_empty() && !names.delayed.contains(*name);
+                let mut all_told = !calls.is_empty()
+                    && !names.delayed.contains(*name)
+                    && !(keeps_cng && names.cng.contains(*name));
                 for call in &calls {
                     let told = match by {
                         By::Descriptor(registry) => argument_address(
@@ -1000,13 +1019,16 @@ fn found(
     }
 
     // Where a name decides, those in the file are what it can be.
-    if chooses {
+    let include_wide = contents != Contents::None;
+    let ordinary_cng = include_wide && !names.cng.is_empty();
+    if chooses || ordinary_cng {
         let _ = candidates(
             into,
             object,
             file,
             CandidateNames::Legacy {
-                include_wide: contents != Contents::None,
+                include_wide,
+                terminated: !chooses,
             },
             |size| file.budget.spend(size),
         );
@@ -1102,7 +1124,10 @@ const WINDOWS_LOADS: &[(&str, usize, bool)] = &[
 
 fn cng_selector(name: &str) -> Option<(&'static str, &'static [&'static [u8]])> {
     match name {
-        aot::CNG_OPEN => Some((aot::CNG_OPEN, &[b"bcrypt.dll", b"ncrypt.dll"])),
+        aot::CNG_OPEN => Some((
+            aot::CNG_OPEN,
+            &[b"bcrypt.dll", b"ncrypt.dll", b"cng.sys", b"ksecdd.sys"],
+        )),
         "NCryptCreatePersistedKey" => Some(("NCryptCreatePersistedKey", &[b"ncrypt.dll"])),
         _ => None,
     }
@@ -1412,7 +1437,10 @@ fn argument_address(argument: Option<Argument>) -> Option<u64> {
 }
 
 enum CandidateNames {
-    Legacy { include_wide: bool },
+    Legacy {
+        include_wide: bool,
+        terminated: bool,
+    },
     Cng,
 }
 
@@ -1426,18 +1454,27 @@ fn candidates(
 ) -> BTreeSet<&'static str> {
     let mut found = BTreeMap::new();
     let is_windows = object.format() == object::BinaryFormat::Pe;
-    let (include_wide, strict) = match kind {
-        CandidateNames::Legacy { include_wide } => (include_wide, false),
-        CandidateNames::Cng => (true, true),
+    let (include_wide, terminated, extra) = match kind {
+        CandidateNames::Legacy {
+            include_wide,
+            terminated,
+        } => (include_wide, terminated, false),
+        CandidateNames::Cng => (true, true, true),
     };
-    let unread = texts(object, strict, spend, |text, address| {
+    let unread = texts(object, terminated, spend, |text, address| {
         if (!include_wide && address.is_none()) || text.len() > 48 || found.contains_key(text) {
             return;
         }
-        let mut all = spelled(text);
-        if all.is_empty() && is_windows {
-            all = windows(text);
-        }
+        let all = if extra {
+            windows(text)
+        } else {
+            let all = spelled(text);
+            if all.is_empty() && is_windows {
+                windows(text)
+            } else {
+                all
+            }
+        };
         if !all.is_empty() {
             found.insert(text.to_owned(), all);
         }
@@ -1452,7 +1489,7 @@ fn candidates(
                 caller: None,
                 source: None,
             };
-            if strict {
+            if extra {
                 into.found_native_extra(algorithm, place, NativeExtra::Cng);
             } else {
                 into.found(algorithm, None, place);

@@ -726,7 +726,7 @@ refer to the named evidence in the table, rather than to application calls.
   recovers the provider argument. A named CNG import can also give `library-name`
   evidence from complete strings in PE data and length-prefixed Native AOT
   frozen strings. The reader reports unread provider arguments, including arguments
-  to selectors loaded through delay imports, and unread data sections.
+  to selectors reached through saved addresses or delay imports, and unread data sections.
 - GraalVM can be recognised by Substrate VM properties in the loaded image or
   by its heap section name. Provider class names in loaded segments can
   distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.

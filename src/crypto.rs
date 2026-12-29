@@ -1062,7 +1062,24 @@ impl Cryptography {
         self.found_in(algorithm, function, place, &BTreeSet::new())
     }
 
-    fn found_native_extra(&mut self, algorithm: Algorithm, place: Occurrence, kind: NativeExtra) {
+    fn found_native_extra(
+        &mut self,
+        algorithm: Algorithm,
+        mut place: Occurrence,
+        kind: NativeExtra,
+    ) {
+        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
+        if matches!(kind, NativeExtra::Cng) {
+            place.limit_text();
+            let key = (place.clone(), WorkParameters::default());
+            if self.findings.get(&algorithm).is_some_and(|finding| {
+                [&finding.places, &finding.aot_places, &finding.cng_places]
+                    .iter()
+                    .any(|places| places.all.contains_key(&key))
+            }) {
+                return;
+            }
+        }
         let path = place.location.clone();
         let (kept, limit, unread) = match kind {
             NativeExtra::Aot => (&mut self.aot_kept, MAX_AOT_KEPT, MORE_AOT_PLACES),
@@ -1072,7 +1089,6 @@ impl Cryptography {
             self.missed(&path, unread);
             return;
         }
-        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
         let finding = self.findings.entry(algorithm).or_default();
         finding.is_used_elsewhere = true;
         finding
