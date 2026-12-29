@@ -654,13 +654,20 @@ impl<'a> Scanner<'a, '_> {
     fn directive(&mut self) -> Result<(), &'static str> {
         let (word, rest) = self.after_hash();
         let condition = rest.split("//").next().unwrap_or_default().trim();
-        let fixed = match condition {
+        let mut literal = condition;
+        while let Some(inner) = literal
+            .strip_prefix('(')
+            .and_then(|part| part.strip_suffix(')'))
+        {
+            literal = inner.trim();
+        }
+        let fixed = match literal {
             "true" => Some(true),
             "false" => Some(false),
             _ => None,
         };
         let guard = || Guard {
-            default: holds(condition),
+            default: fixed.unwrap_or_else(|| holds(condition)),
             fixed,
         };
         let mark = match word {

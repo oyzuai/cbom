@@ -1691,10 +1691,12 @@ impl Detector for Cryptography {
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
+        dotnet::unread_input(self, path);
         self.missed(path, reason.to_owned());
     }
 
     fn unread_fixed(&mut self, path: &str, reason: &'static str) {
+        dotnet::unread_input(self, path);
         self.missed(path, reason);
     }
 
