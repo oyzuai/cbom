@@ -3367,7 +3367,7 @@ impl<'a> Follower<'a> {
                 name: CTOR,
                 takes: Vec::new(),
                 gives: Written::default(),
-                code: (0, 0),
+                code: (kind.at as u32, kind.at as u32),
                 is_value: false,
                 field: None,
                 makes: Some(Made::Plain),
@@ -3388,7 +3388,7 @@ impl<'a> Follower<'a> {
                 cipher: None,
                 derived: None,
             };
-            let mut walker = Walker::new(self, file, number, (0, 0));
+            let mut walker = Walker::new(self, file, number, body.code);
             walker.reader = Some(&mut reader);
             walker.body(&body);
         }
@@ -3610,6 +3610,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         };
         let line_above = self.all.line(self.node);
         if let Some(node) = line_above.first().and_then(|above| self.all.own(above)) {
+            // `class OldBox : Box<DESCryptoServiceProvider>`
+            self.names(&line_above[0].arguments, line);
             let methods = self.all.methods.get(&(node, CTOR));
             self.gives_to(methods.map_or(&[], Vec::as_slice), None, &given, line);
         }
@@ -4694,7 +4696,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             What::Name(TYPEOF | SIZEOF | NAMEOF) if self.ahead(1) == What::Sign(b'(') => {
                 self.at += 1;
-                self.at = self.close() + 1;
+                let end = self.close() + 1;
+                if what == What::Name(TYPEOF) {
+                    self.at += 1;
+                    if let Some((written, _)) = self.written(false) {
+                        let of = self.resolve(&written);
+                        self.names(&[of], line);
+                    }
+                }
+                self.at = end;
                 Value::unknown()
             }
             What::Name(DEFAULT) => {
@@ -4918,7 +4928,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             Is::Known(known) => {
                 self.known(known, ".ctor", &given, line);
             }
-            Is::Own(node) => self.own_algorithm(node, line),
+            Is::Own(node) => {
+                self.names(&of.arguments, line);
+                self.own_algorithm(node, line);
+            }
             _ => match self.outside(&object, ".ctor", &given, line) {
                 Some(made) => from = made.from,
                 None => self.handed(&of, &given),
@@ -5192,6 +5205,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         given
     }
 
+    /// Types that are named for others to make one.
+    fn names(&mut self, types: &[Type], line: u32) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        for known in types.iter().filter_map(|of| of.clone().known()) {
+            let of = &API.types[known];
+            if of.space == CRYPTOGRAPHY {
+                reader.place.line = Some(line);
+                reader.names(of.name);
+            }
+        }
+    }
+
     /// A text can be an address that stands for an algorithm.
     fn says(&mut self, word: Word, line: u32) {
         if let Some(reader) = &mut self.reader {
@@ -5209,6 +5236,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
         }
         if self.is(b'(') {
+            self.names(&arguments, line);
             return self.called(name, &arguments, line);
         }
         if let Some(local) = self.locals.get(&name) {
@@ -5784,6 +5812,11 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             }
             return self.member_of(&value, name, line);
         }
+        // `Activator.CreateInstance<MD5CryptoServiceProvider>()`
+        self.names(&types, line);
+        if value.is_type && self.all.own(&value.of).is_some() {
+            self.names(&value.of.arguments, line);
+        }
         // `Aes Aes { get; }`, where `Aes.Create()` is that of the type.
         self.call(&value, name, &types, line)
     }
@@ -6216,6 +6249,16 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// what it gives back.
     fn outside(&mut self, on: &Value, name: &str, given: &Given, line: u32) -> Option<Value> {
         let kind = self.kind(&on.of);
+        if name == "GetType"
+            && (on.is_type && kind == "Type"
+                || matches!(&on.qualified[..], [system, ty] if self.all.words.text(*system) == "System" && self.all.words.text(*ty) == "Type"))
+        {
+            let text = given.values.first().and_then(|value| value.text);
+            if let (Some(reader), Some(text)) = (&mut self.reader, text) {
+                reader.place.line = Some(line);
+                reader.reflected(self.all.words.text(text));
+            }
+        }
         if (kind, name) == (INTERACTION, "CreateObject") {
             if let Some(reader) = &mut self.reader {
                 reader.into.missed(

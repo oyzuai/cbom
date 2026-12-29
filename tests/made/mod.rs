@@ -293,6 +293,11 @@ impl Default for Assembly<'_> {
 
 impl Assembly<'_> {
     pub fn build(&self) -> Vec<u8> {
+        self.with_method_types(&[])
+    }
+
+    /// A MethodSpec for the first member, with its counted type arguments.
+    pub fn with_method_types(&self, types: &[u8]) -> Vec<u8> {
         const SECTION: u32 = 0x1000;
         let mut texts = vec![0];
         let mut text = |text: &str| {
@@ -325,8 +330,19 @@ impl Assembly<'_> {
             let mut blob = vec![0];
             blob.extend((0xc000_0000 | self.signature.len() as u32).to_be_bytes());
             blob.extend(self.signature);
+            let arguments = blob.len() as u32;
+            if !types.is_empty() {
+                assert!(types.len() < 127);
+                blob.extend([types.len() as u8 + 1, 0x0a]);
+                blob.extend(types);
+            }
             let assemblies = u32::from(self.made_for.is_some());
-            let tables = 1_u64 << 1 | 1 << 2 | 1 << 6 | 1 << 10 | u64::from(assemblies) << 35;
+            let tables = 1_u64 << 1
+                | 1 << 2
+                | 1 << 6
+                | 1 << 10
+                | u64::from(assemblies) << 35
+                | u64::from(!types.is_empty()) << 43;
             out.extend(tables.to_le_bytes());
             out.extend([0; 8]);
             for count in [1, 1, self.methods as u32, 1] {
@@ -334,6 +350,9 @@ impl Assembly<'_> {
             }
             if self.made_for.is_some() {
                 put(&mut out, assemblies, 4);
+            }
+            if !types.is_empty() {
+                put(&mut out, 1, 4);
             }
             // TypeRef, TypeDef
             for (value, width) in [
@@ -371,6 +390,10 @@ impl Assembly<'_> {
                 ] {
                     put(&mut out, value, width);
                 }
+            }
+            if !types.is_empty() {
+                put(&mut out, 3, to(1)); // MemberRef 1
+                put(&mut out, arguments, 2);
             }
             out.resize(out.len().next_multiple_of(4), 0);
             let mut all = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();
