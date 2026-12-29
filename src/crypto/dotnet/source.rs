@@ -2146,7 +2146,7 @@ struct Given {
     /// Those that are lists, of which all is given: `[..words]`.
     spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
-    is_named: bool,
+    first_named: Option<usize>,
     iterations: Option<usize>,
     enhanced_entropy: Option<usize>,
     prf: Option<usize>,
@@ -3814,7 +3814,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     given.prf = Some(given.values.len());
                 }
                 self.at += 2;
-                given.is_named = true;
+                given.first_named.get_or_insert(given.values.len());
             }
             let of = wanted(given.values.len());
             if self.is(RANGE) {
@@ -4657,7 +4657,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let open = From::open();
         for index in 0..takes.len() {
             let place = Taker::Taken(at, index);
-            if given.is_named {
+            if given.first_named.is_some() {
                 self.all.budget.spend(all.len())?;
                 all.iter().for_each(|value| self.puts(place, &value.from));
             } else {
@@ -4938,7 +4938,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             self.made.extend(cipher(of.name));
         }
         let third = |named: Option<usize>| {
-            let index = named.or_else(|| (!given.is_named).then_some(2))?;
+            let index = named.or_else(|| given.first_named.is_none_or(|at| at > 2).then_some(2))?;
             given.values.get(index)
         };
         let library_options_known = if libraries::checks_prf(of.space, of.name, name) {
@@ -4984,7 +4984,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let argument_text = argument_text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
             let iterations = given.iterations.or_else(|| {
-                (!given.is_named).then_some(
+                given.first_named.is_none().then_some(
                     if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
                         2
                     } else {
