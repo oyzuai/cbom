@@ -1636,26 +1636,6 @@ impl<'a> Source<'a> {
         lists
     }
 
-    /// A connection can check certificates with its own function.
-    fn has_own_check(&self, start: usize, file: &File) -> Option<bool> {
-        let (mut depth, mut has_own) = (0_usize, false);
-        for at in start..self.tokens.len() {
-            file.budget.spend(1)?;
-            match self.tokens[at].what {
-                What::Sign(b'{') => depth += 1,
-                What::Sign(b'}') if depth <= 1 => break,
-                What::Sign(b'}') => depth -= 1,
-                _ => {
-                    has_own |= matches!(
-                        self.what(at),
-                        Some(What::Name("VerifyConnection" | "VerifyPeerCertificate"))
-                    );
-                }
-            }
-        }
-        Some(has_own)
-    }
-
     /// Whether the bracket here has what a function is given.
     fn is_call(&self, at: usize) -> bool {
         match at.checked_sub(1).and_then(|before| self.what(before)) {

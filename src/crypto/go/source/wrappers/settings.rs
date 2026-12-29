@@ -34,6 +34,7 @@ enum Kind {
     Tls,
     Utls,
     ClientHello,
+    HttpTransport,
     Certificate,
     CertificateRequest,
     RevocationList,
@@ -183,6 +184,7 @@ fn walk(
         indirect: HashSet::new(),
         callbacks: HashSet::new(),
         open_callbacks: false,
+        config_field_writes: false,
         imports,
         standard_tls: source.paths.contains(&"crypto/tls"),
         dots: source.open.iter().fold(0, |bits, import| {
@@ -200,30 +202,23 @@ fn walk(
     };
     if let Some(at) = reader.scopes.limited_writes {
         report.mark(UNREAD, source.tokens[at].line);
-        reader.work.spend(source.tokens.len())?;
-        reader.open_callbacks = source.tokens.iter().any(|token| {
-            matches!(
-                token.what,
-                What::Name("VerifyConnection" | "VerifyPeerCertificate")
-            )
-        });
-        return read_fields(&reader, file, room, report, false);
+        reader.open_callbacks = reader.untracked_callbacks()?;
+        return read_fields(&reader, room, report, false);
     }
     reader.mutations(report)?;
-    read_fields(&reader, file, room, report, false)?;
+    read_fields(&reader, room, report, false)?;
     if source
         .tokens
         .iter()
         .any(|token| token.what == What::Name("CipherSuites"))
     {
-        read_fields(&reader, file, room, report, true)?;
+        read_fields(&reader, room, report, true)?;
     }
     Some(())
 }
 
 fn read_fields(
     reader: &Reader<'_, '_>,
-    file: &File<'_>,
     room: &mut dyn FnMut(Field, &Found) -> bool,
     report: &mut Settings,
     suites: bool,
@@ -232,7 +227,6 @@ fn read_fields(
     let limited = reader.scopes.limited_writes.is_some();
     let mut stack = Vec::<(usize, Option<(Kind, usize)>)>::new();
     let mut caller = None;
-    let mut start = 0;
     for at in 0..source.tokens.len() {
         reader.work.spend(1)?;
         report.line = source.tokens[at].line;
@@ -243,7 +237,6 @@ fn read_fields(
                     .flatten();
                 if next.is_some() || source.what(at) != Some(What::Name("func")) {
                     caller = next.map(Rc::<str>::from);
-                    start = at;
                 }
             }
             What::Sign(open @ (b'{' | b'(' | b'[')) => {
@@ -318,8 +311,6 @@ fn read_fields(
                         caller: &caller,
                         room,
                         report,
-                        file,
-                        start,
                     };
                     if target.owner.is_some() {
                         reader.setting(target.field, value, target.indexed, &mut site)?;
@@ -373,13 +364,7 @@ fn read_fields(
                     continue;
                 }
                 let from = at + 2;
-                let mut end = from;
-                let close = reader.syntax.mate(open)?;
-                while end < close && !source.is(end, b',') {
-                    reader.work.spend(1)?;
-                    end = reader.syntax.next(end);
-                }
-                let value = Some((from, end));
+                let value = Some((from, reader.value_end(from, reader.syntax.mate(open)?)?));
                 if owner.is_none() && reader.is_other_value(value)? {
                     continue;
                 }
@@ -390,8 +375,6 @@ fn read_fields(
                     caller: &caller,
                     room,
                     report,
-                    file,
-                    start: open,
                 };
                 if owner.is_some() {
                     reader.setting(field, value, false, &mut site)?;
@@ -420,15 +403,13 @@ struct Target {
     owner: Option<Kind>,
 }
 
-struct Site<'a, 'f> {
+struct Site<'a> {
     at: usize,
     field: Field,
     receiver: Option<usize>,
     caller: &'a Option<Rc<str>>,
     room: &'a mut dyn FnMut(Field, &Found) -> bool,
     report: &'a mut Settings,
-    file: &'a File<'f>,
-    start: usize,
 }
 
 struct Reader<'s, 'a> {
@@ -440,6 +421,7 @@ struct Reader<'s, 'a> {
     indirect: HashSet<(Field, usize)>,
     callbacks: HashSet<usize>,
     open_callbacks: bool,
+    config_field_writes: bool,
     imports: u8,
     standard_tls: bool,
     dots: u8,
@@ -505,6 +487,18 @@ impl<'a> Reader<'_, 'a> {
                 self.ty((end + 1, to), steps + 1)?
                     .map(|(kind, depth)| (kind, depth + 1)),
             );
+        }
+        if to == from + 3
+            && source.is(from + 1, b'.')
+            && self.syntax.name(from + 2) == Some("Transport")
+            && self
+                .syntax
+                .name(from)
+                .and_then(|name| source.imports.get(name))
+                .is_some_and(|import| import.path == "net/http")
+            && self.local(from)?.is_none()
+        {
+            return Some(Some((Kind::HttpTransport, 0)));
         }
         match self.member((from, to), Field::Suites)? {
             Some("Config") => {
@@ -681,10 +675,13 @@ impl<'a> Reader<'_, 'a> {
         }
         if to >= from + 3 && source.is(to - 2, b'.') {
             if let Some(name) = self.syntax.name(to - 1) {
-                if let Some((Kind::Struct(body), 0)) = self.receiver((from, to - 2), steps + 1)? {
-                    return self.declared_field(body, name, steps + 1);
-                }
-                return Some(None);
+                return match self.receiver((from, to - 2), steps + 1)? {
+                    Some((Kind::HttpTransport, 0)) if name == "TLSClientConfig" => {
+                        Some(Some((Kind::Tls, 0)))
+                    }
+                    Some((Kind::Struct(body), 0)) => self.declared_field(body, name, steps + 1),
+                    _ => Some(None),
+                };
             }
         }
         let Some(open) = self
@@ -770,13 +767,19 @@ impl<'a> Reader<'_, 'a> {
         };
         let receiver = (from, to - 2);
         let kind = if self.scopes.limited_writes.is_some() {
-            if field != Field::Checks || indexed || receiver.1 != from + 1 {
+            if field != Field::Checks || indexed {
                 return Some(None);
             }
-            let Some(ty) = self.local(from)?.and_then(|local| local.ty) else {
+            if receiver.1 == from + 1 {
+                let Some(ty) = self.local(from)?.and_then(|local| local.ty) else {
+                    return Some(None);
+                };
+                self.ty(ty, 0)?
+            } else if self.config_field(receiver).is_some() {
+                self.receiver(receiver, 0)?
+            } else {
                 return Some(None);
-            };
-            self.ty(ty, 0)?
+            }
         } else {
             self.receiver(receiver, 0)?
         };
@@ -800,7 +803,7 @@ impl<'a> Reader<'_, 'a> {
 
     fn storage(&self, span: Span) -> Option<Option<usize>> {
         let mut storage = None;
-        self.visit_storage(span, 0, false, &mut |at, _| storage = Some(at))?;
+        self.visit_storage(span, 0, false, &mut |at, _| storage = at)?;
         Some(storage)
     }
 
@@ -810,7 +813,7 @@ impl<'a> Reader<'_, 'a> {
         span: Span,
         steps: usize,
         possible: bool,
-        visit: &mut dyn FnMut(usize, bool),
+        visit: &mut dyn FnMut(Option<usize>, bool),
     ) -> Option<()> {
         self.work.spend(1)?;
         let (from, to) = self.syntax.bare(span, &self.work)?;
@@ -850,7 +853,34 @@ impl<'a> Reader<'_, 'a> {
             }
             if !matched || (possible && reaching.is_none()) {
                 let pointer = local.ty.is_some_and(|(at, _)| source.is(at, b'*'));
-                visit(local.declaration, pointer);
+                visit(Some(local.declaration), pointer);
+            }
+        } else if let Some(field) = self.config_field((from, to)) {
+            if self.config_field_writes
+                || !self
+                    .receiver((from, to), steps + 1)?
+                    .is_some_and(|(kind, depth)| depth == 0 && Field::Checks.belongs(kind))
+            {
+                visit(None, true);
+                return Some(());
+            }
+            let mut bases = HashSet::new();
+            self.visit_storage((from, to - 2), steps + 1, possible, &mut |base, _| {
+                bases.insert(base);
+            })?;
+            if bases.is_empty() {
+                visit(None, true);
+            }
+            for base in bases {
+                let value = match base {
+                    Some(open) => self.keyed_value(open, field)?,
+                    None => None,
+                };
+                if let Some(value) = value {
+                    self.visit_storage(value, steps + 1, possible, visit)?;
+                } else {
+                    visit(None, true);
+                }
             }
         } else if source.is(to - 1, b'}') {
             if let Some(open) = self
@@ -858,7 +888,7 @@ impl<'a> Reader<'_, 'a> {
                 .mate(to - 1)
                 .filter(|&open| open > from && open < to - 1)
             {
-                visit(open, false);
+                visit(Some(open), false);
             }
         }
         Some(())
@@ -878,7 +908,7 @@ impl<'a> Reader<'_, 'a> {
         Some(())
     }
 
-    fn check_assignment(&self, value: Option<Span>, site: &mut Site<'_, '_>) -> Option<()> {
+    fn check_assignment(&self, value: Option<Span>, site: &mut Site<'_>) -> Option<()> {
         let source = self.source();
         let tls_context = self.standard_tls
             || site.at.checked_sub(2).is_some_and(|at| {
@@ -902,15 +932,99 @@ impl<'a> Reader<'_, 'a> {
         Some(())
     }
 
-    fn has_callback(&self, site: &Site<'_, '_>) -> Option<bool> {
-        if self.open_callbacks
-            || site
-                .receiver
-                .is_some_and(|receiver| self.callbacks.contains(&receiver))
-        {
+    fn config_field(&self, (from, to): Span) -> Option<&'a str> {
+        (to >= from + 3 && self.source().is(to - 2, b'.'))
+            .then(|| self.syntax.name(to - 1))
+            .flatten()
+            .filter(|name| matches!(*name, "TLSClientConfig" | "TLSConfig"))
+    }
+
+    fn callback_receiver(&self, (from, to): Span) -> Option<Span> {
+        (to >= from + 3
+            && self.source().is(to - 2, b'.')
+            && matches!(
+                self.syntax.name(to - 1),
+                Some("VerifyConnection" | "VerifyPeerCertificate")
+            ))
+        .then(|| (from, to - 2))
+    }
+
+    fn value_end(&self, mut at: usize, end: usize) -> Option<usize> {
+        while at < end && !matches!(self.source().what(at), Some(What::Sign(b',' | b'}'))) {
+            self.work.spend(1)?;
+            at = self.syntax.next(at);
+        }
+        Some(at)
+    }
+
+    fn keyed_value(&self, open: usize, field: &str) -> Option<Option<Span>> {
+        let Some(close) = self
+            .syntax
+            .mate(open)
+            .filter(|&close| close > open && self.source().is(open, b'{'))
+        else {
+            return Some(None);
+        };
+        let mut key = open + 1;
+        while key < close {
+            self.work.spend(1)?;
+            let end = self.value_end(key, close)?;
+            if self.syntax.name(key) == Some(field) && self.source().is(key + 1, b':') {
+                return Some(Some((key + 2, end)));
+            }
+            key = end + 1;
+        }
+        Some(None)
+    }
+
+    fn is_nil(&self, value: Span) -> Option<bool> {
+        let (from, to) = self.syntax.bare(value, &self.work)?;
+        Some(to == from + 1 && self.syntax.name(from) == Some("nil") && self.local(from)?.is_none())
+    }
+
+    fn has_callback(&self, site: &Site<'_>) -> Option<bool> {
+        if self.open_callbacks {
             return Some(true);
         }
-        self.source().has_own_check(site.start, site.file)
+        if let Some(receiver) = site.receiver {
+            if self.callbacks.contains(&receiver) {
+                return Some(true);
+            }
+            for field in ["VerifyConnection", "VerifyPeerCertificate"] {
+                if let Some(value) = self.keyed_value(receiver, field)? {
+                    if !self.is_nil(value)? {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+        Some(false)
+    }
+
+    fn untracked_callbacks(&self) -> Option<bool> {
+        let source = self.source();
+        self.work.spend(source.tokens.len())?;
+        for (at, token) in source.tokens.iter().enumerate() {
+            if !matches!(
+                token.what,
+                What::Name("VerifyConnection" | "VerifyPeerCertificate")
+            ) {
+                continue;
+            }
+            let from = at + 2;
+            let end = match source.what(at + 1) {
+                Some(What::Sign(b':')) => self.value_end(from, source.tokens.len())?,
+                Some(What::Sign(b'=')) if !source.is(from, b'=') => {
+                    self.syntax
+                        .statement(from, source.tokens.len(), &self.work)?
+                }
+                _ => return Some(true),
+            };
+            if !self.is_nil((from, end))? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     fn builtin(&self, at: usize, name: &str) -> Option<bool> {
@@ -924,7 +1038,7 @@ impl<'a> Reader<'_, 'a> {
 
     fn mutations(&mut self, report: &mut Settings) -> Option<()> {
         let source = self.syntax.source;
-        let mut callbacks = HashSet::new();
+        let mut callback_sites = Vec::new();
         for (at, token) in source.tokens.iter().enumerate() {
             self.work.spend(1)?;
             match token.what {
@@ -932,46 +1046,42 @@ impl<'a> Reader<'_, 'a> {
                     if let Some((operator, plain)) = self.assignment(at) {
                         let left = self.syntax.left(operator, &self.work)?;
                         let targets = self.syntax.split((left, operator), &self.work)?;
-                        if plain
-                            && targets.iter().any(|&(first, last)| {
-                                last == first + 1
-                                    && self.syntax.name(first).is_some_and(|name| name != "_")
-                                    && !self.scopes.declares(first)
-                            })
-                        {
-                            let end =
-                                self.syntax
-                                    .statement(at + 1, source.tokens.len(), &self.work)?;
-                            for (target, value) in targets
-                                .iter()
-                                .zip(self.syntax.split((at + 1, end), &self.work)?)
-                            {
-                                if target.1 == target.0 + 1
-                                    && self.local(target.0)?.is_some()
-                                    && !self.scopes.declares(target.0)
+                        let count = targets.len();
+                        let mut values = None;
+                        for (index, target) in targets.into_iter().enumerate() {
+                            let target = self.syntax.bare(target, &self.work)?;
+                            let (first, end) = target;
+                            self.config_field_writes |= self.config_field(target).is_some();
+                            let rebind = plain
+                                && end == first + 1
+                                && self.syntax.name(first).is_some_and(|name| name != "_")
+                                && !self.scopes.declares(first);
+                            let callback = self.callback_receiver(target);
+                            if plain && (rebind || callback.is_some()) && values.is_none() {
+                                let end = self.syntax.statement(
+                                    at + 1,
+                                    source.tokens.len(),
+                                    &self.work,
+                                )?;
+                                values = Some(self.syntax.split((at + 1, end), &self.work)?);
+                            }
+                            if rebind && self.local(first)?.is_some() {
+                                if let Some(&value) =
+                                    values.as_ref().and_then(|values| values.get(index))
                                 {
                                     self.record_mutation(value, at, 0, report)?;
                                 }
                             }
-                        }
-                        for target in targets {
-                            let target = self.syntax.bare(target, &self.work)?;
-                            let (first, end) = target;
-                            if end > first + 2
-                                && source.is(end - 2, b'.')
-                                && matches!(
-                                    self.syntax.name(end - 1),
-                                    Some("VerifyConnection" | "VerifyPeerCertificate")
-                                )
-                            {
-                                self.visit_storage(
-                                    (first, end - 2),
-                                    0,
-                                    true,
-                                    &mut |receiver, _| {
-                                        callbacks.insert(receiver);
-                                    },
-                                )?;
+                            if let Some(receiver) = callback {
+                                let nil = match &values {
+                                    Some(values) if values.len() == count => {
+                                        self.is_nil(values[index])?
+                                    }
+                                    _ => false,
+                                };
+                                if !nil {
+                                    callback_sites.push(receiver);
+                                }
                             }
                             if target.0 < target.1
                                 && source.is(target.1 - 1, b']')
@@ -1030,6 +1140,8 @@ impl<'a> Reader<'_, 'a> {
                 }
                 What::Sign(b'&') if self.unary_address(at) => {
                     let operand = self.address_operand(at)?;
+                    self.config_field_writes |= self.config_field(operand).is_some();
+                    callback_sites.extend(self.callback_receiver(operand));
                     if let Some(target) = self.target(operand)? {
                         self.indirect_write(report, target.field, target.receiver, target.at)?;
                     } else {
@@ -1074,7 +1186,32 @@ impl<'a> Reader<'_, 'a> {
                 _ => {}
             }
         }
+        let mut callbacks = HashSet::new();
+        let mut open_callbacks = false;
+        for span in callback_sites {
+            let selected = self.selected(self.receiver(span, 0)?, Field::Checks, 0)?;
+            let relevant = match selected {
+                Some((Selection::Known(_), _)) => true,
+                Some((Selection::Open, _)) => {
+                    self.imports & 1 != 0 || self.config_field(span).is_some()
+                }
+                _ => false,
+            };
+            if relevant {
+                let mut located = false;
+                self.visit_storage(span, 0, true, &mut |receiver, _| {
+                    if let Some(receiver) = receiver {
+                        callbacks.insert(receiver);
+                        located = true;
+                    } else {
+                        open_callbacks = true;
+                    }
+                })?;
+                open_callbacks |= !located;
+            }
+        }
         self.callbacks = callbacks;
+        self.open_callbacks = open_callbacks;
         Some(())
     }
 
@@ -1289,7 +1426,7 @@ impl<'a> Reader<'_, 'a> {
         field: Field,
         value: Option<Span>,
         indexed: bool,
-        site: &mut Site<'_, '_>,
+        site: &mut Site<'_>,
     ) -> Option<()> {
         if site
             .receiver
@@ -1323,7 +1460,7 @@ impl<'a> Reader<'_, 'a> {
         span: Span,
         list: bool,
         steps: usize,
-        site: &mut Site<'_, '_>,
+        site: &mut Site<'_>,
     ) -> Option<bool> {
         self.work.spend(1)?;
         let (from, to) = self.syntax.bare(span, &self.work)?;
@@ -1412,7 +1549,7 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
-    fn constant(&self, field: Field, (from, to): Span, site: &mut Site<'_, '_>) -> Option<bool> {
+    fn constant(&self, field: Field, (from, to): Span, site: &mut Site<'_>) -> Option<bool> {
         match field {
             Field::Checks => Some(false),
             Field::Suites => {
@@ -1468,7 +1605,7 @@ impl<'a> Reader<'_, 'a> {
         algorithm: Algorithm,
         symbol: Cow<'static, str>,
         checks: Checks,
-        site: &mut Site<'_, '_>,
+        site: &mut Site<'_>,
     ) -> Option<()> {
         self.work.spend(32)?;
         let before = &site.report.found;
