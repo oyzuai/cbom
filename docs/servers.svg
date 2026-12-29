@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="510" viewBox="0 0 1100 510" role="img" aria-labelledby="title desc" font-family="system-ui, sans-serif">
   <title id="title">TLS server check and offline scan</title>
-  <desc id="desc">The server command takes explicit targets and resolves each name once. Failed lookups produce not reached entries. A forbidden address stops the run before any target connection. Each usable target has one pinned address. The command opens one bounded socket at a time, within the IP and run limits. Byte readers produce findings and gaps in a separate server bill and text report. Scan reads files offline.</desc>
+  <desc id="desc">The server command takes explicit targets and resolves each name once. Failed lookups produce not reached entries. A forbidden address stops the run before any target connection. Each usable target has one pinned address. The command opens one bounded socket at a time, within the IP and run limits. Byte readers produce findings and gaps in a separate server bill and text report. An offline rules check for server bills is planned. Scan reads files offline.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
       <path d="M1 1L7 4 1 7" fill="none" stroke="#475569" stroke-width="1.4"/>
@@ -20,6 +20,7 @@
     <rect x="900" y="115" width="164" height="113" rx="6"/>
     <rect x="642" y="315" width="198" height="69" rx="6"/>
     <rect x="354" y="315" width="234" height="69" rx="6"/>
+    <rect x="36" y="347" width="198" height="69" rx="6"/>
   </g>
   <g text-anchor="middle" font-size="15" font-weight="bold" fill="#0f172a">
     <text x="108" y="142">Arguments only</text>
@@ -29,6 +30,7 @@
     <text x="982" y="142">Pinned endpoint</text>
     <text x="741" y="341">Byte readers</text>
     <text x="471" y="341">Server CBOM and text</text>
+    <text x="135" y="373">Offline rules check</text>
   </g>
   <g text-anchor="middle" font-size="12" fill="#334155">
     <text x="108" y="167">At most 20 targets</text>
@@ -46,6 +48,7 @@
     <text x="982" y="182">Up to 4 TLS with no legacy</text>
     <text x="741" y="362">No socket access</text>
     <text x="471" y="362">Findings and gaps, by endpoint</text>
+    <text x="135" y="394">Planned for server bills</text>
   </g>
   <g fill="none" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)">
     <path d="M180 170H205"/>
@@ -56,11 +59,13 @@
     <path d="M741 228V310"/>
     <path d="M642 350H593"/>
     <path d="M303 228V349H349"/>
+    <path d="M354 373H239"/>
   </g>
   <g font-size="12" fill="#334155">
     <text x="288" y="251" text-anchor="end">Failed lookup</text>
     <text x="288" y="269" text-anchor="end">Not reached</text>
     <text x="756" y="273">Bounded reply</text>
+    <text x="296" y="365" text-anchor="middle">Saved CBOM</text>
   </g>
   <rect x="18" y="445" width="1064" height="47" rx="8" fill="#fff" stroke="#94a3b8"/>
   <text x="36" y="474" font-size="16" font-weight="bold" fill="#0f172a">Offline scan command</text>
