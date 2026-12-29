@@ -14,11 +14,13 @@ mod tokens;
 
 use super::{
     address::{Address, ADDRESS, HANDED},
-    algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm},
+    algorithms::{curve, hash, hmac, named, size, tls, token, Algorithm, MATH_RANDOM},
     checks::{Checks, MAYBE},
+    marks::{Rotations, ScriptMarks, STREAM},
     material::{self, Marks as Marked},
     native::wasm,
-    settings, Cryptography, Evidence, File, Occurrence, LIBRARY, MORE_PLACES,
+    settings, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters, WorkValue,
+    LIBRARY, MORE_PLACES,
 };
 use crate::{shortened, Budget, SPENT};
 use aho_corasick::AhoCorasick;
@@ -29,8 +31,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
-    rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 use table::{
     Ask, CONSTANTS, CRYPTO, CURVES, FAMILIES, LIBRARIES, NOBLE, PACKAGES, SAME, TLS, TOKEN_KEYS,
@@ -57,28 +58,106 @@ fn is_known(module: &str) -> bool {
 }
 
 /// What waits until all files are known.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Later {
     /// Packages with code that is given the name of an algorithm.
+    #[serde(with = "crate::wire::paths")]
     open: BTreeSet<String>,
     /// The names of algorithms in the code of each package.
+    #[serde(with = "crate::wire::path_keys")]
     choices: BTreeMap<String, BTreeSet<(Algorithm, Occurrence)>>,
     /// What was found in scripts whose source map hasn't come yet, by its path.
+    #[serde(with = "crate::wire::path_keys")]
     waiting: BTreeMap<String, Vec<Waiting>>,
     /// Maps whose script hasn't come yet, and how much they take.
+    #[serde(with = "crate::wire::path_keys")]
     maps: HashMap<String, Vec<u8>>,
     size: usize,
+    peak: usize,
+    limited: bool,
     /// The paths of the maps that all scripts so far can have.
+    #[serde(skip)]
     expected: HashSet<u64>,
+    #[serde(with = "crate::wire::paths")]
+    expected_paths: BTreeSet<String>,
+    #[serde(skip)]
+    save_paths: bool,
+    expected_size: usize,
+}
+
+impl Later {
+    pub(super) fn absorb(&mut self, other: Self) -> Option<()> {
+        let Self {
+            open,
+            choices,
+            waiting,
+            maps,
+            size,
+            peak,
+            limited,
+            expected,
+            expected_paths: _,
+            save_paths: _,
+            expected_size: _,
+        } = other;
+        if limited
+            || self.limited
+            || self.size + peak > MAX_MAPS
+            || !self.expected.is_disjoint(&expected)
+            || self
+                .maps
+                .keys()
+                .any(|path| expected.contains(&hash_of(path)))
+            || maps
+                .keys()
+                .any(|path| self.maps.contains_key(path) || self.expected.contains(&hash_of(path)))
+            || choices.iter().any(|(path, places)| {
+                self.choices
+                    .get(path)
+                    .is_some_and(|old| old.len() + places.len() >= MAX_CHOICES)
+            })
+        {
+            return None;
+        }
+        for (path, places) in choices {
+            self.choices.entry(path).or_default().extend(places);
+        }
+        for (path, places) in waiting {
+            self.waiting.entry(path).or_default().extend(places);
+        }
+        self.open.extend(open);
+        self.maps.extend(maps);
+        self.peak = self.peak.max(self.size + peak);
+        self.size += size;
+        self.expected.extend(expected);
+        Some(())
+    }
+
+    pub(super) fn save_paths(&mut self) {
+        self.save_paths = true;
+    }
+
+    pub(super) fn restore_paths(&mut self) -> Option<()> {
+        if self.expected_size > MAX_MAPS || self.limited {
+            return None;
+        }
+        self.expected = self
+            .expected_paths
+            .iter()
+            .map(|path| hash_of(path))
+            .collect();
+        Some(())
+    }
 }
 
 /// One find, with the places that its source map is asked for.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Waiting {
     found: Found,
     place: Occurrence,
     at: map::Place,
     /// The names of the functions around it.
-    callers: Vec<(Rc<str>, map::Place)>,
+    callers: Vec<(Arc<str>, map::Place)>,
 }
 
 impl Waiting {
@@ -138,6 +217,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         evidence,
         line: 1,
         nested: 0,
+        start: 0,
     };
     code(into, file, file.bytes, dialect, from)
 }
@@ -204,7 +284,10 @@ pub(super) fn map(into: &mut Cryptography, file: &File) {
     };
     if into.node.size + map.len() <= MAX_MAPS {
         into.node.size += map.len();
+        into.node.peak = into.node.peak.max(into.node.size);
         into.node.maps.insert(file.path.to_owned(), map);
+    } else {
+        into.node.limited = true;
     }
 }
 
@@ -235,7 +318,7 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
         }
         let names = one.callers.into_iter().map(|(name, place)| {
             let known = origin(&place).and_then(|origin| origin.name);
-            known.map_or(name, Rc::from)
+            known.map_or(name, Arc::from)
         });
         one.place.caller = named_well(names);
         one.found.report(into, one.place);
@@ -252,7 +335,7 @@ fn resolved(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, map: Op
 }
 
 /// The first name that says something. Short ones are made by tools.
-fn named_well(mut names: impl Iterator<Item = Rc<str>>) -> Option<String> {
+fn named_well(mut names: impl Iterator<Item = Arc<str>>) -> Option<String> {
     let name = names.find(|name| name.len() > 2);
     name.map(|name| name.to_string())
 }
@@ -284,6 +367,7 @@ struct From {
     /// The line of the file that it begins in.
     line: usize,
     nested: usize,
+    start: usize,
 }
 
 const UNREAD: &str = "has a script in it that could not be read";
@@ -460,6 +544,7 @@ impl Page<'_, '_> {
             evidence: Evidence::OwnCall,
             line: self.counted.1,
             nested: 0,
+            start,
         };
         self.file.budget.spend(bytes.len()).ok_or(SPENT)?;
         if code(self.into, self.file, bytes, dialect, from).is_err() {
@@ -492,7 +577,7 @@ pub(super) fn package(into: &mut Cryptography, file: &File, marks: &Marked) {
     }
 }
 
-fn is_library(name: &str) -> bool {
+pub(super) fn is_library(name: &str) -> bool {
     LIBRARIES.iter().any(|library| starts(name, library))
 }
 
@@ -617,6 +702,24 @@ fn code(
     from: From,
 ) -> Result<(), &'static str> {
     let read = tokens::read(bytes, dialect, file.budget)?;
+    use super::linux_kernel::source_code as kernel;
+    if kernel::interested(bytes) {
+        let tokens = read.all.iter().map(|token| {
+            let Some(raw) = bytes
+                .get(token.start as usize..token.end as usize)
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+            else {
+                return kernel::Token::Other;
+            };
+            match token.kind {
+                Kind::Name => kernel::Token::Word(raw),
+                Kind::Number => kernel::number(raw),
+                Kind::Sign | Kind::Open | Kind::Close => kernel::Token::Sign(raw),
+                _ => kernel::Token::Other,
+            }
+        });
+        kernel::look(into, file, tokens, 0)?;
+    }
     let program = Program::new(bytes, &read.all, dialect, file.budget, MARKS).ok_or(SPENT)?;
     let mut reader = Reader {
         program,
@@ -646,9 +749,15 @@ fn code(
         choices,
         origins,
         modules,
+        used,
         runs_module,
         ..
     } = reader;
+    if super::libraries::own_source(file.path) {
+        for package in used.into_iter().chain(program.imported()) {
+            super::libraries::import(into, file, super::libraries::Kind::Npm, &package);
+        }
+    }
     let is_end = |at: &usize| match bytes[*at] {
         b'\n' => true,
         b'\r' => bytes.get(at + 1) != Some(&b'\n'),
@@ -668,7 +777,7 @@ fn code(
     };
     // Shortened before they are copied, and shared, since many finds can be in one
     // function.
-    let names: RefCell<HashMap<u32, Rc<str>>> = RefCell::default();
+    let names: RefCell<HashMap<u32, Arc<str>>> = RefCell::default();
     let name = |token: u32| {
         let mut names = names.borrow_mut();
         let name = names.entry(token).or_insert_with(|| {
@@ -712,16 +821,31 @@ fn code(
         let index = starts.binary_search(&program.start(token)).ok();
         index.and_then(|index| columns.get(index).copied())
     };
+    let mut tls_positions = HashMap::new();
     for (mut found, callers) in found.into_iter().zip(callers) {
         let mut place = place(found.token, std::mem::take(&mut found.symbol));
-        if found.is_present {
-            place.evidence = Evidence::LibraryName;
+        if found.algorithm.name == "TLS" {
+            let at = program.start(found.token);
+            let first = tls_positions
+                .entry((place.line, place.symbol.clone()))
+                .or_insert(at);
+            if !is_whole && found.versions != TlsVersions::Unseen {
+                place
+                    .symbol
+                    .push_str(&format!(" (byte {}+{at})", from.start));
+            } else if *first != at {
+                place.symbol.push_str(&format!(" (byte {at})"));
+            }
+        }
+        if let Some(evidence) = found.present {
+            place.evidence = evidence;
         }
         let one = size_of::<Waiting>()
             + place.location.len()
             + place.symbol.len()
-            + callers.len() * size_of::<(Rc<str>, map::Place)>();
-        let start = at(found.token).filter(|_| into.has_room(size + one));
+            + size_of_val(&*found.work)
+            + callers.len() * size_of::<(Arc<str>, map::Place)>();
+        let start = at(found.token).filter(|_| into.make_room(size + one));
         let Some(start) = start else {
             place.caller = named_well(callers.into_iter().map(&name));
             found.report(into, place);
@@ -788,6 +912,7 @@ fn code(
             evidence: evidence(token),
             line: line(token).map_or(1, |line| line as usize),
             nested: from.nested + 1,
+            start: from.start + program.start(token),
         };
         let is_read =
             from.nested <= MAX_NESTED && code(into, file, &text, Dialect::Script, from).is_ok();
@@ -820,6 +945,12 @@ fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize
         Mapped::At(path) => path,
     };
     into.node.expected.insert(hash_of(&path));
+    if into.node.save_paths && !into.node.expected_paths.contains(&path) {
+        into.node.expected_size = into.node.expected_size.saturating_add(path.len() + 64);
+        if into.node.expected_size <= MAX_MAPS {
+            into.node.expected_paths.insert(path.clone());
+        }
+    }
     if let Some(map) = into.node.maps.remove(&path) {
         into.node.size -= map.len();
         return resolved(into, file, waiting, Some(&map));
@@ -842,22 +973,73 @@ impl Found {
             into.found_checked(self.checks, place);
             return;
         }
-        let finding = into.found(self.algorithm, self.function, place);
+        if self.versions != TlsVersions::Unseen {
+            into.found_versions(place, self.versions);
+            return;
+        }
+        let finding = into.found_with_work(self.algorithm, self.function, place, self.work);
         finding.paddings.extend(self.padding);
         finding.versions.extend(self.version);
     }
 }
 
+#[derive(serde::Serialize)]
 struct Found {
     algorithm: Algorithm,
     function: Option<&'static str>,
     padding: Option<&'static str>,
     version: Option<&'static str>,
+    versions: TlsVersions,
     symbol: String,
     token: u32,
     /// Nothing shows that it is used.
-    is_present: bool,
+    present: Option<Evidence>,
     checks: Checks,
+    work: WorkParameters,
+}
+
+impl<'de> serde::Deserialize<'de> for Found {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use crate::wire::Label;
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            algorithm: Algorithm,
+            function: Option<Label>,
+            padding: Option<Label>,
+            version: Option<Label>,
+            #[serde(default)]
+            versions: TlsVersions,
+            symbol: String,
+            token: u32,
+            present: Option<Evidence>,
+            checks: Checks,
+            work: crate::crypto::SavedWork,
+        }
+        let Saved {
+            algorithm,
+            function,
+            padding,
+            version,
+            versions,
+            symbol,
+            token,
+            present,
+            checks,
+            work,
+        } = serde::Deserialize::deserialize(deserializer)?;
+        Ok(Self {
+            algorithm,
+            function: function.map(|one| one.0),
+            padding: padding.map(|one| one.0),
+            version: version.map(|one| one.0),
+            versions,
+            symbol,
+            token,
+            present,
+            checks,
+            work: work.0,
+        })
+    }
 }
 
 struct Reader<'a> {
@@ -902,16 +1084,36 @@ impl Asked<'_> {
 impl Reader<'_> {
     fn all(&mut self) {
         let mut numbers: HashMap<u32, (u32, u32)> = HashMap::new();
+        let mut marks = ScriptMarks::default();
+        let mut rotations = Rotations::default();
+        let mut helpers = BTreeSet::new();
+        for index in 0..self.program.count() {
+            if self.budget.spend(1).is_none() {
+                return;
+            }
+            if self.program.text(index) == b"function" {
+                helpers.extend(self.rotate_helper(index));
+            }
+        }
+        let has_generator = self.program.has_random_source();
         for index in 0..self.program.count() {
             if self.budget.spend(1).is_none() {
                 return;
             }
             match self.program.kind(index) {
                 Some(Kind::Name) => {
+                    if self.program.text(index) == b"function" {
+                        rotations.boundary();
+                    }
                     let mut uses = Vec::new();
                     self.program.visit(index, &mut |found| uses.push(found));
                     for found in &uses {
                         self.used(found);
+                    }
+                    if has_generator {
+                        if let Some(call) = self.program.named_generator(index) {
+                            self.generator(call);
+                        }
                     }
                     self.code(index);
                     self.runs_wasm(index);
@@ -919,16 +1121,29 @@ impl Reader<'_> {
                     self.checks(index);
                 }
                 Some(Kind::Text) => {
+                    let text = self.program.quoted(index);
+                    if text.len() <= 300 {
+                        if self.budget.spend(1 + text.len() / 8).is_none() {
+                            return;
+                        }
+                        marks.literal(text, index);
+                    }
                     self.text(index, &mut numbers);
                     self.key(index);
                     self.checks(index);
                 }
-                Some(Kind::Number) => self.number(index, &mut numbers),
+                Some(Kind::Number) => {
+                    self.number(index, &mut numbers, &mut marks);
+                    if let Some(rotation) = self.rotation(index, &helpers) {
+                        rotations.push(rotation, index);
+                    }
+                }
                 _ => {}
             }
         }
         self.origins.sort_unstable();
         self.constants(&numbers);
+        self.cipher_marks(marks, rotations);
         for (module, token) in std::mem::take(&mut self.asked) {
             if self.used.contains(&module) {
                 continue;
@@ -936,7 +1151,7 @@ impl Reader<'_> {
             if TLS.iter().any(|(tls, _)| *tls == module) {
                 self.add(tls(), None, format!("\"{module}\""), token);
                 if let Some(found) = self.found.last_mut() {
-                    found.is_present = true;
+                    found.present = Some(Evidence::LibraryName);
                 }
             } else {
                 let module = shortened(&module, 200);
@@ -944,6 +1159,10 @@ impl Reader<'_> {
                     .insert(format!("asks for {module:?}, and what for is not told"));
             }
         }
+    }
+
+    fn generator(&mut self, call: u32) {
+        self.add(MATH_RANDOM, None, MATH_RANDOM.name.to_owned(), call);
     }
 
     fn add(
@@ -959,10 +1178,12 @@ impl Reader<'_> {
                 function,
                 padding: None,
                 version: None,
+                versions: TlsVersions::Unseen,
                 symbol,
                 token,
-                is_present: false,
+                present: None,
                 checks: Checks::Unseen,
+                work: Box::default(),
             });
         }
     }
@@ -1064,23 +1285,39 @@ impl Reader<'_> {
         for (name, end) in CURVES {
             if digits.trim_end_matches('n').ends_with(end) {
                 if let Some(curve) = named("EC").map(|curve| curve.with(self::curve(name))) {
-                    self.present(curve, index);
+                    self.present(curve, index, Evidence::LibraryName);
                 }
             }
         }
     }
 
-    fn present(&mut self, algorithm: Algorithm, token: u32) {
-        self.add(algorithm, None, "(its constants)".to_owned(), token);
-        if let Some(found) = self.found.last_mut() {
-            found.is_present = true;
+    fn present(&mut self, algorithm: Algorithm, token: u32, evidence: Evidence) {
+        if self.found.len() < MAX_FOUND {
+            self.add(algorithm, None, "(its constants)".to_owned(), token);
+            if let Some(found) = self.found.last_mut() {
+                found.present = Some(evidence);
+            }
         }
     }
 
-    fn number(&mut self, index: u32, numbers: &mut HashMap<u32, (u32, u32)>) {
+    fn number(
+        &mut self,
+        index: u32,
+        numbers: &mut HashMap<u32, (u32, u32)>,
+        marks: &mut ScriptMarks,
+    ) {
         let text = self.program.text(index);
         if let Some(number) = self.program.number(index) {
             count(numbers, number as u64, index);
+            if self.program.before(index) == b"-" {
+                marks.word(number.wrapping_neg(), index);
+                marks.word(i64::from((number as u32).wrapping_neg()), index);
+            } else {
+                marks.word(number, index);
+            }
+            if matches!(number, 101 | 14) {
+                self.mark_list(index, marks);
+            }
             if number == 0 && self.program.number(index + 2) == Some(97) {
                 self.listed(index);
             }
@@ -1091,11 +1328,168 @@ impl Reader<'_> {
                     .zip(rest)
                     .all(|(at, wanted)| self.program.number(index + at * 2) == Some(wanted));
                 if let Some(aes) = named("AES").filter(|_| is_table) {
-                    self.present(aes, index);
+                    self.present(aes, index, Evidence::LibraryName);
                 }
             }
         } else if let Ok(text) = std::str::from_utf8(text) {
             self.order(text, index);
+        }
+    }
+
+    fn mark_list(&self, index: u32, marks: &mut ScriptMarks) {
+        if !matches!(self.program.before(index), b"[" | b",") || self.budget.spend(16).is_none() {
+            return;
+        }
+        let mut bytes = [0; 16];
+        for (offset, byte) in bytes.iter_mut().enumerate() {
+            let at = index + offset as u32 * 2;
+            let Some(value) = self
+                .program
+                .number(at)
+                .and_then(|value| u8::try_from(value).ok())
+            else {
+                return;
+            };
+            if !(offset == 15 && self.program.text(at + 1) == b"]")
+                && self.program.text(at + 1) != b","
+            {
+                return;
+            }
+            *byte = value;
+        }
+        marks.literal(&bytes, index);
+    }
+
+    /// A short helper whose return computes a rotate, including the masked
+    /// form emitted by asm.js. The spelling of its parameters is immaterial.
+    fn rotate_helper(&self, index: u32) -> Option<u32> {
+        let p = &self.program;
+        if p.text(index + 2) != b"("
+            || p.text(index + 4) != b","
+            || p.text(index + 6) != b")"
+            || p.text(index + 7) != b"{"
+            || p.kind(index + 3) != Some(Kind::Name)
+            || p.kind(index + 5) != Some(Kind::Name)
+        {
+            return None;
+        }
+        let (x, n) = (p.text(index + 3), p.text(index + 5));
+        if x == n || self.budget.spend(64 + x.len() + n.len()).is_none() {
+            return None;
+        }
+        let t = p.text(index + 9);
+        let stop = p.pair(index + 7);
+        let bare = "return x << n | x >>> 32 - n";
+        let grouped = "return x << n | x >>> ( 32 - n )";
+        let masked = "var t = 0 ; return ( - 1 >>> ( t = 31 & n ) & x ) << t | ( ( t = x ) & - 1 << ( x = 0 - n & 31 ) ) >>> x";
+        let end = stop - u32::from(p.before(stop) == b";");
+        let matches = |shape: &str| {
+            let words = shape.split_ascii_whitespace();
+            end == index + 8 + words.clone().count() as u32
+                && words.enumerate().all(|(offset, word)| {
+                    let expected = match word {
+                        "x" => x,
+                        "n" => n,
+                        "t" => t,
+                        _ => word.as_bytes(),
+                    };
+                    p.text(index + 8 + offset as u32) == expected
+                })
+        };
+        (matches(bare)
+            || matches(grouped)
+            || (p.kind(index + 9) == Some(Kind::Name) && t != x && t != n && matches(masked)))
+        .then(|| p.function_binding(index + 1))
+        .flatten()
+    }
+
+    /// The shifts of a minified rotate, or the constant argument to a helper
+    /// whose definition computes one.
+    fn rotation(&self, index: u32, helpers: &BTreeSet<u32>) -> Option<u8> {
+        let program = &self.program;
+        let before = program.before(index);
+        if before != b"<<" && (helpers.is_empty() || before != b",") {
+            return None;
+        }
+        let n = program.number(index).and_then(|n| u8::try_from(n).ok())?;
+        if !matches!(n, 7 | 8 | 9 | 12 | 13 | 16 | 18) {
+            return None;
+        }
+        if before == b"," {
+            let close = index + 1;
+            if program.text(close) != b")" {
+                return None;
+            }
+            let open = program.pair(close);
+            let callee = open.checked_sub(1)?;
+            if program.text(open) != b"(" || open + 1 >= index - 1 {
+                return None;
+            }
+            if !program
+                .function_binding(callee)
+                .is_some_and(|id| helpers.contains(&id))
+            {
+                return None;
+            }
+            return match program.parts(open + 1, close).as_slice() {
+                [_, (start, end)] if *start == index && *end == close => Some(n),
+                _ => None,
+            };
+        }
+        if program.text(index + 1) != b"|"
+            || program.kind(index + 2) != Some(Kind::Name)
+            || program.text(index + 3) != b">>>"
+        {
+            return None;
+        }
+        let right = index + 4;
+        let distance = if program.text(right) == b"("
+            && program.pair(right) == right + 4
+            && program.text(right + 2) == b"-"
+        {
+            program
+                .number(right + 1)?
+                .checked_sub(program.number(right + 3)?)
+        } else {
+            program.number(right)
+        };
+        if distance != Some(i64::from(32 - n)) {
+            return None;
+        }
+        let left = index.checked_sub(2)?;
+        let variable = if program.text(left) == b")" {
+            let open = program.pair(left);
+            if program.text(open + 2) == b"=" || open + 2 == left {
+                open + 1
+            } else {
+                return None;
+            }
+        } else {
+            left
+        };
+        (program.kind(variable) == Some(Kind::Name)
+            && program.text(variable) == program.text(index + 2))
+        .then_some(n)
+    }
+
+    fn cipher_marks(&mut self, marks: ScriptMarks, rotations: Rotations) {
+        if self.budget.spend(self.found.len()).is_none() {
+            return;
+        }
+        let known = self.found.iter().map(|found| found.algorithm.name);
+        let mut shown = BTreeSet::new();
+        for mark in marks.marks(rotations, known) {
+            if !shown.insert(mark.name) {
+                continue;
+            }
+            if mark.name == STREAM {
+                self.missed.insert(format!(
+                    "has code of its own for {STREAM}, and which is not told"
+                ));
+            }
+            if let Some(algorithm) = named(mark.name) {
+                self.present(algorithm, mark.at as u32, Evidence::Linked);
+            }
         }
     }
 
@@ -1163,7 +1557,7 @@ impl Reader<'_> {
                 && numbers.contains_key(&0xd728_ae22)
                 && numbers[&wanted[0]].0 < 2;
             if let Some(algorithm) = named(name).filter(|_| !is_half) {
-                self.present(algorithm, token);
+                self.present(algorithm, token, Evidence::LibraryName);
             }
         }
         for (names, wanted) in FAMILIES {
@@ -1461,7 +1855,7 @@ impl Reader<'_> {
     }
 
     /// Something of a module that may be one for cryptography.
-    fn module(&mut self, module: &str, path: &[Rc<str>], asked: &mut Asked) {
+    fn module(&mut self, module: &str, path: &[Arc<str>], asked: &mut Asked) {
         let (module, part) = canonical(module);
         let mut path: Vec<&str> = part
             .as_deref()
@@ -1495,13 +1889,32 @@ impl Reader<'_> {
             let Some(name) = path.first() else { return };
             if members.contains(name) {
                 self.used.insert(module);
+                let before = self.found.len();
                 self.ask(Ask::Tls, asked);
+                if !asked.is_open && self.found.len() > before {
+                    self.found[before].versions = self.tls_bounds(asked);
+                }
             } else if !asked.is_open {
                 self.used.insert(module);
             }
             return;
         }
         if module == "crypto" {
+            if !asked.is_open && self.program.has_random_source() {
+                let positions: &[usize] = match path[..] {
+                    ["createSecretKey"] => &[0],
+                    ["createHmac"] => &[1],
+                    ["createCipheriv" | "createDecipheriv"] => &[1, 2],
+                    ["subtle", "importKey"] => &[1],
+                    _ => &[],
+                };
+                for (start, end) in positions.iter().filter_map(|index| asked.place(*index)) {
+                    let value = self.program.value_of(start, end);
+                    if let Some(call) = self.program.generator_reaches(value, asked.token) {
+                        self.generator(call);
+                    }
+                }
+            }
             if asked.arguments.is_none() && matches!(path[..], [] | ["subtle"]) {
                 return self.handed_on(&module, asked);
             }
@@ -1626,7 +2039,246 @@ impl Reader<'_> {
     }
 
     fn hit(&mut self, algorithm: Algorithm, asked: &Asked) {
+        let before = self.found.len();
         self.add(algorithm, asked.function, asked.symbol.clone(), asked.token);
+        if self.found.len() > before
+            && matches!(algorithm.name, "PBKDF2" | "scrypt" | "Argon2" | "bcrypt")
+        {
+            let work = self.work(asked);
+            self.found[before].work = work;
+        }
+    }
+
+    fn tls_bounds(&mut self, asked: &Asked) -> TlsVersions {
+        let arguments = asked.arguments.unwrap_or_default();
+        let symbol = asked.symbol.as_str();
+        let is_request = matches!(symbol, "https.request" | "https.get");
+        let options = match symbol {
+            "tls.connect" => &arguments[..arguments.len().min(3)],
+            "https.get" | "https.request" => &arguments[..arguments.len().min(2)],
+            "tls.TLSSocket" => arguments.get(1..2).unwrap_or_default(),
+            _ => arguments.get(..1).unwrap_or_default(),
+        };
+        let Some((slot, &(open, _))) = options.iter().enumerate().find(|&(_, &(start, end))| {
+            self.program.text(start) == b"{" && self.program.pair(start) + 1 == end
+        }) else {
+            return TlsVersions::Unseen;
+        };
+        let uncertain = |(start, end), known: fn(&Value) -> bool| {
+            let values = self.program.value_of(start, end);
+            values.open || values.known.is_empty() || !values.known.iter().all(known)
+        };
+        let unresolved_options = match symbol {
+            "tls.connect" => options.iter().enumerate().any(|(index, &part)| {
+                index != slot
+                    && (slot != 1 || index != 2)
+                    && uncertain(part, |value| {
+                        matches!(
+                            value,
+                            Value::Text(_) | Value::Number(_) | Value::Null | Value::Function(_)
+                        )
+                    })
+            }),
+            "https.get" | "https.request" if slot == 1 => {
+                uncertain(options[0], |value| matches!(value, Value::Text(_)))
+            }
+            "tls.TLSSocket" => self.program.text(arguments[0].0) == b"...",
+            _ => false,
+        };
+        if unresolved_options {
+            self.missed
+                .insert("uses TLS options that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        if is_request
+            && [b"agent".as_slice(), b"createConnection"]
+                .into_iter()
+                .any(|key| {
+                    let (value, overwritten) = self.program.tls_property(open, key);
+                    overwritten
+                        || value.is_some_and(|(start, end)| {
+                            if key == b"agent"
+                                && end == start + 1
+                                && self.program.text(start) == b"false"
+                            {
+                                return false;
+                            }
+                            uncertain((start, end), |value| matches!(value, Value::Null))
+                        })
+                })
+        {
+            self.missed
+                .insert("uses an HTTPS connection provider that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        let (context, open_context) = self.program.tls_property(open, b"secureContext");
+        if matches!(
+            symbol,
+            "tls.connect" | "tls.TLSSocket" | "https.request" | "https.get" | "https.Agent"
+        ) && (context.is_some() || open_context)
+        {
+            self.missed
+                .insert("uses TLS options from a context that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        let (protocol, open_protocol) = self.program.tls_property(open, b"secureProtocol");
+        let (flags, open_flags) = self.program.tls_property(open, b"secureOptions");
+        if protocol.is_some()
+            || open_protocol
+            || open_flags
+            || flags.is_some_and(|part| uncertain(part, |value| matches!(value, Value::Number(0))))
+        {
+            self.missed
+                .insert("uses TLS protocol options that could not be read".to_owned());
+            return TlsVersions::Conflict;
+        }
+        let mut bound = |key: &[u8]| -> Result<Option<u8>, ()> {
+            let (value, overwritten) = self.program.tls_property(open, key);
+            if value.is_none() && !overwritten {
+                return Ok(None);
+            }
+            if let Some((start, end)) = value.filter(|_| !overwritten) {
+                let values = self.program.value_of(start, end);
+                if !values.open && values.known.len() == 1 {
+                    if let Some(Value::Text(text)) = values.known.first() {
+                        let version = match &**text {
+                            "TLSv1" => Some(2),
+                            "TLSv1.1" => Some(3),
+                            "TLSv1.2" => Some(4),
+                            "TLSv1.3" => Some(5),
+                            _ => None,
+                        };
+                        if version.is_some() {
+                            return Ok(version);
+                        }
+                    }
+                }
+            }
+            self.missed
+                .insert("sets a TLS version that could not be read".to_owned());
+            Err(())
+        };
+        match (bound(b"minVersion"), bound(b"maxVersion")) {
+            (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Conflict,
+            _ if is_request => {
+                self.missed
+                    .insert("uses TLS options that could not be read".to_owned());
+                TlsVersions::Conflict
+            }
+            (Ok(min), Ok(max)) => TlsVersions::Bounds { min, max },
+        }
+    }
+
+    fn work(&self, asked: &Asked) -> WorkParameters {
+        let Some(arguments) = asked.arguments else {
+            return Box::default();
+        };
+        let positional: &[(&str, usize)] = match asked.symbol.as_str() {
+            "crypto.pbkdf2"
+            | "crypto.pbkdf2Sync"
+            | "pbkdf2.pbkdf2"
+            | "pbkdf2.pbkdf2Sync"
+            | "node-forge.pkcs5.pbkdf2" => &[("iterations", 2)],
+            "bcrypt.hash" | "bcrypt.hashSync" => &[("cost", 1)],
+            "scrypt-js.scrypt" | "scrypt-js.syncScrypt" | "scryptsy" => {
+                &[("n", 2), ("r", 3), ("p", 4)]
+            }
+            _ => &[],
+        };
+        if !positional.is_empty() {
+            return positional
+                .iter()
+                .map(|&(name, index)| {
+                    let value = if has_spread(&self.program, arguments, index) {
+                        WorkValue::AtRuntime
+                    } else {
+                        work_number(self.argument(asked, index).as_ref())
+                    };
+                    (name, value)
+                })
+                .collect();
+        }
+
+        let (index, keys, default): (_, &[(&str, &str, Option<&str>)], _) =
+            match asked.symbol.as_str() {
+                "crypto.scrypt" | "crypto.scryptSync" => (
+                    3,
+                    &[
+                        ("n", "N", Some("cost")),
+                        ("r", "r", Some("blockSize")),
+                        ("p", "p", Some("parallelization")),
+                    ],
+                    true,
+                ),
+                "crypto.argon2" | "crypto.argon2Sync" => (
+                    1,
+                    &[
+                        ("memory-kib", "memory", None),
+                        ("passes", "passes", None),
+                        ("lanes", "parallelism", None),
+                    ],
+                    false,
+                ),
+                "argon2.hash" => (
+                    1,
+                    &[
+                        ("memory-kib", "memoryCost", None),
+                        ("passes", "timeCost", None),
+                        ("lanes", "parallelism", None),
+                    ],
+                    true,
+                ),
+                "crypto-js.pbkdf2" | "crypto-js.PBKDF2" => {
+                    (2, &[("iterations", "iterations", None)], true)
+                }
+                _ => return Box::default(),
+            };
+        let options = self.argument(asked, index);
+        let here = asked.place(index);
+        keys.iter()
+            .map(|&(name, key, alias)| {
+                let work = if has_spread(&self.program, arguments, index) {
+                    WorkValue::AtRuntime
+                } else {
+                    self.work_option(options.as_ref(), here, key, alias, default)
+                };
+                (name, work)
+            })
+            .collect()
+    }
+
+    fn work_option(
+        &self,
+        options: Option<&Values>,
+        here: Option<(u32, u32)>,
+        key: &str,
+        alias: Option<&str>,
+        default: bool,
+    ) -> WorkValue {
+        let absent = if default {
+            WorkValue::Default
+        } else {
+            WorkValue::AtRuntime
+        };
+        let Some(options) = options else {
+            return absent;
+        };
+        let mut values = options.known.iter();
+        let Some(Value::Object(open)) = values.next() else {
+            return WorkValue::AtRuntime;
+        };
+        if options.open || values.next().is_some() {
+            return WorkValue::AtRuntime;
+        }
+        let property = |key: &str| {
+            self.program
+                .option(*open, key.as_bytes(), here, Program::DEPTH)
+        };
+        match (property(key), alias.and_then(property)) {
+            (Some(value), None) | (None, Some(value)) => work_number(Some(&value)),
+            (None, None) if !self.program.property(*open, key.as_bytes()).1 => absent,
+            _ => WorkValue::AtRuntime,
+        }
     }
 
     /// The values of an argument, or none if it isn't there.
@@ -1754,14 +2406,14 @@ impl Reader<'_> {
         let mut is_told = false;
         if values.known.len() > usize::from(is_left) || !is_left {
             for algorithm in self.names(asked, index, digest) {
-                self.hit(algorithm, asked);
+                self.hit(algorithm.for_signature(), asked);
             }
         }
         for text in texts(&values) {
             if text.to_ascii_uppercase().starts_with("RSA-") {
                 is_told = true;
                 if let Some(algorithm) = named("RSASSA-PKCS1") {
-                    self.hit(algorithm, asked);
+                    self.hit(algorithm.for_signature(), asked);
                 }
             }
         }
@@ -2028,6 +2680,23 @@ fn is_window(name: &[u8]) -> bool {
     )
 }
 
+fn has_spread(program: &Program, arguments: &[(u32, u32)], index: usize) -> bool {
+    arguments
+        .iter()
+        .take(index + 1)
+        .any(|&(start, _)| program.text(start) == b"...")
+}
+
+fn work_number(values: Option<&Values>) -> WorkValue {
+    let number = values
+        .filter(|values| !values.open && values.known.len() == 1)
+        .and_then(|values| match values.known.first()? {
+            Value::Number(number) => Some(*number),
+            _ => None,
+        });
+    WorkValue::number(number)
+}
+
 fn number(values: &Values) -> Option<i32> {
     values.known.iter().find_map(|value| match value {
         Value::Number(number) => i32::try_from(*number).ok(),
@@ -2247,7 +2916,13 @@ fn web(
         _ if upper.starts_with("ML-") => one(&upper, None),
         _ => hash(name),
     };
-    // The digest of a key for signatures.
+    if known.is_some_and(|algorithm| algorithm.primitive == Some("signature")) {
+        return known
+            .into_iter()
+            .chain(hashes())
+            .map(Algorithm::for_signature)
+            .collect();
+    }
     known.into_iter().chain(hashes()).collect()
 }
 

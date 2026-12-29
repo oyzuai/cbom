@@ -214,13 +214,26 @@ fn spent(answer: &mut Value) {
 #[derive(Default)]
 struct Unexplained {
     names: HashSet<(String, String)>,
+    /// Of keys, what each is and for which algorithm. Those that don't say
+    /// which key they are stand apart.
+    keys: BTreeSet<(String, String)>,
+    unnamed_keys: BTreeSet<(String, String)>,
     /// Those that can be the same as one with another name.
     algorithms: Vec<Value>,
 }
 
 impl Unexplained {
     fn add(&mut self, finding: &Value) {
-        let is_new = self.names.insert(name_of(finding));
+        let name = name_of(finding);
+        if finding["kind"] == "key" {
+            let keys = match name {
+                Some(_) => &mut self.keys,
+                None => &mut self.unnamed_keys,
+            };
+            keys.insert(kind_of_key(finding));
+        }
+        let Some(name) = name else { return };
+        let is_new = self.names.insert(name);
         if is_new && finding["kind"] == "algorithm" {
             let keys = ["kind", "name", "family", "parameter", "mode"];
             let keys = keys.map(|key| (key.to_owned(), finding[key].clone()));
@@ -229,8 +242,19 @@ impl Unexplained {
     }
 
     fn could_be(&self, finding: &Value, work: &Work) -> bool {
-        if self.names.contains(&name_of(finding)) {
+        let name = name_of(finding);
+        if name.as_ref().is_some_and(|name| self.names.contains(name)) {
             return true;
+        }
+        if finding["kind"] == "key" {
+            let (what, algorithm) = kind_of_key(finding);
+            let fits = |(other, by): &(String, String)| {
+                let is_open = [&algorithm, by].iter().any(|one| *one == "Encrypted");
+                *other == what && (is_open || *by == algorithm)
+            };
+            // One of the two doesn't say which key it is.
+            return self.unnamed_keys.iter().any(fits)
+                || name.is_none() && self.keys.iter().any(fits);
         }
         if finding["kind"] != "algorithm" {
             return false;
@@ -240,9 +264,30 @@ impl Unexplained {
     }
 }
 
-fn name_of(finding: &Value) -> (String, String) {
+/// `private-key` and `EC`, which OpenSSH calls ECDSA.
+fn kind_of_key(finding: &Value) -> (String, String) {
+    let text = |key: &str| finding[key].as_str().unwrap_or_default();
+    let algorithm = text("algorithm").split('-').next().unwrap_or_default();
+    let algorithm = match algorithm {
+        "ECDSA" => "EC",
+        other => other,
+    };
+    (text("type").to_owned(), algorithm.to_owned())
+}
+
+/// What tells a finding from others, if anything does.
+fn name_of(finding: &Value) -> Option<(String, String)> {
     let text = |key: &str| finding[key].as_str().unwrap_or_default().to_owned();
-    (text("kind"), text("name"))
+    let name = match finding["kind"].as_str() {
+        Some("key") => format!(
+            "{}:{}",
+            text("type"),
+            finding["public_fingerprint"].as_str()?
+        ),
+        Some("certificate") => finding["fingerprint"].as_str()?.to_owned(),
+        _ => text("name"),
+    };
+    Some((text("kind"), name))
 }
 
 fn findings(answer: &Value) -> &[Value] {
@@ -255,6 +300,17 @@ fn is_alike(one: &Value, other: &Value) -> bool {
     if one["kind"] != other["kind"] {
         return false;
     }
+    match one["kind"].as_str() {
+        Some("key") => {
+            return one["type"] == other["type"]
+                && one["public_fingerprint"].is_string()
+                && one["public_fingerprint"] == other["public_fingerprint"]
+        }
+        Some("certificate") => {
+            return one["fingerprint"].is_string() && one["fingerprint"] == other["fingerprint"]
+        }
+        _ => {}
+    }
     // `cipher.NewCTR(block, iv)`, where nothing says what the block cipher is.
     let is_unknown = |finding: &Value| {
         let name = finding["name"].as_str().unwrap_or_default();
@@ -264,11 +320,26 @@ fn is_alike(one: &Value, other: &Value) -> bool {
         return one["mode"] == other["mode"];
     }
     let fits = |key: &str| one[key].is_null() || other[key].is_null() || one[key] == other[key];
+    let is_legacy_set = |bare: &Value, set: &Value| {
+        let Some(base @ ("Kyber" | "Dilithium" | "SPHINCS+")) = bare["name"].as_str() else {
+            return false;
+        };
+        let Some(parameter) = set["parameter"].as_str().filter(|name| !name.is_empty()) else {
+            return false;
+        };
+        bare["parameter"].is_null()
+            && bare["family"].is_null()
+            && set["family"].is_null()
+            && set["name"]
+                .as_str()
+                .and_then(|name| name.strip_suffix(parameter))
+                .is_some_and(|name| name.strip_suffix('-').unwrap_or(name) == base)
+    };
     one["name"] == other["name"]
-        || !one["family"].is_null()
-            && one["family"] == other["family"]
-            && fits("parameter")
-            && fits("mode")
+        || fits("mode")
+            && ((!one["family"].is_null() && one["family"] == other["family"] && fits("parameter"))
+                || is_legacy_set(one, other)
+                || is_legacy_set(other, one))
 }
 
 /// The path of the file that a place is in, and its line.
@@ -331,7 +402,7 @@ fn places(answer: &Value, is_source: bool, texts: &mut Texts) -> Vec<Place> {
                     Some("library-name" | "linked") => Evidence::Weak,
                     _ => Evidence::Other,
                 },
-                file: texts.one(&stem(path)),
+                file: texts.one(&stem(path, place["source"].is_string())),
                 line,
                 caller: caller.map(|caller| texts.one(&caller)),
                 is_type,
@@ -359,9 +430,9 @@ fn packed(location: &str, is_itself: bool) -> &str {
 }
 
 /// `auth/Login` of `./auth/Login$Session.class`.
-fn stem(path: &str) -> String {
+fn stem(path: &str, from_compiler: bool) -> String {
     let mut out = String::with_capacity(path.len());
-    for part in path.split(['/', '\\']) {
+    for part in path.split(|sign| sign == '/' || from_compiler && sign == '\\') {
         if !part.is_empty() && part != "." {
             if !out.is_empty() {
                 out.push('/');
@@ -370,7 +441,8 @@ fn stem(path: &str) -> String {
         }
     }
     let start = out.rfind('/').map_or(0, |at| at + 1);
-    let name = &out[start..];
+    let stable = build_name(&out[start..]);
+    let name = stable.as_ref();
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     // `seal.h` is beside `seal.c`, and has code of its own.
     let extension = name.rsplit_once('.').map_or("", |(_, end)| end);
@@ -378,9 +450,91 @@ fn stem(path: &str) -> String {
         return out;
     }
     let class = stem.split('$').next().filter(|class| !class.is_empty());
-    let end = start + class.unwrap_or(stem).len();
-    out.truncate(end);
+    let stem = class.unwrap_or(stem);
+    // Build suffixes only remove text after this stem, so it still starts at `start`.
+    out.truncate(start + stem.len());
     out
+}
+
+/// Build suffixes do not belong to the name of a package or a script.
+pub(crate) fn build_name(name: &str) -> Cow<'_, str> {
+    let Some((stem, end)) = name.rsplit_once('.') else {
+        return name.into();
+    };
+    let (stem, end) = match (stem.strip_suffix(".tar"), end) {
+        (Some(stem), "gz" | "xz" | "bz2" | "zst") => (stem, &name[stem.len() + 1..]),
+        _ => (stem, end),
+    };
+    let script = matches!(end, "js" | "mjs" | "cjs" | "css");
+    if end == "deb" {
+        if let Some((base, version)) = stem.split_once('_') {
+            if let Some((version, arch)) = version.rsplit_once('_') {
+                if !base.is_empty()
+                    && !arch.is_empty()
+                    && version.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    return format!("{base}_{arch}.deb").into();
+                }
+            }
+        }
+    }
+    let packages = [
+        "jar",
+        "war",
+        "ear",
+        "zip",
+        "tgz",
+        "tar.gz",
+        "tar.xz",
+        "tar.bz2",
+        "tar.zst",
+        "whl",
+        "gem",
+        "crate",
+        "dll",
+        "exe",
+        "so",
+        "deb",
+        "rpm",
+        "apk",
+        "pkg",
+        "msi",
+        "dmg",
+        "dist-info",
+        "egg-info",
+    ];
+    if !script && !packages.contains(&end) {
+        return name.into();
+    }
+    let version_chars = |c: char| c.is_ascii_alphanumeric() || ".-_+".contains(c);
+    let suffix = stem.rsplit(|c| !version_chars(c)).next().unwrap_or(stem);
+    let version = suffix.match_indices(['-', '_']).find_map(|(at, _)| {
+        let tail = &suffix[at + 1..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let rest = tail.get(digits..)?;
+        let ends_in_version = matches!(
+            end,
+            "deb" | "rpm" | "apk" | "pkg" | "msi" | "dmg" | "dist-info" | "egg-info"
+        );
+        let minor = rest
+            .strip_prefix('.')
+            .is_some_and(|minor| minor.starts_with(|c: char| c.is_ascii_digit()));
+        let cut = stem.len() - suffix.len() + at;
+        (cut > 0
+            && digits > 0
+            && (minor || ends_in_version && (rest.is_empty() || rest.starts_with('-'))))
+        .then_some(&stem[..cut])
+    });
+    let hash = stem.rsplit_once('.').filter(|(_, hash)| {
+        script
+            && (4..=64).contains(&hash.len())
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && hash.bytes().any(|b| b.is_ascii_digit())
+    });
+    match version.or(hash.map(|(base, _)| base)) {
+        Some(base) => format!("{base}.{end}").into(),
+        None => name.into(),
+    }
 }
 
 /// A function without what compilers add for code inside of it.
@@ -790,6 +944,94 @@ mod tests {
         json!({"evidence": "own-call", "location": "app", "source": source, "caller": caller})
     }
 
+    /// A key without its public half can be any of its kind, and is no other.
+    #[test]
+    fn a_key_that_does_not_say_which_one_it_is_can_be_one_in_the_source() {
+        let key = |algorithm: &str, public: Option<&str>| {
+            let mut finding = json!({"kind": "key", "type": "private-key",
+                "algorithm": algorithm, "name": format!("{algorithm} private key"),
+                "occurrences": [{"evidence": "certificate", "location": "app/a.pem"}]});
+            if let Some(public) = public {
+                finding["public_fingerprint"] = json!(public);
+            }
+            json!({"detectors": [{"name": "cryptography", "state": "covered"}],
+                "findings": {"cryptography": [finding]}})
+        };
+        for (source, built, expected) in [
+            (("Ed25519", Some("a")), ("Ed25519", Some("a")), "yes"),
+            (("Ed25519", Some("a")), ("Ed25519", Some("b")), "not-found"),
+            (("Ed25519", Some("a")), ("Ed25519", None), "unknown"),
+            (("Ed25519", None), ("Ed25519", Some("a")), "unknown"),
+            (("ECDSA-P-256", Some("a")), ("EC-P-256", None), "unknown"),
+            (("RSA-2048", Some("a")), ("Ed25519", None), "not-found"),
+            (("RSA-2048", Some("a")), ("Encrypted", None), "unknown"),
+        ] {
+            let (words, _) = joined(key(source.0, source.1), key(built.0, built.1));
+            assert_eq!(words, [expected], "{source:?} {built:?}");
+        }
+    }
+
+    #[test]
+    fn bare_algorithm_names_join_only_their_own_parameter_sets() {
+        let algorithm = |name, family: Option<&str>, parameter: Option<&str>| json!({"kind": "algorithm", "name": name, "family": family, "parameter": parameter});
+        let kyber = algorithm("Kyber", None, None);
+        let kyber768 = algorithm("Kyber768", None, Some("768"));
+        let dilithium = algorithm("Dilithium", None, None);
+        let dilithium3 = algorithm("Dilithium3", None, Some("3"));
+        let sphincs = algorithm("SPHINCS+", None, None);
+        let sphincs128 = algorithm("SPHINCS+-SHA2-128f-simple", None, Some("SHA2-128f-simple"));
+        let ml_kem = algorithm("ML-KEM", Some("ML-KEM"), None);
+        let ml_kem768 = algorithm("ML-KEM-768", Some("ML-KEM"), Some("768"));
+        for (one, other, expected) in [
+            (&kyber, &kyber768, true),
+            (&dilithium, &dilithium3, true),
+            (&sphincs, &sphincs128, true),
+            (&kyber768, &algorithm("Kyber512", None, Some("512")), false),
+            (
+                &dilithium3,
+                &algorithm("Dilithium5", None, Some("5")),
+                false,
+            ),
+            (
+                &sphincs128,
+                &algorithm("SPHINCS+-SHA2-128s-simple", None, Some("SHA2-128s-simple")),
+                false,
+            ),
+            (&kyber, &ml_kem, false),
+            (&kyber, &ml_kem768, false),
+            (&kyber768, &ml_kem768, false),
+            (&ml_kem, &ml_kem768, true),
+            (
+                &algorithm("AES", Some("AES"), None),
+                &algorithm("AES-256", Some("AES"), Some("256")),
+                true,
+            ),
+            (
+                &algorithm("RSA", None, None),
+                &algorithm("RSA-2048", None, Some("2048")),
+                false,
+            ),
+            (
+                &algorithm("RSAES-OAEP", Some("RSAES-OAEP"), None),
+                &algorithm("RSAES-OAEP-2048", Some("RSAES-OAEP"), Some("2048")),
+                true,
+            ),
+            (
+                &algorithm("ECDH", Some("ECDH"), None),
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                true,
+            ),
+            (
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                &algorithm("ECDH-P-384", Some("ECDH"), Some("P-384")),
+                false,
+            ),
+        ] {
+            assert_eq!(is_alike(one, other), expected, "{one} and {other}");
+            assert_eq!(is_alike(other, one), expected, "{other} and {one}");
+        }
+    }
+
     #[test]
     fn a_compiler_s_names_for_inner_code_are_those_of_the_code_around_it() {
         for (made, expected) in [
@@ -893,8 +1135,9 @@ mod tests {
 
     #[test]
     fn paths_are_compared_from_their_ends() {
-        assert_eq!(stem("./a//b\\Login$Session.class"), "a/b/Login");
-        assert_eq!(stem("./inc/seal.h"), "inc/seal.h");
+        assert_eq!(stem("./a//b\\Login$Session.class", true), "a/b/Login");
+        assert_eq!(stem("./a//b\\Login$Session.class", false), "a/b\\Login");
+        assert_eq!(stem("./inc/seal.h", false), "inc/seal.h");
         assert!(same_file("auth/Login", "src/auth/Login"));
         assert!(!same_file("auth/Login", "src/oauth/Login"));
         assert!(!same_file("", "auth/Login"));

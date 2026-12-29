@@ -1,0 +1,4 @@
+@using System.Security.Cryptography
+@{ var size = SHA384.Create().HashSize; }
+<p>@size</p>
+<span title="@(SHA512.Create().HashSize)">Size</span>

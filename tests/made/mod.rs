@@ -262,6 +262,8 @@ pub struct Assembly<'a> {
     /// What the code calls of it, and with what signature.
     pub member: &'a str,
     pub signature: &'a [u8],
+    /// A user string at token 0x70000001, when the method loads one.
+    pub literal: Option<&'a str>,
     /// Where all methods say their code is, if not where it is.
     pub address: Option<u32>,
     /// The .NET it was compiled for.
@@ -282,6 +284,7 @@ impl Default for Assembly<'_> {
             uses: ("System.Security.Cryptography", "MD5"),
             member: "Create",
             signature: &[],
+            literal: None,
             address: None,
             made_for: None,
         }
@@ -290,6 +293,11 @@ impl Default for Assembly<'_> {
 
 impl Assembly<'_> {
     pub fn build(&self) -> Vec<u8> {
+        self.with_method_types(&[])
+    }
+
+    /// A MethodSpec for the first member, with its counted type arguments.
+    pub fn with_method_types(&self, types: &[u8]) -> Vec<u8> {
         const SECTION: u32 = 0x1000;
         let mut texts = vec![0];
         let mut text = |text: &str| {
@@ -302,6 +310,15 @@ impl Assembly<'_> {
         let (used_space, used, create) = (text(self.uses.0), text(self.uses.1), text(self.member));
         let method = text(self.method);
         let runtime = text("System.Runtime");
+        let user = self.literal.map(|word| {
+            let units = word.encode_utf16();
+            let length = u8::try_from(1 + 2 * units.clone().count()).unwrap();
+            assert!(length < 0x80);
+            let mut bytes = vec![0, length];
+            bytes.extend(units.flat_map(u16::to_le_bytes));
+            bytes.push(0);
+            bytes
+        });
         // The size of every number follows from how many rows there are.
         let to = |tag: u32| if self.methods < 1 << (16 - tag) { 2 } else { 4 };
         let put = |out: &mut Vec<u8>, value: u32, width: usize| {
@@ -313,8 +330,19 @@ impl Assembly<'_> {
             let mut blob = vec![0];
             blob.extend((0xc000_0000 | self.signature.len() as u32).to_be_bytes());
             blob.extend(self.signature);
+            let arguments = blob.len() as u32;
+            if !types.is_empty() {
+                assert!(types.len() < 127);
+                blob.extend([types.len() as u8 + 1, 0x0a]);
+                blob.extend(types);
+            }
             let assemblies = u32::from(self.made_for.is_some());
-            let tables = 1_u64 << 1 | 1 << 2 | 1 << 6 | 1 << 10 | u64::from(assemblies) << 35;
+            let tables = 1_u64 << 1
+                | 1 << 2
+                | 1 << 6
+                | 1 << 10
+                | u64::from(assemblies) << 35
+                | u64::from(!types.is_empty()) << 43;
             out.extend(tables.to_le_bytes());
             out.extend([0; 8]);
             for count in [1, 1, self.methods as u32, 1] {
@@ -322,6 +350,9 @@ impl Assembly<'_> {
             }
             if self.made_for.is_some() {
                 put(&mut out, assemblies, 4);
+            }
+            if !types.is_empty() {
+                put(&mut out, 1, 4);
             }
             // TypeRef, TypeDef
             for (value, width) in [
@@ -360,9 +391,14 @@ impl Assembly<'_> {
                     put(&mut out, value, width);
                 }
             }
+            if !types.is_empty() {
+                put(&mut out, 3, to(1)); // MemberRef 1
+                put(&mut out, arguments, 2);
+            }
             out.resize(out.len().next_multiple_of(4), 0);
             let mut all = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();
-            let start = all.len() as u32 + 8 + 4 + 8 + 12 + 8 + 8;
+            all[22] += u8::from(user.is_some());
+            let start = all.len() as u32 + 8 + 4 + 8 + 12 + 8 + 8 + 12 * u32::from(user.is_some());
             put(&mut all, start, 4);
             put(&mut all, out.len() as u32, 4);
             all.extend(b"#~\0\0");
@@ -372,9 +408,19 @@ impl Assembly<'_> {
             put(&mut all, start + (out.len() + texts.len()) as u32, 4);
             put(&mut all, blob.len() as u32, 4);
             all.extend(b"#Blob\0\0\0");
+            if let Some(user) = &user {
+                put(
+                    &mut all,
+                    start + (out.len() + texts.len() + blob.len()) as u32,
+                    4,
+                );
+                put(&mut all, user.len() as u32, 4);
+                all.extend(b"#US\0");
+            }
             all.extend(out);
             all.extend(&texts);
             all.extend(&blob);
+            all.extend(user.as_deref().unwrap_or_default());
             all.resize(all.len().next_multiple_of(4), 0);
             all
         };

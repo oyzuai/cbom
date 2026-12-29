@@ -7,8 +7,8 @@ mod checks;
 use super::{
     names::choice,
     parse::{
-        count_lines, is_constant, is_line_end, Call, Class, Field, Handle, Id, Ids, Import, Method,
-        Node, Set, Type, Unit, Variable, PRIMITIVES,
+        count_lines, is_line_end, Call, Class, Field, Handle, Id, Ids, Import, Method, Node,
+        Reference, Set, Type, Unit, Variable, PRIMITIVES,
     },
     program::{Name, Program},
 };
@@ -490,8 +490,6 @@ struct Parser<'a, 'b> {
     counts: HashSet<u32>,
     /// What a name of an import is at the place that it is from.
     renamed: HashMap<Name, Name>,
-    /// What imports call constants that can be of a library.
-    constants: HashSet<&'a str>,
     /// How many classes without a name each class has.
     nameless: HashMap<u32, usize>,
     /// The first of the two methods that set what each class has.
@@ -561,7 +559,6 @@ pub(super) fn parse(
         given: Vec::new(),
         depth: 0,
         numbers: HashSet::new(),
-        constants: HashSet::new(),
         renamed: HashMap::new(),
         counts: HashSet::new(),
         nameless: HashMap::new(),
@@ -807,9 +804,6 @@ impl<'a> Parser<'a, '_> {
                 true => Some(self.word()?),
                 false => None,
             };
-            if path.rsplit('.').next().is_some_and(is_constant) {
-                self.constants.extend(alias);
-            }
             let last = path.rsplit('.').next().unwrap_or(&path);
             let last = alias.map(|_| self.number_of(last));
             let alias = alias.map(|alias| self.number_of(alias));
@@ -861,7 +855,7 @@ impl<'a> Parser<'a, '_> {
             self.at += 2;
         }
         if self.is(b'[') {
-            return self.skip();
+            return self.annotation_values();
         }
         self.dotted()?;
         if self.is(b'<') && !self.type_arguments()? {
@@ -869,8 +863,31 @@ impl<'a> Parser<'a, '_> {
         }
         let token = self.tokens.get(self.at);
         if self.is(b'(') && token.is_some_and(|token| !token.is_first) {
-            self.skip()?;
+            self.annotation_values()?;
         }
+        Ok(())
+    }
+
+    fn annotation_values(&mut self) -> Result<()> {
+        let end = self.close()?;
+        let class = self.class;
+        super::parse::annotation_types(
+            &self.tokens[self.at + 1..end],
+            |token| match token.what {
+                What::Name(name) | What::Quoted(name) => Some(name),
+                _ => None,
+            },
+            |token| token.what == What::Sign(b'.'),
+            |token| token.what == What::Sign(HANDLE),
+            |_, _| false,
+            self.budget,
+            |path| {
+                self.unit
+                    .type_uses
+                    .push((class, self.program.number(&short(path))))
+            },
+        )?;
+        self.at = end + 1;
         Ok(())
     }
 
@@ -913,9 +930,11 @@ impl<'a> Parser<'a, '_> {
     /// A type, if one stands here. It goes back to where it was otherwise.
     fn kind(&mut self) -> Result<Option<Type>> {
         let start = self.at;
+        let before = self.unit.type_uses.len();
         let kind = self.deeper(Self::one_kind)?;
         if kind.is_none() {
             self.at = start;
+            self.unit.type_uses.truncate(before);
         }
         Ok(kind)
     }
@@ -1038,6 +1057,15 @@ impl<'a> Parser<'a, '_> {
     /// `<String, out T, *>`, or `false` if it is something else. It also takes
     /// what declares such types: `<reified T : Any>`.
     fn type_arguments(&mut self) -> Result<bool> {
+        let before = self.unit.type_uses.len();
+        let read = self.one_type_arguments()?;
+        if !read {
+            self.unit.type_uses.truncate(before);
+        }
+        Ok(read)
+    }
+
+    fn one_type_arguments(&mut self) -> Result<bool> {
         self.wants(b'<')?;
         loop {
             if self.takes(b'>')? {
@@ -1048,8 +1076,15 @@ impl<'a> Parser<'a, '_> {
             {
                 self.next()?;
             }
-            if self.kind()?.is_none() || self.takes(b':')? && self.kind()?.is_none() {
+            let Some(kind) = self.kind()? else {
                 return Ok(false);
+            };
+            self.unit.type_uses.push((self.class, kind.name));
+            if self.takes(b':')? {
+                let Some(bound) = self.kind()? else {
+                    return Ok(false);
+                };
+                self.unit.type_uses.push((self.class, bound.name));
             }
             if !self.takes(b',')? && !self.is(b'>') {
                 return Ok(false);
@@ -1066,7 +1101,8 @@ impl<'a> Parser<'a, '_> {
                 }
                 self.word()?;
                 self.wants(b':')?;
-                self.kind()?.ok_or(NOT_KOTLIN)?;
+                let bound = self.kind()?.ok_or(NOT_KOTLIN)?;
+                self.unit.type_uses.push((self.class, bound.name));
                 if !self.takes(b',')? {
                     break;
                 }
@@ -1236,6 +1272,7 @@ impl<'a> Parser<'a, '_> {
             || matches!(self.what(), What::Name(name) if !RESERVED.contains(&name))
                 && !(modifiers.is_companion && self.is_new_line());
         let name = if is_named { self.word()? } else { "Companion" };
+        let type_start = self.unit.type_uses.len();
         if self.is(b'<') && !self.type_arguments()? {
             return Err(NOT_KOTLIN);
         }
@@ -1250,6 +1287,9 @@ impl<'a> Parser<'a, '_> {
             None => format!("{}{name}", self.unit.package),
         };
         let class = self.class(&path, name, outer, Vec::new());
+        for (owner, _) in &mut self.unit.type_uses[type_start..] {
+            *owner = class;
+        }
         if modifiers.is_companion {
             let path = self.unit.classes[class as usize].path;
             self.unit.classes[self.class as usize].companion = Some(path);
@@ -2397,16 +2437,21 @@ impl<'a> Parser<'a, '_> {
             Some(variable) => Node::Local(variable),
             None => {
                 let node = Node::Name(self.number_of(name));
-                return Ok(self.maybe_constant(name, node, line));
+                return Ok(self.reference(node, line));
             }
         };
         Ok(self.node(node))
     }
 
-    fn maybe_constant(&mut self, word: &str, node: Node, line: u32) -> Id {
+    fn reference(&mut self, node: Node, line: u32) -> Id {
         let id = self.node(node);
-        if is_constant(word) || self.constants.contains(word) {
-            self.unit.constants.push((id, self.method, line));
+        if matches!(node, Node::Field(..)) || !self.unit.imports.is_empty() {
+            self.unit.references.push(Reference {
+                id,
+                method: self.method,
+                line,
+                is_qualifier: self.is(b'.'),
+            });
         }
         id
     }
@@ -2430,12 +2475,14 @@ impl<'a> Parser<'a, '_> {
     /// that something is less than something else.
     fn call_types(&mut self) -> Result<()> {
         let start = self.at;
+        let before = self.unit.type_uses.len();
         let is_type = matches!(self.ahead(1), What::Name(_) | What::Quoted(_))
             || matches!(self.ahead(1), What::Sign(b'(' | b'*' | b'@'));
         let is_type = is_type && matches!(self.type_arguments(), Ok(true));
         let follows = matches!(self.what(), What::Sign(b'(' | b'{' | HANDLE | b'.'));
         if !is_type || !follows {
             self.at = start;
+            self.unit.type_uses.truncate(before);
         }
         Ok(())
     }
@@ -2916,7 +2963,7 @@ impl<'a> Parser<'a, '_> {
         }
         if !self.is_call() {
             let name = self.number_of(word);
-            return Ok(self.maybe_constant(word, Node::Field(on, name), line));
+            return Ok(self.reference(Node::Field(on, name), line));
         }
         if self.is(b'{') {
             match word {

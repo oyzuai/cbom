@@ -3,16 +3,21 @@
 
 mod addresses;
 mod api;
+mod basic;
 mod checks;
 mod commands;
 mod declare;
 mod derives;
+mod libraries;
 mod numbers;
+mod pages;
 mod runtime;
 mod source;
 mod tokens;
 
-pub(super) use source::{follow as finish, project, read as source, Files};
+pub(super) use source::{
+    basic_project, follow as finish, project, read as source, DotnetSource, Files,
+};
 
 use addresses::Shape;
 
@@ -21,12 +26,12 @@ use super::{
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     checks::MAYBE,
     derivations, name as short, rust, settings, without_end, Cryptography, Evidence, File,
-    Occurrence, LIBRARY,
+    Occurrence, WorkValue, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
 use runtime::Version;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -35,8 +40,6 @@ const MEMBER: u32 = 0x0a00_0000;
 const TYPE: u32 = 0x0100_0000;
 /// A method with the types that it is used with.
 const CHOSEN_METHOD: u32 = 0x2b00_0000;
-/// How many of those types are told at each call.
-const MAX_GIVEN: usize = 4;
 const METHOD: u32 = 0x0600_0000;
 const FIELD: u32 = 0x0400_0000;
 const CRYPTOGRAPHY: &str = "System.Security.Cryptography";
@@ -173,6 +176,7 @@ struct Member {
     /// Whether it takes one of the newer types, such as `HashAlgorithmName`.
     /// Without one, a method is from before there was a choice.
     takes_value_type: bool,
+    library_options_known: bool,
 }
 
 /// A type of the assembly itself.
@@ -216,6 +220,7 @@ struct Broken {
 
 struct Assembly<'a> {
     broken: Broken,
+    identity: Option<(&'a str, [usize; 4])>,
     /// The native libraries for cryptography that it calls.
     native: Vec<&'a str>,
     /// What it uses from others, by the number its code has for each.
@@ -227,10 +232,10 @@ struct Assembly<'a> {
     /// The methods that are used with types of one's choice, in their table's
     /// order: `For<IApi>`.
     chosen: Vec<u32>,
-    /// The types of .NET that a method, or the type it belongs to, is used with, and
-    /// that can be made without saying more, by its number.
-    given: BTreeMap<u32, Vec<&'a str>>,
-    /// Those types by their own numbers.
+    /// Borrow each generic argument list instead of copying the same list
+    /// for every member that names it.
+    given: BTreeMap<u32, &'a [u8]>,
+    /// Framework types with a known constructor, by TypeRef token.
     makeable: BTreeMap<u32, &'a str>,
     methods: Vec<Method<'a>>,
     /// The texts in its code.
@@ -502,16 +507,6 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         }
     }
     let mut given = BTreeMap::new();
-    let mut give = |to: u32, signature: Option<&[u8]>| {
-        let signature = signature.filter(|_| !makeable.is_empty())?;
-        budget.spend(4 * signature.len())?;
-        let kinds = arguments(signature).filter_map(|kind| makeable.get(&kind).copied());
-        let kinds: Vec<&str> = kinds.take(MAX_GIVEN).collect();
-        if !kinds.is_empty() {
-            given.insert(to, kinds);
-        }
-        Some(())
-    };
     let (mut members, mut shapes) = (BTreeMap::new(), BTreeMap::new());
     let mut generic = BTreeMap::new();
     for row in 0..rows[0x0a] {
@@ -525,17 +520,22 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         if tag == 4 && index > 0 && index <= rows[0x1b] {
             let of = signature(start(0x1b) + (index - 1) * widths[0x1b]);
             // `Hasher<MD5CryptoServiceProvider>`, where the first is its own.
-            let own = of.and_then(|of| of.strip_prefix(&[0x15]));
-            let own = own.filter(|own| {
-                let kind = own.get(1..).and_then(compressed);
-                kind.is_some_and(|(_, kind)| kind & 3 == 0)
+            let own = of.and_then(|of| {
+                let [0x15, 0x11 | 0x12, rest @ ..] = of else {
+                    return None;
+                };
+                let (length, kind) = compressed(rest)?;
+                // The generic type itself is defined in this assembly.
+                (kind & 3 == 0 && kind != 0).then(|| &rest[length..])
             });
             // One that is there already was told where it was made.
             let has_this = signature(member + parent + string)
                 .and_then(<[u8]>::first)
                 .is_some_and(|first| first & 0x20 != 0);
             if !has_this || text(member + parent)? == ".ctor" {
-                give(MEMBER | (row as u32 + 1), own);
+                if let Some(types) = own.filter(|_| !makeable.is_empty()) {
+                    given.insert(MEMBER | (row as u32 + 1), types);
+                }
             }
             // `List<string>`: the list itself, and then what is in it.
             let of = of.and_then(|of| compressed(of.strip_prefix(&[0x15, 0x12])?));
@@ -568,6 +568,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                     .and_then(|rest| Some(compressed(rest)?.1)),
                 ends_with_choice: signature.ends_with(&[0x02]),
                 takes_value_type: signature.contains(&0x11),
+                library_options_known: false,
             },
         );
     }
@@ -697,10 +698,26 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         // `Activator.CreateInstance<MD5CryptoServiceProvider>()`
         let types = signature(start(0x2b) + row * widths[0x2b] + to(1, &[0x06, 0x0a]));
         let types = types.and_then(|types| types.strip_prefix(&[0x0a]));
-        give(CHOSEN_METHOD | (row as u32 + 1), types);
+        if let Some(types) = types.filter(|_| !makeable.is_empty()) {
+            given.insert(CHOSEN_METHOD | (row as u32 + 1), types);
+        }
     }
+    let identity = (rows[0x20] == 1)
+        .then(|| {
+            let row = start(0x20);
+            let version = [
+                u16_at(tables, row + 4)?,
+                u16_at(tables, row + 6)?,
+                u16_at(tables, row + 8)?,
+                u16_at(tables, row + 10)?,
+            ];
+            Some((text(row + 16 + blob)?, version))
+        })
+        .flatten();
+    broken.code |= rows[0x20] > 0 && identity.is_none();
     Some(Assembly {
         broken,
+        identity,
         shapes,
         chosen,
         given,
@@ -713,24 +730,6 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         generic,
         data,
         made_for,
-    })
-}
-
-/// The types that are named in a signature, by their numbers.
-fn arguments(signature: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    let mut at = 0;
-    std::iter::from_fn(move || loop {
-        let first = *signature.get(at)?;
-        at += 1;
-        if !matches!(first, 0x11 | 0x12) {
-            continue;
-        }
-        let (length, kind) = signature.get(at..).and_then(compressed)?;
-        at += length;
-        // Tag 1 is a type of another assembly.
-        if kind & 3 == 1 {
-            return Some(TYPE | (kind >> 2) as u32);
-        }
     })
 }
 
@@ -766,6 +765,10 @@ enum Step {
 
 /// The instructions of a method (ECMA-335, partition III).
 fn steps(code: &[u8]) -> impl Iterator<Item = Step> + '_ {
+    steps_at(code).map(|(_, step)| step)
+}
+
+fn steps_at(code: &[u8]) -> impl Iterator<Item = (usize, Step)> + '_ {
     let mut at = 0;
     std::iter::from_fn(move || {
         if at >= code.len() {
@@ -773,14 +776,34 @@ fn steps(code: &[u8]) -> impl Iterator<Item = Step> + '_ {
         }
         let read = step(code, at).filter(|(next, _)| *next <= code.len());
         let (next, step) = read.unwrap_or((code.len(), Step::Broken));
-        at = next;
-        Some(step)
+        Some((std::mem::replace(&mut at, next), step))
     })
 }
 
 /// Where the instruction after this one is.
 fn step_at(code: &[u8], at: usize) -> Option<usize> {
     step(code, at).map(|(next, _)| next)
+}
+
+/// Where the jumps of a method lead that can leave something on the stack.
+fn jumps(code: &[u8]) -> BTreeSet<usize> {
+    let mut all = BTreeSet::new();
+    let mut at = 0;
+    while let Some(next) = step_at(code, at) {
+        match code[at] {
+            opcode @ 0x2b..=0x44 => {
+                all.extend(addresses::target(code, at, next, opcode < 0x38));
+            }
+            0x45 => {
+                let (ways, _) = code.get(at + 5..next).unwrap_or_default().as_chunks();
+                let by = ways.iter().map(|way| i32::from_le_bytes(*way));
+                all.extend(by.filter_map(|by| next.checked_add_signed(by as isize)));
+            }
+            _ => {}
+        }
+        at = next;
+    }
+    all
 }
 
 /// One instruction, and where the next one is.
@@ -838,6 +861,19 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let image = Image::read(file.bytes).ok_or(DAMAGED)?;
     let assembly = assembly(&image, file.budget).ok_or(DAMAGED)?;
+    if let Some((name, [major, minor, build, revision])) = assembly.identity {
+        use super::libraries::{add, Kind, Origin};
+        let version = format!("{major}.{minor}.{build}.{revision}");
+        add(
+            into,
+            file,
+            Kind::Nuget,
+            name,
+            &version,
+            file.path,
+            Origin::Assembly,
+        );
+    }
     if assembly.broken.code {
         into.missed(file.path, "has methods whose code could not be read");
     }
@@ -921,7 +957,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         file.budget.spend(kind.symbol.len()).ok_or(SPENT)?;
         // Nothing shows that anything uses it.
         let place = Occurrence {
-            evidence: Evidence::LibraryName,
+            evidence: if super::marks::presence_only(name) {
+                Evidence::Linked
+            } else {
+                Evidence::LibraryName
+            },
             location: file.path.to_owned(),
             line: None,
             symbol,
@@ -931,7 +971,10 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let algorithm = rust::algorithm(name).expect("marks have known names");
         into.found(algorithm, None, place);
     }
-    for method in &assembly.methods {
+    let mut library_gaps = libraries::Gaps::default();
+    // The calls that stretch a password, and what each was told as.
+    let mut derived = Vec::new();
+    for (index, method) in assembly.methods.iter().enumerate() {
         let kind = &method.kind;
         // It contains every algorithm it offers, which says nothing about use.
         if kind.space.starts_with(BOUNCY_CASTLE) {
@@ -945,6 +988,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let caller = method.caller();
         let mut reader = Reader {
             into,
+            library_gaps: &mut library_gaps,
             place: Occurrence {
                 evidence,
                 location: file.path.to_owned(),
@@ -956,6 +1000,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             curve: None,
             digest: None,
             cipher: None,
+            derived: None,
         };
         if evidence == Evidence::OwnCall {
             for found in checks::found(&assembly, method, file.budget).ok_or(SPENT)? {
@@ -963,19 +1008,39 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
         }
         let mut text = None;
+        let mut has_argument_text = false;
+        // Where jumps of the method lead, once a text needs it.
+        let mut joins = None;
         let mut number = None;
         // The numbers that each variable was set to, where each bit has a
         // meaning, and what the last instruction read of them.
         let mut variables = BTreeMap::new();
         let mut bits = 0;
-        for step in steps(method.code) {
+        for (offset, step) in steps_at(method.code) {
             broken |= step == Step::Broken;
             if let Step::Member(token) = step {
                 if let Some(cipher) = made.get(&token) {
                     reader.cipher = Some(*cipher);
                 }
                 match assembly.members.get(&token) {
-                    Some(member) => reader.member(member, number, bits, text.as_deref()),
+                    Some(member) => {
+                        file.budget
+                            .spend(member.namespace.len() + member.kind.len() + member.name.len())
+                            .ok_or(SPENT)?;
+                        // `isOld ? "SHA-1" : "SHA-256"` leaves one of two.
+                        let is_only = has_argument_text && text.is_some() && {
+                            if joins.is_none() {
+                                file.budget.spend(4 * method.code.len()).ok_or(SPENT)?;
+                            }
+                            let joins = joins.get_or_insert_with(|| jumps(method.code));
+                            !joins.contains(&offset)
+                        };
+                        let argument_text = text.as_deref().filter(|_| is_only);
+                        reader.member(member, number, bits, text.as_deref(), argument_text, None);
+                        if let Some(found) = reader.derived.take() {
+                            derived.push(((index, offset), member, found));
+                        }
+                    }
                     None => broken |= token > assembly.last && token >> 24 == MEMBER >> 24,
                 }
             }
@@ -992,9 +1057,22 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
             match step {
                 Step::Member(token) => {
-                    for kind in assembly.given.get(&token).into_iter().flatten() {
-                        file.budget.spend(kind.len()).ok_or(SPENT)?;
-                        reader.names(kind);
+                    if let Some(types) = assembly.given.get(&token) {
+                        file.budget.spend(4 * types.len()).ok_or(SPENT)?;
+                        let mut names = BTreeSet::new();
+                        let read = addresses::type_arguments(types, |token| {
+                            if let Some(&name) = assembly.makeable.get(&token) {
+                                names.insert(name);
+                            }
+                        });
+                        if read.is_none() {
+                            broken = true;
+                        } else {
+                            for name in names {
+                                file.budget.spend(name.len()).ok_or(SPENT)?;
+                                reader.names(name);
+                            }
+                        }
                     }
                 }
                 Step::Type(token) => {
@@ -1016,6 +1094,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 Step::Member(_) | Step::Store(_) => text = None,
                 _ => {}
             }
+            has_argument_text = matches!(step, Step::Text(_));
             if let (Step::Store(variable), Some(number)) = (&step, number) {
                 *variables.entry(*variable).or_insert(0) |= number;
             }
@@ -1030,7 +1109,27 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             };
         }
     }
+    library_gaps.report(into, file.path);
+    // Last, so that all of the above is told when this is too much.
     let openings = addresses::openings(&assembly, file.budget).ok_or(SPENT)?;
+    for (method, token, digest) in openings.signature_hashes {
+        let member = &assembly.members[&token];
+        let place = Occurrence {
+            evidence,
+            location: file.path.to_owned(),
+            line: None,
+            symbol: format!("{}.{}", member.kind, member.name),
+            caller: Some(assembly.methods[method].caller()),
+            source: None,
+        };
+        signature_hash(into, place, digest);
+    }
+    for (at, member, (algorithm, place)) in derived {
+        let iterations = openings.iterations.get(&at).copied();
+        if let Some(work) = password_work(member, iterations, assembly.made_for) {
+            into.give_work(algorithm, place, Box::new([("iterations", work)]));
+        }
+    }
     if openings.is_handed {
         into.missed(file.path, HANDED);
     }
@@ -1179,9 +1278,38 @@ fn by_type(kind: &str) -> Option<Algorithm> {
     algorithm(kind, ".ctor").filter(|_| is_whole)
 }
 
+fn is_password_call(member: &Member) -> bool {
+    member.namespace == CRYPTOGRAPHY
+        && member.kind == "Rfc2898DeriveBytes"
+        && matches!(member.name.as_str(), ".ctor" | "Pbkdf2")
+}
+
+fn password_work(
+    member: &Member,
+    iterations: Option<i64>,
+    target: Option<Version>,
+) -> Option<WorkValue> {
+    if !is_password_call(member) {
+        return None;
+    }
+    let work = if member.name == ".ctor" && member.arguments == Some(2) {
+        match target {
+            Some(Version([10, 0, 0])) => WorkValue::DocumentedDefault(
+                1000,
+                "https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.rfc2898derivebytes.-ctor?view=net-10.0",
+            ),
+            _ => WorkValue::Default,
+        }
+    } else {
+        WorkValue::number(iterations)
+    };
+    Some(work)
+}
+
 /// Reads one method, and remembers what belongs to a later call.
 struct Reader<'a> {
     into: &'a mut Cryptography,
+    library_gaps: &'a mut libraries::Gaps,
     place: Occurrence,
     /// A curve is named before the key that uses it.
     curve: Option<&'static str>,
@@ -1189,6 +1317,8 @@ struct Reader<'a> {
     digest: Option<&'static str>,
     /// The mode is set on a cipher that was made before.
     cipher: Option<Algorithm>,
+    /// What the last call was told as, if it stretches a password.
+    derived: Option<(Algorithm, Occurrence)>,
 }
 
 impl Reader<'_> {
@@ -1213,14 +1343,17 @@ impl Reader<'_> {
         }
     }
 
-    /// A text can be an address that stands for an algorithm, or a type by its whole
-    /// name: `Type.GetType("System.Security.Cryptography.MD5CryptoServiceProvider")`.
-    fn says(&mut self, text: &str) {
+    /// `Type.GetType("System.Security.Cryptography.MD5CryptoServiceProvider")`.
+    fn reflected(&mut self, text: &str) {
         let kind = text.strip_prefix(CRYPTOGRAPHY);
         if let Some(kind) = kind.and_then(|kind| kind.strip_prefix('.')) {
             let end = kind.find(',').unwrap_or(kind.len());
             self.names(kind[..end].trim_end());
         }
+    }
+
+    /// A text can be an address that stands for an algorithm.
+    fn says(&mut self, text: &str) {
         if let Some(algorithm) = of_xml(text) {
             let mut place = self.place.clone();
             place.symbol = text.to_owned();
@@ -1231,8 +1364,52 @@ impl Reader<'_> {
     /// `number` is the one that was written right before the call, and `bits`
     /// those that can be set in it, also when it is in a variable.
     /// `text` is the last one that was written for it.
-    fn member(&mut self, member: &Member, number: Option<i32>, bits: i32, text: Option<&str>) {
+    /// `argument_text` is known to be the final argument.
+    fn member(
+        &mut self,
+        member: &Member,
+        number: Option<i32>,
+        bits: i32,
+        text: Option<&str>,
+        argument_text: Option<&str>,
+        work: Option<WorkValue>,
+    ) {
         let (namespace, kind, name) = (&*member.namespace, &*member.kind, &*member.name);
+        if (namespace, kind, name) == ("System", "Type", "GetType") {
+            if let Some(text) = argument_text {
+                self.reflected(text);
+            }
+        }
+        let class = libraries::class(namespace, kind);
+        let library = || {
+            libraries::catalog(namespace)
+                .or_else(|| class.and_then(|_| libraries::catalog(&format!("{namespace}.{kind}"))))
+        };
+        if let Some(meaning) = class.and_then(|class| libraries::meaning(class, name)) {
+            let algorithms = meaning.algorithms().or_else(|| {
+                libraries::by_text(namespace, kind, name, member.arguments, argument_text?)
+            });
+            let unresolved = algorithms.is_none()
+                || !member.library_options_known
+                    && (libraries::checks_pre_hash(namespace, kind, name, member.arguments)
+                        || libraries::checks_prf(namespace, kind, name)
+                        || libraries::checks_variant(namespace, kind, name));
+            if let Some(algorithms) = algorithms {
+                for algorithm in algorithms {
+                    let mut place = self.place.clone();
+                    place.symbol = format!("{kind}.{name}");
+                    self.into.found(algorithm, function(name), place);
+                }
+            }
+            if unresolved {
+                if let Some(library) = library() {
+                    self.library_gaps.add(library, || {
+                        format!("uses {namespace}.{kind}.{name}, whose algorithm depends on its arguments or settings")
+                    });
+                }
+            }
+            return;
+        }
         let tail = name.strip_prefix("get_").unwrap_or(name);
         let known = match (namespace, kind) {
             (_, "NamedCurves") => {
@@ -1309,7 +1486,10 @@ impl Reader<'_> {
                 None
             }
             (CRYPTOGRAPHY, "RSACryptoServiceProvider") => {
-                if let Some(digest) = text.and_then(hash) {
+                if let Some(digest) = text
+                    .filter(|_| !takes_signature_hash(member))
+                    .and_then(hash)
+                {
                     let mut place = self.place.clone();
                     place.symbol = format!("{kind}.{name}");
                     self.into.found(digest, None, place);
@@ -1354,6 +1534,10 @@ impl Reader<'_> {
                 } else if !NEUTRAL.contains(&kind) && !kind.starts_with("Cng") {
                     self.unsure(member, "is not known");
                 }
+            } else if let Some(library) = library() {
+                self.library_gaps.add(library, || {
+                    libraries::reason(&format!("{namespace}.{kind}"))
+                });
             }
             return;
         };
@@ -1375,12 +1559,60 @@ impl Reader<'_> {
         }
         let mut place = self.place.clone();
         place.symbol = format!("{kind}.{name}");
+        let work = work.map_or_else(Box::default, |work| {
+            let parameters: super::WorkParameters = Box::new([("iterations", work)]);
+            parameters
+        });
+        let algorithm = algorithm.with(parameter);
+        if is_password_call(member) {
+            self.derived = Some((algorithm, place.clone()));
+        }
         let finding = self
             .into
-            .found(algorithm.with(parameter), function(name), place);
+            .found_with_work(algorithm, function(name), place, work);
         if matches!(name, "set_EnabledSslProtocols" | "set_SecurityProtocol") {
             finding.versions.extend(versions(bits));
         }
+    }
+}
+
+fn takes_signature_hash(member: &Member) -> bool {
+    if member.namespace != CRYPTOGRAPHY {
+        return false;
+    }
+    let method = member.name.strip_prefix("Try").unwrap_or(&member.name);
+    if matches!(method, "SignHash" | "VerifyHash") {
+        return matches!(
+            member.kind.as_str(),
+            "RSA" | "RSACryptoServiceProvider" | "RSACng"
+        );
+    }
+    matches!(method, "SignData" | "VerifyData")
+        && matches!(
+            member.kind.as_str(),
+            "RSA" | "DSA" | "ECDsa" | "RSACryptoServiceProvider" | "RSACng" | "ECDsaCng"
+        )
+}
+
+fn legacy_signature_index(member: &Member) -> Option<usize> {
+    if member.kind != "RSACryptoServiceProvider" {
+        return None;
+    }
+    Some(match (member.name.as_str(), member.arguments?) {
+        ("SignData" | "SignHash", 2) | ("VerifyData" | "VerifyHash", 3) => 1,
+        ("SignData", 4) => 3,
+        _ => return None,
+    })
+}
+
+fn signature_hash(into: &mut Cryptography, place: Occurrence, digest: Option<&str>) {
+    if let Some(algorithm) = digest.and_then(hash) {
+        into.found(algorithm.for_signature(), None, place);
+    } else {
+        into.missed(
+            &place.location,
+            "uses a .NET signature whose hash could not be read",
+        );
     }
 }
 
@@ -1669,6 +1901,15 @@ mod tests {
     use super::{chosen, implements, steps, versions, Member, Step, CRYPTOGRAPHY};
 
     #[test]
+    fn generic_arguments_keep_every_direct_type_reference() {
+        let mut tokens = Vec::new();
+        // Five different classes, including a two-byte coded index.
+        let arguments = [5, 0x12, 5, 0x12, 9, 0x12, 13, 0x12, 17, 0x12, 0x80, 0x81];
+        super::addresses::type_arguments(&arguments, |token| tokens.push(token)).unwrap();
+        assert_eq!(tokens, [1, 2, 3, 4, 32].map(|index| super::TYPE | index));
+    }
+
+    #[test]
     fn instructions_are_told_from_what_belongs_to_them() {
         // ldc.i4 2048, call 0x0a000001, ldc.i4.s 40, a switch with one target
         // that looks like a call, ldc.i4.2, ldftn 0x0a000002.
@@ -1725,6 +1966,7 @@ mod tests {
             arguments: Some(arguments),
             ends_with_choice: false,
             takes_value_type: false,
+            library_options_known: false,
         };
         for (text, expected) in [
             ("SHA1", Some("SHA-1")),

@@ -18,6 +18,7 @@ use super::{
     tree::cut,
     Format,
 };
+use crate::Budget;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
@@ -701,6 +702,10 @@ impl Script {
         let mut is_start = true;
         let mut at = 0;
         while let Some(token) = self.tokens.get(at) {
+            if reader.file.budget.spend(8).is_none() {
+                reader.missed("", token.line, TOO_MUCH);
+                break;
+            }
             let known = target.map(str::to_owned);
             let mut keep = |algorithm: Algorithm, shown: String, line: u32| {
                 let is_cipher = algorithm.primitive == Some("block-cipher");
@@ -861,8 +866,9 @@ impl Script {
         }
     }
 
-    /// Everything that a command is given, up to its end.
-    fn call(&self, at: usize) -> Call {
+    /// Everything that a command is given, up to its end. `None` when that is more
+    /// than is looked at of one file.
+    fn call(&self, budget: &Budget, at: usize) -> Option<Call> {
         let line = self.tokens[at].line;
         let mut call = Call {
             name: String::new(),
@@ -874,6 +880,7 @@ impl Script {
         };
         let mut at = at + 1;
         while let Some(token) = self.tokens.get(at) {
+            budget.spend(32 + token.text.len())?;
             let line = token.line;
             match token.kind {
                 Kind::End | Kind::Pipe | Kind::Close => break,
@@ -909,7 +916,7 @@ impl Script {
                 _ => at += 1,
             }
         }
-        call
+        Some(call)
     }
 
     fn command(&self, reader: &mut Reader, at: usize, is_kept: bool, keep: Keep) {
@@ -921,7 +928,9 @@ impl Script {
         // `Microsoft.PowerShell.Utility\Get-FileHash`, `C:\bin\openssl.exe`
         let last = written.rsplit(['\\', '/']).next().unwrap_or(&written);
         let name = last.to_ascii_lowercase();
-        let mut call = self.call(at);
+        let Some(mut call) = self.call(reader.file.budget, at) else {
+            return;
+        };
         if name.ends_with(".ps1") || name.ends_with(".psm1") {
             return needs(reader, last, call.line);
         }
@@ -1693,7 +1702,7 @@ impl Call {
         }
     }
 
-    fn missed(&self, reader: &mut Reader, reason: &str) {
+    fn missed(&self, reader: &mut Reader, reason: &'static str) {
         reader.missed(&self.shown, self.line, reason);
     }
 
@@ -1772,8 +1781,7 @@ impl Call {
                 let curve = curve.unwrap_or_default();
                 match names::group(curve) {
                     Some(group) => {
-                        let found = reader.found(tls(), None, &self.shown, line, Evidence::Config);
-                        found.set_groups.insert(group);
+                        reader.named_group(group, &self.shown, line, Evidence::Config);
                     }
                     None => self.missed(reader, if is_open(curve) { CHOSEN } else { UNKNOWN }),
                 }

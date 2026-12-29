@@ -40,6 +40,7 @@ pub(super) enum Means {
     WithMode(&'static str),
     /// A signature with the kind of key that it is given.
     SignsWith(Arg),
+    SignatureHash(&'static str, Option<Arg>),
     /// PKCS #1 v1.5, which is for signatures and for encryption.
     Pkcs1,
     /// Names of the JOSE standards, as a text or a list of them.
@@ -264,7 +265,10 @@ const ROWS: &[(&str, Means)] = &[
         "@asymmetric.ec.derive_private_key",
         OnCurve("EC", Arg(1, "curve"), None),
     ),
-    ("@asymmetric.ec.ECDSA", Is("ECDSA")),
+    (
+        "@asymmetric.ec.ECDSA",
+        SignatureHash("ECDSA", Some(Arg(0, "algorithm"))),
+    ),
     ("@asymmetric.ec.ECDH", Is("ECDH")),
     ("@asymmetric.ec", Type("EC")),
     ("@asymmetric.ec.EllipticCurveOID", Quiet),
@@ -542,9 +546,24 @@ const ROWS: &[(&str, Means)] = &[
     ("rsa.key", Is("RSA")),
     ("rsa.pem", Quiet),
     ("rsa.pkcs1", Is("RSAES-PKCS1")),
-    ("rsa.pkcs1.sign", Is("RSASSA-PKCS1")),
-    ("rsa.pkcs1.sign_hash", Is("RSASSA-PKCS1")),
-    ("rsa.pkcs1.verify", Is("RSASSA-PKCS1")),
+    (
+        "rsa.sign",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    (
+        "rsa.sign_hash",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    (
+        "rsa.pkcs1.sign",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    (
+        "rsa.pkcs1.sign_hash",
+        SignatureHash("RSASSA-PKCS1", Some(Arg(2, "hash_method"))),
+    ),
+    ("rsa.pkcs1.verify", SignatureHash("RSASSA-PKCS1", None)),
+    ("rsa.verify", SignatureHash("RSASSA-PKCS1", None)),
     ("rsa.pkcs1.find_signature_hash", Quiet),
     ("ecdsa", Is("ECDSA")),
     (
@@ -698,6 +717,110 @@ pub(super) fn is_basic(path: &str) -> bool {
             | "websockets"
             | "xmlrpc"
     )
+}
+
+/// Whether every Python has a module of that name, and it matters here. Where
+/// something is installed, Python's own comes first.
+pub(super) fn is_of_python(path: &str) -> bool {
+    let root = path.split('.').next().unwrap_or(path);
+    is_always_of_python(root)
+        || matches!(
+            root,
+            "_blake2"
+                | "_crypt"
+                | "_hashlib"
+                | "_md5"
+                | "_sha1"
+                | "_sha2"
+                | "_sha256"
+                | "_sha3"
+                | "_sha512"
+                | "_ssl"
+                | "asyncio"
+                | "crypt"
+                | "ftplib"
+                | "functools"
+                | "hashlib"
+                | "hmac"
+                | "http"
+                | "imaplib"
+                | "importlib"
+                | "poplib"
+                | "pty"
+                | "secrets"
+                | "shlex"
+                | "smtplib"
+                | "ssl"
+                | "subprocess"
+                | "urllib"
+                | "uuid"
+                | "xmlrpc"
+        )
+}
+
+/// Whether Python has it before it runs any program, so that no file can take
+/// its place.
+pub(super) fn is_always_of_python(path: &str) -> bool {
+    let root = path.split('.').next().unwrap_or(path);
+    matches!(root, "builtins" | "nt" | "os" | "posix" | "sys")
+}
+
+/// Whether something of a library can have an attribute of that name. What a hash gives
+/// goes into much of a large program, whose own objects would all be followed as if they
+/// were a hash.
+pub(super) fn can_have(path: &str, name: &str) -> bool {
+    let Some((called, _)) = path.split_once("()") else {
+        return true;
+    };
+    let is_hash = matches!(
+        called.split('.').next(),
+        Some("_hashlib" | "hashlib" | "hmac")
+    );
+    !is_hash
+        || matches!(
+            name,
+            "block_size" | "copy" | "digest" | "digest_size" | "hexdigest" | "name" | "update"
+        )
+        // Those of a text and of bytes.
+        || matches!(
+            name,
+            "capitalize"
+                | "casefold"
+                | "center"
+                | "count"
+                | "decode"
+                | "encode"
+                | "endswith"
+                | "expandtabs"
+                | "find"
+                | "format"
+                | "format_map"
+                | "hex"
+                | "index"
+                | "join"
+                | "ljust"
+                | "lower"
+                | "lstrip"
+                | "partition"
+                | "removeprefix"
+                | "removesuffix"
+                | "replace"
+                | "rfind"
+                | "rindex"
+                | "rjust"
+                | "rpartition"
+                | "rsplit"
+                | "rstrip"
+                | "split"
+                | "splitlines"
+                | "startswith"
+                | "strip"
+                | "swapcase"
+                | "title"
+                | "translate"
+                | "upper"
+                | "zfill"
+        )
 }
 
 /// Whether the library is known to have it, and not just to exist.
@@ -1001,7 +1124,7 @@ pub(super) fn function(name: &str) -> Option<&'static str> {
 
 /// The packages that programs get a library from, by the name in their list of
 /// needs.
-pub(super) fn provided_by(package: &str) -> Option<&'static str> {
+pub(in crate::crypto) fn provided_by(package: &str) -> Option<&'static str> {
     const NAMES: &[(&str, &str)] = &[
         ("argon2-cffi", "argon2"),
         ("pycrypto", "Crypto"),

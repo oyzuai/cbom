@@ -7,7 +7,8 @@ them into a draft. Nothing is published until an owner publishes the draft.
 
 ## Each release
 
-1. Everything that belongs in it is on `main`, with the new version in `Cargo.toml`.
+1. Everything that belongs in it is on `main`, with the new version in `Cargo.toml` and
+   what is new in [`notes.md`](notes.md), whose first line names the version.
 2. Start [Release](https://github.com/oyzuai/cbom/actions/workflows/release.yml) without a
    draft. All six tries have to be good: Linux, macOS and Windows, each on x86-64 and ARM.
    A program has to give the very same answer as the one for Linux does, for every planted
@@ -49,12 +50,12 @@ signs runs nothing that was built.
 With the [GitHub CLI](https://cli.github.com), in the folder of the download:
 
 ```
-gh attestation verify oyzu-cbom-0.1.0-x86_64-linux.tar.gz --repo oyzuai/cbom \
+gh attestation verify oyzu-cbom-0.2.0-x86_64-linux.tar.gz --repo oyzuai/cbom \
   --signer-workflow oyzuai/cbom/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 It fails unless this workflow built exactly this file from `main`. With
-`--bundle oyzu-cbom-0.1.0.sigstore.json` it takes the signature from the release in place of
+`--bundle oyzu-cbom-0.2.0.sigstore.json` it takes the signature from the release in place of
 asking GitHub for it. With `--predicate-type https://cyclonedx.org/bom --format json` it
 gives you the two lists of what is in the program.
 

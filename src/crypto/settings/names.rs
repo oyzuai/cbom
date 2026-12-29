@@ -8,7 +8,7 @@ use super::{
 };
 
 /// What one name stands for, which can be several algorithms at once.
-pub(super) type Algorithms = Vec<Algorithm>;
+pub(in crate::crypto) type Algorithms = Vec<Algorithm>;
 
 fn all(names: &[&str]) -> Algorithms {
     names.iter().filter_map(|name| named(name)).collect()
@@ -265,7 +265,13 @@ fn signature(plain: &str) -> Option<Algorithms> {
                 "DSA" => "DSA",
                 _ => return None,
             };
-            return Some([all(&[scheme]), vec![digest]].concat());
+            return Some(
+                [all(&[scheme]), vec![digest]]
+                    .concat()
+                    .into_iter()
+                    .map(Algorithm::for_signature)
+                    .collect(),
+            );
         }
         // `ecdsa-with-SHA256`.
         let (scheme, digest) = (digest, hash(scheme)?);
@@ -274,7 +280,13 @@ fn signature(plain: &str) -> Option<Algorithms> {
             "ECDSA" | "DSA" => scheme,
             _ => return None,
         };
-        return Some([all(&[scheme]), vec![digest]].concat());
+        return Some(
+            [all(&[scheme]), vec![digest]]
+                .concat()
+                .into_iter()
+                .map(Algorithm::for_signature)
+                .collect(),
+        );
     }
     let (scheme, mut rest) = starts(
         plain,
@@ -333,7 +345,10 @@ fn signature(plain: &str) -> Option<Algorithms> {
     if rest == "256" && scheme.name == "RSAES-OAEP" {
         return Some(vec![scheme, named("SHA-256")?]);
     }
-    let digest = rest.starts_with("SHA").then(|| hash(rest))??;
+    let digest = (rest.starts_with("SHA") || rest.starts_with("MD5")).then(|| hash(rest))??;
+    if scheme.primitive == Some("signature") {
+        return Some(vec![scheme.for_signature(), digest.for_signature()]);
+    }
     Some(vec![scheme, digest])
 }
 
@@ -490,7 +505,7 @@ pub(super) fn ssh_any(name: &str) -> Option<Algorithms> {
 
 /// A cipher suite of TLS by any of its names: the one name it is reported by,
 /// and what it is made of.
-pub(super) fn suite(name: &str) -> Option<(&'static str, Algorithms)> {
+pub(in crate::crypto) fn suite(name: &str) -> Option<(&'static str, Algorithms)> {
     let upper = name.to_ascii_uppercase();
     // Java still calls some by the name they had in SSL.
     let upper = match upper.strip_prefix("SSL_") {
@@ -615,7 +630,7 @@ pub(super) fn cipher_word(word: &str) -> Option<Word> {
 
 /// A version of TLS, however it is written: `TLSv1.2`, `VersionTLS12`, `TLS_1_2`.
 /// A number alone counts only where nothing else can be meant.
-pub(super) fn version(name: &str, is_tls: bool) -> Option<&'static str> {
+pub(in crate::crypto) fn version(name: &str, is_tls: bool) -> Option<&'static str> {
     let mut plain = plain(name);
     // Clouds put the year of a list of ciphers behind it.
     if let Some((before, year)) = name.rsplit_once('_') {

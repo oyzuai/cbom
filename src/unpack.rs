@@ -35,7 +35,7 @@ mod squashfs;
 mod tree;
 mod used;
 mod xar;
-mod xml;
+pub(crate) mod xml;
 
 use crate::{Budget, SPENT};
 use disk::{Disk, Part, Pieces, Runs, Spread};
@@ -65,7 +65,7 @@ pub trait Out {
     /// A file in it, with its name from the top of the package on.
     fn file(&mut self, name: &str, content: &mut dyn Read);
     /// A file in it that can't be read, and why.
-    fn missed(&mut self, name: &str, reason: &str);
+    fn missed(&mut self, name: &str, reason: &'static str);
     /// A folder, or something else that is there and has nothing to read.
     fn empty(&mut self, name: &str);
     /// A link, and the path that it leads to.

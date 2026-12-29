@@ -6,12 +6,95 @@
 
 use crate::{
     contents::{around, sha256},
-    crypto::MAX_OCCURRENCES,
+    crypto::{security_levels, MAX_OCCURRENCES},
     image::Layers,
     TOOL,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{self, Write};
+
+/// Limits for the document that the rules evaluator accepts.
+pub(crate) const DOCUMENT_BYTES: usize = 256 << 20;
+pub(crate) const DOCUMENT_TOKENS: usize = 2_000_000;
+const DOCUMENT_DEPTH: usize = 64;
+
+#[derive(Default)]
+pub(crate) struct DocumentLimit {
+    bytes: usize,
+    depth: usize,
+    tokens: usize,
+    quoted: bool,
+    escaped: bool,
+}
+
+impl DocumentLimit {
+    pub(crate) fn charge(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        if self.bytes > DOCUMENT_BYTES {
+            return Err(io::Error::other("CBOM is too large"));
+        }
+        for &byte in bytes {
+            if self.quoted {
+                if self.escaped {
+                    self.escaped = false;
+                } else if byte == b'\\' {
+                    self.escaped = true;
+                } else if byte == b'"' {
+                    self.quoted = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => self.quoted = true,
+                b'{' | b'[' => {
+                    self.depth += 1;
+                    if self.depth > DOCUMENT_DEPTH {
+                        return Err(io::Error::other("CBOM exceeds JSON depth limit"));
+                    }
+                    self.tokens += 1;
+                }
+                b'}' | b']' => self.depth = self.depth.saturating_sub(1),
+                b',' | b':' => self.tokens += 1,
+                _ => {}
+            }
+            if self.tokens > DOCUMENT_TOKENS {
+                return Err(io::Error::other("CBOM asks for too much work"));
+            }
+        }
+        Ok(())
+    }
+}
+
+struct DocumentWriter<W>(W, DocumentLimit);
+
+impl<W: Write> Write for DocumentWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.1.charge(bytes)?;
+        self.0.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn write_document(document: &Value, output: impl Write) -> Result<(), String> {
+    let mut writer = DocumentWriter(output, DocumentLimit::default());
+    serde_json::to_writer_pretty(&mut writer, document).map_err(|error| error.to_string())?;
+    writer.write_all(b"\n").map_err(|error| error.to_string())
+}
+
+pub fn encode(document: &Value) -> Result<Vec<u8>, String> {
+    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(crate) fn validate_export(document: &Value) -> Result<(), String> {
+    write_document(document, io::sink())
+}
 
 /// One artifact with the answer of [`crate::walk::artifact`] for it.
 pub struct Artifact<'a> {
@@ -23,20 +106,45 @@ pub struct Artifact<'a> {
     pub is_source: bool,
 }
 
-type Uses<'a> = Vec<(&'a Artifact<'a>, &'a Layers<'a>, &'a Value)>;
+type Uses<'a> = Vec<(usize, &'a Artifact<'a>, &'a Layers<'a>, &'a Value)>;
 
 /// The whole bill. The same answers give the same bill.
 pub fn bill(artifacts: &[Artifact]) -> Value {
     let mut merged: BTreeMap<String, Uses> = BTreeMap::new();
     let (mut components, mut compositions) = (Vec::new(), Vec::new());
+    let mut library_components = Vec::new();
     let mut dependencies = Vec::new();
     let layers: Vec<_> = artifacts.iter().map(|one| Layers::of(one.answer)).collect();
     for (index, artifact) in artifacts.iter().enumerate() {
         let reference = format!("artifact:{}:{}", index + 1, artifact.name);
         let record = record(artifact.answer);
         let mut properties = coverage(record);
+        if let Some(paths) = artifact.answer.get("unread_paths") {
+            let status = if paths.is_array() {
+                "complete"
+            } else {
+                "limited"
+            };
+            properties.push(property("unread-paths", status));
+            properties.extend(
+                paths
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|path| property("unread-path", path)),
+            );
+        }
         let lines = Layers::lines(artifact.answer);
         properties.extend(lines.iter().map(|line| property("layer", line)));
+        for finding in findings(artifact.answer).filter(|one| one["with_certificate"] == true) {
+            if let Some(public) = finding["public_fingerprint"].as_str() {
+                properties.push(property(
+                    "key-and-certificate",
+                    &format!("private key and matching certificate: {public}"),
+                ));
+            }
+        }
         let mut component = json!({"type": "file", "bom-ref": reference, "name": artifact.name,
             "properties": properties});
         if artifact.is_source {
@@ -56,8 +164,26 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         components.push(component);
         compositions.push(json!({"aggregate": aggregate(record), "dependencies": [reference]}));
         let (mut uses, mut has) = (contents.references(""), BTreeSet::new());
+        let mut libraries = Vec::new();
+        for (library_index, library) in record["details"]["libraries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let reference = format!("library:{}:{}", index + 1, library_index + 1);
+            uses.insert(reference.clone());
+            let mut component = library["component"].clone();
+            component["bom-ref"] = json!(reference);
+            library_components.push(component);
+            let mut dependency = json!({"ref": reference});
+            if let Some(provides) = library["provides"].as_array().filter(|all| !all.is_empty()) {
+                dependency["provides"] = json!(provides);
+            }
+            libraries.push(dependency);
+        }
         for finding in findings(artifact.answer) {
-            let asset = reference_of(finding);
+            let asset = reference_of(finding, index + 1);
             // What is only there is provided, not used.
             if words(finding, "occurrences", "evidence").all(|word| word == "library-name") {
                 has.insert(asset.clone());
@@ -67,7 +193,7 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
             merged
                 .entry(asset)
                 .or_default()
-                .push((artifact, &layers[index], finding));
+                .push((index + 1, artifact, &layers[index], finding));
         }
         let mut dependency = json!({"ref": reference, "dependsOn": uses});
         if !has.is_empty() {
@@ -75,9 +201,11 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         }
         dependencies.push(dependency);
         dependencies.extend(contents.dependencies());
+        dependencies.extend(libraries);
     }
     let known: BTreeSet<&str> = merged.keys().map(String::as_str).collect();
     components.extend(merged.iter().map(|(id, uses)| asset(id, uses, &known)));
+    components.extend(library_components);
     let mut phases = vec![json!({"phase": "post-build"})];
     if artifacts.iter().any(|artifact| artifact.is_source) {
         phases.insert(0, json!({"phase": "pre-build"}));
@@ -87,12 +215,18 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         "metadata": {"tools": {"components": [{"type": "application", "name": TOOL,
             "version": env!("CARGO_PKG_VERSION")}]}, "lifecycles": phases},
         "components": components, "dependencies": dependencies, "compositions": compositions});
+    if artifacts
+        .iter()
+        .any(|artifact| artifact.answer.get("unread_paths").is_some())
+    {
+        bill["metadata"]["properties"] = json!([property("reader-version", crate::WALKER)]);
+    }
     bill["serialNumber"] = json!(serial(&bill));
     bill
 }
 
 /// Other bills refer to this one by its number, so the same bill has the same.
-fn serial(bill: &Value) -> String {
+pub(crate) fn serial(bill: &Value) -> String {
     let digest = sha256(bill.to_string().as_bytes());
     // The marks of a UUID whose bits are made in a way of one's own.
     format!(
@@ -137,7 +271,7 @@ impl<'a> Inside<'a> {
                 let mut inner = around(location).rev();
                 if let Some(path) = inner.find(|path| paths.contains(path)) {
                     let assets = assets.entry(path).or_default();
-                    let is_used = assets.entry(reference_of(finding)).or_default();
+                    let is_used = assets.entry(reference_of(finding, index)).or_default();
                     *is_used |= place["evidence"] != "library-name";
                 }
             }
@@ -258,10 +392,25 @@ fn words<'a>(finding: &'a Value, list: &str, key: &'a str) -> impl Iterator<Item
     places.filter_map(move |place| place[key].as_str())
 }
 
-fn reference_of(finding: &Value) -> String {
+fn key_reference(kind: &str, fingerprint: &str) -> String {
+    format!("crypto:key:{kind}:{fingerprint}")
+}
+
+pub(crate) fn reference_of(finding: &Value, artifact: usize) -> String {
     let word = |key: &str| finding[key].as_str().unwrap_or("?").to_lowercase();
     match finding["kind"].as_str() {
         Some("certificate") => format!("crypto:certificate:{}", word("fingerprint")),
+        Some("key") if finding["public_fingerprint"].is_string() => key_reference(
+            &word("type"),
+            finding["public_fingerprint"].as_str().unwrap_or_default(),
+        ),
+        Some("key") if finding["key_place"].is_array() => {
+            format!(
+                "crypto:key:{}:place:{artifact}:{}",
+                word("type"),
+                finding["key_place"]
+            )
+        }
         Some("key") if finding["encrypted"] == true => {
             format!("crypto:key:{}:encrypted", word("name").replace(' ', "-"))
         }
@@ -273,8 +422,29 @@ fn reference_of(finding: &Value) -> String {
     }
 }
 
+/// Root and caller travel with each occurrence. The rest keeps the reference
+/// unique even when two uses have the same file, symbol, caller and line.
+pub(crate) fn occurrence_ref(root: usize, index: usize, asset: &str, place: &Value) -> String {
+    let caller = place["caller"].as_str().unwrap_or_default();
+    format!(
+        "occurrence:{root}:{index}:{}:{caller}:{asset}",
+        caller.len()
+    )
+}
+
+pub(crate) fn occurrence_parts(reference: &str) -> Option<(usize, &str, &str)> {
+    let mut parts = reference.strip_prefix("occurrence:")?.splitn(4, ':');
+    let root = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<usize>().ok()?;
+    let length = parts.next()?.parse().ok()?;
+    let (caller, asset) = parts.next()?.split_at_checked(length)?;
+    Some((root, caller, asset.strip_prefix(':')?))
+}
+
 fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
-    let first = uses[0].2;
+    use crate::crypto::chrome_p256 as chrome;
+
+    let first = uses[0].3;
     let all = |key: &str| -> BTreeSet<&str> {
         let lists = uses
             .iter()
@@ -300,6 +470,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     if let Some(word) = ["off", "hostname-off"].into_iter().find(|word| has(word)) {
         properties.push(property("certificate-check", word));
     }
+    if first["generator_for_secrets"] == false {
+        properties.push(property("generator-for-secrets", "false"));
+    }
     // In another artifact something else may use it.
     if uses
         .iter()
@@ -309,6 +482,21 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     }
     let crypto = match first["kind"].as_str() {
         Some("protocol") => {
+            for entry in uses.iter().flat_map(|(.., finding)| {
+                finding["key_exchange_defaults"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            }) {
+                let key = match entry["status"].as_str() {
+                    Some(status) if status.starts_with("offers by default") => "offers-by-default",
+                    Some(status) if status.starts_with("offers with build settings") => {
+                        "offers-with-build-settings"
+                    }
+                    _ => "key-exchange-default",
+                };
+                properties.push(property(key, &entry.to_string()));
+            }
             if let Some(from) = first["groups_from"].as_str() {
                 properties.push(property("groups-from", from));
             }
@@ -335,15 +523,33 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         Some("certificate") => certificate(first, known),
         Some("key") => {
             let material = json!({"type": first["type"]});
-            let mut material = related(material, [&first["algorithm"]], known);
-            if first["encrypted"] == true {
+            let algorithms = uses.iter().map(|(.., one)| &one["algorithm"]);
+            let mut material = related(material, algorithms, known);
+            if let Some(public) = first["public_fingerprint"].as_str() {
+                material["fingerprint"] = json!({"alg": "SHA-256", "content": public});
+                if first["type"] == "private-key" {
+                    related_public(&mut material, public, known);
+                }
+            }
+            if first["public_half_missing"] == true {
+                properties.push(property("public-half", "not in the file"));
+            }
+            if uses.iter().any(|(.., one)| one["encrypted"] == true) {
                 properties.push(property("encrypted", "true"));
-                material["securedBy"] = json!({"mechanism": "Password"});
+                if uses
+                    .iter()
+                    .all(|(.., one)| one["encrypted"] == true && one["also_unencrypted"] != true)
+                {
+                    material["securedBy"] = json!({"mechanism": "Password"});
+                }
             }
             json!({"assetType": "related-crypto-material", "relatedCryptoMaterialProperties": material})
         }
         _ => {
             let mut algorithm = Map::new();
+            if let Some(successor) = first["standardized_as"].as_str() {
+                properties.push(property("standardized-as", successor));
+            }
             for (key, from) in [
                 ("primitive", "primitive"),
                 ("algorithmFamily", "family"),
@@ -352,6 +558,11 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             ] {
                 if !first[from].is_null() {
                     algorithm.insert(key.to_owned(), first[from].clone());
+                }
+            }
+            if !algorithm.contains_key("parameterSetIdentifier") {
+                if let Some(parameters) = common_work(uses) {
+                    algorithm.insert("parameterSetIdentifier".to_owned(), json!(parameters));
                 }
             }
             if let Some(curve) = first["parameter"].as_str().and_then(curve) {
@@ -368,13 +579,57 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             if !functions.is_empty() {
                 algorithm.insert("cryptoFunctions".to_owned(), json!(functions));
             }
-            json!({"assetType": "algorithm", "algorithmProperties": algorithm})
+            let mut crypto = json!({"assetType": "algorithm", "algorithmProperties": algorithm});
+            let details = security_levels::of(first);
+            if let Some(oid) = details.oid {
+                crypto["oid"] = json!(oid);
+            }
+            details.write_levels(&mut crypto["algorithmProperties"]);
+            crypto
         }
     };
     let mut occurrences = Vec::new();
-    for (artifact, layers, finding) in uses {
+    for (root, artifact, layers, finding) in uses {
         let places = finding["occurrences"].as_array().into_iter().flatten();
-        for place in shown(places) {
+        let listed: Vec<_> = shown(places.clone()).collect();
+        if matches!(finding["kind"].as_str(), Some("algorithm" | "protocol")) {
+            let mut retained = BTreeMap::<String, usize>::new();
+            let hidden = places
+                .filter(|place| !listed.iter().any(|visible| std::ptr::eq(*visible, *place)))
+                .chain(finding["retained"].as_array().into_iter().flatten());
+            let prefix = hidden
+                .clone()
+                .map(|place| place["location"].as_str().unwrap_or_default())
+                .reduce(common_prefix)
+                .unwrap_or_default();
+            for place in hidden {
+                let mut summary = Map::new();
+                for key in ["evidence", "ships", "certificate_check", "uses", "versions"] {
+                    if let Some(value) = place.get(key).filter(|value| !value.is_null()) {
+                        summary.insert(key.to_owned(), value.clone());
+                    }
+                }
+                if let Some(path) = place["location"].as_str() {
+                    summary.insert("location".to_owned(), json!(&path[prefix.len()..]));
+                }
+                if place["password"] == true || place["password_stretching"]["scheme"].is_string() {
+                    summary.insert("password".to_owned(), json!(true));
+                }
+                *retained
+                    .entry(Value::Object(summary).to_string())
+                    .or_default() += place["count"].as_u64().unwrap_or(1) as usize;
+            }
+            if !retained.is_empty() {
+                properties.push(property(
+                    "retained-evidence",
+                    &json!({
+                        "prefix":prefix, "places":retained,
+                    })
+                    .to_string(),
+                ));
+            }
+        }
+        for (index, place) in listed.into_iter().enumerate() {
             let mut context = place["evidence"].as_str().unwrap_or_default().to_owned();
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
@@ -394,8 +649,36 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
             let mut occurrence = json!({"location": place["location"],
                 "symbol": place["symbol"], "additionalContext": context});
+            if artifact.answer.get("unread_paths").is_some() {
+                occurrence["bom-ref"] = json!(occurrence_ref(*root, index, id, place));
+            }
             if let Some(line) = place["line"].as_u64() {
                 occurrence["line"] = json!(line);
+            }
+            if place["versions"].is_object() {
+                let value = json!({"occurrence": occurrences.len(), "versions": place["versions"]});
+                properties.push(property("occurrence-versions", &value.to_string()));
+            }
+            if let Some(uses) = place["uses"].as_array() {
+                let value = json!({"occurrence": occurrences.len(), "uses": uses});
+                properties.push(property("occurrence-use", &value.to_string()));
+            } else if place.get("uses").is_some() {
+                // A layer saved without place use may still have group functions.
+                let value = json!({"occurrence": occurrences.len(), "uses": []});
+                properties.push(property("occurrence-use", &value.to_string()));
+            }
+            for (field, key) in [
+                ("occurrence-ships", "ships"),
+                ("occurrence-certificate-check", "certificate_check"),
+            ] {
+                if let Some(word) = place[key].as_str() {
+                    let value = json!({"occurrence": occurrences.len(), "value": word});
+                    properties.push(property(field, &value.to_string()));
+                }
+            }
+            if let Some(parameters) = place["password_stretching"].as_object() {
+                let value = json!({"occurrence": occurrences.len(), "parameters": parameters});
+                properties.push(property("password-stretching", &value.to_string()));
             }
             occurrences.push(occurrence);
         }
@@ -408,14 +691,76 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
         }
     }
+    let mut roles = all("chrome_p256_plan");
+    if roles.contains(chrome::ISSUED) {
+        roles.remove(chrome::MAY_BE_ISSUED);
+    }
+    if !roles.is_empty() {
+        properties.extend(roles.iter().map(|role| property(chrome::RULE, role)));
+        properties.push(property("chrome-p256-plan-date", chrome::DATE));
+        properties.push(property("chrome-p256-plan-note", chrome::PLAN));
+    }
     let mut out = json!({"type": "cryptographic-asset", "name": first["name"], "bom-ref": id,
         "cryptoProperties": crypto, "evidence": {"occurrences": occurrences},
         "properties": properties});
+    if let Some(description) = first["description"].as_str() {
+        out["description"] = json!(description);
+    }
+    if !roles.is_empty() {
+        out["externalReferences"] = json!([{"type": "documentation", "url": chrome::SOURCE}]);
+    }
     // CycloneDX's word for what a program doesn't have when it runs.
     if ships.iter().eq(["not-found"].iter()) {
         out["scope"] = json!("excluded");
     }
     out
+}
+
+fn common_prefix<'a>(first: &'a str, second: &str) -> &'a str {
+    let mut end = first
+        .bytes()
+        .zip(second.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !first.is_char_boundary(end) {
+        end -= 1;
+    }
+    &first[..end]
+}
+
+/// A single explicit set can describe the asset only when every place agrees.
+fn common_work(uses: &Uses) -> Option<String> {
+    let mut common = None;
+    for (.., finding) in uses {
+        let places = finding["occurrences"].as_array()?;
+        if finding["seen"].as_u64()? != places.len() as u64 {
+            return None;
+        }
+        for place in places {
+            let parameters = place["password_stretching"].as_object()?;
+            if !parameters
+                .iter()
+                .all(|(key, value)| value.is_u64() || key == "scheme" && value.is_string())
+            {
+                return None;
+            }
+            if common.is_some_and(|previous| previous != parameters) {
+                return None;
+            }
+            common = Some(parameters);
+        }
+    }
+    let parameters = common?;
+    Some(
+        parameters
+            .iter()
+            .map(|(key, value)| match value.as_str() {
+                Some(scheme) => format!("{key}={scheme}"),
+                None => format!("{key}={value}"),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+    )
 }
 
 /// The first places, and at least one for each answer that a join gave and for
@@ -428,7 +773,14 @@ pub(crate) fn shown<'a>(
         .clone()
         .filter(|place| {
             let words = ["ships", "certificate_check"].map(|key| place[key].as_str());
-            words.into_iter().flatten().any(|word| answers.insert(word))
+            let mut changed = false;
+            for word in words.into_iter().flatten() {
+                changed |= answers.insert(word);
+            }
+            let signature = place["uses"]
+                .as_array()
+                .is_some_and(|uses| uses.iter().any(|use_as| use_as == "signature"));
+            (signature && answers.insert("signature")) || changed
         })
         .collect();
     let is_first = move |place: &&Value| firsts.iter().any(|first| std::ptr::eq(*first, *place));
@@ -441,6 +793,7 @@ pub(crate) fn shown<'a>(
 /// What a place shows of its check of certificates, in words.
 pub(crate) fn checking(place: &Value) -> Option<&'static str> {
     Some(match place["certificate_check"].as_str()? {
+        "on" => "checks certificates",
         "off" => "turns the check of certificates off",
         _ => "turns the check of the host name off",
     })
@@ -478,7 +831,10 @@ fn certificate(finding: &Value, known: &BTreeSet<&str>) -> Value {
         }
     }
     let algorithms = finding["algorithms"].as_array().into_iter().flatten();
-    let out = related(out, algorithms, known);
+    let mut out = related(out, algorithms, known);
+    if let Some(public) = finding["public_fingerprint"].as_str() {
+        related_public(&mut out, public, known);
+    }
     json!({"assetType": "certificate", "certificateProperties": out})
 }
 
@@ -487,17 +843,31 @@ fn related<'a>(
     algorithms: impl IntoIterator<Item = &'a Value>,
     known: &BTreeSet<&str>,
 ) -> Value {
+    let mut listed = BTreeSet::new();
     let assets: Vec<_> = algorithms
         .into_iter()
         .filter_map(Value::as_str)
         .map(|name| format!("crypto:algorithm:{}", name.to_lowercase()))
         .filter(|reference| known.contains(reference.as_str()))
+        .filter(|reference| listed.insert(reference.clone()))
         .map(|reference| json!({"type": "algorithm", "ref": reference}))
         .collect();
     if !assets.is_empty() {
         out["relatedCryptographicAssets"] = json!(assets);
     }
     out
+}
+
+fn related_public(out: &mut Value, fingerprint: &str, known: &BTreeSet<&str>) {
+    let reference = key_reference("public-key", fingerprint);
+    if known.contains(reference.as_str()) {
+        let asset = json!({"type": "publicKey", "ref": reference});
+        if let Some(assets) = out["relatedCryptographicAssets"].as_array_mut() {
+            assets.push(asset);
+        } else {
+            out["relatedCryptographicAssets"] = json!([asset]);
+        }
+    }
 }
 
 /// A curve in the words of CycloneDX.
@@ -513,6 +883,6 @@ fn curve(name: &str) -> Option<String> {
     })
 }
 
-fn property(name: &str, value: &str) -> Value {
+pub(crate) fn property(name: &str, value: &str) -> Value {
     json!({"name": format!("{TOOL}:{name}"), "value": value})
 }

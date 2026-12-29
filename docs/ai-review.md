@@ -23,8 +23,11 @@ When OpenAI is connected, GPT-6.2 Sol is the fallback if Claude cannot return a 
 request allows up to 16,000 output tokens, including reasoning, and can run for
 270 seconds. Each answer can include up to 20 findings. On a timeout the review moves to the next provider. The Ask job
 allows 26 minutes for preparation, attempts at both providers and delivery of
-the report artifact. It prints token counts and rounds the output count up
-to a multiple of 1,000.
+the report artifact. Each try logs its input tokens, output tokens rounded up
+to a multiple of 1,000, and estimated cost at standard prices rounded up to a
+whole cent. The estimate uses the rounded output count and prices cached
+tokens at the full input rate. If usage is unavailable, the log says
+`use unknown`.
 
 **Private delivery** sends the model's sentences to Code Scanning on `main`,
 where people with access to the repository's security alerts can read them.
@@ -48,24 +51,38 @@ in newly added files absent from `main`, with a fixed sentence per kind.
 When provenance is uncertain, the status points the maintainer to the private
 review without giving finding details. If delivery fails, the status says the
 details could not be delivered. It is pending unless a high or critical finding
-made it fail. Findings outside the supplied diff are dropped and counted. A
+made it fail. Findings outside the supplied diff are dropped. The job's log
+says how many, and how many parts of the change were left out. A
 changed head or base needs its own review. If a prior reservation holder has stopped
 and left no AI review status, the status says `Not reviewed: an earlier try
 did not finish` and stays pending. A run that cannot start admission also
 leaves a pending status.
 
-The admission job reserves at most one automatic review per head and base. A maintainer
-can start another attempt after the earlier run ends. Each attempt counts
-toward three per pull request and thirty across the repository in a rolling day.
-Each provider has its own monthly limit. Each reservation stores running
-totals for the current UTC month and the entries used to count the rolling
-day and identify earlier reviews. Admission reads the latest reservation
-from this workflow on `main` and checks its receipt. When history is unavailable,
-the status stays pending. Admission uses the bytes in the input, instructions, and request framing
-as the upper bound for input tokens. It reserves that bound and the full
-output allowance for each possible attempt. Keep the reservation history for
-at least 45 days and let it expire on schedule. The reservation counts even if
-a run stops before using it.
+The admission job reserves at most one automatic review per head and base.
+A maintainer can start another review after the earlier run ends. Admission
+checks these limits in order over the previous 24 hours.
+
+| Limit | Review starts counted |
+| --- | --- |
+| 3 per pull request | All starts for that pull request |
+| 5 per outside account | All starts for that account's pull requests from forks |
+| 30 across the repository | All starts |
+
+The account limit uses the pull request opener's numeric GitHub account ID
+across forks and pull requests. Reviews of branches in this repository and
+older records without account IDs count only toward the pull request and
+repository limits. A maintainer's manual dispatch bypasses the account
+limit and counts toward it when reviewing a fork. The pull request and
+repository limits also apply to manual dispatches.
+
+If the account limit is reached, the status stays pending and says
+`Not reviewed: this account had 5 AI reviews today`. A new push can start a
+review when the account is below the limit again.
+
+Admission reads the latest record of review starts from this workflow on
+`main` and checks its receipt. When history is unavailable, the status stays
+pending. Keep the history for at least 45 days and let it expire on schedule.
+A start counts even if the run stops before sending a request.
 
 A reservation is two artifacts of the same run, `cbom-ai-review-reservation` and
 then `cbom-ai-review-slot`. If only the first one was uploaded, every review says
@@ -125,8 +142,15 @@ in place.
 Reviews run on Claude alone for now. OpenAI is not connected. A provider is
 skipped while its repository variables are missing.
 
-Use a dedicated Claude workspace and OpenAI project. Set the monthly limit
-at each provider before adding the repository variables.
+The review code has no spending cap. The Claude workspace's monthly spend
+limit in the [Claude Console](https://platform.claude.com/spending/spend-limits)
+is the review's spending cap. Set it on a dedicated workspace before adding
+the repository variables that enable review. If Claude reaches the limit,
+the status stays pending and says `Not reviewed: Claude's monthly limit is reached`.
+A maintainer can start a new review after raising the limit or after the month
+resets.
+
+Use a dedicated project if you configure OpenAI.
 Both providers use GitHub's discovery endpoint, with issuer
 `https://token.actions.githubusercontent.com`. The jobs use no GitHub
 environment. The repository uses GitHub's immutable default subject

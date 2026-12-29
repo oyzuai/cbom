@@ -17,7 +17,7 @@ pub(super) const MAX_DEEP: usize = 8;
 /// Longer lines aren't put together.
 const MAX_LENGTH: usize = 64 << 10;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum Part {
     Text(String),
     /// Any of these texts, or what is in any of these places, and whether it can be
@@ -27,6 +27,7 @@ pub(super) enum Part {
 
 pub(super) type Word = Vec<Part>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Command {
     pub words: Vec<Word>,
     /// It is written as one line, which Java splits.
@@ -38,6 +39,19 @@ pub(super) struct Command {
     /// The field that has the words, or the array of it that they are read from.
     pub from: Option<Place>,
     pub at: Occurrence,
+}
+
+impl Command {
+    pub(super) fn remap(&mut self, names: &[program::Name]) {
+        self.from = self.from.map(|place| place.remap(names));
+        for part in self.words.iter_mut().flatten() {
+            if let Part::Any(_, places, _) = part {
+                for place in places {
+                    *place = place.remap(names);
+                }
+            }
+        }
+    }
 }
 
 /// How a call takes the program that it starts.
@@ -59,9 +73,10 @@ const EXECUTOR: &str = "org/zeroturnaround/exec/ProcessExecutor";
 
 pub(super) fn starts(owner: &str, name: &str) -> Option<Takes> {
     match (owner, name) {
-        ("java/lang/Runtime", "exec") | (COMMAND_LINE, "parse") | (EXECUTOR, "commandSplit") => {
-            Some(Takes::Line)
-        }
+        ("java/lang/Runtime", "exec")
+        | ("org/codehaus/groovy/runtime/ProcessGroovyMethods", "execute")
+        | (COMMAND_LINE, "parse")
+        | (EXECUTOR, "commandSplit") => Some(Takes::Line),
         ("java/lang/ProcessBuilder" | EXECUTOR, "<init>" | "command") => Some(Takes::Words),
         (COMMAND_LINE, "<init>") => Some(Takes::Program),
         _ => None,

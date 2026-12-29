@@ -5,15 +5,20 @@
 //! This doesn't compile anything. Which side of an `#ifdef` is built depends on
 //! who builds it, so both are read, and macros are followed within one file.
 
+mod headers;
+pub(super) use headers::{finish, Later};
+
 use super::{
     super::{
         address::{self, ADDRESS},
-        algorithms::{curve, named, size, tls},
+        algorithms::{curve, hash, named, size, tls},
         checks::{Checks, MAYBE},
-        ended, marks, Cryptography, Evidence, File, Occurrence,
+        ended, marks, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkParameters,
+        WorkValue,
     },
     apple,
     names::{function, implementation, sized, spelled, windows, By, Known, Meaning, LATER},
+    system,
 };
 use crate::{shortened, Budget};
 use std::{
@@ -22,9 +27,9 @@ use std::{
     rc::Rc,
 };
 
+mod linux_kernel;
+
 const DAMAGED: &str = "is source code that ends in the middle";
-const CRYPTOPP: &str = "uses Crypto++, whose algorithms are not listed yet";
-const BOTAN: &str = "uses Botan, whose algorithms are not listed yet";
 /// How many values one name is followed to.
 const MAX_VALUES: usize = 8;
 const MAX_DEPTH: usize = 4;
@@ -37,15 +42,18 @@ const MAX_SCOPES: usize = 10_000;
 /// More than any real file has, and what fits into memory.
 const MAX_TOKENS: usize = 1 << 23;
 const TRIGRAPHS: &str = "has `??/`, which only some compilers take for a backslash";
-const RAW: &str = "has a raw text, which only some compilers of C know";
+const RAW: &str = "has a raw text, which not every compiler of C and C++ knows";
 const RAW_BREAKS: &str = "has a raw text with a backslash at the end of a line";
+const QUOTES: &str = "has quotes that not every version of C and C++ reads the same way";
 const PASTED: &str = "puts names of cryptographic functions together with a macro";
 const BRACES: &str = "has braces that don't match, so not every call is clear";
+const NESTING: &str = "has braces nested deeper than is followed";
 /// How the names of cryptographic functions start, for those that are only
 /// complete once a macro was used.
 const PASTES: &[&str] = &[
     "AES_", "BCrypt", "CC_", "CCHmac", "CRYPTO_", "DES_", "EVP_", "HMAC_", "MD5", "RSA_", "SHA",
-    "crypto_", "gcry_", "gnutls_", "mbedtls_", "nettle_", "psa_", "wc_",
+    "botan_", "crypto_", "gcry_", "gnutls_", "mbedtls_", "nettle_", "PK11_", "psa_", "SECOID_",
+    "wc_",
 ];
 /// Words in front of a call, where a declaration has its type.
 const STATEMENTS: &[&str] = &[
@@ -85,6 +93,10 @@ const STORAGE: &[&str] = &[
 /// How far back a declaration is followed.
 const MAX_HEAD: usize = 256;
 const MAX_SCOPE_NAME: usize = 1_000;
+/// More than the name of a header has, with what is in front of it.
+const MAX_HEADER: usize = 1_000;
+/// A larger file is not read again in another way.
+const MAX_AGAIN: usize = 8 << 20;
 
 /// Whether a file is in one of these languages, by the end of its name. `m` is
 /// also that of MATLAB and others.
@@ -170,11 +182,53 @@ fn joined(source: Cow<str>) -> (Cow<str>, Vec<usize>) {
     (Cow::Owned(out), breaks)
 }
 
+/// What some compilers know and others don't, and what was seen of it.
+#[derive(Clone, Copy, Default)]
+struct Dialect {
+    /// Raw texts. To others `R"(` is a name and a text.
+    raw: bool,
+    /// `1'000` as one number. For others a character starts there.
+    separators: bool,
+}
+const NEWEST: Dialect = Dialect {
+    raw: true,
+    separators: true,
+};
+
+/// Whether the name of a header is next that has `/*` in it: `#include <a/*b>`. Also if
+/// it goes on for longer than any name, so asking until the first `true` takes no long time.
+fn has_comment_in_name(rest: &[u8]) -> bool {
+    let end = rest.len().min(MAX_HEADER);
+    let is_cut = end < rest.len();
+    let mut rest = &rest[..end];
+    loop {
+        let is_space = |byte: &u8| b" \t\x0b\x0c(".contains(byte);
+        let start = rest.iter().position(|byte| !is_space(byte));
+        rest = &rest[start.unwrap_or(rest.len())..];
+        if !rest.starts_with(b"/*") {
+            break;
+        }
+        let Some(end) = rest[2..].windows(2).position(|two| two == b"*/") else {
+            return is_cut;
+        };
+        rest = &rest[end + 4..];
+    }
+    match rest {
+        [] | [b'/'] => is_cut,
+        [b'<', name @ ..] => match name.iter().position(|byte| b">\n".contains(byte)) {
+            Some(end) => name[..end].windows(2).any(|two| two == b"/*"),
+            None => is_cut || name.windows(2).any(|two| two == b"/*"),
+        },
+        _ => false,
+    }
+}
+
 /// `None` if a comment or text doesn't end. No more than [`MAX_TOKENS`].
 fn tokens<'a>(
     source: &'a str,
     breaks: &[usize],
-    is_c: bool,
+    knows: Dialect,
+    seen: &mut Dialect,
     reasons: &mut BTreeSet<&'static str>,
 ) -> Option<Vec<Token<'a>>> {
     let bytes = source.as_bytes();
@@ -184,6 +238,8 @@ fn tokens<'a>(
     // has it.
     let (mut starts, mut directive) = (true, false);
     let mut breaks = breaks.iter().peekable();
+    // Behind the last text or character.
+    let mut quoted = usize::MAX;
     while at < bytes.len() && out.len() < MAX_TOKENS {
         while breaks.next_if(|one| **one <= at).is_some() {
             line += 1;
@@ -227,9 +283,14 @@ fn tokens<'a>(
                 while rest.get(end).is_some_and(|byte| is_letter(*byte)) {
                     end += 1;
                 }
-                push(Directive(source.get(at + start..at + end)?));
+                let word = source.get(at + start..at + end)?;
+                push(Directive(word));
                 directive = true;
                 at += end;
+                let is_header = matches!(word, "include" | "include_next" | "import" | "embed");
+                if is_header && !reasons.contains(QUOTES) && has_comment_in_name(&bytes[at..]) {
+                    reasons.insert(QUOTES);
+                }
             }
             [b'"', ..] | [b'\'', ..] => {
                 let quote = rest[0];
@@ -246,7 +307,9 @@ fn tokens<'a>(
                         }
                         Some(byte) if *byte == quote => break,
                         // Such as an apostrophe in what an `#error` says.
-                        Some(b'\n') | None if directive || quote == b'\'' => {
+                        Some(b'\n') | None
+                            if directive || quote == b'\'' || !knows.raw || !knows.separators =>
+                        {
                             end -= 1;
                             break;
                         }
@@ -258,6 +321,7 @@ fn tokens<'a>(
                     }
                 }
                 at += end + 1;
+                quoted = at;
                 if quote == b'"' {
                     let text = String::from_utf8_lossy(&text).into_owned();
                     match out.last_mut().map(|last| &mut last.kind) {
@@ -276,11 +340,32 @@ fn tokens<'a>(
             }
             [byte, ..] if byte.is_ascii_digit() => {
                 let mut end = 1;
-                while rest
-                    .get(end)
-                    .is_some_and(|byte| is_letter(*byte) || matches!(byte, b'.' | b'\''))
-                {
+                let mut has_power = false;
+                while let Some(byte) = rest.get(end) {
+                    let is_next = |is: fn(u8) -> bool| rest.get(end + 1).is_some_and(|n| is(*n));
+                    match byte {
+                        // `1e+5`, and with it whatever is right behind.
+                        // Not in `1'e+5`.
+                        b'+' | b'-' if end > 1 && rest[end - 2] == b'\'' => break,
+                        b'+' | b'-' if matches!(rest[end - 1], b'e' | b'E') => {}
+                        b'+' | b'-' if matches!(rest[end - 1], b'p' | b'P') => has_power = true,
+                        b'\'' if is_next(|n| n.is_ascii_alphanumeric() || n == b'_') => {
+                            seen.separators = true;
+                            if !knows.separators {
+                                break;
+                            }
+                            // What is behind it doesn't end the number.
+                            end += 1;
+                        }
+                        b'.' => {}
+                        byte if is_letter(*byte) => {}
+                        _ => break,
+                    }
                     end += 1;
+                }
+                // Before C++17, `0x1p` ends at its sign, and `R"(a)"` can follow.
+                if has_power && rest[end - 1] == b'R' && rest.get(end) == Some(&b'"') {
+                    reasons.insert(QUOTES);
                 }
                 if let Some(number) = number(&rest[..end]) {
                     push(Number(number));
@@ -293,12 +378,22 @@ fn tokens<'a>(
                     end += 1;
                 }
                 let word = &source[at..at + end];
+                // C++ takes the `R` in `'a'R"(b)"` for a part of what is before it.
+                let is_glued = quoted == at;
                 at += end;
+                if matches!(word, "__has_include" | "__has_include_next" | "__has_embed")
+                    && !reasons.contains(QUOTES)
+                    && has_comment_in_name(&bytes[at..])
+                {
+                    reasons.insert(QUOTES);
+                }
                 let is_raw = matches!(word, "R" | "LR" | "uR" | "UR" | "u8R");
-                if is_raw && bytes.get(at) == Some(&b'"') {
+                let is_raw = is_raw && bytes.get(at) == Some(&b'"');
+                seen.raw |= is_raw;
+                if is_raw && knows.raw {
                     // R"mark(text)mark"
-                    if is_c {
-                        reasons.insert(RAW);
+                    if is_glued {
+                        reasons.insert(QUOTES);
                     }
                     let open = source[at..].find('(').filter(|open| *open < 20)?;
                     let end = format!("){}\"", &source[at + 1..at + open]);
@@ -306,6 +401,7 @@ fn tokens<'a>(
                     let inside = &inside[..inside.find(&end)?];
                     line += inside.matches('\n').count() as u32;
                     at += open + 1 + inside.len() + end.len();
+                    quoted = at;
                     // Compilers leave these as they are, so it can end elsewhere.
                     if breaks.peek().is_some_and(|one| **one <= at) {
                         reasons.insert(RAW_BREAKS);
@@ -367,6 +463,15 @@ struct Inside {
 }
 type Around = Option<Rc<Inside>>;
 
+impl Drop for Inside {
+    fn drop(&mut self) {
+        let mut outer = self.outer.take();
+        while let Some(mut inside) = outer.and_then(Rc::into_inner) {
+            outer = inside.outer.take();
+        }
+    }
+}
+
 fn braces(around: &Around) -> usize {
     around.as_ref().map_or(0, |inside| inside.braces)
 }
@@ -399,19 +504,80 @@ type Values<'a> = HashMap<&'a str, Vec<&'a [Token<'a>]>>;
 pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Look {
     let bytes = ended(file.bytes);
     let (source, breaks) = joined(String::from_utf8_lossy(&bytes));
-    let name = file.name().to_ascii_lowercase();
-    let is_c = name.ends_with(".c") || name.ends_with(".m");
-    let mut reasons = BTreeSet::new();
+    let mut seen = Dialect::default();
+    let first = read_as(into, file, &source, &breaks, NEWEST, &mut seen);
+    let (mut reasons, whole) = first.ok_or(DAMAGED)?;
     if source.contains("??/") {
         reasons.insert(TRIGRAPHS);
     }
-    let all = tokens(&source, &breaks, is_c, &mut reasons).ok_or(DAMAGED)?;
+    // Other compilers can see code where this one saw text. That only matters if there
+    // is more to show in it.
+    for (raw, separators) in [(true, false), (false, true), (false, false)] {
+        if whole.is_none() || !(raw || seen.raw) || !(separators || seen.separators) {
+            continue;
+        }
+        let knows = Dialect { raw, separators };
+        let mut other = into.empty();
+        let same = source.len() <= MAX_AGAIN
+            && read_as(&mut other, file, &source, &breaks, knows, &mut seen).is_some_and(
+                |(others, whole)| {
+                    whole.is_some()
+                        && others.is_subset(&reasons)
+                        && into.has_all_of(&other)
+                        && into
+                            .native
+                            .source
+                            .same_file(&other.native.source, file.path)
+                },
+            );
+        if !same {
+            reasons.extend((!raw).then_some(RAW));
+            reasons.extend((!separators).then_some(QUOTES));
+        }
+    }
+    for reason in reasons {
+        into.missed(file.path, reason);
+    }
+    whole.ok_or(crate::SPENT.into())
+}
+
+/// What one kind of compiler sees: why that isn't all, and `None` if it takes too much
+/// work. `None` for both if the source ends in the middle.
+fn read_as(
+    into: &mut Cryptography,
+    file: &File,
+    source: &str,
+    breaks: &[usize],
+    knows: Dialect,
+    seen: &mut Dialect,
+) -> Option<(BTreeSet<&'static str>, Option<()>)> {
+    let mut reasons = BTreeSet::new();
+    let all = tokens(source, breaks, knows, seen, &mut reasons)?;
+    if file.budget.spend(all.len()).is_none() {
+        return Some((reasons, None));
+    }
+    let Some(headers) = headers::collect(into, file, &all) else {
+        return Some((reasons, None));
+    };
+    let values = values(&all);
+    let Some((local, changed)) = system_bindings(&all, &values, into, file) else {
+        return Some((reasons, None));
+    };
     let mut reader = Reader {
         into,
         file,
-        values: values(&all),
+        source,
+        values,
         all: &all,
-        nettle: source.contains("<nettle/"),
+        // The second is a header of Nettle's own, for those who name its folder elsewhere.
+        nettle: source.contains("<nettle/") || source.contains("\"dsa-compat.h\""),
+        headers,
+        local,
+        changed,
+        cpp_depth: 0,
+        cpp_imports: Vec::new(),
+        openssl: false,
+        version_line: None,
         reasons,
         ends: None,
         comparisons: None,
@@ -419,7 +585,10 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
         is_unclear: false,
         in_names: false,
     };
-    let whole = reader.go().filter(|()| all.len() < MAX_TOKENS);
+    let whole = reader
+        .go()
+        .and_then(|()| linux_kernel::read(reader.into, file, &all))
+        .filter(|()| all.len() < MAX_TOKENS);
     let (reasons, chooses) = (reader.reasons, reader.chooses);
     tables(into, file, &all);
     if chooses {
@@ -436,10 +605,26 @@ pub(in super::super) fn read(into: &mut Cryptography, file: &File) -> crate::Loo
             }
         }
     }
-    for reason in reasons {
-        into.missed(file.path, reason);
+    Some((reasons, whole))
+}
+
+fn openssl_header(tokens: &[Token]) -> bool {
+    if matches!(tokens.first().map(|token| &token.kind), Some(Text(path)) if matches!(path.as_str(), "openssl/evp.h" | "openssl/ssl.h"))
+    {
+        return true;
     }
-    whole.ok_or(crate::SPENT.into())
+    ["evp", "ssl"].into_iter().any(|header| {
+        tokens.iter().take(8).map(|token| &token.kind).eq([
+            &Sign(b'<'),
+            &Word("openssl"),
+            &Sign(b'/'),
+            &Word(header),
+            &Sign(b'.'),
+            &Word("h"),
+            &Sign(b'>'),
+            &End,
+        ])
+    })
 }
 
 fn place(
@@ -489,9 +674,28 @@ fn values<'a>(all: &'a [Token<'a>]) -> Values<'a> {
             _ => continue,
         };
         let length = all[start..].iter().take(16).position(ends);
-        let Some(length) = length.filter(|length| *length > 0) else {
+        let Some(mut length) = length.filter(|length| *length > 0) else {
             continue;
         };
+        if let Some(Token {
+            kind: Word(chooser),
+            ..
+        }) = all.get(start)
+        {
+            if matches!(
+                system::tomcrypt(chooser),
+                Some(Meaning::Chooses(_, By::Descriptor(_) | By::RegistryName(_)))
+            ) && matches!(
+                all.get(start + length).map(|token| &token.kind),
+                Some(Sign(b')'))
+            ) {
+                length = if all.get(start + length + 1).is_none_or(ends) {
+                    length + 1
+                } else {
+                    0
+                };
+            }
+        }
         let known = found.entry(name).or_default();
         match known.len() {
             0..MAX_VALUES => known.push(&all[start..start + length]),
@@ -515,13 +719,88 @@ fn is_declared(all: &[Token], at: usize) -> bool {
     }
 }
 
+fn system_bindings<'a>(
+    all: &[Token<'a>],
+    values: &Values<'a>,
+    into: &mut Cryptography,
+    file: &File,
+) -> Option<(HashSet<&'a str>, HashSet<&'a str>)> {
+    let mut local = HashSet::new();
+    let mut changed = HashSet::new();
+    let kind = |at: usize| all.get(at).map(|token| &token.kind);
+    for (at, token) in all.iter().enumerate() {
+        let Word(word) = token.kind else { continue };
+        let before = |back| at.checked_sub(back).and_then(kind);
+        if word.ends_with("_desc")
+            && is_declared(all, at)
+            && matches!(kind(at + 1), Some(Sign(b'=' | b';' | b',' | b')' | b'[')))
+        {
+            local.insert(word);
+        }
+        if kind(at + 1) == Some(&Sign(b'('))
+            && is_declared(all, at)
+            && (matches!(function(word), Some(Meaning::Chooses(_, By::CryptSetting)))
+                || [
+                    system::Library::TomCrypt,
+                    system::Library::Ssh,
+                    system::Library::Gss,
+                ]
+                .into_iter()
+                .any(|library| library.resembles(word)))
+        {
+            let mut depth = 0;
+            for (offset, token) in all.iter().enumerate().skip(at + 1).take(96) {
+                file.budget.spend(1)?;
+                match token.kind {
+                    Sign(b'(') => depth += 1,
+                    Sign(b')') => {
+                        depth -= 1;
+                        if depth == 0 {
+                            let is_static = matches!(before(2), Some(Word("static")));
+                            let definition = kind(offset + 1) == Some(&Sign(b'{'));
+                            let declaration = kind(offset + 1) == Some(&Sign(b';'));
+                            if definition || is_static && declaration {
+                                local.insert(word);
+                            }
+                            if !is_static && (definition || declaration) {
+                                headers::declare(into, file, word)?;
+                            }
+                            break;
+                        }
+                    }
+                    Sign(b';' | b'{') => break,
+                    _ => {}
+                }
+            }
+        }
+        let prefix = before(1) == Some(&Sign(b'&'))
+            || matches!(before(1), Some(Sign(b'+' | b'-'))) && before(1) == before(2);
+        let suffix = matches!(
+            kind(at + 1),
+            Some(Sign(b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^'))
+        ) && (kind(at + 1) == kind(at + 2) || kind(at + 2) == Some(&Sign(b'=')));
+        if (prefix || suffix) && values.contains_key(word) {
+            changed.insert(word);
+        }
+    }
+    Some((local, changed))
+}
+
 struct Reader<'a, 'b> {
     into: &'b mut Cryptography,
     file: &'b File<'b>,
+    source: &'a str,
     all: &'a [Token<'a>],
     values: Values<'a>,
     /// Its headers give short names to its functions.
     nettle: bool,
+    headers: headers::Direct,
+    local: HashSet<&'a str>,
+    changed: HashSet<&'a str>,
+    cpp_depth: usize,
+    cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
+    openssl: bool,
+    version_line: Option<u32>,
     reasons: BTreeSet<&'static str>,
     /// Whether it connects to others and whether others connect to it, once that matters.
     ends: Option<(bool, bool)>,
@@ -552,6 +831,7 @@ impl<'a> Reader<'a, '_> {
                 Directive(word) => {
                     self.file.budget.spend(32)?;
                     match *word {
+                        "include" => self.openssl |= openssl_header(&self.all[at + 1..]),
                         "if" | "ifdef" | "ifndef" => {
                             let is_never = self.is_never(at);
                             sides.push(Sides {
@@ -616,6 +896,7 @@ impl<'a> Reader<'a, '_> {
                 Sign(b'{') => {
                     let depth = around.as_ref().map_or(0, |inside| inside.depth);
                     if depth >= MAX_SCOPES {
+                        self.reasons.insert(NESTING);
                         return None;
                     }
                     let function = around.as_ref().and_then(|inside| inside.function.clone());
@@ -643,11 +924,20 @@ impl<'a> Reader<'a, '_> {
                         scope,
                         outer: around,
                     }));
+                    self.cpp_depth = depth + 1;
                     (head, is_value) = (at + 1, false);
                 }
                 Sign(b'}') => {
                     matches &= around.is_some();
                     around = around.and_then(|inside| inside.outer.clone());
+                    self.cpp_depth = around.as_ref().map_or(0, |inside| inside.depth);
+                    while self
+                        .cpp_imports
+                        .last()
+                        .is_some_and(|(depth, ..)| *depth > self.cpp_depth)
+                    {
+                        self.cpp_imports.pop();
+                    }
                     (head, is_value) = (at + 1, false);
                 }
                 Sign(sign @ (b'(' | b')'))
@@ -1037,17 +1327,190 @@ impl<'a> Reader<'a, '_> {
             return Some(());
         };
         let next = self.all.get(at + 1).map(|token| &token.kind);
-        if next == Some(&Sign(b':')) {
-            match word {
-                "CryptoPP" => drop(self.reasons.insert(CRYPTOPP)),
-                "Botan" => drop(self.reasons.insert(BOTAN)),
-                _ => {}
+        let previous = |back| at.checked_sub(back).map(|index| &self.all[index].kind);
+        let qualified = next == Some(&Sign(b':'))
+            && self
+                .all
+                .get(at + 2)
+                .is_some_and(|token| token.kind == Sign(b':'));
+        let namespace = match word {
+            "CryptoPP" | "Botan" => Some(word),
+            _ if qualified => match self.values.get(word).map(Vec::as_slice) {
+                Some(
+                    [[Token {
+                        kind: Word(namespace @ ("CryptoPP" | "Botan")),
+                        ..
+                    }]],
+                ) => Some(*namespace),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
+            let uses_namespace =
+                previous(1) == Some(&Word("namespace")) && previous(2) == Some(&Word("using"));
+            let aliases_namespace =
+                previous(1) == Some(&Sign(b'=')) && previous(3) == Some(&Word("namespace"));
+            let uses_name = qualified && previous(1) == Some(&Word("using"));
+            if uses_namespace || uses_name {
+                let class = match self.all.get(at + 3).map(|token| &token.kind) {
+                    Some(Word(class)) if uses_name => Some(*class),
+                    _ => None,
+                };
+                let ends = at + if uses_name { 4 } else { 1 };
+                if (!uses_name || class.is_some())
+                    && self
+                        .all
+                        .get(ends)
+                        .is_some_and(|token| token.kind == Sign(b';'))
+                    && self.cpp_imports.len() < 32
+                {
+                    self.cpp_imports.push((self.cpp_depth, namespace, class));
+                    if uses_namespace {
+                        self.reasons.insert(if namespace == "CryptoPP" {
+                            system::CRYPTOPP
+                        } else {
+                            system::BOTAN
+                        });
+                    }
+                    return Some(());
+                }
+            }
+            if uses_namespace
+                || uses_name
+                || aliases_namespace
+                || previous(1) == Some(&Word("namespace"))
+                || qualified && previous(1) == Some(&Word("typedef"))
+            {
+                self.reasons.insert(if namespace == "CryptoPP" {
+                    system::CRYPTOPP
+                } else {
+                    system::BOTAN
+                });
+                return Some(());
+            }
+            if qualified && previous(1) != Some(&Word("namespace")) {
+                return self.cpp(at, at + 3, namespace, caller);
+            }
+        } else if !self.cpp_imports.is_empty()
+            && matches!(next, Some(Word(_) | Sign(b'{' | b'<' | b':')))
+            && !matches!(
+                previous(1),
+                Some(Sign(b':' | b'.') | Word("using" | "class" | "struct"))
+            )
+        {
+            self.file.budget.spend(self.cpp_imports.len())?;
+            let mut candidates =
+                self.cpp_imports
+                    .iter()
+                    .rev()
+                    .filter_map(|&(_, namespace, class)| {
+                        (class == Some(word)
+                            || class.is_none() && system::cpp_class(namespace, word))
+                        .then_some(namespace)
+                    });
+            if let Some(namespace) = candidates.next() {
+                if candidates.any(|other| other != namespace) {
+                    self.reasons.insert(system::CRYPTOPP);
+                } else {
+                    return self.cpp(at, at, namespace, caller);
+                }
             }
         }
         if !runs {
             return Some(());
         }
         let is_call = next == Some(&Sign(b'('));
+        let member = previous(1) == Some(&Sign(b'.'))
+            || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
+        let plain = !member && !matches!(previous(1), Some(Sign(b':')));
+        let open = if is_call {
+            Some(at + 1)
+        } else if member
+            && next == Some(&Sign(b')'))
+            && self
+                .all
+                .get(at + 2)
+                .is_some_and(|token| token.kind == Sign(b'('))
+        {
+            Some(at + 2)
+        } else {
+            None
+        };
+        use system::Library::{Gss, Nss, Softoken, Ssh, TomCrypt, Xcrypt};
+        if open.is_some() && Softoken.resembles(word) && (plain || member) {
+            let known = system::softoken(word);
+            let without_header = plain && known.is_some();
+            let meaning = known.unwrap_or(Meaning::Unread(Softoken.unread()));
+            return self.with_header(at, open, caller, meaning, Softoken, without_header);
+        }
+        if is_call {
+            if let Some(library) = [Ssh, Gss]
+                .into_iter()
+                .find(|library| library.resembles(word))
+            {
+                if !plain || self.local.contains(word) {
+                    return Some(());
+                }
+                return self.with_header(
+                    at,
+                    open,
+                    caller,
+                    Meaning::Unread(library.unread()),
+                    library,
+                    library.exported(word),
+                );
+            }
+        }
+        let desc = word.ends_with("_desc")
+            && (previous(1) == Some(&Sign(b'&')) || next == Some(&Sign(b'.')))
+            && previous(1) != Some(&Sign(b'.'));
+        if (is_call || desc)
+            && !self.local.contains(word)
+            && !matches!(previous(1), Some(Sign(b'.' | b':' | b'>')))
+        {
+            let nettle = self.nettle && function(&format!("nettle_{word}")).is_some();
+            let tomcrypt = (function(word).is_none() && (!nettle || self.headers.has(TomCrypt)))
+                .then(|| {
+                    if desc {
+                        self.descriptor(word)
+                            .and_then(system::tomcrypt)
+                            .or_else(|| {
+                                system::tomcrypt(word).map(|_| Meaning::Unread(system::TOMCRYPT))
+                            })
+                    } else {
+                        system::tomcrypt(word).or_else(|| {
+                            TomCrypt
+                                .exported(word)
+                                .then_some(Meaning::Unread(TomCrypt.unread()))
+                        })
+                    }
+                })
+                .flatten();
+            if let Some(meaning) = tomcrypt {
+                return self.with_header(
+                    at,
+                    open,
+                    caller,
+                    meaning,
+                    TomCrypt,
+                    TomCrypt.exported(word),
+                );
+            }
+            if self.headers.has(Xcrypt)
+                && matches!(word, "setkey" | "setkey_r" | "encrypt" | "encrypt_r")
+            {
+                let one = named("DES")?;
+                return self.with_header(
+                    at,
+                    open,
+                    caller,
+                    Meaning::Uses(vec![(one, None)]),
+                    Xcrypt,
+                    false,
+                );
+            }
+        }
         if let Some((argument, checks)) = unchecked(word) {
             // `VerifySsl{false}`, `&QNetworkReply::ignoreSslErrors`
             if is_call
@@ -1096,29 +1559,168 @@ impl<'a> Reader<'a, '_> {
             return self.curl(at, caller);
         }
         if sets_version(word) {
-            for value in self.argument(at + 1, 1)? {
+            let values = self.argument(at + 1, 1)?;
+            let bound = match word {
+                "SSL_set_min_proto_version" | "SSL_CTX_set_min_proto_version" => Some(true),
+                "SSL_set_max_proto_version" | "SSL_CTX_set_max_proto_version" => Some(false),
+                _ => None,
+            }
+            .filter(|_| is_call && self.openssl && plain && !self.local.contains(word));
+            let mut occurrence = place(word);
+            if bound.is_some() && self.version_line.replace(line) == Some(line) {
+                let offset = word.as_ptr().addr() - self.source.as_ptr().addr();
+                occurrence.symbol.push_str(&format!(" (byte {offset})"));
+            }
+            let single = values.len() == 1 && self.is_one(at + 1, 1)?;
+            let mut known = false;
+            for value in values {
                 let version = match value {
                     Value::Name(name) => version(name),
                     Value::Number(number) => super::names::version(number),
                     Value::Text(_) | Value::Or => None,
                 };
                 if let Some(version) = version {
-                    let finding = self.into.found(tls(), None, place(word));
+                    let facts = bound
+                        .filter(|_| single)
+                        .map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
+                    known |= facts != TlsVersions::Unseen;
+                    let finding = self.into.found_versions(occurrence.clone(), facts);
                     finding.versions.insert(version);
                 }
             }
+            if bound.is_some() && !known {
+                self.into.found(tls(), None, occurrence);
+                self.reasons
+                    .insert("sets a TLS version that could not be read");
+            }
             return Some(());
         }
-        let meaning = match (function(word), self.nettle) {
-            (None, true) => function(&format!("nettle_{word}")),
+        let known = function(word);
+        if is_call
+            && self.openssl
+            && plain
+            && !self.local.contains(word)
+            && matches!(
+                word,
+                "EVP_DigestSignInit"
+                    | "EVP_DigestSignInit_ex"
+                    | "EVP_DigestVerifyInit"
+                    | "EVP_DigestVerifyInit_ex"
+            )
+        {
+            let written = self.written(at + 1, 2)?;
+            let digest = match written {
+                [Token {
+                    kind: Text(name), ..
+                }]
+                | [Token {
+                    kind: Word("EVP_get_digestbyname"),
+                    ..
+                }, Token {
+                    kind: Sign(b'('), ..
+                }, Token {
+                    kind: Text(name), ..
+                }, Token {
+                    kind: Sign(b')'), ..
+                }] => {
+                    let name = name.to_ascii_uppercase();
+                    hash(name.strip_prefix("RSA-").unwrap_or(&name))
+                }
+                [Token {
+                    kind: Word(name), ..
+                }, Token {
+                    kind: Sign(b'('), ..
+                }, Token {
+                    kind: Sign(b')'), ..
+                }] if !self.local.contains(name) => match function(name) {
+                    Some(Meaning::Uses(algorithms)) => algorithms
+                        .into_iter()
+                        .map(|(algorithm, _)| algorithm)
+                        .find(|algorithm| algorithm.primitive == Some("hash")),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(digest) = digest {
+                let key_index = if word.ends_with("_ex") { 5 } else { 4 };
+                let key = self.written(at + 1, key_index)?;
+                self.file.budget.spend(key.len())?;
+                let asymmetric = match key {
+                    [Token {
+                        kind: Word(make), ..
+                    }, Token {
+                        kind: Sign(b'('), ..
+                    }, ..]
+                        if !self.local.contains(make)
+                            && behind(key, 1) == key.len()
+                            && key.last().is_some_and(|token| token.kind == Sign(b')')) =>
+                    {
+                        match *make {
+                            "EVP_RSA_gen" | "EVP_EC_gen" => true,
+                            "EVP_PKEY_Q_keygen" => matches!(
+                                self.written_in(key, 1, 2)?,
+                                [Token {
+                                    kind: Text(name),
+                                    ..
+                                }] if matches!(name.as_str(), "RSA" | "EC")
+                            ),
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                let digest = if asymmetric {
+                    digest.for_signature()
+                } else {
+                    digest
+                };
+                self.into.found(digest, None, place(word));
+            }
+            // The key and the signature scheme can still be elsewhere.
+        }
+        if is_call && matches!(known, Some(Meaning::Unread(why)) if why == Nss.unread()) {
+            return self.with_header(at, open, caller, Meaning::Unread(Nss.unread()), Nss, true);
+        }
+        if is_call && known.is_none() && plain {
+            for library in [Nss, Xcrypt] {
+                if library.resembles(word) && !library.harmless(word) {
+                    return self.with_header(
+                        at,
+                        open,
+                        caller,
+                        Meaning::Unread(library.unread()),
+                        library,
+                        false,
+                    );
+                }
+            }
+        }
+        if matches!(known, Some(Meaning::Chooses(_, By::CryptSetting))) && self.local.contains(word)
+        {
+            return Some(());
+        }
+        let meaning = match (known, self.nettle) {
             // A macro in the headers of OpenSSL.
             (None, _) if word == RSA_GEN => Some(Meaning::Chooses(0, By::Bits("RSA"))),
+            (None, true) => function(&format!("nettle_{word}")),
             (known, _) => known,
         };
         match meaning {
             Some(Meaning::Uses(all)) => {
+                let qualified = at > 0 && matches!(self.all[at - 1].kind, Sign(b'.' | b'>'));
+                let work =
+                    if is_call && self.openssl && !qualified && !self.values.contains_key(word) {
+                        self.password_work(word, at + 1)?
+                    } else {
+                        Box::default()
+                    };
                 for (algorithm, function) in all {
-                    self.into.found(algorithm, function, place(word));
+                    if matches!(algorithm.name, "PBKDF2" | "scrypt") {
+                        self.into
+                            .found_with_work(algorithm, function, place(word), work.clone());
+                    } else {
+                        self.into.found(algorithm, function, place(word));
+                    }
                 }
             }
             Some(Meaning::Tls(version)) => {
@@ -1143,6 +1745,17 @@ impl<'a> Reader<'a, '_> {
             }
             Some(Meaning::Unread(what)) => drop(self.reasons.insert(what)),
             Some(Meaning::Later) => drop(self.reasons.insert(LATER)),
+            Some(Meaning::Chooses(argument, by)) if is_call && by.is_system() => {
+                let (open, at) = (at + 1, usize::from(argument));
+                let written = self.written(open, at)?;
+                let all = self.system_argument(written, by, 0)?;
+                if all.is_empty() {
+                    self.reasons.insert(system::selection_unread(by));
+                }
+                for (algorithm, operation) in all {
+                    self.into.found(algorithm, operation, place(word));
+                }
+            }
             Some(Meaning::Chooses(argument, by)) if is_call => {
                 let (argument, by) = match by {
                     By::NameAndMore => {
@@ -1182,10 +1795,260 @@ impl<'a> Reader<'a, '_> {
                     self.into.found(algorithm, function, place(word));
                 }
             }
-            Some(Meaning::Chooses(..)) => drop(self.reasons.insert(LATER)),
+            Some(Meaning::Chooses(_, by)) => {
+                self.reasons.insert(system::selection_unread(by));
+            }
             Some(Meaning::Control) | None => {}
         }
         Some(())
+    }
+
+    fn with_header(
+        &mut self,
+        at: usize,
+        open: Option<usize>,
+        caller: Option<&str>,
+        meaning: Meaning,
+        library: system::Library,
+        without_header: bool,
+    ) -> Option<()> {
+        let (all, note) = match meaning {
+            Meaning::Uses(all) => (all, None),
+            Meaning::Chooses(argument, by) if open.is_some() => {
+                let written = self.written(open?, usize::from(argument))?;
+                let all = self.system_argument(written, by, 0)?;
+                let note = all.is_empty().then_some(system::selection_unread(by));
+                (all, note)
+            }
+            Meaning::Unread(why) => (Vec::new(), Some(why)),
+            _ => (Vec::new(), Some(LATER)),
+        };
+        if all.is_empty() && note.is_none() {
+            return Some(());
+        }
+        let Word(word) = self.all[at].kind else {
+            return Some(());
+        };
+        let place = place(
+            self.file,
+            Evidence::Source,
+            self.all[at].line,
+            &super::super::name(word),
+            caller,
+        );
+        let pending = headers::Pending {
+            place,
+            all,
+            note,
+            library,
+            without_header,
+        };
+        if self.headers.has(library) && !library.project_names() {
+            pending.tell(self.into);
+            Some(())
+        } else {
+            headers::offer(self.into, self.file, pending)
+        }
+    }
+
+    fn cpp(
+        &mut self,
+        at: usize,
+        mut class_at: usize,
+        namespace: &str,
+        caller: Option<&str>,
+    ) -> Option<()> {
+        let unread = if namespace == "CryptoPP" {
+            system::CRYPTOPP
+        } else {
+            system::BOTAN
+        };
+        let kind = |at: usize| self.all.get(at).map(|token| &token.kind);
+        let word = |at: usize| match kind(at) {
+            Some(Word(word)) => Some(*word),
+            _ => None,
+        };
+        let qualified =
+            |at: usize| kind(at) == Some(&Sign(b':')) && kind(at + 1) == Some(&Sign(b':'));
+        if namespace == "CryptoPP"
+            && matches!(word(class_at), Some("Weak" | "Weak1"))
+            && qualified(class_at + 1)
+        {
+            class_at += 3;
+        }
+        let class = word(class_at).unwrap_or("");
+        let method = qualified(class_at + 1)
+            .then(|| word(class_at + 3))
+            .flatten();
+        let open = class_at + if method.is_some() { 4 } else { 1 };
+        let template = class_at + 2;
+        let inner = if kind(class_at + 1) == Some(&Sign(b'<')) {
+            match word(template) {
+                Some(owner) if owner == namespace && qualified(template + 1) => word(template + 3),
+                // A user-defined type could happen to have the same name.
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let meaning = system::cpp(namespace, class, method, inner);
+        let place = || {
+            place(
+                self.file,
+                Evidence::Source,
+                self.all[at].line,
+                &super::super::name(&format!("{namespace}::{class}")),
+                caller,
+            )
+        };
+        match meaning {
+            Some(Meaning::Uses(all)) => {
+                for (algorithm, operation) in all {
+                    self.into.found(algorithm, operation, place());
+                }
+            }
+            Some(Meaning::Chooses(argument, by)) if kind(open) == Some(&Sign(b'(')) => {
+                let written = self.written(open, usize::from(argument))?;
+                let all = self.system_argument(written, by, 0)?;
+                if all.is_empty() {
+                    self.reasons.insert(LATER);
+                }
+                for (algorithm, operation) in all {
+                    self.into.found(algorithm, operation, place());
+                }
+            }
+            Some(Meaning::Unread(why)) => drop(self.reasons.insert(why)),
+            _ => drop(self.reasons.insert(unread)),
+        }
+        Some(())
+    }
+
+    fn system_argument(&self, written: &[Token<'a>], by: By, depth: usize) -> Option<Vec<Known>> {
+        use By::{Descriptor, Index, RegistryName};
+        self.file.budget.spend(written.len() + 1)?;
+        let [first, rest @ ..] = written else {
+            return Some(Vec::new());
+        };
+        match (&first.kind, rest, by) {
+            (Word(word), [], Index(..)) if self.changed.contains(word) => Some(Vec::new()),
+            (Word(word), [], _) if depth < MAX_DEPTH && self.values.contains_key(word) => {
+                let Some([given]) = self.values.get(word).map(Vec::as_slice) else {
+                    return Some(Vec::new());
+                };
+                self.system_argument(given, by, depth + 1)
+            }
+            (
+                Sign(b'&'),
+                [Token {
+                    kind: Word(name), ..
+                }],
+                Descriptor(registry),
+            ) => Some(
+                self.descriptor(name)
+                    .map(|name| registry.descriptor(name))
+                    .unwrap_or_default(),
+            ),
+            (
+                Word(chooser),
+                [Token {
+                    kind: Sign(b'('), ..
+                }, inside @ .., Token {
+                    kind: Sign(b')'), ..
+                }],
+                Index(registry, mode),
+            ) => {
+                let selection = if *chooser == registry.register() {
+                    Descriptor(registry)
+                } else if *chooser == registry.find() {
+                    RegistryName(registry)
+                } else {
+                    return Some(Vec::new());
+                };
+                let all = self.system_argument(inside, selection, depth + 1)?;
+                Some(system::index_mode(all, mode))
+            }
+            (Text(text), [], _) => Some(chosen(&Value::Text(text), by)),
+            (Number(number), [], _) => Some(
+                i64::try_from(*number)
+                    .map(|number| chosen(&Value::Number(number), by))
+                    .unwrap_or_default(),
+            ),
+            (Word(word), [], _) => Some(chosen(&Value::Name(word), by)),
+            _ => Some(Vec::new()),
+        }
+    }
+
+    fn descriptor(&self, mut name: &'a str) -> Option<&'a str> {
+        for _ in 0..MAX_DEPTH {
+            if self.local.contains(name) {
+                return None;
+            }
+            let Some(given) = self.values.get(name) else {
+                return Some(name);
+            };
+            let [given] = given.as_slice() else {
+                return None;
+            };
+            let [Token {
+                kind: Word(alias), ..
+            }] = *given
+            else {
+                return None;
+            };
+            name = alias;
+        }
+        None
+    }
+
+    fn password_work(&self, word: &str, open: usize) -> Option<WorkParameters> {
+        let wanted: &[(&str, usize)] = match word {
+            "PKCS5_PBKDF2_HMAC" | "PKCS5_PBKDF2_HMAC_SHA1" => &[("iterations", 4)],
+            "EVP_PBE_scrypt" => &[("n", 4), ("r", 5), ("p", 6)],
+            _ => &[],
+        };
+        wanted
+            .iter()
+            .map(|&(name, argument)| {
+                let tokens = self.written(open, argument)?;
+                let work = self.work_expression(tokens, MAX_DEPTH)?;
+                Some((name, work.map_or(WorkValue::AtRuntime, WorkValue::Number)))
+            })
+            .collect()
+    }
+
+    fn work_expression(&self, mut tokens: &[Token], depth: usize) -> Option<Option<u64>> {
+        self.file.budget.spend(tokens.len() + 1)?;
+        while let [Token {
+            kind: Sign(b'('), ..
+        }, inner @ .., Token {
+            kind: Sign(b')'), ..
+        }] = tokens
+        {
+            tokens = inner;
+        }
+        let value = |index: usize| match tokens.get(index)?.kind {
+            Number(value) => Some(value),
+            _ => None,
+        };
+        Some(match tokens {
+            [Token {
+                kind: Word(word), ..
+            }] if depth > 0 => match self.values.get(word).map(Vec::as_slice) {
+                Some([given]) => return self.work_expression(given, depth - 1),
+                _ => None,
+            },
+            [_] => value(0),
+            [_, Token {
+                kind: Sign(b'<'), ..
+            }, Token {
+                kind: Sign(b'<'), ..
+            }, _] => value(0).zip(value(3)).and_then(|(left, right)| {
+                let bits = u32::try_from(right).ok().filter(|&bits| bits < 31)?;
+                left.checked_mul(1 << bits)
+                    .filter(|&shifted| shifted <= i32::MAX as u64)
+            }),
+            _ => None,
+        })
     }
 
     /// What libcurl is told, which brings TLS by itself.
@@ -1380,9 +2243,18 @@ impl<'a> Reader<'a, '_> {
 
     /// An argument as it is written, or nothing if a statement ends in it.
     fn written(&self, open: usize, wanted: usize) -> Option<&'a [Token<'a>]> {
+        self.written_in(self.all, open, wanted)
+    }
+
+    fn written_in(
+        &self,
+        all: &'a [Token<'a>],
+        open: usize,
+        wanted: usize,
+    ) -> Option<&'a [Token<'a>]> {
         let (mut depth, mut index, mut start) = (0_usize, 0, open + 1);
-        let mut end = self.all.len();
-        for (at, token) in self.all.iter().enumerate().skip(open) {
+        let mut end = all.len();
+        for (at, token) in all.iter().enumerate().skip(open) {
             self.file.budget.spend(8)?;
             match token.kind {
                 Sign(b'(' | b'[' | b'{') => depth += 1,
@@ -1402,7 +2274,7 @@ impl<'a> Reader<'a, '_> {
                 _ => {}
             }
         }
-        Some(self.all.get(start..end).unwrap_or_default())
+        Some(all.get(start..end).unwrap_or_default())
     }
 
     fn is_single(&self, mut tokens: &[Token], depth: usize) -> Option<bool> {
@@ -1569,6 +2441,7 @@ fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<
         !is_sign && !STATEMENTS.contains(&word) && !defined.contains(word)
     };
     let mut is_own = false;
+    // `other > name;` can be a function that changes it.
     let mut is_hidden = false;
     // Where the names with `::` between them start that this word is the last of.
     let mut start = 0;
@@ -1594,6 +2467,8 @@ fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<
                 (_, Some(Sign(b'='))) => true,
                 // `auto (name)(int)` is a function too.
                 (Some(Sign(b'(')), Some(Sign(b')'))) => true,
+                // `decltype(auto) name(int)`
+                (Some(Sign(b')' | b']')), Some(Sign(b'('))) => true,
                 (Some(Word("using")), _) => false,
                 (Some(Word(word)), _) => !STATEMENTS.contains(word) && !STORAGE.contains(word),
                 (before, _) => {
@@ -1603,6 +2478,8 @@ fn comparisons<'a>(all: &'a [Token<'a>], budget: &Budget) -> Option<Comparisons<
         } else if word == SETS {
             // One of its own can change what it is given.
             is_hidden |= before(at) != Some(&Sign(b'.')) && !(at > 0 && is_arrow(at - 1));
+        } else if word == "operator" {
+            is_hidden |= kind(at + 1) == Some(&Sign(b'>'));
         } else if is_set(at) {
             variables.entry(word).or_default();
         }
@@ -1889,6 +2766,11 @@ fn chosen(value: &Value, by: By) -> Vec<Known> {
     match (value, by) {
         (Value::Text(text), By::Name | By::NameAndMore) => spelled(text),
         (Value::Text(text), By::WideName) => windows(text),
+        (Value::Text(text), By::BotanName | By::BotanCppName) => system::botan_name(text),
+        (Value::Text(text), By::CryptSetting) => system::crypt_setting(text),
+        (Value::Text(text), By::RegistryName(registry)) => registry.algorithm(text),
+        (Value::Name(name), By::Nss(table)) => system::nss_name(table, name),
+        (Value::Number(number), By::Nss(table)) => system::nss_number(table, *number),
         (Value::Text(text), By::Curve) => on_curve(text).into_iter().collect(),
         (Value::Number(bits), By::Bits(name)) => {
             let bits = i32::try_from(*bits).ok().and_then(size);
@@ -1901,7 +2783,7 @@ fn chosen(value: &Value, by: By) -> Vec<Known> {
             let known = row.and_then(|(_, name)| sized(name));
             known.map(|one| (one, None)).into_iter().collect()
         }
-        (Value::Name(name), _) => constant(name),
+        (Value::Name(name), by) if !by.is_system() => constant(name),
         _ => Vec::new(),
     }
 }

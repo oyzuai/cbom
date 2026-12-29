@@ -91,6 +91,8 @@ pub fn attached(bytes: &[u8], has_files: bool, out: &mut dyn Out) {
 }
 
 const MAX_RESOURCES: usize = 1 << 16;
+/// What it costs to look at one of them.
+const ENTRY: usize = 256;
 
 /// Where something is, and where it ends.
 type Place = (usize, usize);
@@ -298,6 +300,10 @@ impl<'a> Program<'a> {
             let count = usize::from(u16_at(folder, 12)) + usize::from(u16_at(folder, 14));
             let entries = folder.get(16..).unwrap_or_default().as_chunks::<8>().0;
             for entry in entries.iter().take(count) {
+                // Each can have a long name, and be in the last of many sections.
+                if out.pay(ENTRY + self.sections.len()).is_err() {
+                    return opened;
+                }
                 left -= 1;
                 if left == 0 {
                     out.missed("(resources)", "are more than are looked at");

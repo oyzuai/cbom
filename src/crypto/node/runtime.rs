@@ -12,7 +12,9 @@ use serde_json::Value;
 use std::{collections::BTreeMap, fmt, sync::LazyLock};
 
 /// `24.5.0`
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub(in crate::crypto) struct Version([u32; 3]);
 
 impl Version {
@@ -32,6 +34,9 @@ impl fmt::Display for Version {
 
 /// Each Node.js that is there, and where.
 pub(in crate::crypto) type Runtimes = BTreeMap<Version, String>;
+
+/// There are few in any artifact, and each is looked at again in the end.
+pub(in crate::crypto) const MOST: usize = 100;
 
 static OFFERS: LazyLock<Offers<Version>> = LazyLock::new(|| {
     static KNOWLEDGE: LazyLock<Value> =
@@ -59,11 +64,6 @@ fn version(program: &[u8]) -> Option<Version> {
 /// Whether a program is a Node.js, or has one in it, with OpenSSL built in. Where it
 /// takes the one of the system, that one decides what is offered.
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
-    /// There are few in any artifact, and each is looked at again in the end.
-    const MOST: usize = 100;
-    if into.nodes.len() >= MOST {
-        return;
-    }
     let Some(version) = version(file.bytes) else {
         return;
     };
@@ -72,8 +72,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) {
     // What has BoringSSL calls that `OpenSSL 1.1.1 (compatible; BoringSSL)`.
     let has_openssl = AhoCorasick::new([mark(&THREE), mark(&FOUR)]);
     if has_openssl.is_ok_and(|names| names.is_match(file.bytes)) {
-        let path = || file.path.to_owned();
-        into.nodes.entry(version).or_insert_with(path);
+        if into.nodes.len() < MOST || into.nodes.contains_key(&version) {
+            let path = || file.path.to_owned();
+            into.nodes.entry(version).or_insert_with(path);
+        } else {
+            into.missed(file.path, "is one Node.js more than are looked at");
+        }
     }
 }
 
@@ -100,7 +104,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
     let Some(finding) = into.findings.get_mut(&tls()) else {
         return;
     };
-    let mut paths = finding.places.all.keys().map(|place| &place.location);
+    let mut paths = finding.places.all.keys().map(|(place, _)| &place.location);
     let is_script = |path: &&String| SCRIPTS.iter().any(|end| path.ends_with(end));
     let Some(path) = paths.find(is_script).cloned() else {
         return;

@@ -3,7 +3,7 @@
 
 use super::{api, checks};
 use crate::Budget;
-use std::{collections::HashMap, rc::Rc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 /// Each token takes many times what the text of a short one does.
 const MAX_TOKENS: usize = 4 << 20;
@@ -47,7 +47,7 @@ words! {
     UNSAFE "unsafe" USING "using" VAR "var" VIRTUAL "virtual" VOID "void" VOLATILE "volatile"
     WHEN "when" WHERE "where" WHILE "while" WITH "with" YIELD "yield" BREAK "break"
     CONTINUE "continue" AND "and" OR "or" BY "by" JOIN "join" ORDERBY "orderby" GROUP "group"
-    INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove"
+    INTO "into" ON "on" EQUALS "equals" GET "get" SET "set" ADD "add" REMOVE "remove" RAISE "raise"
     BOOL "bool" STRING "string" INT "int" BYTE "byte" OBJECT "object" CHAR "char" INVOKE "Invoke"
     ALIAS "alias" EXTENSION "extension" ASSEMBLY "assembly" CTOR ".ctor"
     LONG "\0"
@@ -89,6 +89,7 @@ fn is_reserved(word: Word) -> bool {
             | SET
             | ADD
             | REMOVE
+            | RAISE
             | INVOKE
             | ALIAS
             | EXTENSION
@@ -109,8 +110,8 @@ pub(super) fn is_built_in(word: Word) -> bool {
 
 /// Every name and text once.
 pub(super) struct Words {
-    numbers: HashMap<Rc<str>, Word>,
-    texts: Vec<Rc<str>>,
+    numbers: HashMap<Arc<str>, Word>,
+    texts: Vec<Arc<str>>,
     /// Whether .NET has something for cryptography by this name.
     telling: Vec<bool>,
     pub kept: usize,
@@ -135,6 +136,10 @@ impl Default for Words {
 }
 
 impl Words {
+    pub fn is_pristine(&self) -> bool {
+        self.texts.len() == WORDS.len()
+    }
+
     pub fn number(&mut self, text: &str) -> Word {
         if let Some(number) = self.numbers.get(text) {
             return *number;
@@ -142,13 +147,17 @@ impl Words {
         let number = Word::try_from(self.texts.len()).expect("fewer names than fit in memory");
         self.kept += text.len() + 96;
         let trusts = checks::trusts(text);
-        let text: Rc<str> = text.into();
+        self.telling.push(Self::tells(text));
+        let text: Arc<str> = text.into();
         self.texts.push(text.clone());
-        self.telling
-            .push(api::is_telling(&text) || super::implements(&text).is_some() || trusts);
         self.trusts |= trusts;
         self.numbers.insert(text, number);
         number
+    }
+
+    /// Whether something by this name is of interest.
+    pub fn tells(text: &str) -> bool {
+        api::is_telling(text) || super::implements(text).is_some() || checks::trusts(text)
     }
 
     /// The number of a name that is known, without making it one.
@@ -160,7 +169,7 @@ impl Words {
         &self.texts[word as usize]
     }
 
-    pub fn shared(&self, word: Word) -> Rc<str> {
+    pub fn shared(&self, word: Word) -> Arc<str> {
         self.texts[word as usize].clone()
     }
 
@@ -271,12 +280,40 @@ pub(super) fn tokens(
         marks: Vec::new(),
         words,
     };
-    scanner.run(None, 0)?;
+    scanner.run(None, 0, None)?;
     let Scanner { out, marks, .. } = scanner;
     if marks.is_empty() {
         return Ok((out, None));
     }
     together(&out, &marks, words, budget)
+}
+
+/// Read Razor code up to its closing bracket. Literals and comments may contain
+/// that bracket, so use the same lexer as for a C# file.
+pub(super) fn fenced(
+    text: &str,
+    line: u32,
+    end: u8,
+    words: &mut Words,
+    budget: &Budget,
+) -> Result<(usize, Vec<Token>, Option<&'static str>), &'static str> {
+    let mut scanner = Scanner {
+        text,
+        bytes: text.as_bytes(),
+        at: 0,
+        line,
+        out: Vec::new(),
+        marks: Vec::new(),
+        words,
+    };
+    scanner.run(None, 0, Some((end, budget)))?;
+    let Scanner { at, out, marks, .. } = scanner;
+    let (out, left_out) = if marks.is_empty() {
+        (out, None)
+    } else {
+        together(&out, &marks, words, budget)?
+    };
+    Ok((at, out, left_out))
 }
 
 /// Leaves out what can't stand beside the other choices, all but the one that
@@ -408,13 +445,25 @@ impl<'a> Scanner<'a, '_> {
 
     /// Up to the end, or inside of a text up to as many brackets as end the
     /// code in it.
-    fn run(&mut self, inner: Option<usize>, depth: usize) -> Result<(), &'static str> {
+    fn run(
+        &mut self,
+        inner: Option<usize>,
+        depth: usize,
+        fence: Option<(u8, &Budget)>,
+    ) -> Result<(), &'static str> {
         if depth > MAX_INNER {
             return Err(NOT_WHOLE);
         }
         let mut open = 0_usize;
         let mut is_first = self.at == 0;
         while let Some(&byte) = self.bytes.get(self.at) {
+            if let Some((closing, budget)) = fence {
+                budget.spend(1).ok_or(crate::SPENT)?;
+                if open == 0 && byte == closing {
+                    self.at += 1;
+                    return Ok(());
+                }
+            }
             let line = self.line;
             match byte {
                 b'\n' => {
@@ -481,18 +530,24 @@ impl<'a> Scanner<'a, '_> {
                     let number = self.number();
                     self.push(number, line)?;
                 }
-                _ if is_word(byte) || byte == b'@' => {
+                _ if is_word(byte) || matches!(byte, b'@' | b'\\') => {
                     let is_plain = byte == b'@';
                     self.at += usize::from(is_plain);
                     let length = self.rest().iter().take_while(|b| is_word(**b)).count();
-                    let text = self.text.get(self.at..self.at + length);
-                    let text = text.filter(|text| !text.is_empty()).ok_or(NOT_WHOLE)?;
-                    let text = super::short(text);
+                    let text = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
+                    self.at += length;
+                    let mut text = Cow::Borrowed(text);
+                    if self.peek(0) == b'\\' || !text.is_ascii() {
+                        text = Cow::Owned(self.spelled(&text)?);
+                    }
+                    if text.is_empty() {
+                        return Err(NOT_WHOLE);
+                    }
+                    let text = super::short(&text);
                     let mut word = self.words.number(&text);
                     if is_plain && (word as usize) < WORDS.len() {
                         word = self.words.number(&format!("@{text}"));
                     }
-                    self.at += length;
                     self.push(What::Name(word), line)?;
                 }
                 _ => {
@@ -517,6 +572,7 @@ impl<'a> Scanner<'a, '_> {
         }
         match inner {
             Some(_) => Err(NOT_WHOLE),
+            None if fence.is_some() => Err(NOT_WHOLE),
             None => Ok(()),
         }
     }
@@ -670,7 +726,7 @@ impl<'a> Scanner<'a, '_> {
                     is_list = true;
                     from = value.len();
                     self.push(What::Sign(b','), self.line)?;
-                    self.run(Some(if raw.is_some() { holes } else { 1 }), depth + 1)?;
+                    self.run(Some(if raw.is_some() { holes } else { 1 }), depth + 1, None)?;
                 }
                 continue;
             }
@@ -733,6 +789,27 @@ impl<'a> Scanner<'a, '_> {
         self.push(What::Text(word), line)
     }
 
+    /// A name that goes on after `start`, as the compiler compares it: letters can
+    /// be written by their numbers, and those that only say how to join or break
+    /// text don't count.
+    fn spelled(&mut self, start: &str) -> Result<String, &'static str> {
+        let mut name = start.to_owned();
+        while self.peek(0) == b'\\' {
+            if !matches!(self.peek(1), b'u' | b'U') {
+                return Err(NOT_WHOLE);
+            }
+            let mut letter = String::new();
+            self.escape(&mut letter)?;
+            let length = self.rest().iter().take_while(|b| is_word(**b)).count();
+            let more = self.text.get(self.at..self.at + length).ok_or(NOT_WHOLE)?;
+            name.push_str(&letter);
+            name.push_str(more);
+            self.at += length;
+        }
+        name.retain(|c| !is_format(c));
+        Ok(name)
+    }
+
     fn escape(&mut self, value: &mut String) -> Result<(), &'static str> {
         let kind = self.peek(1);
         self.at += 2;
@@ -770,6 +847,14 @@ impl<'a> Scanner<'a, '_> {
 
 fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+/// The characters of Unicode's class for these (Cf) that text has in practice.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+        | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 
 fn memchr(byte: u8, bytes: &[u8]) -> Option<usize> {

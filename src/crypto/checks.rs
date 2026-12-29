@@ -5,10 +5,22 @@ pub(super) mod body;
 
 /// What the code or a setting shows. That nothing was seen doesn't say that the
 /// check is on.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+#[derive(
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Debug,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub(super) enum Checks {
     #[default]
     Unseen,
+    On,
     /// The certificate has to be a good one, but can be that of anyone.
     HostnameOff,
     Off,
@@ -18,6 +30,7 @@ impl Checks {
     pub(super) fn word(self) -> Option<&'static str> {
         match self {
             Self::Unseen => None,
+            Self::On => Some("on"),
             Self::HostnameOff => Some("hostname-off"),
             Self::Off => Some("off"),
         }

@@ -3,23 +3,29 @@
 use super::{
     super::{
         address::{Address, ADDRESS, HANDED},
-        algorithms::{curve, hash, hmac, named, size, ssh, tls, Algorithm},
+        algorithms::{
+            curve, hash, hmac, named, names_secret, size, ssh, test_name, tls, Algorithm, MT19937,
+        },
         checks::{Checks, ADDRESS_UNCHECKED, MAYBE},
         derivations,
         settings::{self, Place, Start},
-        shortened, Cryptography, Evidence, Occurrence, MAX_NAME,
+        shortened, Cryptography, Evidence, Occurrence, TlsVersions, WorkParameters, WorkValue,
+        MAX_NAME,
     },
     checks::{is_client, is_unchecked, Told},
     commands::{self, Settings, Takes},
     connections,
     derives::Derives,
-    flow::{is_table, Program, Term, Terms},
+    flow::{is_table, picks, random_call, takes_range, Program, Term, Terms},
     libraries::{self, Arg, Means},
-    module::{Asks, At, Module, Node, ScopeKind},
+    module::{Asks, At, Module, Node, ScopeKind, Set},
     parser::Pass,
 };
 use crate::Budget;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+#[path = "linux_kernel.rs"]
+mod linux_kernel;
 
 const CHOSEN: &str = "an algorithm is chosen when it runs";
 const RUNS: &str = "runs code that it puts together when it runs";
@@ -53,6 +59,7 @@ pub(super) struct Asker<'a, 'p> {
     derives: Derives,
     /// For the commands that are read.
     budget: Budget,
+    kernel_sockets: BTreeMap<(u32, u32), bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +91,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         in_library: false,
         derives: Derives::default(),
         budget: Budget::of(MAX_COMMANDS),
+        kernel_sockets: BTreeMap::new(),
     };
     for (number, module) in modules.iter().enumerate() {
         asker.module = number as u32;
@@ -97,7 +105,18 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
             asker.into.missed(&module.path, super::FULL);
         }
     }
+    asker.finish_kernel_sockets();
     asker.derived();
+    for (number, name) in std::mem::take(&mut asker.program.unclear) {
+        let module = &modules[number as usize];
+        if !module.light && !of_library[module.place as usize] {
+            let name = asker.program.names.text(name);
+            let reason = format!(
+                "imports {name}, and whether that is Python's own or the file here can't be told"
+            );
+            asker.into.missed(&module.path, reason);
+        }
+    }
     for ((kind, library), (path, names)) in std::mem::take(&mut asker.unknown) {
         let shown: Vec<_> = names.iter().take(MAX_SHOWN).cloned().collect();
         let more = match names.len().saturating_sub(MAX_SHOWN) {
@@ -118,6 +137,9 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
 /// How many of the names that aren't known are shown for each library.
 const MAX_SHOWN: usize = 8;
 
+/// How far apart the ends of a range are when anybody could try all of it.
+const FEW: i64 = 100;
+
 impl Asker<'_, '_> {
     fn here(&self) -> &Module {
         &self.program.modules[self.module as usize]
@@ -131,6 +153,7 @@ impl Asker<'_, '_> {
             self.missed(NAMES);
         }
         let evidence = self.unused();
+        self.named_generators(module);
         for (name, line, scope) in &module.constants {
             (self.line, self.scope) = (*line, *scope);
             if let Some(algorithm) = named(name) {
@@ -162,6 +185,7 @@ impl Asker<'_, '_> {
                 let symbol = name.to_owned();
                 self.checked(checks, &symbol, Evidence::Config);
             }
+            self.set_tls_version(set);
         }
         let mut paddings = Vec::new();
         for (number, call) in module.calls.iter().enumerate() {
@@ -217,6 +241,190 @@ impl Asker<'_, '_> {
                 }
             }
         }
+    }
+
+    fn set_tls_version(&mut self, set: &Set) {
+        let Some(name) = set.name.map(|name| self.program.names.text(name)) else {
+            return;
+        };
+        let minimum = match name {
+            "minimum_version" => true,
+            "maximum_version" => false,
+            _ => return,
+        };
+        let objects = self.program.terms(self.module, set.object);
+        let known = matches!(objects.as_slice(), [Term::Library { path, .. }] if matches!(
+            self.program.names.text(*path),
+            "ssl.SSLContext()" | "ssl.create_default_context()" | "ssl._create_unverified_context()"
+        ));
+        let values = self.program.terms(self.module, set.value);
+        if let [Term::Library { path, .. }] = values.as_slice() {
+            let path = self.program.names.text(*path);
+            if path.starts_with("ssl.TLSVersion.") {
+                if known {
+                    if let Some((Means::Tls(Some(version)), length)) = libraries::look_up(path) {
+                        if length == path.len() {
+                            let symbol = path.to_owned();
+                            let place = self.occurrence(&symbol, Evidence::OwnCall);
+                            self.into
+                                .found_versions(place, TlsVersions::bound(version, minimum))
+                                .versions
+                                .insert(version);
+                            return;
+                        }
+                    }
+                }
+                self.missed("sets a TLS version on a context that could not be read");
+                return;
+            }
+        }
+        if known {
+            self.missed("sets a TLS version that could not be read");
+        }
+    }
+
+    fn named_generators(&mut self, module: &Module) {
+        self.program.steps = self.program.steps.saturating_sub(module.defs.len() as u64);
+        if self.program.steps == 0 {
+            return;
+        }
+        let mut sinks: Vec<_> = module
+            .defs
+            .iter()
+            .filter(|((_, name), _)| names_secret(self.program.names.text(*name).as_bytes(), false))
+            .collect();
+        sinks.sort_unstable_by_key(|((scope, name), _)| (*scope, name.0));
+        for (&(scope, _), values) in sinks {
+            // All definitions must agree before this name counts as a destination.
+            if let [value] = values.as_slice() {
+                self.generator(*value, scope);
+            }
+        }
+        for (scope, body) in module.scopes.iter().enumerate() {
+            if let ScopeKind::Function { returns, .. } = &body.kind {
+                if names_secret(self.program.names.text(body.name).as_bytes(), true) {
+                    for value in returns {
+                        self.generator(*value, scope as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    fn generator(&mut self, value: At, scope: u32) {
+        self.program.steps = self.program.steps.saturating_sub(1);
+        if self.program.steps == 0 {
+            return;
+        }
+        let module = &self.program.modules[self.module as usize];
+        let terms = self.program.terms(self.module, value);
+        let [Term::Library {
+            path,
+            from: Some((file, call)),
+        }] = terms.as_slice()
+        else {
+            return;
+        };
+        let Some(symbol) = self
+            .program
+            .names
+            .text(*path)
+            .strip_suffix("()")
+            .filter(|path| random_call(path))
+        else {
+            return;
+        };
+        if *file != self.module {
+            return;
+        }
+        let source = &module.calls[*call as usize];
+        let is_test = |at: u32| {
+            test_name(
+                self.program
+                    .names
+                    .text(module.scopes[at as usize].name)
+                    .as_bytes(),
+            )
+        };
+        if is_test(scope) || is_test(source.scope) {
+            return;
+        }
+        let symbol = symbol.to_owned();
+        if source.scope != scope {
+            let Node::Call(step) = module.nodes[value as usize] else {
+                return;
+            };
+            let wrapper = self
+                .program
+                .terms(self.module, module.calls[step as usize].function);
+            if !matches!(wrapper.as_slice(), [Term::Function { module, scope, .. }]
+                if *module == self.module && *scope == source.scope)
+            {
+                return;
+            }
+        }
+        if self.is_one_of_few(&symbol, value, *call) {
+            return;
+        }
+        let called = self.program.terms(self.module, source.function);
+        if !matches!(called.as_slice(), [Term::Library { path, .. }] if random_call(self.program.names.text(*path)))
+        {
+            return;
+        }
+        let previous = (self.line, self.scope);
+        (self.line, self.scope) = (source.line, source.scope);
+        let place = self.occurrence(&symbol, Evidence::OwnCall);
+        self.into.found(MT19937, None, place);
+        (self.line, self.scope) = previous;
+    }
+
+    /// Whether a value is only what one call gives back, and that is one of few:
+    /// a word from a list, the pin of a board, or a number to guess. A secret is
+    /// drawn from more, or put together from many draws.
+    fn is_one_of_few(&mut self, symbol: &str, mut value: At, call: u32) -> bool {
+        let module = &self.program.modules[self.module as usize];
+        let source = &module.calls[call as usize];
+        if !picks(symbol) {
+            let mut ends = [0, 0];
+            let [(Pass::Place, first), rest @ ..] = source.args.as_slice() else {
+                return false;
+            };
+            let (from, to) = match rest {
+                [] => (None, *first),
+                [(Pass::Place, second)] => (Some(*first), *second),
+                _ => return false,
+            };
+            for (end, at) in ends.iter_mut().zip([from, Some(to)]) {
+                let Some(at) = at else { continue };
+                match self.program.terms(self.module, at).as_slice() {
+                    [Term::Int(number)] => *end = *number,
+                    _ => return false,
+                }
+            }
+            if !takes_range(symbol) || ends[1].saturating_sub(ends[0]) > FEW {
+                return false;
+            }
+        }
+        for _ in 0..8 {
+            let one = match module.nodes[value as usize] {
+                Node::Call(at) if at == call => return true,
+                Node::Call(_) => match &module.scopes[source.scope as usize].kind {
+                    ScopeKind::Function { returns, .. } => returns.as_slice(),
+                    _ => return false,
+                },
+                Node::Var(from, name) => {
+                    let scope = self.program.scope_of(self.module, from, name);
+                    match scope.and_then(|scope| module.defs.get(&(scope, name))) {
+                        Some(values) => values.as_slice(),
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            };
+            let [one] = one else { return false };
+            value = *one;
+        }
+        false
     }
 
     /// The key derivations that the program does itself.
@@ -277,9 +485,10 @@ impl Asker<'_, '_> {
         }
     }
 
-    pub(super) fn missed(&mut self, reason: impl AsRef<str>) {
+    pub(super) fn missed(&mut self, reason: impl Into<std::borrow::Cow<'static, str>>) {
         // Of these it is said already that not everything is told.
-        if !self.in_library && self.said.insert((self.line, reason.as_ref().to_owned())) {
+        let reason = reason.into();
+        if !self.in_library && self.said.insert((self.line, reason.to_string())) {
             let path = &self.program.modules[self.module as usize].path;
             self.into.missed(path, reason);
         }
@@ -360,6 +569,14 @@ impl Asker<'_, '_> {
 
     /// Everything that an argument can be, if it is there.
     pub(super) fn arg(&mut self, call: (u32, u32), wanted: Arg) -> Option<Terms> {
+        match self.argument(call, wanted) {
+            Ok(value) => Some(self.told(call.0, value)),
+            Err(true) => Some(vec![Term::Open].into()),
+            Err(false) => None,
+        }
+    }
+
+    fn argument(&self, call: (u32, u32), wanted: Arg) -> Result<At, bool> {
         let (module, number) = call;
         let asks = &self.program.modules[module as usize].calls[number as usize];
         let mut place = 0;
@@ -368,19 +585,19 @@ impl Asker<'_, '_> {
             match pass {
                 Pass::Place => {
                     if place == wanted.0 {
-                        return Some(self.told(module, *value));
+                        return Ok(*value);
                     }
                     place += 1;
                 }
                 Pass::Name(name) if self.program.names.text(*name) == wanted.1 => {
-                    return Some(self.told(module, *value));
+                    return Ok(*value);
                 }
                 Pass::Name(_) => {}
                 Pass::Spread => spread = true,
             }
         }
         // It could be in what is spread.
-        spread.then(|| vec![Term::Open].into())
+        Err(spread)
     }
 
     /// What the value can be, which is open if nothing is known of it.
@@ -532,6 +749,29 @@ impl Asker<'_, '_> {
     /// Something of a library is called. `from` is the call that made what it is
     /// a method of, or else this one.
     fn called(&mut self, path: &str, from: (u32, u32), number: u32, call: &Asks) {
+        if self.kernel_socket(path, from, number) {
+            return;
+        }
+        let inputs: &[(usize, &str)] = match path {
+            "hmac.new" | "hmac.HMAC" | "hmac.digest" => &[(0, "key")],
+            "hashlib.pbkdf2_hmac" => &[(1, "password"), (2, "salt")],
+            "hashlib.scrypt" => &[(0, "password"), (usize::MAX, "salt")],
+            "cryptography.hazmat.primitives.ciphers.algorithms.AES" => &[(0, "key")],
+            _ => &[],
+        };
+        if !inputs.is_empty()
+            && matches!(
+                self.program.terms(self.module, call.function).as_slice(),
+                [Term::Library { .. }]
+            )
+        {
+            let here = (self.module, number);
+            for &(index, name) in inputs {
+                if let Ok(value) = self.argument(here, Arg(index, name)) {
+                    self.generator(value, call.scope);
+                }
+            }
+        }
         if self.foreign(path, Some(from), Some((self.module, number))) {
             return;
         }
@@ -584,6 +824,14 @@ impl Asker<'_, '_> {
         // A method of what a call gave.
         let method = libraries::last_name(path).to_owned();
         self.method(&method, call);
+        if matches!(method.as_str(), "sign" | "verify")
+            && name.starts_with("cryptography.hazmat.primitives.asymmetric.rsa.")
+        {
+            let index = if method == "sign" { 2 } else { 3 };
+            for digest in self.hashes((self.module, number), Arg(index, "algorithm"), None) {
+                self.found(digest.for_signature(), None, path, Evidence::OwnCall);
+            }
+        }
         if let Some(function) = libraries::function(&method) {
             let is_direct = rest.matches("()").count() == 1
                 || rest.contains("public_key")
@@ -798,7 +1046,13 @@ impl Asker<'_, '_> {
                     .strip_prefix("AES");
                 let bits = bits.and_then(|bits| size(bits.parse().ok()?));
                 if let Some(algorithm) = named(name) {
-                    self.found(algorithm.with(bits), function, path, own);
+                    let work =
+                        call.map_or_else(WorkParameters::default, |call| self.work(path, call));
+                    if work.is_empty() {
+                        self.found(algorithm.with(bits), function, path, own);
+                    } else {
+                        self.found_work(algorithm.with(bits), function, path, work);
+                    }
                 }
             }
             Means::All(names) => {
@@ -837,6 +1091,108 @@ impl Asker<'_, '_> {
                 None => {}
             },
         }
+    }
+
+    fn found_work(
+        &mut self,
+        algorithm: Algorithm,
+        function: Option<&'static str>,
+        path: &str,
+        work: WorkParameters,
+    ) {
+        self.derives.uses((self.module, self.scope), &algorithm);
+        let place = self.occurrence(path, Evidence::OwnCall);
+        self.into.found_with_work(algorithm, function, place, work);
+    }
+
+    fn work(&mut self, path: &str, call: (u32, u32)) -> WorkParameters {
+        // Paths here have already been resolved by the library reader.
+        let parameters: &[(&str, Arg, bool)] = match path {
+            "hashlib.pbkdf2_hmac" | "_hashlib.pbkdf2_hmac" => {
+                &[("iterations", Arg(3, "iterations"), false)]
+            }
+            "django.utils.crypto.pbkdf2" => &[("iterations", Arg(2, "iterations"), false)],
+            "hashlib.scrypt" | "_hashlib.scrypt" => &[
+                ("n", Arg(usize::MAX, "n"), false),
+                ("r", Arg(usize::MAX, "r"), false),
+                ("p", Arg(usize::MAX, "p"), false),
+            ],
+            "Crypto.Protocol.KDF.PBKDF2" | "Cryptodome.Protocol.KDF.PBKDF2" => {
+                &[("iterations", Arg(3, "count"), true)]
+            }
+            "Crypto.Protocol.KDF.scrypt" | "Cryptodome.Protocol.KDF.scrypt" => &[
+                ("n", Arg(3, "N"), false),
+                ("r", Arg(4, "r"), false),
+                ("p", Arg(5, "p"), false),
+            ],
+            "Crypto.Protocol.KDF.bcrypt" | "Cryptodome.Protocol.KDF.bcrypt" => {
+                &[("cost", Arg(1, "cost"), false)]
+            }
+            "cryptography.hazmat.primitives.kdf.pbkdf2.PBKDF2HMAC" => {
+                &[("iterations", Arg(3, "iterations"), false)]
+            }
+            "cryptography.hazmat.primitives.kdf.scrypt.Scrypt" => &[
+                ("n", Arg(2, "n"), false),
+                ("r", Arg(3, "r"), false),
+                ("p", Arg(4, "p"), false),
+            ],
+            "bcrypt.gensalt" => &[("cost", Arg(0, "rounds"), true)],
+            "bcrypt.kdf" => &[("iterations", Arg(3, "rounds"), false)],
+            "argon2.PasswordHasher"
+            | "argon2.low_level.hash_secret"
+            | "argon2.low_level.hash_secret_raw" => {
+                let (start, default) = if path == "argon2.PasswordHasher" {
+                    (0, true)
+                } else {
+                    (2, false)
+                };
+                return [
+                    ("passes", Arg(start, "time_cost"), default),
+                    ("memory-kib", Arg(start + 1, "memory_cost"), default),
+                    ("lanes", Arg(start + 2, "parallelism"), default),
+                ]
+                .into_iter()
+                .map(|(name, arg, default)| (name, self.work_value(call, arg, default)))
+                .collect();
+            }
+            _ => &[],
+        };
+        parameters
+            .iter()
+            .map(|&(name, arg, default)| (name, self.work_value(call, arg, default)))
+            .collect()
+    }
+
+    fn work_value(&mut self, (module, number): (u32, u32), arg: Arg, default: bool) -> WorkValue {
+        let args = &self.program.modules[module as usize].calls[number as usize].args;
+        let (mut index, mut may_shift, mut position) = (0, false, None);
+        let mut keyword = None;
+        for &(pass, value) in args {
+            match pass {
+                Pass::Spread => may_shift = true,
+                Pass::Place => {
+                    if index == arg.0 && !may_shift {
+                        position = Some(value);
+                    }
+                    index += 1;
+                }
+                Pass::Name(name) if self.program.names.text(name) == arg.1 => keyword = Some(value),
+                Pass::Name(_) => {}
+            }
+        }
+        let Some(value) = keyword.or(position) else {
+            return if default && !may_shift {
+                WorkValue::Default
+            } else {
+                WorkValue::AtRuntime
+            };
+        };
+        let terms = self.told(module, value);
+        let number = match terms.as_slice() {
+            [Term::Int(number)] => Some(*number),
+            _ => None,
+        };
+        WorkValue::number(number)
     }
 
     fn handed_on(&mut self, path: &str, means: Means) {
@@ -884,7 +1240,10 @@ impl Asker<'_, '_> {
                 }
             }
             Means::Kdf(name, arg, default) => {
-                self.found_named(name, None, path);
+                if let Some(algorithm) = named(name) {
+                    let work = self.work(path, call);
+                    self.found_work(algorithm, None, path, work);
+                }
                 for hash in self.hashes(call, arg, default) {
                     if name == "PBKDF1" {
                         self.found(hash, None, path, own);
@@ -949,6 +1308,18 @@ impl Asker<'_, '_> {
                     }
                 }
                 if !known {
+                    self.missed(CHOSEN);
+                }
+            }
+            Means::SignatureHash(scheme, arg) => {
+                if let Some(algorithm) = named(scheme) {
+                    self.found(algorithm.for_signature(), function, path, own);
+                }
+                if let Some(arg) = arg {
+                    for digest in self.hashes(call, arg, None) {
+                        self.found(digest.for_signature(), None, path, own);
+                    }
+                } else {
                     self.missed(CHOSEN);
                 }
             }

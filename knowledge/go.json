@@ -131,6 +131,7 @@
   ["golang.org/x/crypto/chacha20poly1305.NewX", "XChaCha20-Poly1305"],
   ["golang.org/x/crypto/curve25519.X25519", "X25519", "keyderive"],
   ["golang.org/x/crypto/hkdf.New", "HKDF"],
+  ["golang.org/x/crypto/hkdf.Extract", "HKDF"],
   ["golang.org/x/crypto/hkdf.Expand", "HKDF"],
   ["golang.org/x/crypto/md4.New", "MD4"],
   ["golang.org/x/crypto/pbkdf2.Key", "PBKDF2"],
@@ -248,17 +249,6 @@
   ["golang.org/x/crypto/openpgp/elgamal", "ElGamal"],
   ["github.com/ProtonMail/go-crypto/openpgp/elgamal", "ElGamal"],
   ["golang.org/x/crypto/salsa20/salsa", "Salsa20"]
- ],
- "offers": [
-  {"group": "X25519", "until": 23, "unless": ["tlskex=no256ecc", "tlskex=pq"]},
-  {"group": "X25519", "from": 24, "unless": ["fips140=on", "fips140=only", "tlskex=no256ecc", "tlskex=pq"]},
-  {"group": "P-256", "unless": ["tlskex=no256ecc", "tlskex=pq"]},
-  {"group": "P-384", "unless": ["tlskex=pq"]},
-  {"group": "P-521", "unless": ["tlskex=pq"]},
-  {"group": "X25519Kyber768Draft00", "from": 23, "until": 23, "unless": ["tlskyber=0"]},
-  {"group": "X25519MLKEM768", "from": 24, "unless": ["tlsmlkem=0"]},
-  {"group": "SecP256r1MLKEM768", "from": 26, "unless": ["tlsmlkem=0", "tlssecpmlkem=0"]},
-  {"group": "SecP384r1MLKEM1024", "from": 26, "unless": ["tlsmlkem=0", "tlssecpmlkem=0"]}
  ],
  "nothing": {
   "an error or its text": [

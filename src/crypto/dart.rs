@@ -48,6 +48,10 @@ const WHOLE_PACKAGES: &[(&str, &str)] = &[
     ("x25519", "X25519"),
 ];
 
+pub(super) fn is_crypto_package(package: &str) -> bool {
+    BY_FILE.contains(&package) || WHOLE_PACKAGES.iter().any(|(name, _)| *name == package)
+}
+
 /// What a file is for, by its name in any of [`BY_FILE`].
 const FILES: &[(&str, &str)] = &[
     ("aes", "AES"),

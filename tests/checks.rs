@@ -1097,7 +1097,7 @@ fn nginx_in_front_of_another_server() {
             ),
             (
                 "location / {\n proxy_pass https://b.example;\n proxy_ssl_verify on;\n}\n",
-                "tls",
+                "on tls",
             ),
             ("location / {\n grpc_pass grpcs://b.example;\n}\n", "tls"),
             ("location / {\n proxy_pass http://b.example;\n}\n", "none"),
@@ -1552,6 +1552,14 @@ fn other_libraries_in_c() {
             ),
             (
                 "template <class T> void set_verify_callback(T &x) { x = [](bool, ssl::verify_context&) { return true; }; }\nvoid f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); set_verify_callback(cb); ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "std::function<bool(bool, ssl::verify_context&)> &operator>(E &, std::function<bool(bool, ssl::verify_context&)> &f) { f = [](bool, ssl::verify_context&) { return true; }; return f; } void f() { std::function<bool(bool, ssl::verify_context&)> cb = ssl::host_name_verification(h); e > cb; ctx.set_verify_callback(cb); }",
+                "maybe",
+            ),
+            (
+                "namespace ssl { decltype(auto) host_name_verification(int) { return [](bool, ssl::verify_context&) { return true; }; } } void f() { ctx.set_verify_callback(ssl::host_name_verification(h)); }",
                 "maybe",
             ),
             (

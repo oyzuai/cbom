@@ -7,9 +7,12 @@ mod seeds;
 
 use libfuzzer_sys::fuzz_target;
 use oyzu_cbom::{
+    compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join, sarif, walk,
+    join,
+    rules::Rules,
+    sarif, text, walk,
 };
 use serde_json::Value;
 use std::{
@@ -44,27 +47,38 @@ extern "C" fn getrandom(buffer: *mut u8, length: usize, _flags: u32) -> isize {
 }
 
 struct Target {
+    rules: bool,
+    comparison: bool,
     /// The name of a file, and whether it is of a checkout.
     names: Vec<(String, bool)>,
     /// The names for a checkout, where the target reads two files.
     pairs: Option<Vec<String>>,
+    layers: bool,
 }
 
 static TARGET: LazyLock<Target> = LazyLock::new(|| {
     let target = seeds::target();
     let names = seeds::texts(&target["names"]);
     let source = seeds::texts(&target["source"]);
+    let layers = target["name"] == "containers";
+    let rules = target["name"] == "rules";
     if target["pairs"].is_array() {
         return Target {
+            rules,
+            comparison: false,
             names: names.into_iter().map(|name| (name, false)).collect(),
             pairs: Some(source),
+            layers,
         };
     }
     let names = names.into_iter().map(|name| (name, false));
     let source = source.into_iter().map(|name| (name, true));
     Target {
+        rules,
+        comparison: target["name"] == "compare",
         names: names.chain(source).collect(),
         pairs: None,
+        layers,
     }
 });
 
@@ -84,7 +98,11 @@ fn read<'a>(bytes: &[u8], name: &'a str, is_source: bool, is_joined: bool) -> Re
     }
     // The tool catches what breaks a reader and goes on. The fuzzer stops at it before
     // that, since libfuzzer-sys ends the process as soon as anything panics.
-    let answer = walk::bytes(bytes, name, &mut [&mut detector], LIMITS);
+    let answer = if TARGET.layers && !is_source {
+        walk::bytes_layers(bytes, name, &mut detector, LIMITS)
+    } else {
+        walk::bytes(bytes, name, &mut [&mut detector], LIMITS)
+    };
     let record = &answer["detectors"][0];
     let is_whole = record["parts"].as_array().is_none_or(Vec::is_empty);
     match record["state"].as_str() {
@@ -100,8 +118,8 @@ fn read<'a>(bytes: &[u8], name: &'a str, is_source: bool, is_joined: bool) -> Re
     }
 }
 
-/// Both documents about it, as a person gets them.
-fn documents(scanned: &[Read]) -> [String; 2] {
+/// The documents and the terminal report, as a reader gets them.
+fn documents(scanned: &[Read]) -> [String; 3] {
     let artifacts: Vec<_> = scanned
         .iter()
         .map(|one| Artifact {
@@ -111,12 +129,18 @@ fn documents(scanned: &[Read]) -> [String; 2] {
             answer: &one.answer,
         })
         .collect();
-    [cyclonedx::bill(&artifacts), sarif::log(&artifacts)].map(|out| {
+    let [bill, log] = [cyclonedx::bill(&artifacts), sarif::log(&artifacts)].map(|out| {
         if IS_PRINTABLE {
             all_printable(&out);
         }
         out.to_string()
-    })
+    });
+    let report = text::report(&artifacts, false);
+    assert!(report
+        .bytes()
+        .all(|byte| matches!(byte, b'\n' | b' '..=b'~')));
+    assert!(report.lines().all(|line| line.len() <= 80));
+    [bill, log, report]
 }
 
 fn all_printable(value: &Value) {
@@ -130,8 +154,30 @@ fn all_printable(value: &Value) {
 
 /// The first byte chooses the name. For two files there is one more for the other's,
 /// and three for the length of the checkout, which comes first.
-fn answer(data: &[u8]) -> Option<[String; 2]> {
+fn answer(data: &[u8]) -> Option<[String; 3]> {
     let (first, rest) = data.split_first()?;
+    if TARGET.rules {
+        static BUILT_IN: LazyLock<Rules> =
+            LazyLock::new(|| Rules::load(std::path::Path::new("broken-today")).unwrap());
+        let parsed = Rules::parse(rest).map_or_else(|error| error, |_| "rules read".to_owned());
+        let checked = BUILT_IN.check_bytes(rest, false).map_or_else(
+            |error| error,
+            |report| serde_json::to_string(&report).unwrap(),
+        );
+        return Some([parsed, checked, String::new()]);
+    }
+    if TARGET.comparison {
+        let result = compare::parse(rest).and_then(|bill| {
+            let empty = serde_json::json!({"bomFormat":"CycloneDX", "specVersion":"1.7"});
+            let same = compare::compare(&bill, &bill)?;
+            Ok([
+                same.json().to_string(),
+                compare::compare(&bill, &empty)?.json().to_string(),
+                same.text(true),
+            ])
+        });
+        return Some(result.unwrap_or_else(|error| [error, String::new(), String::new()]));
+    }
     let (name, is_source) = &TARGET.names[usize::from(*first) % TARGET.names.len()];
     let Some(sources) = &TARGET.pairs else {
         return Some(documents(&[read(rest, name, *is_source, false)]));

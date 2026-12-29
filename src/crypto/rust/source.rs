@@ -11,7 +11,7 @@ use crate::{
         address::{is_tls, ADDRESS},
         algorithms::Algorithm,
         checks::{Checks, MAYBE},
-        marks, Cryptography, Evidence, File, Occurrence, MAX_NAME,
+        marks, Cryptography, Evidence, File, Occurrence, WorkParameters, WorkValue, MAX_NAME,
     },
     shortened, Budget,
 };
@@ -20,6 +20,9 @@ use std::{
     ops::Range,
     sync::LazyLock,
 };
+
+mod linux_kernel;
+mod tls;
 
 /// No source that people write goes deeper into its `use` lines.
 const MAX_DEPTH: usize = 32;
@@ -36,6 +39,7 @@ const MAX_TOKENS: usize = 4 << 20;
 enum Kind<'a> {
     Word(&'a str),
     Number(u64),
+    Text(&'a [u8]),
     /// Two colons.
     Path,
     Sign(u8),
@@ -57,7 +61,7 @@ struct Tokens<'a> {
     includes: bool,
 }
 
-/// The words, numbers and signs, without comments, texts and lifetimes. `None`
+/// The words, numbers, texts and signs, without comments and lifetimes. `None`
 /// if it is too much, a name is longer than any that people or tools write, or
 /// a comment or text has no end.
 fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
@@ -104,6 +108,10 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             let length = text.windows(end.len()).position(|part| part == end)?;
             constants.extend(&text[..length]);
             includes |= is_included(&all, &text[..length]);
+            all.push(Token {
+                kind: Kind::Text(&text[..length]),
+                line,
+            });
             at += opens + length + end.len();
         } else if byte == b'"' || matches!(rest, [b'b' | b'c', b'"', ..]) {
             at += 1 + usize::from(byte != b'"');
@@ -113,6 +121,10 @@ fn tokens<'a>(source: &'a str, budget: &Budget) -> Option<Tokens<'a>> {
             }
             constants.extend(&bytes[text..at]);
             includes |= is_included(&all, &bytes[text..at]);
+            all.push(Token {
+                kind: Kind::Text(&bytes[text..at]),
+                line,
+            });
             at += 1;
         } else if byte == b'\'' || rest.starts_with(b"b'") {
             at += 1 + usize::from(byte == b'b');
@@ -362,7 +374,7 @@ struct Written<'a> {
 struct Source<'a> {
     budget: &'a Budget,
     tokens: Vec<Token<'a>>,
-    imports: HashMap<&'a str, Vec<Import>>,
+    imports: BTreeMap<&'a str, Vec<Import>>,
     /// Paths of which everything was taken in.
     globs: BTreeSet<String>,
     /// Other names for a type, and what those say.
@@ -378,7 +390,7 @@ impl<'a> Source<'a> {
         let mut source = Self {
             budget,
             tokens,
-            imports: HashMap::new(),
+            imports: BTreeMap::new(),
             globs: BTreeSet::new(),
             aliases: HashMap::new(),
             numbers: HashMap::new(),
@@ -556,12 +568,21 @@ impl<'a> Source<'a> {
                     break;
                 }
                 Kind::Path => at += 1,
-                Kind::Sign(b'$') if path.first().is_some_and(|of| is_crate(of)) => {
+                Kind::Sign(b'$')
+                    if path
+                        .first()
+                        .is_some_and(|of| is_crate(of) || tls::is_crate(of)) =>
+                {
                     self.open = Some(BY_MACRO);
                     break;
                 }
                 Kind::Sign(b'*') => {
                     // Every name is looked for in all of them.
+                    if path.first().is_some_and(|first| tls::is_crate(first))
+                        && !tls::is_harmless(path)
+                    {
+                        self.open = Some(tls::GLOB);
+                    }
                     if path
                         .first()
                         .is_some_and(|first| PUBLIC_NAMES.crates.contains(*first))
@@ -606,9 +627,9 @@ impl<'a> Source<'a> {
             };
             let arrow = index > 0 && self.kind(index - 1) == Some(Kind::Sign(b'-'));
             match (open, sign) {
-                (b'<', b'<') | (b'(', b'(') => depth += 1,
+                (b'<', b'<') | (b'(', b'(') | (b'[', b'[') | (b'{', b'{') => depth += 1,
                 (b'<', b'>') if !arrow => depth -= 1,
-                (b'(', b')') => depth -= 1,
+                (b'(', b')') | (b'[', b']') | (b'{', b'}') => depth -= 1,
                 (b'<', b'{' | b'}' | b';' | b'|') => return None,
                 _ => {}
             }
@@ -619,6 +640,119 @@ impl<'a> Source<'a> {
         }
         let _ = self.budget.spend(MAX_INSIDE);
         None
+    }
+
+    /// The arguments that can be split without reading a type or a macro.
+    fn work_args(&self, open: usize, end: usize) -> Option<Vec<Range<usize>>> {
+        let mut arguments = Vec::new();
+        let (mut start, mut depth) = (open + 1, 0_usize);
+        for at in open + 1..end {
+            self.budget.spend(1)?;
+            match self.kind(at)? {
+                Kind::Sign(b'(' | b'[' | b'{') => depth += 1,
+                Kind::Sign(b')' | b']' | b'}') => depth = depth.checked_sub(1)?,
+                Kind::Sign(b',') if depth == 0 => {
+                    arguments.push(start..at);
+                    start = at + 1;
+                }
+                Kind::Path if depth == 0 && self.kind(at + 1) == Some(Kind::Sign(b'<')) => {
+                    return None
+                }
+                _ => {}
+            }
+        }
+        if start < end {
+            arguments.push(start..end);
+        }
+        (depth == 0).then_some(arguments)
+    }
+
+    fn work_number(&self, mut range: Range<usize>) -> Option<u64> {
+        self.budget.spend(range.len() + 1)?;
+        while range.len() >= 3
+            && self.kind(range.start) == Some(Kind::Sign(b'('))
+            && self.kind(range.end - 1) == Some(Kind::Sign(b')'))
+        {
+            range = range.start + 1..range.end - 1;
+        }
+        let number = |at| match self.kind(at)? {
+            Kind::Number(number) => Some(number),
+            Kind::Word(name) => self.numbers.get(name).copied().map(u64::from),
+            _ => None,
+        };
+        let start = range.start;
+        match range.len() {
+            1 => number(start),
+            4 if self.kind(start + 1) == Some(Kind::Sign(b'<'))
+                && self.kind(start + 2) == Some(Kind::Sign(b'<')) =>
+            {
+                let bits = u32::try_from(number(start + 3)?).ok()?;
+                number(start)?.checked_mul(1_u64.checked_shl(bits)?)
+            }
+            _ => None,
+        }
+    }
+
+    fn password_work(
+        &self,
+        path: &str,
+        open: usize,
+        end: Option<usize>,
+    ) -> Option<(&'static str, WorkParameters)> {
+        let (algorithm, keys, default): (_, &[(&str, usize)], _) = match path {
+            "bcrypt::hash" | "bcrypt::hash_with_result" | "bcrypt::hash_with_salt" => {
+                ("bcrypt", &[("cost", 1)], false)
+            }
+            "pbkdf2::pbkdf2"
+            | "pbkdf2::pbkdf2_hmac"
+            | "pbkdf2::pbkdf2_array"
+            | "pbkdf2::pbkdf2_hmac_array" => ("PBKDF2", &[("iterations", 2)], false),
+            "openssl::pkcs5::pbkdf2_hmac" => ("PBKDF2", &[("iterations", 2)], false),
+            "ring::pbkdf2::derive" | "aws_lc_rs::pbkdf2::derive" => {
+                ("PBKDF2", &[("iterations", 1)], false)
+            }
+            "openssl::pkcs5::scrypt" => ("scrypt", &[("n", 2), ("r", 3), ("p", 4)], false),
+            "scrypt::Params::new" | "scrypt::Params::new_with_output_len" => {
+                ("scrypt", &[("n", 0), ("r", 1), ("p", 2)], false)
+            }
+            "scrypt::Params::default" | "scrypt::Params::recommended" => {
+                ("scrypt", &[("n", 0), ("r", 1), ("p", 2)], true)
+            }
+            "argon2::Params::new" => (
+                "Argon2",
+                &[("memory-kib", 0), ("passes", 1), ("lanes", 2)],
+                false,
+            ),
+            "argon2::Params::default" | "argon2::Argon2::default" => (
+                "Argon2",
+                &[("memory-kib", 0), ("passes", 1), ("lanes", 2)],
+                true,
+            ),
+            _ => return None,
+        };
+        let arguments = end
+            .and_then(|end| self.work_args(open, end))
+            .unwrap_or_default();
+        let work = keys
+            .iter()
+            .map(|&(key, slot)| {
+                let number = arguments
+                    .get(slot)
+                    .and_then(|arg| self.work_number(arg.clone()));
+                let number = if path.starts_with("scrypt::Params::") && key == "n" {
+                    number.and_then(|log| 1_u64.checked_shl(u32::try_from(log).ok()?))
+                } else {
+                    number
+                };
+                let value = if default {
+                    WorkValue::Default
+                } else {
+                    number.map_or(WorkValue::AtRuntime, WorkValue::Number)
+                };
+                (key, value)
+            })
+            .collect();
+        Some((algorithm, work))
     }
 
     fn written(&self, mut at: usize) -> Option<Written<'a>> {
@@ -835,13 +969,23 @@ impl<'a> Source<'a> {
 }
 
 /// Something that this file uses, before it is known which crate it is in.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Use {
+    #[serde(deserialize_with = "found")]
     found: Found,
     line: u32,
     symbol: String,
     caller: String,
     /// It is only the type of a field, a parameter or another name.
     is_type: bool,
+    #[serde(deserialize_with = "crate::crypto::work")]
+    work: WorkParameters,
+}
+
+fn found<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Found, D::Error> {
+    let (algorithm, label): (Algorithm, Option<crate::wire::Label>) =
+        serde::Deserialize::deserialize(deserializer)?;
+    Ok((algorithm, label.map(|one| one.0)))
 }
 
 /// The name of the code around, from the innermost function on.
@@ -956,7 +1100,9 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
         };
         let is_macro = source.kind(written.end) == Some(Kind::Path)
             && source.kind(written.end + 1) == Some(Kind::Sign(b'$'));
-        if is_macro && source.is_of_crate(&written, at, is_crate) {
+        if is_macro
+            && source.is_of_crate(&written, at, |name| is_crate(name) || tls::is_crate(name))
+        {
             source.open = Some(BY_MACRO);
         }
         let last = written.parts.last();
@@ -966,6 +1112,7 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
             source.open = Some(BY_NAME);
         }
         let (mut says, mut symbol) = source.says(&written, at);
+        let qualified = symbol.clone();
         if says.is_empty() {
             // What is in its angle brackets counts by itself.
             at += match written.inside.first() {
@@ -991,10 +1138,14 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
         says.extend(within);
         at = written.end;
         let mut size = None;
-        if let Some(end) = source
-            .close(at)
-            .filter(|_| source.kind(at) == Some(Kind::Sign(b'(')))
-        {
+        let is_call = source.kind(at) == Some(Kind::Sign(b'('));
+        let end = if is_call { source.close(at) } else { None };
+        let parameters = if is_call {
+            source.password_work(&qualified, at, end)
+        } else {
+            None
+        };
+        if let Some(end) = end {
             let numbers: Vec<u32> = (at..end)
                 .filter_map(|at| match source.kind(at)? {
                     Kind::Number(number) => number.try_into().ok(),
@@ -1022,6 +1173,10 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
                 symbol: shortened(&symbol, MAX_NAME).into_owned(),
                 caller: shortened(&caller, MAX_NAME).into_owned(),
                 is_type,
+                work: parameters
+                    .as_ref()
+                    .filter(|(name, _)| *name == algorithm.name)
+                    .map_or_else(Box::default, |(_, work)| work.clone()),
             });
         }
         if out.len() > MAX_USES {
@@ -1040,6 +1195,7 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
                 symbol: shortened(&import.target, MAX_NAME).into_owned(),
                 caller: "self".to_owned(),
                 is_type: true,
+                work: Box::default(),
             });
         }
     }
@@ -1069,20 +1225,39 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
 }
 
 /// What waits until every `Cargo.toml` is known, since that has the crate's name.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::crypto) struct Later {
     /// By the folder it is in, with a slash at the end.
+    #[serde(with = "crate::wire::path_keys")]
     manifests: BTreeMap<String, Manifest>,
+    #[serde(with = "crate::wire::path_pairs")]
     uses: Vec<(String, Vec<Use>)>,
     /// Crates that may bring cryptography, and where each was first seen.
+    #[serde(with = "crate::wire::path_values")]
     unknown: BTreeMap<String, String>,
 }
 
-#[derive(Default)]
+impl Later {
+    pub(in crate::crypto) fn absorb(&mut self, other: Self) {
+        let Self {
+            manifests,
+            uses,
+            unknown,
+        } = other;
+        self.manifests.extend(manifests);
+        self.uses.extend(uses);
+        for (name, path) in unknown {
+            self.unknown.entry(name).or_insert(path);
+        }
+    }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Manifest {
     package: String,
     library: Option<String>,
     /// The folder of the library's first file, with a slash at the end.
+    #[serde(with = "crate::wire::path")]
     root: String,
     /// Programs with a path of their own.
     programs: Vec<(String, String)>,
@@ -1175,7 +1350,7 @@ pub(in crate::crypto) fn manifest(
 
 /// Whether a crate is known for cryptography, or is called like one.
 fn may_be(name: &str) -> bool {
-    is_known(name) || is_telling(name)
+    is_known(name) || is_telling(name) || tls::is_crate(name)
 }
 
 fn is_telling(name: &str) -> bool {
@@ -1187,9 +1362,30 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
     let text = std::str::from_utf8(file.bytes).map_err(|_| BROKEN)?;
     let tokens = tokens(text, file.budget).ok_or(BROKEN)?;
     let mut source = Source::new(tokens.all, file.budget);
+    linux_kernel::read(into, file, &source).ok_or(crate::SPENT)?;
     let mut found = uses(&mut source).ok_or(crate::SPENT)?;
+    if crate::crypto::libraries::own_source(file.path) {
+        file.budget.spend(source.tokens.len()).ok_or(crate::SPENT)?;
+        for pair in source.tokens.windows(2) {
+            if let [Token {
+                kind: Kind::Word(root),
+                ..
+            }, Token {
+                kind: Kind::Path, ..
+            }] = pair
+            {
+                crate::crypto::libraries::import(
+                    into,
+                    file,
+                    crate::crypto::libraries::Kind::Cargo,
+                    root,
+                );
+            }
+        }
+    }
     for import in source.imports.values().flatten() {
         let first = import.target.split("::").next().unwrap_or_default();
+        crate::crypto::libraries::import(into, file, crate::crypto::libraries::Kind::Cargo, first);
         if is_telling(first) && !is_known(first) && !source.modules.contains(first) {
             let unknown = &mut into.rust.unknown;
             unknown
@@ -1204,13 +1400,16 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             .unwrap_or((&import.target, ""));
         let is_module = !rest.contains("::") && !rest.contains(|c: char| c.is_ascii_uppercase());
         import.is_public
-            && is_module
-            && PUBLIC_NAMES.crates.contains(first)
-            && says_of(&import.target).is_empty()
-            && !NEUTRAL.contains(&rest)
-            && first != "rand"
+            && (tls::is_crate(first)
+                || is_module
+                    && PUBLIC_NAMES.crates.contains(first)
+                    && says_of(&import.target).is_empty()
+                    && !NEUTRAL.contains(&rest)
+                    && first != "rand")
     });
     connections(into, file, &source, &tokens.constants, &tokens.lines)?;
+    // What is found besides stays, also when this takes too long.
+    let tls = tls::read(into, file, &source);
     let includes = tokens.includes.then_some(INCLUDES);
     let hands_on = hands_on.then_some(HANDS_ON);
     for why in [hands_on, includes, source.open].into_iter().flatten() {
@@ -1224,22 +1423,23 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
             symbol: format!("the constants of {}", mark.name),
             caller: String::new(),
             is_type: false,
+            work: Box::default(),
         });
     }
     if found.len() > MAX_USES {
         found.truncate(MAX_USES);
         into.missed(file.path, super::MORE_PLACES);
     }
-    let size = found
-        .iter()
-        .map(|found| size_of::<Use>() + found.symbol.len() + found.caller.len());
+    let size = found.iter().map(|found| {
+        size_of::<Use>() + found.symbol.len() + found.caller.len() + size_of_val(&*found.work)
+    });
     if !into.keep(file.path.len() + size.sum::<usize>()) {
         return Err(super::MORE_PLACES);
     }
     if !found.is_empty() {
         into.rust.uses.push((file.path.to_owned(), found));
     }
-    Ok(())
+    tls
 }
 
 /// Crates that bring TLS themselves, and use it if an address says so.
@@ -1622,7 +1822,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
         for of in uses {
             let caller = Some(spelled(&of.caller, &name, &modules)).filter(|c| !c.is_empty());
             let (algorithm, function) = of.found;
-            into.found(
+            into.found_with_work(
                 algorithm,
                 function,
                 Occurrence {
@@ -1633,6 +1833,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
                     caller,
                     source: None,
                 },
+                of.work,
             );
         }
     }
