@@ -6,7 +6,9 @@ use super::{
         alone, is_open, low, names_any, ssl_protocol_version, Reader, Setting, BROKEN, CHOSEN,
         LEFT, MAX_BLOCKS, OPEN, TOO_MUCH, UNKNOWN,
     },
-    names, tls_groups,
+    names,
+    template::TEMPLATE_OUTPUT,
+    tls_groups,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,6 +85,9 @@ const OTHERS: &[&str] = &[
 ];
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
+    let (text, template_output) = text
+        .split_once(TEMPLATE_OUTPUT)
+        .map_or((text, false), |(before, _)| (before, true));
     let mut words: Vec<String> = Vec::new();
     let mut line = 1;
     let mut start = (1, 0);
@@ -201,6 +206,10 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 debug_assert!(at < text.len());
             }
         }
+    }
+    if !stopped && template_output {
+        reader.missed("", line, CHOSEN);
+        stopped = true;
     }
     if !stopped && (!words.is_empty() || scopes.len() > 1) {
         let scope = &mut scopes.last_mut().unwrap().1;

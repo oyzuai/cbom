@@ -5,6 +5,7 @@ use super::{
     super::Evidence,
     meaning::{is_crypto, Reader, CHOSEN, OPEN, OPEN_NAMED, UNKNOWN},
     names::{self, Algorithms},
+    Format,
 };
 
 pub(super) const BRANCH_START: char = '\u{2}';
@@ -17,7 +18,7 @@ pub(super) fn fill(
     reader: &mut Reader,
     text: &str,
     is_jinja: bool,
-    branches: bool,
+    format: Option<Format>,
 ) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let (mut rest, mut line) = (text, 1);
@@ -58,16 +59,19 @@ pub(super) fn fill(
                 });
             }
             "#}" => {}
-            "%}" if branches => {
+            "%}" => {
                 let keyword = does.split(|c: char| !c.is_ascii_alphabetic()).next();
-                out.extend(match keyword {
-                    Some("if" | "for") => Some(BRANCH_START),
-                    Some("endif" | "endfor") => Some(BRANCH_END),
-                    Some("include") => Some(TEMPLATE_OUTPUT),
-                    _ => None,
+                out.extend(match (format, keyword) {
+                    (Some(Format::Apache), Some("if" | "for")) => Some(BRANCH_START),
+                    (Some(Format::Apache), Some("endif" | "endfor")) => Some(BRANCH_END),
+                    (Some(Format::Apache | Format::Nginx), Some("include")) => {
+                        Some(TEMPLATE_OUTPUT)
+                    }
+                    (Some(Format::Apache), _) => None,
+                    _ => does.starts_with("el").then_some(OPEN),
                 });
             }
-            _ => out.extend(does.starts_with("el").then_some(OPEN)),
+            _ => {}
         }
         // The lines after it keep their numbers.
         let count = lines(action);

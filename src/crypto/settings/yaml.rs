@@ -99,7 +99,7 @@ struct Yaml<'t> {
 pub(super) fn read(reader: &mut Reader, text: &str) {
     let is_template = text.contains("{{") || text.contains("{%");
     let filled;
-    let text = match is_template.then(|| template::fill(reader, text, false, false)) {
+    let text = match is_template.then(|| template::fill(reader, text, false, None)) {
         Some(Some(text)) => {
             filled = text;
             &filled
