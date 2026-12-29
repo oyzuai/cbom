@@ -89,6 +89,8 @@ pub(super) struct Kind {
     pub bases: Vec<Written>,
     /// It says itself how it is made.
     pub has_constructor: bool,
+    /// The token of its name.
+    pub at: usize,
 }
 
 pub(super) struct Field {
@@ -420,6 +422,7 @@ pub(super) fn from_tokens(
         What::Text(word) => {
             let text = words.text(word);
             text.starts_with("http://www.w3.org/")
+                || text.starts_with(super::CRYPTOGRAPHY)
                 || is_tls(text.as_bytes())
                 || checks::trusts(text)
                 // It can be for a method that starts a program with it.
@@ -727,7 +730,7 @@ impl Parser<'_> {
         }
         let program = self.words.number("Program");
         let main = self.words.number("<Main>$");
-        let kind = self.push_kind(None, program, Form::Class, Vec::new());
+        let kind = self.push_kind(None, program, Form::Class, Vec::new(), self.at);
         self.unit.kinds[kind as usize].path = vec![program];
         self.unit.kinds[kind as usize].space = 0;
         self.unit.bodies.push(Body {
@@ -817,6 +820,7 @@ impl Parser<'_> {
         name: Word,
         form: Form,
         bases: Vec<Written>,
+        at: usize,
     ) -> u32 {
         let (mut path, space) = match outer {
             Some(outer) => {
@@ -832,6 +836,7 @@ impl Parser<'_> {
             form,
             bases,
             has_constructor: false,
+            at,
         });
         self.unit.kinds.len() as u32 - 1
     }
@@ -873,10 +878,11 @@ impl Parser<'_> {
             }
             _ => Written::default(),
         };
+        let name_at = self.at;
         let own = self.code.name(self.at).ok_or(NOT_WHOLE)?;
         self.at += 1;
         let name = self.parameters_of_type(own)?;
-        let kind = self.push_kind(outer, name, form, Vec::new());
+        let kind = self.push_kind(outer, name, form, Vec::new(), name_at);
         let mut takes = Vec::new();
         if self.is(b'(') {
             let (parameters, least, is_open, _) = self.parameters();
