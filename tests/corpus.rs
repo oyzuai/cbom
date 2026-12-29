@@ -2256,8 +2256,7 @@ the lists under the table say what is known to go wrong.
          \x20 Chrome's installer for Windows (#103), and what comes\n\
          \x20 behind a damaged folder of a 7z (#90).\n\
          - Dart programs for macOS that an older Dart made are read without the library behind\n\
-         \x20 them (#94).\n\
-         - An extended attribute of ext4 that Linux would refuse is read all the same (#68).\n",
+         \x20 them (#94).\n",
     );
     out
 }

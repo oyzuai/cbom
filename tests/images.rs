@@ -643,17 +643,50 @@ fn extended_attributes_are_read() {
     is_reported("a.img", &sealed, "a.txt (attribute fs-verity)");
 }
 
+#[test]
+fn extended_attributes_require_a_live_inode_and_matching_hashes() {
+    let mut apart = image("apart.ext4");
+    let entry = position(&apart, b"cert") - 16;
+    let value = inode_number(&apart, little(&apart, entry + 4));
+    let broken = "a.txt (attributes): is damaged";
+    let payload = position(&apart, CERTIFICATE);
+    for at in [
+        value + 26,
+        value + 20,
+        value + 36,
+        value + 8,
+        entry + 12,
+        payload,
+    ] {
+        let mut bad = apart.clone();
+        bad[at] ^= 1;
+        is_reported("a.img", &bad, broken);
+        let answer = scan("a.img", &bad);
+        assert!(!answer["findings"].to_string().contains("rsa.example"));
+    }
+    // The same seed, now stored explicitly rather than derived from the UUID.
+    apart[1024 + 97] |= 0x20;
+    apart[1024 + 0x270..1024 + 0x274].copy_from_slice(&0x688c_b585_u32.to_le_bytes());
+    apart[1024 + 104] ^= 1;
+    has_certificate("a.img", &apart, "a.txt (attribute user.cert)");
+    apart[1024 + 0x270] ^= 1;
+    is_reported("a.img", &apart, broken);
+}
+
 fn little(bytes: &[u8], at: usize) -> usize {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
 }
 
 /// Where the inode is that this name has, in a file system with one group.
 fn inode(disk: &[u8], name: &[u8]) -> usize {
+    // Its number stands before it, and the sizes of both.
+    inode_number(disk, little(disk, position(disk, name) - 8))
+}
+
+fn inode_number(disk: &[u8], number: usize) -> usize {
     let block = 1024 << little(disk, 1024 + 24);
     let table = little(disk, block.max(2048) + 8) * block;
     let size = little(disk, 1024 + 88) & 0xffff;
-    // Its number stands before it, and the sizes of both.
-    let number = little(disk, position(disk, name) - 8);
     table + (number - 1) * size
 }
 

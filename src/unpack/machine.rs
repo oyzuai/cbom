@@ -718,14 +718,7 @@ fn checked(bytes: &mut [u8], signature: &[u8; 4]) -> bool {
     }
     let expected = u32_at(bytes, 4);
     bytes[4..8].fill(0);
-    let mut sum = u32::MAX;
-    for byte in bytes {
-        sum ^= u32::from(*byte);
-        for _ in 0..8 {
-            sum = (sum >> 1) ^ if sum & 1 == 1 { 0x82f6_3b78 } else { 0 };
-        }
-    }
-    !sum == expected
+    !super::disk::crc32c(u32::MAX, bytes) == expected
 }
 
 fn new<'a>(disk: &'a dyn Disk, used: &mut Used, out: &mut dyn Out) -> Opened<'a> {

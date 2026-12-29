@@ -672,4 +672,3 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   behind a damaged folder of a 7z (#90).
 - Dart programs for macOS that an older Dart made are read without the library behind
   them (#94).
-- An extended attribute of ext4 that Linux would refuse is read all the same (#68).
