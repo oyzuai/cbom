@@ -2938,7 +2938,6 @@ impl<'a> Follower<'a> {
             }
             if choices.len() > 1 {
                 if choices.len() > MAX_LOOKUP_VARIANTS / count {
-                    self.same_binding(self.imports.primary_sources, field, &lookup)?;
                     return Some(BindingCheck::Limited);
                 }
                 count *= choices.len();
@@ -5479,11 +5478,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let agrees = readers.iter().all(|&file| self.configuration_agrees(file));
         if found && !agrees {
-            if let Some(check) = self.all.inherited_constant_stays(node, name, field) {
-                if check == BindingCheck::Limited {
+            match self.all.inherited_constant_stays(node, name, field) {
+                Some(BindingCheck::Complete) => return true,
+                Some(BindingCheck::Limited) => {
                     self.note_binding(line, true);
+                    return false;
                 }
-                return true;
+                None => {}
             }
         }
         for file in readers {
@@ -5516,7 +5517,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if !agrees {
             match self.all.constant_stays(field) {
                 Some(BindingCheck::Complete) => {}
-                Some(BindingCheck::Limited) => self.note_binding(line, true),
+                Some(BindingCheck::Limited) => {
+                    self.note_binding(line, true);
+                    return Value::unknown();
+                }
                 None => {
                     self.unresolved_binding(line);
                     self.reads_value(field.0, line);
