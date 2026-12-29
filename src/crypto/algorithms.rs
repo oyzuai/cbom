@@ -324,6 +324,7 @@ const ALGORITHMS: &[Row] = &[
     ("Camellia", "block-cipher", Some("CAMELLIA"), None),
     // With any number of rounds: random numbers are often made with fewer.
     ("ChaCha", "stream-cipher", Some("ChaCha"), None),
+    (super::marks::STREAM, "stream-cipher", None, None),
     ("ChaCha20", "stream-cipher", Some("ChaCha20"), None),
     ("ChaCha20-Poly1305", "ae", Some("ChaCha20"), None),
     // CycloneDX has no family for it.

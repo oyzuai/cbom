@@ -1564,6 +1564,18 @@ impl<'a> Program<'a> {
         None
     }
 
+    /// The declaration that a direct call can reach, if the name has no other value.
+    pub fn function_binding(&self, index: u32) -> Option<u32> {
+        if self.kind(index) != Some(Kind::Name) || self.is_member(index) {
+            return None;
+        }
+        let id = self.resolve(index)?;
+        let [source] = self.names[id as usize].as_slice() else {
+            return None;
+        };
+        matches!(source.base, Base::Function(_)).then_some(id)
+    }
+
     /// Whether a word is a name that stands for something, and not a member, the
     /// key of an object or a word of the language.
     fn is_reference(&self, index: u32) -> bool {

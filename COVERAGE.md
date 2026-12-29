@@ -140,6 +140,9 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – | – |
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – | – |
 | .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
+| Visual Basic and ASP.NET pages | Visual Basic project, Web Forms and Razor source | Yes | 2 of 2 | 9 of 9 | – | – | – | – | – | – | – |
+| Visual Basic and ASP.NET pages | Visual Basic project, Web Forms and Razor without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| ASP.NET Web Forms | Precompiled pages, controls and handlers for .NET Framework 4.8.1 | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
 | Certificates and keys | Repeated and distinct keys, a matching certificate, and public-only exports | Yes | – | – | – | – | – | – | 1 of 1 | 11 of 11 | – |
 | Certificates and keys | ZIP without keys or certificates | Yes | – | – | – | – | – | – | – | – | – |
@@ -172,6 +175,8 @@ the lists under the table say what is known to go wrong.
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | Bundle made by webpack, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – | – |
+| Node.js | Web page with minified cipher signatures | Yes | 2 of 2 | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Node.js | Web page with minified integer operations | Yes | – | – | – | – | – | – | – | – | – |
 | Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – | – |
@@ -212,6 +217,10 @@ the lists under the table say what is known to go wrong.
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
 | Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – | – |
 | Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Plain settings | Assignments without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
@@ -219,6 +228,10 @@ the lists under the table say what is known to go wrong.
 | Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
 | Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – | – |
+| Shell archives | ZIP before changes | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
+| Shell archives | ZIP after changes | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
+| Shell archives | ZIP with clean scripts | Yes | – | – | – | – | – | – | – | – | – |
+| Shell archives | Debian, wheel and image pairs | In part, and it says so | – | 4 of 4 | – | – | – | – | – | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – | – |
 | .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 | – |
 | .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
@@ -373,7 +386,7 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - BLAKE3 is reported as BLAKE3. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
-- ChaCha20-Poly1305 is reported as ChaCha. Only that it is there, and not in which size or mode, since no names are left.
+- ChaCha20-Poly1305 is reported as ChaCha20 or Salsa20. The shared constants do not distinguish the stream ciphers.
   In: Rust (Program for Linux on ARM, without its names).
 - ECDSA-P-256 is reported as ECDSA. Only that it is there, and not in which size or mode, since no names are left.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
@@ -398,7 +411,9 @@ the lists under the table say what is known to go wrong.
 - SHA3-256 is reported as SHA-3. Only that it is there, and not in which size or mode, since no names are left.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Only that it is there, since no names are left to say who uses it.
-  In: Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+  In: Rust (Program for Windows, without its names).
+- ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Its constants show that it is linked, without telling who uses it.
+  In: Rust (Program made as small as it can be, without its names).
 - HKDF is reported as HKDF. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program made as small as it can be, without its names).
 
@@ -427,11 +442,13 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
 | Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
-| F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| F# | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
-| Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
+| Classic .NET Framework, Visual Basic | Assemblies, programs | **Started** | **Started** |
+| ASP.NET Web Forms and Razor | Pages, controls, handlers, views and components | **Started** | **Started** |
 | .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
+| JavaScript, TypeScript | npm packages, bundles, minified browser scripts, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
@@ -464,6 +481,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
+| Scan comparison fixtures | ZIP, Debian, wheels and container images with shell scripts | **Started** | – |
 | Bouncy Castle package attribution | Standalone JARs, Spring Boot library JARs and NuGet assemblies | Not yet | – |
 | Container images | Docker and OCI archives | **Started** | – |
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
@@ -495,6 +513,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
+| Plain settings of other programs | Assignments and sections | **Started** | **Started** |
+| TOML settings of other programs | Tables and arrays | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
