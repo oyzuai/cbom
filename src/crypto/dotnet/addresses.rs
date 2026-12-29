@@ -316,6 +316,29 @@ fn number(rest: &mut &[u8]) -> Option<usize> {
     Some(number)
 }
 
+/// A MethodSpec or generic TypeSpec gives a count, then that many types.
+/// Only a direct TypeRef can name a framework constructor. Skip each whole
+/// type so a numeric operand cannot be mistaken for a class marker.
+pub(super) fn type_arguments(mut rest: &[u8], mut visit: impl FnMut(u32)) -> Option<()> {
+    let count = number(&mut rest)?;
+    if count == 0 || count > rest.len() {
+        return None;
+    }
+    for _ in 0..count {
+        if let [0x11 | 0x12, token @ ..] = rest {
+            let (_, coded) = super::compressed(token)?;
+            if coded & 3 == 3 || !(1..=0x00ff_ffff).contains(&(coded >> 2)) {
+                return None;
+            }
+            if coded & 3 == 1 {
+                visit(super::TYPE | (coded >> 2) as u32);
+            }
+        }
+        skip(&mut rest, 0)?;
+    }
+    rest.is_empty().then_some(())
+}
+
 /// Go over a type, and give its first byte.
 fn skip(rest: &mut &[u8], depth: usize) -> Option<u8> {
     if depth > 32 {
@@ -361,7 +384,10 @@ fn skip(rest: &mut &[u8], depth: usize) -> Option<u8> {
                 skip(rest, depth + 1)?;
             }
         }
-        _ => {}
+        // Primitive types, typed references, native integers and object.
+        // A reserved byte has no known width, so the next type cannot be located.
+        0x01..=0x0e | 0x16 | 0x18 | 0x19 | 0x1c => {}
+        _ => return None,
     }
     Some(first)
 }
