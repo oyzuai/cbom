@@ -585,6 +585,66 @@ fn an_archive_cannot_hide_a_file_behind_a_stream() {
 }
 
 #[test]
+fn a_nested_seven_larger_than_memory_is_replayed() {
+    use oyzu_cbom::{
+        crypto::Cryptography,
+        walk::{self, Limits},
+    };
+    // A solid folder, with the directory in a separate stream near the end.
+    let chunk = 64 << 10;
+    let mut body = vec![0; 64 * chunk];
+    body.extend(CERTIFICATE);
+    let size = long(body.len() as u64);
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &size,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &size,
+        &[0, 8, 13, 65, 9],
+        &long(chunk as u64).repeat(64),
+        &[0, 0, 5, 65, 0, 0],
+    ]
+    .concat();
+    let length = long(list.len() as u64);
+    let directory = [
+        &[23, 6][..],
+        &size,
+        &[1, 9],
+        &length,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &length,
+        &[0, 0],
+    ]
+    .concat();
+    body.extend(list);
+    let inner = seven(&body, &directory);
+    let outer = one(&[3, 4, 1, 8], &deflated(&inner), inner.len() as u64);
+    let scan_with = |total| {
+        let limits = Limits {
+            file: chunk as u64,
+            held: 4 << 20,
+            total,
+            ..Limits::default()
+        };
+        walk::bytes(
+            &outer,
+            "outer.7z",
+            &mut [&mut Cryptography::new([])],
+            limits,
+        )
+    };
+    let all = scan_with(32 << 20);
+    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
+    assert!(!unread(&all).contains("too large"), "{all}");
+    let limited = scan_with(8 << 20);
+    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+}
+
+#[test]
 fn a_damaged_folder_does_not_hide_the_next_one() {
     let size = long(CERTIFICATE.len() as u64);
     let all = [b"x", CERTIFICATE].concat();

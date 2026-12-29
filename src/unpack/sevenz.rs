@@ -11,6 +11,7 @@ use super::{
     Meter, Out, Room,
 };
 use lzma_rust2::filter::{bcj::BcjReader, bcj2::Bcj2Reader, delta::DeltaReader};
+use std::cell::{Cell, RefCell};
 use std::io::{self, Read};
 
 const MARK: &[u8] = b"7z\xbc\xaf\x27\x1c\0";
@@ -458,7 +459,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
     }
     let mut names = names.into_iter().filter(|entry| entry.has_content);
     let mut first = 0;
-    for (index, files) in streams.files.iter().enumerate() {
+    'folders: for (index, files) in streams.files.iter().enumerate() {
         // Each folder starts at its own packed offset. Keep consuming its names
         // after a failure so the next folder still gets the right files.
         let failed = |out: &mut dyn Out| -> io::Result<_> {
@@ -470,6 +471,7 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             Ok(content) => content,
             Err(_) => Err(failed(out)?),
         };
+        let start = first;
         first += streams.folders[index].packed.len();
         if files.is_empty() {
             match &mut content {
@@ -498,6 +500,31 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             let mut file = Exactly(stream, *size);
             let read = if is_link {
                 super::link(&name, &mut file, out)
+            } else if files.len() == 1 && *size >= START && *size > out.whole_limit() {
+                let mut head = [0; START as usize];
+                if let Err(error) = file.read_exact(&mut head) {
+                    Err(error)
+                } else if head.starts_with(MARK) {
+                    let replay = Replay {
+                        head,
+                        size: *size,
+                        file: RefCell::new(&mut file),
+                        passes: Cell::new(1),
+                        make: Make {
+                            disk,
+                            folder: &streams.folders[index],
+                            inputs: streams.packed[start..first].to_vec(),
+                            meter: meter.clone(),
+                        },
+                    };
+                    if !out.replay_seven(&name, &replay) {
+                        continue 'folders;
+                    }
+                    Ok(())
+                } else {
+                    out.file(&name, &mut head.as_slice().chain(&mut file));
+                    Ok(())
+                }
             } else {
                 out.file(&name, &mut file);
                 Ok(())
@@ -592,6 +619,52 @@ fn opened<'a>(
         meter: out.meter(),
     };
     make.step(folder.last()?)
+}
+
+/// One pass to reach the directory, one for a packed directory, and one
+/// for the files. Reserve all three before following any of its offsets.
+pub const PASSES: u64 = 3;
+
+/// A single-file folder starts at a known decoder boundary. Keep the header
+/// handy, then rewind by replacing the decoder, never keeping two dictionaries.
+struct Replay<'a, 'b, 'c> {
+    head: [u8; START as usize],
+    size: u64,
+    file: RefCell<&'c mut Exactly<&'b mut Content<'a>>>,
+    passes: Cell<u64>,
+    make: Make<'a, 'c>,
+}
+
+impl Disk for Replay<'_, '_, '_> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read_at(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+        let end = at.checked_add(into.len() as u64).ok_or_else(damaged)?;
+        if end > self.size {
+            return Err(damaged());
+        }
+        if end <= START {
+            return self.head.as_slice().read_at(at, into);
+        }
+        let mut file = self.file.borrow_mut();
+        if at < self.size - file.1 {
+            if self.passes.get() >= PASSES {
+                return Err(damaged());
+            }
+            self.passes.set(self.passes.get() + 1);
+            let last = self.make.folder.last()?;
+            *file.0 = Box::new(Plain(io::empty()));
+            *file.0 = self.make.step(last)?.map_err(|_| damaged())?;
+            file.1 = self.size;
+        }
+        let skip = at - (self.size - file.1);
+        let work = usize::try_from(skip).map_err(|_| damaged())?;
+        self.make.meter.pay(work)?;
+        io::copy(&mut Exactly(&mut **file, skip), &mut io::sink())?;
+        file.read_exact(into)
+    }
 }
 
 struct Make<'a, 'b> {

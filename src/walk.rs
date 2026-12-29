@@ -41,7 +41,8 @@ use std::{
 /// How much of one artifact is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
-    /// The largest single file. Archives other than tars count as one.
+    /// The largest file held whole. A nested 7z in its own 7z folder
+    /// can be unpacked again instead of being held whole.
     pub file: u64,
     /// Everything read. A file in an archive counts again for each archive it
     /// is in, since it is read out of each. A small artifact may take less, see
@@ -435,6 +436,30 @@ impl unpack::Out for Files<'_, '_, '_> {
             Some(()) => self.walk.inner(self.path, name, None, content, self.depth),
             None => self.missed(name, SPENT),
         }
+    }
+
+    fn whole_limit(&self) -> u64 {
+        self.walk.room()
+    }
+
+    fn replay_seven(&mut self, name: &str, disk: &dyn Disk) -> bool {
+        let depth = self.depth + 1;
+        let path = within(self.path, name);
+        self.walk.enter(self.path, name);
+        let bytes = disk.size().saturating_mul(unpack::sevenz::PASSES);
+        if depth > self.walk.limits.depth
+            || self.walk.files_left() == 0
+            || self.walk.left.take(bytes).is_none()
+        {
+            self.walk.unread(&path, PAST_LIMIT);
+            return false;
+        }
+        self.walk.count_file();
+        self.walk.guarded(&path, DAMAGED, |walk| {
+            walk.budget.unpack(DISK).ok_or_else(over)?;
+            unpack::sevenz::read(disk, &mut Files::new(walk, &path, depth))
+        });
+        true
     }
 
     fn remnants(&mut self, name: &str, content: &mut dyn Read) {

@@ -664,7 +664,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - A Rust crate with a familiar name can be mistaken for a dependency when neither
   a workspace path nor a package list identifies it.
 - Archives are opened down to 8 levels. What is further down is named as not read.
-- Not opened, and named as not read: a large 7z inside another archive, as in
-  Chrome's installer for Windows (#103).
+- A 7z too large to hold in memory can be read in up to three passes when it
+  occupies a 7z folder by itself. Other large nested archives may be skipped.
 - Dart programs for macOS that an older Dart made are read without the library behind
   them (#94).
