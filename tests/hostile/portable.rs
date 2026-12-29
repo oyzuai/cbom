@@ -5,6 +5,44 @@ fn word(n: usize) -> [u8; 4] {
     u32::try_from(n).unwrap().to_le_bytes()
 }
 
+#[test]
+fn portable_pdb_cli_uses_only_supplied_symbols_in_either_order() {
+    use std::{fs, process::Command};
+    let dir = super::folder("portable-pdb-arguments");
+    let (dll, pdb) = sidecar();
+    fs::write(dir.join("app.dll"), dll).unwrap();
+    fs::write(dir.join("secret.pdb"), &pdb).unwrap();
+    fs::write(
+        dir.join("package.snupkg"),
+        super::made::zip(&[("lib/other.pdb", &pdb)]),
+    )
+    .unwrap();
+    let scan = |args: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .current_dir(&dir)
+            .args(["scan", "--format", "csv"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        String::from_utf8(run.stdout).unwrap()
+    };
+    assert!(!scan(&["app.dll"]).contains("Here.cs"));
+    for symbols in ["secret.pdb", "package.snupkg"] {
+        for args in [["app.dll", symbols], [symbols, "app.dll"]] {
+            let csv = scan(&args);
+            assert!(
+                csv.find(args[0]).unwrap() < csv.find(args[1]).unwrap(),
+                "{csv}"
+            );
+            for line in [42, 45] {
+                assert!(csv.contains(&format!("app.dll (Here.cs:{line})")), "{csv}");
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn sample(name: &str, stamp: u8, size: Option<usize>) -> Vec<u8> {
     // First call line 45, second line 42 (signed -3).
     sample_points(name, stamp, size, &[0, 0, 0, 4, 45, 1, 6, 0, 4, 123, 0])
