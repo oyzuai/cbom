@@ -197,6 +197,25 @@ fn walk(
         most: source.tokens.len() * 4 + 256,
     };
     reader.mutations(report)?;
+    read_fields(&reader, file, room, report, false)?;
+    if source
+        .tokens
+        .iter()
+        .any(|token| token.what == What::Name("CipherSuites"))
+    {
+        read_fields(&reader, file, room, report, true)?;
+    }
+    Some(())
+}
+
+fn read_fields(
+    reader: &Reader<'_, '_>,
+    file: &File<'_>,
+    room: &mut dyn FnMut(&Found) -> bool,
+    report: &mut Settings,
+    suites: bool,
+) -> Option<()> {
+    let source = reader.source();
     let mut stack = Vec::<(usize, Option<(Kind, usize)>)>::new();
     let mut caller = None;
     let mut start = 0;
@@ -257,6 +276,9 @@ fn walk(
                     let Some(target) = reader.target(target)? else {
                         continue;
                     };
+                    if (target.field == Field::Suites) != suites {
+                        continue;
+                    }
                     if values.is_none() {
                         let end =
                             reader
@@ -312,6 +334,9 @@ fn walk(
                 let Some(field) = Field::named(name).filter(|_| source.is(open, b'{')) else {
                     continue;
                 };
+                if (field == Field::Suites) != suites {
+                    continue;
+                }
                 let owner = shape
                     .and_then(|(kind, depth)| (depth == 0 && field.belongs(kind)).then_some(kind));
                 if owner.is_none()
