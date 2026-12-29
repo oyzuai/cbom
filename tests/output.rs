@@ -529,3 +529,66 @@ fn html_filter_names_are_json_even_if_they_look_like_script_end_tags() {
     assert!(!data.contains('<'));
     assert_eq!(serde_json::from_str::<Value>(data).unwrap()[0][0], name);
 }
+
+#[test]
+fn scan_has_csv_markdown_and_cyclonedx_16() {
+    let demo = Demo::new("export");
+    let scan = |args: &[&str]| stdout(demo.scan(args).arg("demo.sh").output().unwrap());
+    let csv = scan(&["--format", "csv"]);
+    assert!(
+        csv.contains("\"demo.sh\",\"SHA-256\",\"demo.sh\",\"2\""),
+        "{csv}"
+    );
+    assert!(csv.contains("\"own-call\""), "{csv}");
+    let markdown = scan(&["--format", "markdown"]);
+    assert!(
+        markdown.contains("SHA-256") && markdown.contains("demo.sh"),
+        "{markdown}"
+    );
+    let read = |args: &[&str]| serde_json::from_str::<Value>(&scan(args)).unwrap();
+    let old = read(&["--spec-version", "1.6"]);
+    let new = read(&[]);
+    assert_eq!(new["specVersion"], "1.7");
+    assert_eq!(old["specVersion"], "1.6");
+    assert_eq!(old["dependencies"], new["dependencies"]);
+    assert_ne!(old["serialNumber"], new["serialNumber"]);
+    for (a, b) in old["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(new["components"].as_array().unwrap())
+    {
+        assert_eq!(a["name"], b["name"]);
+        assert_eq!(a["evidence"], b["evidence"]);
+    }
+}
+
+#[test]
+fn legacy_properties_preserve_newer_fields() {
+    let mut bill = json!({"components":[
+        {"properties":[], "cryptoProperties":{"algorithmProperties":{"primitive":"key-wrap","algorithmFamily":"AES"}}},
+        {"properties":[], "cryptoProperties":{"protocolProperties":{"type":"tls","cipherSuites":[{"name":"suite"},{"tlsGroups":["X25519"]}]}}}
+    ]});
+    cyclonedx::to_1_6(&mut bill);
+    let assets = &bill["components"];
+    assert_eq!(
+        assets[0]["cryptoProperties"]["algorithmProperties"]["primitive"],
+        "other"
+    );
+    for (i, field, expected) in [
+        (0, "algorithmFamily", json!("AES")),
+        (0, "primitive", json!("key-wrap")),
+        (1, "tlsGroups", json!(["X25519"])),
+    ] {
+        assert!(assets[i]["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == format!("oyzu-cbom:cdx-1.7:{field}")
+                && p["value"] == expected.to_string()));
+    }
+    assert_eq!(
+        assets[1]["cryptoProperties"]["protocolProperties"]["cipherSuites"],
+        json!([{"name":"suite"}])
+    );
+}

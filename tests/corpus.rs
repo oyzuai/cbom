@@ -1873,6 +1873,25 @@ fn both_formats_follow_their_official_schemas() {
         registry = registry.add(address, schema(name)).unwrap();
     }
     let registry = registry.prepare().unwrap();
+    let old = jsonschema::options()
+        .with_registry(&registry)
+        .build(&schema("bom-1.6"))
+        .unwrap();
+    let check_16 = |bill: &Value, name: &str| {
+        let mut older = bill.clone();
+        cyclonedx::to_1_6(&mut older);
+        assert_eq!(invalid(&old, &older), [""; 0], "{name}");
+        assert_eq!(bill["dependencies"], older["dependencies"]);
+        for (a, b) in bill["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(older["components"].as_array().unwrap())
+        {
+            assert_eq!(a["bom-ref"], b["bom-ref"]);
+            assert_eq!(a["evidence"], b["evidence"]);
+        }
+    };
     let cyclonedx = jsonschema::options()
         .with_registry(&registry)
         .build(&schema("bom-1.7"))
@@ -1893,6 +1912,7 @@ fn both_formats_follow_their_official_schemas() {
     let alone = artifacts.chunks(1);
     for of in alone.chain([&artifacts[..]]) {
         let bill = cyclonedx::bill(of);
+        check_16(&bill, of[0].name);
         assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", of[0].name);
         assert_eq!(invalid(&sarif, &sarif::log(of)), [""; 0], "{}", of[0].name);
         let components = bill["components"].as_array().unwrap().iter();
@@ -1922,6 +1942,7 @@ fn both_formats_follow_their_official_schemas() {
             answer,
         });
         let bill = cyclonedx::bill(&artifacts);
+        check_16(&bill, &joined.stack);
         assert_eq!(invalid(&cyclonedx, &bill), [""; 0], "{}", joined.stack);
         assert_eq!(invalid(&sarif, &sarif::log(&artifacts)), [""; 0]);
         // What doesn't ship is marked in CycloneDX's own words too.
@@ -2143,6 +2164,9 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts\n\
+         \x20 rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields\n\
+         \x20 in properties. See [the output formats](docs/output.md).\n\
          - Wi-Fi inventory covers explicit ciphers and authentication in\n\
          \x20 `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,\n\
          \x20 iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,\n\

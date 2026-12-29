@@ -5,6 +5,38 @@ Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a f
 or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
 `--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
 
+## Spreadsheets and Markdown
+
+```sh
+oyzu-cbom scan --format csv --output inventory.csv ./server
+oyzu-cbom scan --format markdown --output inventory.md ./server
+```
+
+Artifact summaries and unread parts come before the findings. Each recorded
+place gets a row with the asset name, location, line, caller and evidence.
+The UTF-8 CSV quotes every cell, prefixes possible spreadsheet formulas with
+an apostrophe and stops with an error above 64 MiB. The Markdown table fits
+in 64 KiB and counts the omitted rows by kind. With `--baseline`, Markdown
+continues to show the comparison.
+
+## CycloneDX 1.6
+
+```sh
+oyzu-cbom scan --spec-version 1.6 --output inventory.cdx.json ./server
+```
+
+The version option selects CycloneDX even in a terminal. It also applies to
+the CycloneDX file in `--format reports`. The default is 1.7. Both versions
+use the same component references, dependencies and evidence. Version 1.6
+uses `curve` for the elliptic curve and retains unsupported fields as JSON
+text in component properties named `oyzu-cbom:cdx-1.7:<field>`. These include
+algorithm families, TLS groups, fingerprints and related asset references.
+An unsupported primitive or protocol is marked `other` with its original name
+in a property. Use 1.7 for complete native fields in rules and comparisons.
+
+Tests use the [official 1.6 schema](https://github.com/CycloneDX/specification/blob/1.6/schema/bom-1.6.schema.json).
+Import into Dependency-Track has not been verified.
+
 ## Sharing a report offline
 
 ```sh

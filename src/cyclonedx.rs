@@ -259,6 +259,82 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
     bill
 }
 
+/// Convert our 1.7 inventory for readers of the official CycloneDX 1.6 schema.
+/// Keep fields with no 1.6 equivalent as JSON values on the same component.
+/// Only top-level cryptographic assets carry these fields. Nested files do not.
+pub fn to_1_6(bill: &mut Value) {
+    bill["$schema"] = json!("http://cyclonedx.org/schema/bom-1.6.schema.json");
+    bill["specVersion"] = json!("1.6");
+    for asset in bill["components"].as_array_mut().into_iter().flatten() {
+        let Some(crypto) = asset.get_mut("cryptoProperties") else {
+            continue;
+        };
+        let mut extra = Vec::new();
+        let mut save = |field: &str, value: Value| {
+            extra.push(property(&format!("cdx-1.7:{field}"), &value.to_string()));
+        };
+        if let Some(algorithm) = crypto
+            .get_mut("algorithmProperties")
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(family) = algorithm.remove("algorithmFamily") {
+                save("algorithmFamily", family);
+            }
+            if let Some(curve) = algorithm.remove("ellipticCurve") {
+                algorithm.insert("curve".to_owned(), curve);
+            }
+            if algorithm.get("primitive").is_some_and(|p| p == "key-wrap") {
+                save("primitive", json!("key-wrap"));
+                algorithm.insert("primitive".to_owned(), json!("other"));
+            }
+        }
+        for field in ["certificateProperties", "relatedCryptoMaterialProperties"] {
+            let Some(detail) = crypto.get_mut(field).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for key in ["serialNumber", "fingerprint", "relatedCryptographicAssets"] {
+                if let Some(value) = detail.remove(key) {
+                    save(key, value);
+                }
+            }
+        }
+        if let Some(protocol) = crypto.get_mut("protocolProperties") {
+            if !matches!(
+                protocol["type"].as_str(),
+                Some("tls" | "ssh" | "ipsec" | "ike" | "sstp" | "wpa" | "other" | "unknown")
+            ) {
+                save("type", protocol["type"].take());
+                protocol["type"] = json!("other");
+            }
+            if let Some(suites) = protocol
+                .get_mut("cipherSuites")
+                .and_then(Value::as_array_mut)
+            {
+                // 1.7 groups have their own entry alongside the named suites.
+                suites.retain(|entry| {
+                    if let Some(groups) = entry.get("tlsGroups") {
+                        save("tlsGroups", groups.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if suites.is_empty() {
+                    protocol.as_object_mut().unwrap().remove("cipherSuites");
+                }
+            }
+        }
+        if !extra.is_empty() {
+            asset["properties"]
+                .as_array_mut()
+                .expect("assets have properties")
+                .extend(extra);
+        }
+    }
+    bill.as_object_mut().unwrap().remove("serialNumber");
+    bill["serialNumber"] = json!(serial(bill));
+}
+
 /// Other bills refer to this one by its number, so the same bill has the same.
 pub(crate) fn serial(bill: &Value) -> String {
     let digest = sha256(bill.to_string().as_bytes());

@@ -27,6 +27,7 @@ mod packed;
 mod phar;
 pub mod rules;
 pub mod sarif;
+pub mod table;
 pub mod text;
 mod unpack;
 pub mod walk;

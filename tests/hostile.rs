@@ -15022,3 +15022,35 @@ fn html_keeps_markup_in_archive_names_as_text() {
     assert!(!data.contains('<'));
     serde_json::from_str::<Value>(data).unwrap();
 }
+
+#[test]
+fn inventory_tables_treat_paths_as_text() {
+    let folder = folder("safe-tables");
+    let file = folder.join("report.zip");
+    let name = "=1+2,\"|\u{60}[link](https://a)@someone<b>.sh";
+    fs::write(
+        &file,
+        zip(&[
+            (name, b"#!/bin/sh\nsha256sum input\n"),
+            ("unknown.pyx", b"x"),
+        ]),
+    )
+    .unwrap();
+    let scan = |format: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .args(["scan", "--format", format])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let csv = scan("csv");
+    let md = scan("markdown");
+    fs::remove_dir_all(folder).unwrap();
+    assert!(csv.contains("=1+2,\"\"") && csv.contains("unread"), "{csv}");
+    assert!(md.contains("SHA-256") && md.contains("unread"), "{md}");
+    for word in ["@someone", "<b>", "[link]", "https://", "\u{60}"] {
+        assert!(!md.contains(word), "{md}");
+    }
+}

@@ -4,7 +4,7 @@ use oyzu_cbom::{
     cyclonedx::{self, encode as json_bytes, Artifact},
     html, join, path_text, printable,
     rules::Rules,
-    sarif, terminal_name, text,
+    sarif, table, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -27,6 +27,7 @@ struct Options {
     kept: Option<PathBuf>,
     baseline: Option<PathBuf>,
     format: Option<Format>,
+    version_16: Option<bool>,
     output: Option<PathBuf>,
 }
 
@@ -34,6 +35,7 @@ struct Options {
 enum Format {
     CycloneDx,
     Html,
+    Csv,
     Sarif,
     Reports,
     Text,
@@ -45,14 +47,14 @@ fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--spec-version 1.6|1.7] [--output FILE] [ARTIFACT...]
        {TOOL} scan --rules RULES [--strict] [--format FORMAT] [ARTIFACT...]
        {TOOL} scan --format reports --output NEW_FOLDER [--rules RULES] [ARTIFACT...]
        {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
        {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
 
-Scan writes cyclonedx, html, sarif or text. With --baseline it can also write json or
-markdown, and those and text then say what changed since OLD. Diff compares two
+Scan writes cyclonedx, csv, html, markdown, sarif or text. With --baseline it can
+also write json. JSON, Markdown and text then show changes. Diff compares two
 CycloneDX files and writes text if no format is given.
 The reports format writes cbom.cdx.json and cbom.sarif in a new output folder.
 
@@ -100,6 +102,7 @@ fn options() -> Result<Option<Options>, String> {
         kept: None,
         baseline: None,
         format: None,
+        version_16: None,
         output: None,
     };
     let mut only_paths = false;
@@ -108,10 +111,19 @@ fn options() -> Result<Option<Options>, String> {
             _ if only_paths => options.paths.push(argument.into()),
             Some("--") => only_paths = true,
             Some("--help" | "-h") => return Ok(None),
+            Some("--spec-version") if !diff && !check => {
+                options.version_16 =
+                    Some(match arguments.next().as_deref().and_then(|s| s.to_str()) {
+                        Some("1.6") => true,
+                        Some("1.7") => false,
+                        _ => return Err("--spec-version takes 1.6 or 1.7".to_owned()),
+                    });
+            }
             Some("--format") => {
                 let format = arguments.next();
                 options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
                     Some("cyclonedx") if !diff => Format::CycloneDx,
+                    Some("csv") if !diff && !check => Format::Csv,
                     Some("html") if !diff && !check => Format::Html,
                     Some("sarif") => Format::Sarif,
                     Some("reports") if !diff && !check => Format::Reports,
@@ -123,7 +135,7 @@ fn options() -> Result<Option<Options>, String> {
                     }
                     _ => {
                         return Err(
-                            "--format takes cyclonedx, html, sarif, or text, and json or markdown with --baseline"
+                            "--format takes cyclonedx, csv, html, markdown, sarif, text, reports or json with --baseline or --rules"
                                 .to_owned(),
                         )
                     }
@@ -196,10 +208,17 @@ fn options() -> Result<Option<Options>, String> {
     }
     if !diff
         && options.baseline.is_none()
-        && (options.format == Some(Format::Markdown)
-            || options.format == Some(Format::Json) && options.rules.is_none())
+        && options.format == Some(Format::Json)
+        && options.rules.is_none()
     {
-        return Err("json needs --rules or --baseline, and markdown needs --baseline".to_owned());
+        return Err("json needs --rules or --baseline".to_owned());
+    }
+    if options.version_16.is_some() {
+        match options.format {
+            None => options.format = Some(Format::CycloneDx),
+            Some(Format::CycloneDx | Format::Reports) => {}
+            _ => return Err("--spec-version applies to cyclonedx and reports".to_owned()),
+        }
     }
     if options.paths.is_empty() && options.source.is_none() {
         return Err("name at least one artifact, or --source with a folder".to_owned());
@@ -243,7 +262,7 @@ fn run(options: &Options) -> Result<u8, String> {
         let report = compare::compare(&old, &new)?;
         let bytes = match options.format.unwrap_or(Format::Text) {
             Format::Sarif => json_bytes(&sarif::diff(&report))?,
-            Format::Html => unreachable!("html is only available for scan"),
+            Format::Html | Format::Csv => unreachable!("only available for scan"),
             Format::CycloneDx | Format::Json | Format::Reports => json_bytes(&report.json())?,
             Format::Text => report.text(false).into_bytes(),
             Format::Markdown => report.text(true).into_bytes(),
@@ -352,6 +371,9 @@ fn run(options: &Options) -> Result<u8, String> {
             report.annotate(&mut bill);
         }
     }
+    if options.version_16 == Some(true) {
+        cyclonedx::to_1_6(&mut bill);
+    }
     let bytes = match (format, &report) {
         (Format::Text | Format::Markdown, Some(report)) => {
             report.text(format == Format::Markdown).into_bytes()
@@ -360,7 +382,8 @@ fn run(options: &Options) -> Result<u8, String> {
         (Format::Json, None) => {
             json_bytes(checked.as_ref().ok_or("json needs --rules or --baseline")?)?
         }
-        (Format::Markdown, None) => return Err("markdown needs --baseline".to_owned()),
+        (Format::Markdown, None) => table::report(&artifacts, true)?.into_bytes(),
+        (Format::Csv, _) => table::report(&artifacts, false)?.into_bytes(),
         (Format::Text, None) => {
             // Windows consoles do not all interpret ANSI styling.
             let colour = terminal
@@ -626,6 +649,7 @@ mod tests {
             kept: None,
             baseline: None,
             format: None,
+            version_16: None,
             output: None,
         };
         let bill = |format| {
