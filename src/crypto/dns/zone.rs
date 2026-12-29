@@ -565,20 +565,25 @@ pub(super) fn base64_words(words: &[&str]) -> bool {
 }
 
 pub(super) fn base64_digits(bytes: impl Iterator<Item = u8>) -> bool {
+    base64_len(bytes).is_some()
+}
+
+pub(super) fn base64_len(bytes: impl Iterator<Item = u8>) -> Option<usize> {
     let (mut digits, mut pad) = (0usize, 0);
     for byte in bytes {
         match byte {
             b'=' => pad += 1,
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' if pad == 0 => digits += 1,
-            _ => return false,
+            _ => return None,
         }
     }
-    digits > 0 && matches!((digits % 4, pad), (0 | 2 | 3, 0) | (2, 2) | (3, 1))
+    (digits > 0 && matches!((digits % 4, pad), (0 | 2 | 3, 0) | (2, 2) | (3, 1)))
+        .then_some(digits * 3 / 4)
 }
 
 enum Action<'a> {
-    Key(u8, &'a [&'a str]),
-    Ds(u8, u8),
+    Key(u8, &'a [&'a str], usize),
+    Ds(u8, u8, usize),
     Sig(u8),
     Nsec(u8),
     Tlsa(u8, u8, u8),
@@ -604,7 +609,8 @@ fn key<'a>(kind: &str, data: &'a [&'a str]) -> Option<Action<'a>> {
     if flags == 0 && algorithm == 0 && body == ["AA=="] && word!(kind, b"CDNSKEY") {
         return Some(Action::Delete);
     }
-    base64_words(body).then_some(Action::Key(algorithm, body))
+    let length = base64_len(body.iter().flat_map(|word| word.bytes()))?;
+    Some(Action::Key(algorithm, body, length))
 }
 
 fn ds<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
@@ -620,7 +626,13 @@ fn ds<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
     {
         return Some(Action::Delete);
     }
-    hex(body).then_some(Action::Ds(algorithm, digest))
+    hex(body).then(|| {
+        Action::Ds(
+            algorithm,
+            digest,
+            body.iter().map(|part| part.len()).sum::<usize>() / 2,
+        )
+    })
 }
 
 fn signature<'a>(data: &[&str]) -> Option<Action<'a>> {
@@ -748,7 +760,7 @@ impl Action<'_> {
             }
         };
         match self {
-            Self::Key(code, body) if rsa(code) => {
+            Self::Key(code, body, _) if rsa(code) => {
                 let bits = rsa_bits(body);
                 if bits.is_none() {
                     missed(
@@ -770,10 +782,22 @@ impl Action<'_> {
                     found(into, file, line, &label, digest);
                 }
             }
-            Self::Key(code, _) | Self::Sig(code) => {
-                report("algorithm number", code, signature_names(code))
+            Self::Key(code, _, length) => {
+                report("algorithm number", code, signature_names(code));
+                let expected = match code {
+                    12 | 13 | 17 | 23 => 64,
+                    14 => 96,
+                    15 => 32,
+                    16 => 57,
+                    18 | 19 => 1312,
+                    _ => length,
+                };
+                if length != expected {
+                    missed(into, file, line, "has a DNS key with an invalid length");
+                }
             }
-            Self::Ds(code, digest) => {
+            Self::Sig(code) => report("algorithm number", code, signature_names(code)),
+            Self::Ds(code, digest, length) => {
                 report("algorithm number", code, signature_names(code));
                 report(
                     "digest type",
@@ -788,6 +812,15 @@ impl Action<'_> {
                         _ => &[],
                     },
                 );
+                let expected = match digest {
+                    1 => 20,
+                    2 | 3 | 5 | 6 => 32,
+                    4 => 48,
+                    _ => length,
+                };
+                if length != expected {
+                    missed(into, file, line, "has a DNS digest with an invalid length");
+                }
             }
             Self::Nsec(code) => report(
                 "hash algorithm",

@@ -1958,15 +1958,22 @@ fn bind_lists_a_private_key_by_algorithm() {
 
 #[test]
 fn dns_reads_algorithm_and_digest_mnemonics() {
-    let text = b"$ORIGIN example.\n\
-        @ IN DNSKEY 257 3 eD25519 AQID\n\
-        @ IN CDNSKEY 257 3 Ed448 AQID\n\
-        child IN DS 12345 rSaShA1 ShA-256 0102\n\
-        child IN CDS 12345 RSASHA256 sha384 0102\n\
+    let ed25519 = format!("{}AAA=", "AQID".repeat(10));
+    let ed448 = "AQID".repeat(19);
+    let sha256 = "01".repeat(32);
+    let sha384 = "02".repeat(48);
+    let dsa = format!("AAID{}", "AQID".repeat(70));
+    let text = format!(
+        "$ORIGIN example.\n\
+        @ IN DNSKEY 257 3 eD25519 {ed25519}\n\
+        @ IN CDNSKEY 257 3 Ed448 {ed448}\n\
+        child IN DS 12345 rSaShA1 ShA-256 {sha256}\n\
+        child IN CDS 12345 RSASHA256 sha384 {sha384}\n\
         @ IN RRSIG SOA ECDSAP256SHA256 1 300 20300101000000 20200101000000 12345 example. AQID\n\
         @ IN SIG SOA RSAMD5 1 300 20300101000000 20200101000000 12345 example. AQID\n\
-        @ IN KEY 0 2 DsA AQID\n";
-    let answer = scan("example.zone", text, Limits::default());
+        @ IN KEY 0 2 DsA {dsa}\n"
+    );
+    let answer = scan("example.zone", text.as_bytes(), Limits::default());
     assert_eq!(state(&answer), "covered", "{answer}");
     let findings = answer["findings"].to_string();
     for name in [
@@ -1992,7 +1999,8 @@ fn dns_reads_the_algorithm_names_that_bind_writes() {
         ("ECDSA256", "ECDSA-P-256"),
         ("ECDSA384", "ECDSA-P-384"),
     ] {
-        let text = format!("$ORIGIN example.\n@ IN DS 1 {label} 2 0102\n");
+        let digest = "01".repeat(32);
+        let text = format!("$ORIGIN example.\n@ IN DS 1 {label} 2 {digest}\n");
         let answer = scan("example.zone", text.as_bytes(), Limits::default());
         assert_eq!(state(&answer), "covered", "{answer}");
         assert!(answer["findings"].to_string().contains(wanted), "{answer}");
@@ -2064,14 +2072,19 @@ fn bind_reads_tsig_key_algorithms_by_number() {
 
 #[test]
 fn bind_reads_dnssec_trust_anchors() {
-    let text = br#"
-        trust-anchors { "example." static-ds 12345 13 4 "0102 0304"; };
-        view "external" {
-            managed-keys { "example." initial-key 257 3 15 "AQID"; };
-            trusted-keys { "example." 257 3 16 "BAUG"; };
-        };
-    "#;
-    let answer = scan("named.conf", text, Limits::default());
+    let digest = "01".repeat(24);
+    let ed25519 = format!("{}AAA=", "AQID".repeat(10));
+    let ed448 = "BAUG".repeat(19);
+    let text = format!(
+        r#"
+        trust-anchors {{ "example." static-ds 12345 13 4 "{digest} {digest}"; }};
+        view "external" {{
+            managed-keys {{ "example." initial-key 257 3 15 "{ed25519}"; }};
+            trusted-keys {{ "example." 257 3 16 "{ed448}"; }};
+        }};
+"#
+    );
+    let answer = scan("named.conf", text.as_bytes(), Limits::default());
     assert_eq!(state(&answer), "covered", "{answer}");
     let findings = answer["findings"].to_string();
     for name in ["ECDSA-P-256", "SHA-256", "SHA-384", "Ed25519", "Ed448"] {
