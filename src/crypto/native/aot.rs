@@ -635,6 +635,7 @@ fn runtime_exports_name_the_algorithms_they_provide() {
         ("EvpSha3_256", "SHA3-256"),
         ("EvpSha3_384", "SHA3-384"),
         ("EvpSha3_512", "SHA3-512"),
+        ("GetX509Thumbprint", "SHA-1"),
     ] {
         assert_eq!(
             shim(export).map(|found| found.name),
@@ -711,13 +712,7 @@ fn newer_runtime_exports_name_algorithm_families() {
         ("MLDsaGenerateKey", "ML-DSA"),
         ("SlhDsaVerifyPure", "SLH-DSA"),
         ("SlhDsaGenerateKey", "SLH-DSA"),
-        ("EvpKemEncapsulate", "ML-KEM"),
-        ("EvpKemDecapsulate", "ML-KEM"),
-        ("EvpKemGeneratePkey", "ML-KEM"),
         ("KbkdfHmacOneShot", "SP800-108"),
-        ("EvpMacFetch", "KMAC"),
-        ("EvpMacInit", "KMAC"),
-        ("EvpMacOneShot", "KMAC"),
     ] {
         let result = shim(export).unwrap_or_else(|| panic!("{export}"));
         assert_eq!(result.name, algorithm, "{export}");
@@ -731,6 +726,21 @@ fn dotnet_10_exports_are_accounted_for() {
     // The algorithm depends on the supplied key, provider or certificate.
     const OPEN: &[&str] = &[
         "EvpKdfFetch",
+        "EvpKemAvailable",
+        "EvpKemDecapsulate",
+        "EvpKemEncapsulate",
+        "EvpKemExportDecapsulationKey",
+        "EvpKemExportEncapsulationKey",
+        "EvpKemExportPrivateSeed",
+        "EvpKemGeneratePkey",
+        "EvpKemGetPalId",
+        "EvpMacCurrent",
+        "EvpMacFetch",
+        "EvpMacFinal",
+        "EvpMacInit",
+        "EvpMacOneShot",
+        "EvpMacReset",
+        "EvpMacUpdate",
         "EvpPKeySignPreEncoded",
         "EvpPKeySignPure",
         "EvpPKeyVerifyPreEncoded",
