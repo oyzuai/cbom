@@ -304,6 +304,15 @@ the lists under the table say what is known to go wrong.
 | Elixir and Erlang | OTP application archive | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | Hex package with a BEAM module and source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
+| Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM PE layout model with a heap section | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | Native AOT ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | .NET 10.0.1 Native AOT, Linux x86-64 | In part, and it says so | – | 4 of 4 | – | – | – | – | – | – | – |
+| Compiled ahead | Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM 25.0.1 Native Image with SBOM, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Generators used for secrets | Source ZIP | Yes | – | – | – | – | – | – | – | – | 5 of 5 |
 | Generators used for secrets | Clean source ZIP | Yes | – | – | – | – | – | – | – | – | – |
 
@@ -456,7 +465,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
 | Classic .NET Framework, Visual Basic | Assemblies, programs | **Started** | **Started** |
 | ASP.NET Web Forms and Razor | Pages, controls, handlers, views and components | **Started** | **Started** |
-| .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
+| .NET and Java compiled ahead (Native AOT, GraalVM) | Linux ELF programs, Windows PE layout models | **Started** | – |
 | JavaScript, TypeScript | npm packages, bundles, minified browser scripts, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
