@@ -194,6 +194,17 @@ pub(super) enum What {
 pub(super) struct Token {
     pub what: What,
     pub line: u32,
+    pub conditional: bool,
+}
+
+impl Token {
+    pub(super) fn new(what: What, line: u32) -> Self {
+        Self {
+            what,
+            line,
+            conditional: false,
+        }
+    }
 }
 
 // Signs of more than one character.
@@ -330,7 +341,10 @@ fn together(
     let mut left_out = None;
     let mut from = 0;
     for (at, mark) in marks {
-        out.extend(&all[from..*at]);
+        out.extend(all[from..*at].iter().map(|token| Token {
+            conditional: !open.is_empty(),
+            ..*token
+        }));
         from = *at;
         match mark {
             Mark::If(_) if open.len() >= MAX_BRANCHES => return Err(NOT_WHOLE),
@@ -431,7 +445,7 @@ impl<'a> Scanner<'a, '_> {
         if self.out.len() >= MAX_TOKENS {
             return Err(TOO_MUCH);
         }
-        self.out.push(Token { what, line });
+        self.out.push(Token::new(what, line));
         Ok(())
     }
 

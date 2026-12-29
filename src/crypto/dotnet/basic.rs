@@ -411,7 +411,7 @@ impl<'a> Lower<'a> {
     }
 
     pub fn push(&mut self, what: What, line: u32) {
-        self.out.push(Token { what, line });
+        self.out.push(Token::new(what, line));
     }
 
     fn sign(&mut self, sign: u8, line: u32) {

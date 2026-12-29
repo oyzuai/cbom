@@ -153,12 +153,17 @@ pub(super) enum Made {
     Plain,
 }
 
+pub(super) struct GlobalUsing {
+    pub using: Using,
+    pub conditional: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Unit {
     pub usings: Vec<Using>,
     pub scoped_usings: Vec<ScopedUsing>,
     /// Those that hold for the whole project.
-    pub globals: Vec<Using>,
+    pub globals: Vec<GlobalUsing>,
     pub kinds: Vec<Kind>,
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
@@ -515,6 +520,7 @@ impl Unit {
     /// What it takes in memory.
     pub fn size(&self) -> usize {
         self.code.tokens.len() * (size_of::<Token>() + 4)
+            + size_of_val(self.globals.as_slice())
             + size_of_val(self.code.kept.as_slice())
             + self
                 .code
@@ -775,7 +781,10 @@ impl Parser<'_> {
             None => Using::Space(written),
         };
         if is_global {
-            self.unit.globals.push(using);
+            let conditional = self.code.tokens[start..self.at]
+                .iter()
+                .any(|token| token.conditional);
+            self.unit.globals.push(GlobalUsing { using, conditional });
         } else if let Some(scope) = scope {
             self.budget.spend(self.space.len() * size_of::<Word>());
             self.unit.scoped_usings.push(ScopedUsing {
