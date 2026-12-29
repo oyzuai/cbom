@@ -1942,7 +1942,8 @@ retired._domainkey 3600 IN TXT "v=DKIM1; p="
 #[test]
 fn bind_lists_a_private_key_by_algorithm() {
     let text = b"Private-key-format: v1.3\nAlgorithm: 8 (RSASHA256)\n\
-        Modulus: gYGBgYGBgYGBgYGBgYGBgQ==\nPrivateExponent: VE9Z\n";
+        Modulus: gYGBgYGBgYGBgYGBgYGBgQ==\nPublicExponent: AQAB\nPrivateExponent: VE9Z\n\
+        Prime1: AQID\nPrime2: AQID\nExponent1: AQID\nExponent2: AQID\nCoefficient: AQID\n";
     let answer = scan("Kexample.+008+00000.private", text, Limits::default());
     let findings = answer["findings"].to_string();
     assert!(

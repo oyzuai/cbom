@@ -7,6 +7,9 @@ use super::{
 };
 use crate::crypto::{algorithms::size, material};
 
+const RSA_MODULUS: u8 = 1;
+const RSA_PUBLIC_FIELDS: u8 = RSA_MODULUS | 2;
+
 pub(in crate::crypto) struct KeyFile {
     pub whole: bool,
     pub redacted: Option<Vec<u8>>,
@@ -43,7 +46,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
     let mut external = None;
     let mut label = false;
     let mut private_bytes = None;
-    let mut exponent = false;
+    let mut rsa_fields = 0;
     let mut secret = false;
     let mut legacy_private = false;
     let mut gost = None;
@@ -54,6 +57,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
         }
         let (tag, value) = field(row).unwrap_or(("", &[]));
         let value = value.trim_ascii();
+        let rsa_field = rsa_field(tag);
         let known = if word!(tag, b"Algorithm") {
             let end = value
                 .iter()
@@ -80,17 +84,18 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                                 .iter()
                                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_ /".contains(byte))
                     }))
-        } else if material_tag(tag) {
+        } else if rsa_field != 0 || material_tag(tag) {
             has_material = true;
             let length = value_len(value);
-            if word!(tag, b"Modulus") && length.is_some() {
-                repeated |= modulus.is_some();
-                modulus.get_or_insert(value);
+            if rsa_field != 0 && length.is_some() {
+                repeated |= rsa_fields & rsa_field != 0;
+                rsa_fields |= rsa_field;
+                if rsa_field == RSA_MODULUS {
+                    modulus.get_or_insert(value);
+                }
             } else if word!(tag, b"PrivateKey") {
                 repeated |= private_bytes.is_some();
                 private_bytes = private_bytes.or(length);
-            } else if word!(tag, b"PrivateExponent") {
-                exponent |= length.is_some();
             } else if word!(tag, b"Key") {
                 secret |= length.is_some();
             } else if word!(tag, b"Private_value(x)") {
@@ -139,12 +144,21 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
                 !has_material && code.is_some_and(|code| !signature_names(code).is_empty())
             }
             Some(false) => false,
-            None => label && matches!(code, Some(1 | 5 | 7 | 8 | 10 | 13..=16)),
+            None => {
+                label
+                    && match code {
+                        Some(1 | 5 | 7 | 8 | 10) => {
+                            rsa_fields & RSA_PUBLIC_FIELDS == RSA_PUBLIC_FIELDS
+                        }
+                        Some(13..=16) => true,
+                        _ => false,
+                    }
+            }
         };
         let local = external.is_none()
             && !reference
             && match code {
-                Some(1 | 5 | 7 | 8 | 10) => modulus.is_some() && exponent,
+                Some(1 | 5 | 7 | 8 | 10) => !label && rsa_fields == u8::MAX,
                 Some(2 | 3 | 6) => legacy_private,
                 Some(12 | 23) => code == gost,
                 Some(13 | 15 | 17..=19) => private_bytes == Some(32),
@@ -176,7 +190,8 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
             let Some((tag, value)) = field(row) else {
                 continue;
             };
-            if word!(tag, b"External")
+            if rsa_field(tag) != 0
+                || word!(tag, b"External")
                 || material_tag(tag)
                     && (!word!(tag, b"Key", b"Bits")
                         || matches!(code, Some(157 | 161..=165))
@@ -206,17 +221,23 @@ fn value_len(value: &[u8]) -> Option<usize> {
     )
 }
 
+fn rsa_field(tag: &str) -> u8 {
+    match tag {
+        tag if word!(tag, b"Modulus") => RSA_MODULUS,
+        tag if word!(tag, b"PublicExponent") => 2,
+        tag if word!(tag, b"PrivateExponent") => 4,
+        tag if word!(tag, b"Prime1") => 8,
+        tag if word!(tag, b"Prime2") => 16,
+        tag if word!(tag, b"Exponent1") => 32,
+        tag if word!(tag, b"Exponent2") => 64,
+        tag if word!(tag, b"Coefficient") => 128,
+        _ => 0,
+    }
+}
+
 fn material_tag(tag: &str) -> bool {
     word!(
         tag,
-        b"Modulus",
-        b"PublicExponent",
-        b"PrivateExponent",
-        b"Prime1",
-        b"Prime2",
-        b"Exponent1",
-        b"Exponent2",
-        b"Coefficient",
         b"PrivateKey",
         b"Key",
         b"Bits",

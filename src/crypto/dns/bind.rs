@@ -225,7 +225,7 @@ fn key(
         emit(line, Err("has a BIND key without a secret clause"));
     }
     let setting = match algorithm {
-        Some(token) => hmac(token.text).ok_or("has an unknown BIND TSIG algorithm"),
+        Some(token) => hmac(token.text),
         None => Err("has a BIND key without an algorithm"),
     };
     emit(
@@ -260,31 +260,37 @@ fn valid_secret(text: &str) -> bool {
         }
 }
 
-fn hmac(mut text: &str) -> Option<Algorithm> {
-    if let Some(quoted) = text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        text = quoted;
-    }
-    if let Some((base, _)) = text.rsplit_once('-').filter(|(_, digits)| {
-        digits.bytes().all(|byte| byte.is_ascii_digit())
-            && digits.parse::<u16>().is_ok_and(|value| value > 0)
-    }) {
-        text = base;
-    }
-    named(if word!(text, b"hmac-md5") {
-        "HMAC-MD5"
+fn hmac(text: &str) -> Result<Algorithm, &'static str> {
+    const UNKNOWN: &str = "has an unknown BIND TSIG algorithm";
+    let text = text
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(text);
+    let (text, suffix) = text
+        .rsplit_once('-')
+        .filter(|(base, _)| base.contains('-'))
+        .map_or((text, None), |(base, bits)| (base, Some(bits)));
+    let (name, width) = if word!(text, b"hmac-md5") {
+        ("HMAC-MD5", 128)
     } else if word!(text, b"hmac-sha1") {
-        "HMAC-SHA-1"
+        ("HMAC-SHA-1", 160)
     } else if word!(text, b"hmac-sha224") {
-        "HMAC-SHA-224"
+        ("HMAC-SHA-224", 224)
     } else if word!(text, b"hmac-sha256") {
-        "HMAC-SHA-256"
+        ("HMAC-SHA-256", 256)
     } else if word!(text, b"hmac-sha384") {
-        "HMAC-SHA-384"
+        ("HMAC-SHA-384", 384)
     } else if word!(text, b"hmac-sha512") {
-        "HMAC-SHA-512"
+        ("HMAC-SHA-512", 512)
     } else {
-        return None;
-    })
+        return Err(UNKNOWN);
+    };
+    if suffix.is_some_and(|bits| {
+        zone::number::<u16>(bits).is_none_or(|bits| bits > width || !bits.is_multiple_of(8))
+    }) {
+        return Err("has an invalid BIND TSIG digest length");
+    }
+    named(name).ok_or(UNKNOWN)
 }
 
 fn punctuation(text: &str) -> bool {
