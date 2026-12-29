@@ -1172,9 +1172,10 @@ impl<'a> Follower<'a> {
     }
 
     fn unread_type(&self, program: &Program, class: &str) -> Option<String> {
-        if program
-            .find(class)
-            .is_some_and(|id| self.all.owns(program, id) || self.all.aliases.contains_key(&id))
+        if class.starts_with("javax/xml/crypto/") && is_other_owner(class)
+            || program
+                .find(class)
+                .is_some_and(|id| self.all.owns(program, id) || self.all.aliases.contains_key(&id))
         {
             return None;
         }
@@ -2059,7 +2060,7 @@ impl<'a> Follower<'a> {
                         methods.extend(self.extending(program, (path, is_class), about.name));
                     }
                     let given = match methods.is_empty() {
-                        true => self.factory(program, path, about.name),
+                        true => self.outside_method(program, path, about.name),
                         false => None,
                     };
                     (methods, given.unwrap_or(path))
@@ -2202,16 +2203,16 @@ impl<'a> Follower<'a> {
         out
     }
 
-    /// The class outside of the checkout that a class has a method from that is
-    /// given the name of an algorithm.
-    fn factory(&self, program: &Program, class: Name, name: Name) -> Option<Name> {
+    /// The owner of an inherited method that the reader handles directly.
+    fn outside_method(&self, program: &Program, class: Name, name: Name) -> Option<Name> {
         let line = self.line(class);
         self.budget.spend(8 * line.len())?;
         let mut line = line.iter().copied();
         line.find(|class| {
             let owner = program.name(*class);
             let name = program.name(name);
-            asks(owner, name, TAKES, 1).is_some()
+            is_other_call(owner, name)
+                || asks(owner, name, TAKES, 1).is_some()
                 || platform_security_type(owner) && libraries::by_call(owner, name).is_some()
         })
     }
@@ -2219,7 +2220,7 @@ impl<'a> Follower<'a> {
     /// The same for a method that is called without saying whose it is.
     fn outside(&self, program: &mut Program, at: At, name: Name) -> Option<Name> {
         let mut around = self.all.around(at);
-        let above = around.find_map(|class| self.factory(program, class.path, name));
+        let above = around.find_map(|class| self.outside_method(program, class.path, name));
         above.or_else(|| self.outside_by_import(program, at.0, name))
     }
 
@@ -2242,10 +2243,9 @@ impl<'a> Follower<'a> {
             }
             let is_known = |program: &Program| {
                 libraries::by_call(program.name(class), program.name(own)).is_some()
-                    || is_other_call(program.name(class), program.name(own))
             };
             if let Some(owner) = self
-                .factory(program, class, own)
+                .outside_method(program, class, own)
                 .or_else(|| is_known(program).then_some(class))
             {
                 return Some(owner);
@@ -2926,9 +2926,12 @@ impl<'a> Follower<'a> {
             let methods = self.methods(class, name);
             if methods.is_empty() {
                 let spot = spot(handle.method, Some(handle.line), None);
-                self.hands_on(into, class, name, spot);
-                let factory = self.factory(&into.java.program, class, name);
-                if factory.is_some() {
+                let program = &into.java.program;
+                let outside = self.outside_method(program, class, name);
+                let unread =
+                    outside.filter(|owner| is_other_call(program.name(*owner), program.name(name)));
+                self.hands_on(into, unread.unwrap_or(class), name, spot);
+                if outside.is_some() && unread.is_none() {
                     chosen(into, &self.all.files[file].path);
                 }
             }
