@@ -728,10 +728,39 @@ pub(super) fn meaning(class: &Class, name: &str) -> Option<Meaning> {
         .map(|rule| rule.uses)
 }
 
-pub(super) fn has_pre_hash(space: &str, kind: &str, name: &str) -> bool {
+pub(super) fn checks_pre_hash(
+    space: &str,
+    kind: &str,
+    name: &str,
+    arguments: Option<usize>,
+) -> bool {
     matches(names![b"BCrypt.Net"], space)
         && matches(names![b"BCrypt"], kind)
-        && matches(names![b"EnhancedHashPassword", b"EnhancedVerify"], name)
+        && (matches(names![b"EnhancedHashPassword", b"EnhancedVerify"], name)
+            || matches(names![b"HashPassword", b"Verify"], name)
+                && arguments.is_none_or(|count| count >= 3))
+}
+
+const KEY_DERIVATION: &[&[u8]] = names![b"Microsoft.AspNetCore.Cryptography.KeyDerivation"];
+
+pub(super) fn checks_prf(space: &str, kind: &str, name: &str) -> bool {
+    matches(KEY_DERIVATION, space)
+        && matches(names![b"KeyDerivation"], kind)
+        && matches(names![b"Pbkdf2"], name)
+}
+
+pub(super) fn is_prf(space: &str, kind: &str) -> bool {
+    matches(KEY_DERIVATION, space) && matches(names![b"KeyDerivationPrf"], kind)
+}
+
+pub(super) fn prf_value(space: &str, kind: &str, name: &str) -> Option<i64> {
+    is_prf(space, kind).then_some(())?;
+    match name {
+        "HMACSHA1" => Some(0),
+        "HMACSHA256" => Some(1),
+        "HMACSHA512" => Some(2),
+        _ => None,
+    }
 }
 
 fn signing_id(id: &str) -> bool {

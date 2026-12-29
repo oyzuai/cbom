@@ -173,6 +173,7 @@ struct Member {
     /// Whether it takes one of the newer types, such as `HashAlgorithmName`.
     /// Without one, a method is from before there was a choice.
     takes_value_type: bool,
+    library_options_known: bool,
 }
 
 /// A type of the assembly itself.
@@ -530,6 +531,7 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
                     .and_then(|rest| Some(compressed(rest)?.1)),
                 ends_with_choice: signature.ends_with(&[0x02]),
                 takes_value_type: signature.contains(&0x11),
+                library_options_known: false,
             },
         );
     }
@@ -1270,7 +1272,10 @@ impl Reader<'_> {
             let algorithms = meaning.algorithms().or_else(|| {
                 libraries::by_text(namespace, kind, name, member.arguments, argument_text?)
             });
-            let unresolved = algorithms.is_none() || libraries::has_pre_hash(namespace, kind, name);
+            let unresolved = algorithms.is_none()
+                || !member.library_options_known
+                    && (libraries::checks_pre_hash(namespace, kind, name, member.arguments)
+                        || libraries::checks_prf(namespace, kind, name));
             if let Some(algorithms) = algorithms {
                 for algorithm in algorithms {
                     let mut place = self.place.clone();
@@ -1791,6 +1796,7 @@ mod tests {
             arguments: Some(arguments),
             ends_with_choice: false,
             takes_value_type: false,
+            library_options_known: false,
         };
         for (text, expected) in [
             ("SHA1", Some("SHA-1")),

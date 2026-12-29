@@ -1947,6 +1947,8 @@ struct Given {
     /// Some say which argument they are, and can come in another order.
     is_named: bool,
     iterations: Option<usize>,
+    enhanced_entropy: Option<usize>,
+    prf: Option<usize>,
 }
 
 #[derive(Default)]
@@ -3596,13 +3598,19 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         while self.at < close {
             let before = self.at;
             // `size: 2048`
-            if self.code.name(self.at).is_some() && self.ahead(1) == What::Sign(b':') {
+            if let Some(word) = self
+                .code
+                .name(self.at)
+                .filter(|_| self.ahead(1) == What::Sign(b':'))
+            {
                 // Visual Basic takes it in any spelling.
-                if self.code.name(self.at).is_some_and(|word| {
-                    let name = self.all.words.text(word);
-                    name.eq_ignore_ascii_case("iterations")
-                }) {
+                let name = self.all.words.text(word);
+                if name.eq_ignore_ascii_case("iterations") {
                     given.iterations = Some(given.values.len());
+                } else if name.eq_ignore_ascii_case("enhancedEntropy") {
+                    given.enhanced_entropy = Some(given.values.len());
+                } else if name.eq_ignore_ascii_case("prf") {
+                    given.prf = Some(given.values.len());
                 }
                 self.at += 2;
                 given.is_named = true;
@@ -4193,6 +4201,9 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         };
         let owner = &API.types[known];
         if is_type {
+            if let Some(number) = libraries::prf_value(owner.space, owner.name, text) {
+                return Value::number(number, of.clone());
+            }
             if let Some(id) = libraries::signing_constant(owner.space, owner.name, text) {
                 return Value {
                     text: self.all.words.find(id),
@@ -4715,6 +4726,24 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if of.space == CRYPTOGRAPHY && matches!(name, "Create" | ".ctor") {
             self.made.extend(cipher(of.name));
         }
+        let third = |named: Option<usize>| {
+            let index = named.or_else(|| (!given.is_named).then_some(2))?;
+            given.values.get(index)
+        };
+        let library_options_known = if libraries::checks_prf(of.space, of.name, name) {
+            third(given.prf).is_some_and(|value| {
+                matches!(value.number, Some(0..=2))
+                    && self.all.known(&value.of).is_some_and(|ty| {
+                        let ty = &API.types[ty];
+                        libraries::is_prf(ty.space, ty.name)
+                    })
+            })
+        } else {
+            matches!(name, "HashPassword" | "Verify")
+                && third(given.enhanced_entropy).is_some_and(|value| {
+                    value.is_choice && value.number == Some(0) && value.of.is == Is::Outside(BOOL)
+                })
+        };
         let member = Member {
             namespace: of.space.to_owned(),
             kind: of.name.to_owned(),
@@ -4722,6 +4751,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             arguments: Some(count),
             ends_with_choice: overload.takes.last() == Some(&"bool"),
             takes_value_type: overload.has_value,
+            library_options_known,
         };
         if let Some(reader) = &mut self.reader {
             if of.space == CRYPTOGRAPHY {
