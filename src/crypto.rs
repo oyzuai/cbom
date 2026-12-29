@@ -1939,7 +1939,7 @@ fn is_media(bytes: &[u8], extension: &str) -> bool {
 /// What compilers write about code that is itself in another file.
 fn is_about_code(bytes: &[u8], extension: &str) -> bool {
     match extension {
-        "pdb" => bytes.starts_with(b"BSJB") || bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n"),
+        "pdb" => bytes.starts_with(b"BSJB"),
         "kotlin_module" => bytes.starts_with(&[0, 0, 0, 3]),
         "sjsir" => bytes.starts_with(&[0xca, 0xfe, 0x4a, 0x53]),
         _ => false,
@@ -2088,6 +2088,9 @@ fn is_kotlin(name: &str) -> bool {
 /// Whatever isn't known for certain to be something else is unknown here, and so
 /// reported as not read.
 fn kind(file: &File) -> Kind {
+    if file.bytes.starts_with(b"Microsoft C/C++ MSF 7.00\r\n") {
+        return Kind::Other("Windows PDB symbols are not read");
+    }
     let bytes = file.bytes;
     let word = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     // A Mach-O file for several processors starts with the same four bytes,
