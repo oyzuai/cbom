@@ -102,15 +102,10 @@ fn report(
             let reference = (baseline.is_some()
                 || checks.is_some() && matches!(kind, "algorithm" | "protocol"))
             .then(|| reference_of(finding, root + 1));
-            let mut rule_place = checks
-                .is_some()
-                .then(|| {
-                    reference
-                        .as_ref()
-                        .filter(|_| matches!(kind, "algorithm" | "protocol"))
-                        .map(|reference| occurrences.entry(reference.clone()).or_insert(0))
-                })
-                .flatten();
+            let mut rule_place = reference
+                .as_ref()
+                .filter(|_| checks.is_some() && matches!(kind, "algorithm" | "protocol"))
+                .map(|reference| (reference, occurrences.entry(reference.clone()).or_insert(0)));
             for (index, place) in
                 shown(finding["occurrences"].as_array().into_iter().flatten()).enumerate()
             {
@@ -191,8 +186,7 @@ fn report(
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
-                if let Some(next) = &mut rule_place {
-                    let reference = reference.as_deref().expect("rule result has a reference");
+                if let Some((reference, next)) = &mut rule_place {
                     let checks = checks
                         .as_deref_mut()
                         .expect("report supplied at this finding");

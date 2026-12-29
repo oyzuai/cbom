@@ -1216,6 +1216,7 @@ impl Cryptography {
         facts: PlaceFacts,
         work: WorkParameters,
     ) -> &mut Finding {
+        let signature_context = algorithm.in_signature;
         let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
         let finding = self.findings.entry(algorithm).or_default();
@@ -1872,9 +1873,15 @@ impl Detector for Cryptography {
                 .any(|finding| !finding.set_groups.is_empty())
         {
             let notes = lines(&self.unread, self.short_coverage_paths);
-            let gaps: Vec<_> = self.unread.values().zip(notes).map(|((count, example), note)| {
-                json!({"count": count, "example": example, "note": note})
-            }).collect();
+            let gaps: Vec<_> = self
+                .unread
+                .entries
+                .values()
+                .zip(notes)
+                .map(|(reason, note)| {
+                    json!({"count": reason.count, "example": reason.first, "note": note})
+                })
+                .collect();
             details["coverage_gaps"] = json!(gaps);
         }
         details

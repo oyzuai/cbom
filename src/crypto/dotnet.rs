@@ -2036,6 +2036,7 @@ mod tests {
                 arguments: Some(5),
                 ends_with_choice: false,
                 takes_value_type: true,
+                library_options_known: false,
             };
             assert!(takes_signature_hash(&member), "{name}");
             let place = Occurrence {
