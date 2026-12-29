@@ -51,7 +51,8 @@ pub struct Limits {
     pub held: u64,
     pub files: usize,
     /// Archives in archives, such as a class in a jar in a jar in an image
-    /// layer. A compressed file counts as an archive.
+    /// layer. A compressed file counts as an archive. A self-extracting
+    /// program and its archive count together as one.
     pub depth: usize,
     /// How much may be done with what was read, counted as [`Budget`] says.
     pub work: u64,
@@ -411,6 +412,20 @@ impl<'w, 'a, 'b> Files<'w, 'a, 'b> {
     fn new(walk: &'w mut Walk<'a, 'b>, path: &'w str, depth: usize) -> Self {
         Self { walk, path, depth }
     }
+
+    fn read_disk(&mut self, name: &str, disk: &dyn Disk, depth: usize, fallback: usize) {
+        let path = match name {
+            "" => self.path.to_owned(),
+            _ => within(self.path, name),
+        };
+        self.walk.guarded(&path, DAMAGED, |walk| {
+            walk.budget.unpack(DISK).ok_or_else(over)?;
+            match walk.image(&path, disk, depth)? {
+                true => Ok(()),
+                false => walk.stream(&path, &mut Pieces::whole(disk), fallback),
+            }
+        });
+    }
 }
 
 impl unpack::Out for Files<'_, '_, '_> {
@@ -456,18 +471,16 @@ impl unpack::Out for Files<'_, '_, '_> {
     }
 
     fn disk(&mut self, name: &str, disk: &dyn Disk) {
-        let path = match name {
-            "" => self.path.to_owned(),
-            _ => within(self.path, name),
-        };
-        let depth = self.depth + 1;
-        self.walk.guarded(&path, DAMAGED, |walk| {
-            walk.budget.unpack(DISK).ok_or_else(over)?;
-            match walk.image(&path, disk, depth)? {
-                true => Ok(()),
-                false => walk.stream(&path, &mut Pieces::whole(disk), depth),
-            }
-        });
+        self.read_disk(name, disk, self.depth + 1, self.depth + 1);
+    }
+
+    fn attached(&mut self, name: &str, bytes: &[u8]) {
+        // Only a recognized archive shares the program's depth. In particular
+        // another program in the trailing bytes must still cost a level.
+        let head = &bytes[..bytes.len().min(archive::BLOCK)];
+        let archive = is_stream(head) || head.starts_with(b"PK\x03\x04");
+        let fallback = self.depth + usize::from(!archive);
+        self.read_disk(name, &bytes, self.depth, fallback);
     }
 
     fn meter(&self) -> Meter {
@@ -1007,7 +1020,7 @@ impl Walk<'_, '_> {
         self.show(path, &bytes[..end], self.remnants == Some(depth));
         if end < bytes.len() {
             let mut files = Files::new(self, path, depth);
-            unpack::Out::disk(&mut files, "", &&bytes[end..]);
+            unpack::Out::attached(&mut files, "", &bytes[end..]);
         }
         program::attached(bytes, has_files, &mut Files::new(self, path, depth));
     }

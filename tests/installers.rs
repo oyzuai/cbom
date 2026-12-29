@@ -96,6 +96,34 @@ fn program() -> Vec<u8> {
 }
 
 #[test]
+fn a_program_and_its_archive_count_as_one_level() {
+    use oyzu_cbom::{
+        crypto::Cryptography,
+        walk::{self, Limits},
+    };
+    let mut nested = CERTIFICATE.to_vec();
+    for _ in 0..4 {
+        let archive = one(&[1, 0], &nested, nested.len() as u64);
+        nested = [program(), archive].concat();
+    }
+    let at_depth = |depth| {
+        let limits = Limits {
+            depth,
+            ..Limits::default()
+        };
+        walk::bytes(&nested, "a.exe", &mut [&mut Cryptography::new([])], limits)
+    };
+    let all = at_depth(4);
+    assert!(all["findings"].to_string().contains("rsa.example"), "{all}");
+    let limited = at_depth(3);
+    assert!(
+        !limited["findings"].to_string().contains("rsa.example"),
+        "{limited}"
+    );
+    assert!(unread(&limited).contains("is past the limit"), "{limited}");
+}
+
+#[test]
 fn what_cannot_be_read_is_named() {
     const PACKED: &str = "is compressed in a way that is not read yet";
     is_reported("ppmd.7z", &image("ppmd.7z"), PACKED);

@@ -77,6 +77,8 @@ pub trait Out {
     /// A disk or a part of one, whatever is on it. Without a name it is what this
     /// file is.
     fn disk(&mut self, name: &str, disk: &dyn Disk);
+    /// An archive that a program carries at its own level.
+    fn attached(&mut self, name: &str, bytes: &[u8]);
     fn meter(&self) -> Meter;
     /// Something other than handing out a file was done, this many times.
     fn pay(&mut self, work: usize) -> io::Result<()>;

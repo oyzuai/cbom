@@ -136,7 +136,7 @@ fn packed(bytes: &[u8], program: Range<usize>, known: Vec<Place>, out: &mut dyn 
         let size = size.and_then(|size| usize::try_from(size).ok());
         let size = size.filter(|size| (1..=bytes.len() - at).contains(size));
         if let Some(size) = size {
-            out.disk("", &&bytes[at..at + size]);
+            out.attached("", &bytes[at..at + size]);
             end = at + size;
             all.push((at, end));
         }
@@ -162,8 +162,8 @@ fn behind(bytes: &[u8], mut at: usize, mut known: Vec<Place>, out: &mut dyn Out)
         };
         // Zeros can fill it up in front, or belong to it.
         match super::image(&gap).is_some() {
-            true => out.disk(&name, &gap),
-            false => out.disk(&name, &&gap[zeros..]),
+            true => out.attached(&name, gap),
+            false => out.attached(&name, &gap[zeros..]),
         }
     }
 }

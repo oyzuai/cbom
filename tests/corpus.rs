@@ -2248,8 +2248,7 @@ the lists under the table say what is known to go wrong.
          \x20 them, though, which is more together (#115).\n\
          - A Rust crate with a familiar name can be mistaken for a dependency when neither\n\
          \x20 a workspace path nor a package list identifies it.\n\
-         - Archives are opened down to 8 levels, and a program with an archive behind it counts\n\
-         \x20 as two of them (#79). What is further down is named as not read.\n\
+         - Archives are opened down to 8 levels. What is further down is named as not read.\n\
          - Not opened, and named as not read: a large 7z inside another archive, as in\n\
          \x20 Chrome's installer for Windows (#103).\n\
          - Dart programs for macOS that an older Dart made are read without the library behind\n\
