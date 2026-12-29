@@ -100,15 +100,19 @@ expected_partial = {
 failures = []
 totals = Counter()
 for path in sorted(inputs):
-    old_state, old_names, old_places = report(before, path)
-    state, names, places = report(after, path)
+    old_state, old_names, old_places, _ = report(before, path)
+    state, names, places, unread = report(after, path)
     lost = len(old_names - names) + len(old_places - places)
     print(f"{path.relative_to(work)}: {len(old_names)} -> {len(names)} findings, {old_state} -> {state}, {lost} lost")
     totals[path.parent.name] += 1
     expected = path.parent.name == "caddy" and path.stem in expected_partial
     if lost or (coverage_reduced(old_state, state) and not expected):
         failures.append(path.relative_to(work))
-    if path == main and (state != "covered" or ("TLS", "asset", "protocol") not in names):
+    if path == main and (
+        state != "partial"
+        or ("TLS", "asset", "protocol") not in names
+        or not any("names TLS material that was not read" in reason for reason in unread)
+    ):
         failures.append(path.relative_to(work))
 print("Forge launcher files: not run")
 print("Compared " + ", ".join(f"{count} {name}" for name, count in sorted(totals.items())))

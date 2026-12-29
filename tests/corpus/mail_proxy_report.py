@@ -25,9 +25,9 @@ def read_report(bill):
         item for item in bill["components"]
         if item["type"] == "file" and item["bom-ref"].startswith("artifact:1:")
     )
-    coverage = next(
-        item["value"] for item in artifact["properties"] if item["name"] == "oyzu-cbom:coverage"
-    )
+    properties = artifact["properties"]
+    coverage = next(item["value"] for item in properties if item["name"] == "oyzu-cbom:coverage")
+    unread = [item["value"] for item in properties if item["name"] == "oyzu-cbom:not-read"]
     findings = set()
     occurrences = set()
     for item in bill.get("components", []):
@@ -44,7 +44,7 @@ def read_report(bill):
             findings.update((name, "group", group) for group in suite.get("tlsGroups", []))
         for place in item.get("evidence", {}).get("occurrences", []):
             occurrences.add((name, place.get("line"), place.get("symbol"), place.get("additionalContext")))
-    return coverage, findings, occurrences
+    return coverage, findings, occurrences, unread
 
 
 def coverage_reduced(before, after):
