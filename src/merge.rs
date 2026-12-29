@@ -338,6 +338,7 @@ fn native_ids(
         .as_array()
         .into_iter()
         .flatten()
+        .chain(doc["metadata"].get("component"))
         .filter(|item| item["type"] == "file")
         .filter_map(|item| item["bom-ref"].as_str())
         .collect();
@@ -346,7 +347,7 @@ fn native_ids(
         if !files.contains(id.as_str()) {
             continue;
         }
-        let Some((index, _)) = old
+        let Some((index, path)) = old
             .strip_prefix("artifact:")
             .and_then(|r| r.split_once(':'))
         else {
@@ -359,7 +360,8 @@ fn native_ids(
         {
             return Err(CONFLICT);
         }
-        mapped.insert(id.clone(), format!("artifact:{number}:file"));
+        budget.spend(path.len() + 32).ok_or(LIMIT)?;
+        mapped.insert(id.clone(), format!("artifact:{number}:{path}"));
     }
     for (old, id) in names {
         let Some((root, caller, asset)) = cyclonedx::occurrence_parts(old) else {
