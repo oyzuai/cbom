@@ -105,7 +105,10 @@ fn the_offline_boundary_checks_catch_a_network_import_and_an_extra_crate() {
     for source in [
         "use std :: net as internal;",
         "use std::{io, net::{self as transport}};",
+        "use curl as transport;",
+        "let client = curl::easy::Easy::new();",
         "use std::process::{Command as Child};",
+        "use std::{io, process};",
         "let _ = std::process::Command::new(\"curl\");",
     ] {
         assert!(network_token(source.parse().unwrap()).is_some(), "{source}");
@@ -123,6 +126,12 @@ fn the_offline_boundary_checks_catch_a_network_import_and_an_extra_crate() {
             .collect::<Vec<_>>(),
         ["new-crate"]
     );
+}
+
+#[test]
+fn an_offline_reader_can_name_the_command_it_parses() {
+    let reader = "fn curl() {} fn parse() { curl(); let tag = \"curl\"; }";
+    assert_eq!(network_token(reader.parse().unwrap()), None);
 }
 
 #[test]
