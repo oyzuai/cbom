@@ -742,6 +742,21 @@ impl<'a> End<'a> {
         if depth > MAX_DEPTH || words.len() > MAX_WORDS || self.budget.spend(16).is_none() {
             return false;
         }
+        if let Text::In(place) = list {
+            let notes = self.notes;
+            if let Some(values) = notes.places.get(place) {
+                if self.budget.spend(values.len()).is_none() {
+                    return false;
+                }
+                let mut known = values.iter().filter(|value| value.is_told());
+                if let Some(list) = known.next() {
+                    if known.all(|other| list.is(other)) {
+                        let is_open = values.iter().any(|value| matches!(value, Text::Open));
+                        return self.words(list, words, depth + 1) && !is_open;
+                    }
+                }
+            }
+        }
         if let Text::Made(made) = list {
             if let (How::Any, [known, Text::Open]) = (made.how, made.parts.as_slice()) {
                 self.words(known, words, depth + 1);

@@ -714,7 +714,7 @@ pub(in crate::crypto) fn starts_xml(text: &str) -> bool {
 
 pub(in crate::crypto) fn xml_literal(text: &str, budget: &Budget) -> Result<Option<usize>> {
     use crate::crypto::settings::xml::{Event, Xml};
-    let mut xml = Xml::new(text);
+    let mut xml = Xml::basic(text);
     let mut open = 0_usize;
     let mut previous = text.len();
     while let Some(event) = xml.next() {

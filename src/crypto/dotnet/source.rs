@@ -2917,8 +2917,8 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             FLOAT_DIV
                 if !left.is_choice
                     && !right.is_choice
-                    && matches!(left.of.is, Is::Outside(INT))
-                    && matches!(right.of.is, Is::Outside(INT))
+                    && matches!(left.of.is, Is::Outside(INT) | Is::Unknown)
+                    && matches!(right.of.is, Is::Outside(INT) | Is::Unknown)
                     && a.unsigned_abs() <= 1 << 53
                     && b.unsigned_abs() <= 1 << 53
                     && a.checked_rem(b) == Some(0) =>
@@ -3944,17 +3944,21 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
     }
 
+    fn reads_value(&self, provider: usize, line: u32) {
+        if let Some(readers) = self.all.constant_readers {
+            if provider != self.file && self.all.budget.spend(8).is_some() {
+                readers
+                    .borrow_mut()
+                    .entry((provider, self.file))
+                    .or_insert(line);
+            }
+        }
+    }
+
     fn field_value(&mut self, field: At, owner: Type, name: Word, line: u32) -> Value {
         let about = &self.all.unit(field.0).fields[field.1];
         if let Some(constant) = about.constant {
-            if let Some(readers) = self.all.constant_readers {
-                if field.0 != self.file && self.all.budget.spend(8).is_some() {
-                    readers
-                        .borrow_mut()
-                        .entry((field.0, self.file))
-                        .or_insert(line);
-                }
-            }
+            self.reads_value(field.0, line);
             let value = self.all.constant(field, constant);
             if let Some(text) = value.text {
                 self.says(text, line);
@@ -4319,7 +4323,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 let given = self.arguments(methods);
                 self.makes_cipher(node, name, false);
                 let method = self.gives_to(methods, None, &given);
-                return self.back(method);
+                return self.back(method, line);
             }
             if let Some(field) = all.field(node, name) {
                 self.arguments(&[]);
@@ -4340,7 +4344,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 let node = all.nodes[method.0][all.method(method).kind as usize];
                 self.makes_cipher(node, name, false);
             }
-            return self.back(method);
+            return self.back(method, line);
         }
         if let Some(extends) = API.extensions.get(text) {
             let given = self.arguments(&[]);
@@ -4449,7 +4453,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         if let Some((node, methods)) = all.own(of).and_then(|node| all.methods(node, name)) {
             let called = self.gives_to(methods, None, &Given::default())?;
             self.makes_cipher(node, name, false);
-            return Some(self.back(Some(called)));
+            return Some(self.back(Some(called), line));
         }
         let known = all.known(of)?;
         let name = all.words.text(name);
@@ -4548,13 +4552,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     }
 
     /// What a method of the checkout gives back.
-    fn back(&self, method: Option<At>) -> Value {
+    fn back(&self, method: Option<At>, line: u32) -> Value {
         let Some(at) = method else {
             return Value::unknown();
         };
+        let gives = &self.all.method(at).gives;
+        if gives.path.as_slice() != [VOID] {
+            self.reads_value(at.0, line);
+        }
         Value {
             from: self.taken(Taker::Given(at)),
-            ..Value::of(self.all.part(at, &self.all.method(at).gives))
+            ..Value::of(self.all.part(at, gives))
         }
     }
 
