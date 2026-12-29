@@ -870,7 +870,10 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let image = Image::read(file.bytes).ok_or(DAMAGED)?;
     let assembly = assembly(&image, file.budget).ok_or(DAMAGED)?;
     let sidecar = portable::identifier(&image);
-    let lines = portable::embedded(&image, file.budget).unwrap_or_default();
+    let lines = portable::embedded(&image, file.budget).unwrap_or_else(|why| {
+        into.missed(file.path, why);
+        Default::default()
+    });
     if let Some((name, [major, minor, build, revision])) = assembly.identity {
         use super::libraries::{add, Kind, Origin};
         let version = format!("{major}.{minor}.{build}.{revision}");

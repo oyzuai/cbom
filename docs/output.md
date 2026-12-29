@@ -36,6 +36,9 @@ before adding a source file name and line to a managed call. A missing or
 mismatched file leaves the method location unchanged. The scanner never opens
 a path from a debug record or automatically adds a sibling of a file argument.
 When a separate symbol file is supplied, the scan skips layer cache reuse.
+A damaged or oversized embedded symbol payload leaves the assembly findings
+intact and reports the unreadable symbols. A different build identifier
+simply leaves the method location unchanged.
 
 HTML, CSV and Markdown retain the assembly location alongside the source file
 and line. The source name omits directory components. Hidden sequence points
