@@ -725,8 +725,11 @@ impl Reader<'_, '_> {
                 || one.is_version()
                 || chooses(setting.name)
                 || names_any(setting.name)
-                || is_secure_address(value)
-                || value.contains("://") && tls_parameters(value).next().is_some()
+                || has_tls_address(value)
+                || value
+                    .split_whitespace()
+                    .filter_map(java::option)
+                    .any(|(_, value)| has_tls_address(value))
                 || word_or_group(value.as_bytes()).is_some()
             {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
@@ -1659,6 +1662,10 @@ const MAX_ADDRESSES: usize = 100;
 const SECURE: &[&str] = &[
     "amqps", "imaps", "ldaps", "mqtts", "pop3s", "rediss", "sasl_ssl", "smtps", "ssl", "tls",
 ];
+
+fn has_tls_address(value: &str) -> bool {
+    is_secure_address(value) || value.contains("://") && tls_parameters(value).next().is_some()
+}
 
 fn is_secure_address(value: &str) -> bool {
     let value = value.trim_start().as_bytes();
