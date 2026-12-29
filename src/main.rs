@@ -789,14 +789,19 @@ fn inventory_page(artifacts: &[Artifact<'_>], offset: usize) -> Result<Vec<u8>, 
                     .map(move |place| {
                         let location = place["location"].as_str().unwrap_or_default();
                         let caller = place["caller"].as_str().unwrap_or_default();
-                        json!({
+                        let source = place["source"].as_str().unwrap_or_default();
+                        let mut row = json!({
                             "name": short(name),
                             "location": short(location),
                             "line": place["line"],
                             "caller": short(caller),
                             "evidence": place["evidence"],
-                            "shortened": ([name, location, caller].iter().any(|s| short(s) != *s))
-                        })
+                            "shortened": ([name, location, caller, source].iter().any(|s| short(s) != *s))
+                        });
+                        if !source.is_empty() {
+                            row["source_location"] = json!(short(source));
+                        }
+                        row
                     })
             });
         for mut row in coverage.chain(reasons).chain(places) {
@@ -809,7 +814,7 @@ fn inventory_page(artifacts: &[Artifact<'_>], offset: usize) -> Result<Vec<u8>, 
                 row["shortened"] = json!(true)
             }
             let bytes = json_bytes(&row)?;
-            // A row contains at most four shortened strings. Leave space for
+            // A row contains at most five shortened strings. Leave space for
             // the closing bracket, next offset (at most 20 digits) and newline.
             if out.len() + bytes.len() + 40 > LIMIT {
                 next = Some(index);

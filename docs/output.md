@@ -142,10 +142,19 @@ For the full CycloneDX document, run the scan with --format cyclonedx.
 A scan of a script that uses more than five hashes continues the section with a
 line such as `Also there: SHA-384, SHA-512`.
 
-Invisible letters and characters that change text direction appear as numbers
-in names and unread messages. JSON uses Unicode escapes for the exact paths
-and references used by comparison tools. Parsing those fields restores the
-original characters.
+In display text, including CycloneDX occurrence descriptions and SARIF
+messages, invisible characters appear as numeric escapes. Literal backslashes
+are doubled so a file named `\u{1b}` displays as `\\u{1b}`, distinct from
+an escape character. SARIF also escapes punctuation for its message syntax.
+CycloneDX locations and occurrence references retain the original strings.
+SARIF uses URI encoding for paths relative to the scan directory when possible.
+
+In a paged `scan --format json` inventory, `location` and `line` refer to the
+scanned file. When a reader maps a compiled call to source, the optional
+`source_location` field holds the file name and any mapped line, for example
+`Hash.cs:4`. JSON decoding restores the original characters in these fields
+and in `caller`. A row marked `shortened` has at least one string shortened to
+fit the 384-byte field limit.
 
 ## Comparing scans
 
