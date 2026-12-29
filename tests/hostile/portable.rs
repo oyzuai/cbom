@@ -1,0 +1,165 @@
+use super::{assembly, scan, Limits};
+use std::io::Write;
+
+fn word(n: usize) -> [u8; 4] {
+    u32::try_from(n).unwrap().to_le_bytes()
+}
+
+fn sample(name: &str, stamp: u8, size: Option<usize>) -> Vec<u8> {
+    // First call line 45, second line 42 (signed -3).
+    sample_points(name, stamp, size, &[0, 0, 0, 4, 45, 1, 6, 0, 4, 123, 0])
+}
+
+fn sample_points(name: &str, stamp: u8, size: Option<usize>, point_data: &[u8]) -> Vec<u8> {
+    let code = [0x28, 1, 0, 0, 0x0a, 0x26, 0x28, 1, 0, 0, 0x0a, 0x26, 0x2a];
+    let mut dll = assembly(&code, &[0, 0, 1], &[0, 0, 0x12, 5], [1; 2]);
+    // Redirect the synthetic member to SHA256.Create().
+    let strings = dll.windows(10).position(|w| w == b"HttpClient").unwrap() - 27;
+    dll[strings + 27..strings + 34].copy_from_slice(b"SHA256\0");
+    dll[strings + 38..strings + 45].copy_from_slice(b"Create\0");
+    dll[strings + 80..strings + 109].copy_from_slice(b"System.Security.Cryptography\0");
+    let ns = 0x400 + 72 + 72 + 40 + 6;
+    dll[ns..ns + 4].copy_from_slice(&word(80));
+
+    let mut blobs = vec![0, 6];
+    blobs.extend(b"secret");
+    blobs.push(name.len() as u8);
+    blobs.extend(name.as_bytes());
+    let doc = blobs.len() as u8;
+    blobs.extend([3, b'/', 1, 8]);
+    let points = blobs.len() as u8;
+    blobs.push(point_data.len() as u8);
+    blobs.extend(point_data);
+    let mut tables = vec![0; 24];
+    tables[14] = 3;
+    tables.extend([
+        1, 0, 0, 0, 1, 0, 0, 0, doc, 0, 0, 0, 0, 0, 0, 0, 1, 0, points, 0,
+    ]);
+    let mut id = vec![1; 16];
+    id.extend([stamp; 4]);
+    id.extend([0; 12]);
+    let mut pdb = b"BSJB\x01\0\x01\0\0\0\0\0\x04\0\0\0v4\0\0\0\0\x03\0".to_vec();
+    let mut at = 68;
+    for (label, bytes) in [
+        (b"#Pdb\0\0\0\0".as_slice(), &id),
+        (b"#~\0\0", &tables),
+        (b"#Blob\0\0\0", &blobs),
+    ] {
+        pdb.extend(word(at));
+        pdb.extend(word(bytes.len()));
+        pdb.extend(label);
+        at += bytes.len();
+    }
+    pdb.extend(id);
+    pdb.extend(tables);
+    pdb.extend(blobs);
+    let mut stream = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    stream.write_all(&pdb).unwrap();
+    let mut data = b"MPDB".to_vec();
+    data.extend(word(size.unwrap_or(pdb.len())));
+    data.extend(stream.finish().unwrap());
+    let directory = dll.len();
+    dll[232..236].copy_from_slice(&word(directory + 0x1000 - 0x400));
+    dll[236..240].copy_from_slice(&word(56));
+    let mut cv = b"RSDS".to_vec();
+    cv.extend([1; 16]);
+    cv.extend(word(1));
+    cv.extend(b"secret.pdb\0");
+    let mut pointer = directory + 56;
+    for (kind, bytes) in [(2, &cv), (17, &data)] {
+        dll.extend([0, 0, 0, 0, 2, 2, 2, 2, 0, 1, 0x4d, 0x50]);
+        dll.extend(word(kind));
+        dll.extend(word(bytes.len()));
+        dll.extend(word(pointer + 0xc00));
+        dll.extend(word(pointer));
+        pointer += bytes.len();
+    }
+    dll.extend(cv);
+    dll.extend(data);
+    dll[328..332].copy_from_slice(&word(pointer - 0x400));
+    dll
+}
+
+#[test]
+fn embedded_portable_pdb_lines_require_the_build_id() {
+    for name in ["Here.cs", "Here.fs", "Here.vb"] {
+        let answer = scan("a.dll", &sample(name, 2, None), Limits::default());
+        let places = answer["findings"]["cryptography"][0]["occurrences"]
+            .as_array()
+            .unwrap();
+        for line in [45, 42] {
+            assert!(
+                places
+                    .iter()
+                    .any(|p| p["source"] == format!("{name}:{line}")),
+                "{answer}"
+            );
+        }
+        assert!(!answer.to_string().contains("secret"));
+    }
+    for bytes in [
+        sample("Here.cs", 3, None),
+        sample("Here.cs", 2, Some(usize::from(u16::MAX) << 16)),
+    ] {
+        let answer = scan("a.dll", &bytes, Limits::default());
+        assert_eq!(
+            answer["findings"]["cryptography"][0]["occurrences"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("Here.cs"));
+    }
+}
+
+#[test]
+fn embedded_portable_pdb_windows_format_is_reported() {
+    super::is_reported(
+        "old.pdb",
+        b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0",
+        "Windows PDB",
+    );
+}
+
+#[test]
+fn embedded_portable_pdb_hidden_points_end_previous_line() {
+    let dll = sample_points("Here.cs", 2, None, &[0, 0, 0, 4, 45, 1, 6, 0, 0]);
+    let answer = scan("a.dll", &dll, Limits::default());
+    let places = answer["findings"]["cryptography"][0]["occurrences"]
+        .as_array()
+        .unwrap();
+    assert_eq!(places.len(), 2, "{answer}");
+    assert!(
+        places.iter().any(|p| p["source"] == "Here.cs:45"),
+        "{answer}"
+    );
+    assert!(places.iter().any(|p| p["source"].is_null()), "{answer}");
+}
+
+#[test]
+fn embedded_portable_pdb_reports_keep_file_and_assembly() {
+    use oyzu_cbom::{cyclonedx::Artifact, html, table};
+    let answer = scan("app.dll", &sample("Here.cs", 2, None), Limits::default());
+    let artifacts = [Artifact {
+        name: "app.dll",
+        answer: &answer,
+        is_source: false,
+        sha256: None,
+    }];
+    let html = html::report(&artifacts).unwrap();
+    let csv = table::report(&artifacts, false).unwrap();
+    let markdown = table::report(&artifacts, true).unwrap();
+    for line in [42, 45] {
+        assert!(html.contains(&format!("<small>Here.cs:{line}</small>")));
+        assert!(csv.contains(&format!("app.dll (Here.cs:{line})")), "{csv}");
+        assert!(
+            markdown.contains(&format!("Here.cs&#58;{line}")),
+            "{markdown}"
+        );
+    }
+    for report in [html, csv, markdown] {
+        assert!(report.contains("app.dll") && !report.contains("secret"));
+    }
+}
