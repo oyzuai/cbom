@@ -22,6 +22,10 @@ const MAX_NAME: usize = 1_024;
 const WORK: usize = 48 << 20;
 
 pub fn read(path: &Path) -> Result<Value, String> {
+    parse(&read_bytes(path)?)
+}
+
+pub(crate) fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
     if !path
         .metadata()
         .map_err(|error| error.to_string())?
@@ -41,11 +45,15 @@ pub fn read(path: &Path) -> Result<Value, String> {
     file.take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    parse(&bytes)
+    Ok(bytes)
 }
 
 /// Also used by the fuzzer. serde_json enforces its nesting limit.
 pub fn parse(bytes: &[u8]) -> Result<Value, String> {
+    checked(parse_json(bytes)?)
+}
+
+pub(crate) fn parse_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     if bytes.len() > MAX_BYTES {
         return Err("CycloneDX file exceeds the 32 MiB byte limit".to_owned());
     }
@@ -65,7 +73,10 @@ pub fn parse(bytes: &[u8]) -> Result<Value, String> {
             _ => {}
         }
     }
-    let document: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    serde_json::from_slice(bytes).map_err(|error| error.to_string())
+}
+
+fn checked(document: Value) -> Result<Value, String> {
     if document["bomFormat"] != "CycloneDX"
         || document["specVersion"].as_str().is_none()
         || document

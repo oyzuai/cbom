@@ -351,7 +351,7 @@
   {
     "name": "compare",
     "runs": 2500,
-    "reads": ["compare"],
+    "reads": ["compare", "validate"],
     "names": ["scan.cdx.json"],
     "seeds": ["tests/corpus/built/compare-*.zip"],
     "words": ["CycloneDX", "cryptographic-asset", "evidence", "occurrences", "bom-ref",

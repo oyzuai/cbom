@@ -1541,7 +1541,7 @@ fn document(bytes: &[u8]) -> Result<Value, String> {
     Ok(value)
 }
 
-struct Unique(Value);
+pub(crate) struct Unique(pub(crate) Value);
 
 impl<'de> Deserialize<'de> for Unique {
     fn deserialize<D: de::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
