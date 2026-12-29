@@ -66,10 +66,28 @@ list of files in XML with an archive in it. LZFSE and LZVN, which Apple uses for
 of these, have a decoder of our own (`src/unpack/lzfse.rs`). Volumes that are sealed
 or behind a password, and the older files in snapshots, are named as not read. What a
 disk says of its own parts is compared with those parts, and shown as a file if it says
-something else. Nothing can tell whether the numbers of the changes in APFS are right, so
-they are shown once it takes more than 32 bytes to write them down, which is less than
-a private key in a file. A link to `/Applications` is left out below, because a disk
+something else. A link to `/Applications` is left out below, because a disk
 image has one to drop the app on.
+
+**Disk metadata.** Coverage follows files and their extended attributes. A
+timestamp, a volume identifier, fixed Finder information in a catalog record,
+and a checksum in a disk image describe something else. Their values alone do
+not count as files or cause an unread report. Even ordinary dates in a single
+image can occupy hundreds of distinct bytes. There is no size threshold across
+these fields and no test for whether a date looks ordinary. A covered result
+does not certify these values or cover unallocated file system blocks. This
+exception applies only to the defined fields. It does not extend to extra
+bytes in a record or to a field that contradicts the structure it describes
+where the reader checks that structure.
+
+APFS transaction numbers have a separate rule. Consecutive copies of a number
+usually describe one change to many blocks. For each container we count runs
+of equal numbers in read order. Each run costs the bit width of the largest
+number plus the bit width of the total count of numbers. The allowance is
+256 bits across the whole artifact, including other images inside it. At
+exactly 256 bits nothing extra is shown. The container that takes the total
+over 256 bits and subsequent containers also supply their transaction numbers
+as a file named `(changes)`. The reader checks that file like any other.
 
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,

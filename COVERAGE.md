@@ -555,8 +555,6 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   supplies the braces and there is no visible return statement.
 - Bytes behind the end of a program for Windows that has no code of its own aren't
   told (#95). For other programs the answer always says that they were read in part.
-- The times, numbers and marks that a file system keeps of each file can hold
-  something (#115).
 - The sums that packages keep of their files aren't told (#32).
 
 ## Known limits
@@ -660,7 +658,7 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Times, sums, numbers and names that a file system, an image or a compressed file
   has of its parts are not files, and nothing says that they weren't read. None
   is longer than 32 bytes but for the names. A disk with many files has many of
-  them, though, which is more together (#115).
+  them, though. See the disk metadata rule in `docs/design.md`.
 - A Rust crate with a familiar name can be mistaken for a dependency when neither
   a workspace path nor a package list identifies it.
 - Archives are opened down to 8 levels. What is further down is named as not read.

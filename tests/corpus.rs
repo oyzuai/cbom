@@ -2141,8 +2141,6 @@ the lists under the table say what is known to go wrong.
          \x20 supplies the braces and there is no visible return statement.\n\
          - Bytes behind the end of a program for Windows that has no code of its own aren't\n\
          \x20 told (#95). For other programs the answer always says that they were read in part.\n\
-         - The times, numbers and marks that a file system keeps of each file can hold\n\
-         \x20 something (#115).\n\
          - The sums that packages keep of their files aren't told (#32).\n\
          \n\
          ## Known limits\n\
@@ -2245,7 +2243,7 @@ the lists under the table say what is known to go wrong.
          - Times, sums, numbers and names that a file system, an image or a compressed file\n\
          \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
          \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
-         \x20 them, though, which is more together (#115).\n\
+         \x20 them, though. See the disk metadata rule in `docs/design.md`.\n\
          - A Rust crate with a familiar name can be mistaken for a dependency when neither\n\
          \x20 a workspace path nor a package list identifies it.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
