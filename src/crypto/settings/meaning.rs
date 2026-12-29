@@ -261,23 +261,26 @@ pub(super) fn excluded_signature_group(name: &str) -> bool {
 }
 
 pub(super) fn qualified_signature_group(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(group, _)| {
-        let group = group
-            .rsplit_once('.')
-            .filter(|(_, role)| role.eq_ignore_ascii_case("signature"))
-            .map_or(group, |(group, _)| group);
-        // Qualified hosts or packages can use `example` as a label.
-        excluded_signature_group(group)
-            || group.split_once('.').is_some_and(|(first, rest)| {
-                first.eq_ignore_ascii_case("example")
-                    && super::signature_names::in_signature_context(
-                        rest.split('.').next().unwrap_or(rest),
-                    )
-            })
-            || group
-                .split('.')
-                .any(|part| !part.eq_ignore_ascii_case("example") && excluded_signature_group(part))
-    })
+    name.rsplit_once('.')
+        .is_some_and(|(group, _)| signature_group_path(group))
+}
+
+pub(super) fn signature_group_path(group: &str) -> bool {
+    let group = group
+        .rsplit_once('.')
+        .filter(|(_, role)| role.eq_ignore_ascii_case("signature"))
+        .map_or(group, |(group, _)| group);
+    // Qualified hosts or packages can use `example` as a label.
+    excluded_signature_group(group)
+        || group.split_once('.').is_some_and(|(first, rest)| {
+            first.eq_ignore_ascii_case("example")
+                && super::signature_names::in_signature_context(
+                    rest.split('.').next().unwrap_or(rest),
+                )
+        })
+        || group
+            .split('.')
+            .any(|part| !part.eq_ignore_ascii_case("example") && excluded_signature_group(part))
 }
 
 fn name_of_choice<'a>(name: &'a str, low: &str) -> &'a str {

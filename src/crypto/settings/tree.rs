@@ -126,7 +126,7 @@ impl Tree {
             tls: above.tls || name.is_some_and(meaning::is_tls),
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
             signature_excluded: above.signature_excluded
-                || name.is_some_and(meaning::excluded_signature_group),
+                || name.is_some_and(meaning::signature_group_path),
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
             name: name.map_or_else(|| above.name.clone(), Into::into),
             thing: above.thing,
@@ -520,6 +520,8 @@ impl Tree {
         if script.is_some() || value.trim_end().contains('\n') {
             return super::embedded(reader, name, value, line, leaf.flat, script);
         }
+        let signature_excluded =
+            level.signature_excluded || meaning::qualified_signature_group(setting.name);
         // `--tls-min-version=VersionTLS12`, wherever arguments are written.
         if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
             return reader.scoped_setting(
@@ -531,10 +533,10 @@ impl Tree {
                     tls: false,
                     ..*setting
                 },
-                level.signature_excluded,
+                signature_excluded || meaning::qualified_signature_group(name),
             );
         }
-        reader.scoped_setting(setting, level.signature_excluded);
+        reader.scoped_setting(setting, signature_excluded);
     }
 
     /// `aescbc: {keys: [...]}`. The keys are never looked at.

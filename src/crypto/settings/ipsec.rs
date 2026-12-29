@@ -16,6 +16,7 @@ static AUTH: [u8; 6] = turned(b"authby");
 static OWN_AUTH: [u8; 4] = turned(b"auth");
 static OWN_AUTH_SECOND: [u8; 5] = turned(b"auth2");
 static RSA: [u8; 9] = turned(b"rsasigkey");
+static ECDSA: [u8; 8] = turned(b"ecdsakey");
 static SIG: [u8; 6] = turned(b"sigkey");
 static PUBLIC: [u8; 6] = turned(b"pubkey");
 static IDENTIFIER: [u8; 5] = turned(b"ckaid");
@@ -69,6 +70,7 @@ pub(super) fn has_connections(text: &str) -> bool {
 
 enum Field {
     Rsa,
+    Ecdsa,
     Signature,
     Public,
     Identifier,
@@ -91,6 +93,7 @@ fn field(name: &str) -> Option<Field> {
         (mark(&OWN_AUTH).as_slice(), Field::Auth),
         (mark(&OWN_AUTH_SECOND).as_slice(), Field::Auth),
         (mark(&RSA).as_slice(), Field::Rsa),
+        (mark(&ECDSA).as_slice(), Field::Ecdsa),
         (mark(&SIG).as_slice(), Field::Signature),
         (mark(&PUBLIC).as_slice(), Field::Public),
         (mark(&IDENTIFIER).as_slice(), Field::Identifier),
@@ -118,6 +121,9 @@ pub(super) fn setting(reader: &mut Reader, name: &str, value: &str, line: u32) -
             Field::Auth => authentication(reader, name, value, line),
             Field::Identifier => reader.missed(name, line, "refers to a key by its identifier"),
             Field::Certificate => reader.missed(name, line, "refers to a certificate"),
+            Field::Ecdsa => {
+                reader.missed(name, line, "has a public key whose encoding is not read")
+            }
             _ => key(reader, field, name, value, line),
         }
     }
@@ -138,18 +144,20 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
             }
             continue;
         }
-        let (algorithm, digest) = match method {
-            "rsa" | "rsasig" | "xauthrsasig" => ("RSA", None),
-            "ecdsa" | "ecdsasig" | "ecdsa-sha2" => ("ECDSA", None),
-            "ecdsa-sha2_256" => ("ECDSA", Some("SHA-256")),
-            "ecdsa-sha2_384" => ("ECDSA", Some("SHA-384")),
-            "ecdsa-sha2_512" => ("ECDSA", Some("SHA-512")),
-            "eddsa" => ("EdDSA", None),
-            "rsa-sha1" => ("RSASSA-PKCS1", Some("SHA-1")),
-            "rsa-sha2" => ("RSASSA-PSS", None),
-            "rsa-sha2_256" => ("RSASSA-PSS", Some("SHA-256")),
-            "rsa-sha2_384" => ("RSASSA-PSS", Some("SHA-384")),
-            "rsa-sha2_512" => ("RSASSA-PSS", Some("SHA-512")),
+        const SHA2: &[&str] = &["SHA-256", "SHA-384", "SHA-512"];
+        let (algorithm, digests): (&str, &[&str]) = match method {
+            "rsa" | "rsasig" | "xauthrsasig" => ("RSA", &[]),
+            "ecdsa" | "ecdsasig" => ("ECDSA", &[]),
+            "ecdsa-sha2" if !peer => ("ECDSA", SHA2),
+            "ecdsa-sha2_256" => ("ECDSA", &["SHA-256"]),
+            "ecdsa-sha2_384" => ("ECDSA", &["SHA-384"]),
+            "ecdsa-sha2_512" => ("ECDSA", &["SHA-512"]),
+            "eddsa" => ("EdDSA", &[]),
+            "rsa-sha1" => ("RSASSA-PKCS1", &["SHA-1"]),
+            "rsa-sha2" if !peer => ("RSASSA-PSS", SHA2),
+            "rsa-sha2" | "rsa-sha2_256" => ("RSASSA-PSS", &["SHA-256"]),
+            "rsa-sha2_384" => ("RSASSA-PSS", &["SHA-384"]),
+            "rsa-sha2_512" => ("RSASSA-PSS", &["SHA-512"]),
             "never" | "null" | "psk" | "secret" | "xauthpsk" => continue,
             _ => {
                 reader.missed(name, line, UNKNOWN);
@@ -157,7 +165,7 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
             }
         };
         if let Some(algorithm) = named(algorithm) {
-            if let Some(digest) = digest.and_then(named) {
+            for digest in digests.iter().filter_map(|digest| named(digest)) {
                 reader.set(&[digest], name, line);
             }
             reader.set(
@@ -175,7 +183,31 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
 }
 
 fn auth_constraint(method: &str) -> Option<(Algorithm, Option<&str>)> {
+    let method = method.strip_prefix("ike:").unwrap_or(method);
     let (kind, constraint) = method.split_once('-')?;
+    if kind == "rsa/pss" {
+        let (strength, digests) = match constraint.split_once('-') {
+            Some((strength, digests)) if strength.bytes().all(|b| b.is_ascii_digit()) => {
+                (Some(size(strength.parse().ok()?)?), digests)
+            }
+            _ => (None, constraint),
+        };
+        let known = digests.split('-').all(|name| {
+            matches!(
+                name,
+                "sha1"
+                    | "sha224"
+                    | "sha256"
+                    | "sha384"
+                    | "sha512"
+                    | "sha3_224"
+                    | "sha3_256"
+                    | "sha3_384"
+                    | "sha3_512"
+            )
+        });
+        return known.then_some((named("RSASSA-PSS")?.with(strength), Some(digests)));
+    }
     let (strength, digests) = match constraint.split_once('-') {
         Some((strength, digests)) => (strength, Some(digests)),
         None => (constraint, None),
