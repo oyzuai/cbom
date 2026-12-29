@@ -983,7 +983,7 @@ impl<'a> End<'a> {
         let mut lists = Vec::new();
         let mut is_all = self.list_choices(list, &mut Vec::new(), &mut lists, depth);
         let mut out = Vec::new();
-        for (list, sizes) in lists {
+        'lists: for (list, sizes) in lists {
             let mut words = Vec::new();
             let complete = self.words(list, &mut words, depth);
             is_all &= complete;
@@ -998,7 +998,8 @@ impl<'a> End<'a> {
                         .spend(kept.saturating_sub(words.len()))
                         .is_none()
                     {
-                        return vec![OPEN.to_string()];
+                        is_all = false;
+                        break 'lists;
                     }
                     words.resize_with(kept, || vec![String::new()]);
                 }
