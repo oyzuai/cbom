@@ -597,6 +597,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - CSV lists recorded places and unread parts up to 64 MiB. Markdown counts
   rows omitted beyond 64 KiB. CycloneDX 1.6 stores unsupported 1.7 fields
   in properties. See [the output formats](docs/output.md).
+- Offline merge joins libraries by exact package URL or digest. Names alone
+  do not identify a component. Signed input, conflicting identities and inputs
+  over the [document limits](docs/output.md#joining-inventories) are rejected.
 - Wi-Fi inventory covers explicit ciphers and authentication in
   `wpa_supplicant.conf`, `hostapd.conf`, NetworkManager `.nmconnection` files,
   iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,
