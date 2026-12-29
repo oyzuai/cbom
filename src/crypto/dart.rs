@@ -466,8 +466,11 @@ fn packages(
     }
     // A mode is for any cipher, so what it is used with is only clear if there
     // is one.
-    let triple_des = match modes.as_slice() {
-        [(mode, path)] if ciphers.iter().eq(["desede"].iter()) => {
+    let triple_des = match modes.first() {
+        Some((mode, path))
+            if ciphers.iter().eq(["desede"].iter())
+                && modes.iter().all(|(other, _)| mode == other) =>
+        {
             let mode = named(mode).and_then(|it| it.mode);
             mode.filter(|mode| matches!(*mode, "cbc" | "cfb" | "ctr" | "ecb" | "ofb"))
                 .and_then(|mode| named("3DES").map(|it| (it.in_mode(mode), *path)))

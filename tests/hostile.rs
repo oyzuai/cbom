@@ -12856,6 +12856,16 @@ fn dart_pointycastle_modes_and_random_generators() {
     let answer = told_of_dart("package:pointycastle/block/desede_engine.dart\0package:pointycastle/block/modes/cbc.dart\0");
     assert!(finds(&answer, "3DES-CBC"), "{answer}");
     assert!(!finds(&answer, "AES-CBC"), "{answer}");
+    let repeated = concat!(
+        "package:pointycastle/block/desede_engine.dart\0",
+        "package:pointycastle/random/block_ctr_random.dart\0",
+        "package:pointycastle/random/auto_seed_block_ctr_random.dart\0"
+    );
+    let answer = told_of_dart(repeated);
+    assert!(
+        finds(&answer, "3DES-CTR") && finds(&answer, "DRBG"),
+        "{answer}"
+    );
 }
 
 /// A library with OpenSSL inside can also offer a name that Dart looks for.
