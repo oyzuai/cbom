@@ -163,3 +163,49 @@ fn embedded_portable_pdb_reports_keep_file_and_assembly() {
         assert!(report.contains("app.dll") && !report.contains("secret"));
     }
 }
+
+fn sidecar() -> (Vec<u8>, Vec<u8>) {
+    use std::io::Read;
+    let mut dll = sample("Here.cs", 2, None);
+    let start = dll.windows(4).rposition(|s| s == b"MPDB").unwrap();
+    let mut pdb = Vec::new();
+    flate2::read::DeflateDecoder::new(&dll[start + 8..])
+        .read_to_end(&mut pdb)
+        .unwrap();
+    // Leave the CodeView record and drop the embedded metadata entry.
+    dll[236..240].copy_from_slice(&word(28));
+    dll.truncate(start);
+    dll[328..332].copy_from_slice(&word(start - 0x400));
+    (dll, pdb)
+}
+
+#[test]
+fn portable_sidecar_requires_matching_build_in_either_order() {
+    let (dll, pdb) = sidecar();
+    let package = super::zip(&[("symbols/lib.pdb", &pdb)]);
+    for (name, data) in [("other.pdb", &pdb), ("a.snupkg", &package)] {
+        let mut members = [("a.dll", dll.as_slice()), (name, data.as_slice())];
+        for _ in 0..2 {
+            let answer = scan("files.zip", &super::zip(&members), Limits::default());
+            let output = answer.to_string();
+            for line in ["Here.cs:42", "Here.cs:45"] {
+                assert!(output.contains(line), "{answer}");
+            }
+            assert!(!output.contains("secret"));
+            members.reverse();
+        }
+    }
+    let reference = scan("a.zip", &super::zip(&[("a.dll", &dll)]), Limits::default());
+    assert!(reference.to_string().contains("SHA-256"));
+    assert!(!reference.to_string().contains("Here.cs"));
+    for index in [68, 84] {
+        let mut mismatch = pdb.clone();
+        mismatch[index] ^= 1;
+        let other = scan(
+            "a.zip",
+            &super::zip(&[("a.dll", &dll), ("secret.pdb", &mismatch)]),
+            Limits::default(),
+        );
+        assert_eq!(reference["findings"], other["findings"]);
+    }
+}
