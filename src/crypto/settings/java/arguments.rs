@@ -184,7 +184,7 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
             name.as_str(),
             "javax.net.ssl.trustStore" | "javax.net.ssl.keyStore"
         ) {
-            if !matches!(value.trim(), "" | "NONE") {
+            if !matches!(value.as_str(), "" | "NONE") {
                 reader.missed_at(&name, line, "names TLS material that was not read");
             }
             continue;

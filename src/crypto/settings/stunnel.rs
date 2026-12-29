@@ -399,7 +399,13 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             break;
         }
         let list = CipherList::of(&variables(value));
-        reader.cipher_inventory(&list, name, line, Evidence::Config);
+        if list.is_known {
+            reader.cipher_inventory(&list, name, line, Evidence::Config);
+        } else {
+            for reason in list.missed {
+                reader.missed(name, line, reason);
+            }
+        }
     }
     if let Some(&(name, value, line)) = defaults
         .as_ref()
