@@ -1275,7 +1275,8 @@ impl Reader<'_> {
             let unresolved = algorithms.is_none()
                 || !member.library_options_known
                     && (libraries::checks_pre_hash(namespace, kind, name, member.arguments)
-                        || libraries::checks_prf(namespace, kind, name));
+                        || libraries::checks_prf(namespace, kind, name)
+                        || libraries::checks_variant(namespace, kind, name));
             if let Some(algorithms) = algorithms {
                 for algorithm in algorithms {
                     let mut place = self.place.clone();

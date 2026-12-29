@@ -749,6 +749,19 @@ pub(super) fn checks_prf(space: &str, kind: &str, name: &str) -> bool {
         && matches(names![b"Pbkdf2"], name)
 }
 
+pub(super) fn checks_variant(space: &str, kind: &str, name: &str) -> bool {
+    matches(names![b"Sodium"], space)
+        && matches(names![b"PasswordHash"], kind)
+        && matches(
+            names![
+                b"ArgonHashBinary",
+                b"ArgonHashString",
+                b"ArgonHashStringVerify"
+            ],
+            name,
+        )
+}
+
 pub(super) fn is_prf(space: &str, kind: &str) -> bool {
     matches(KEY_DERIVATION, space) && matches(names![b"KeyDerivationPrf"], kind)
 }

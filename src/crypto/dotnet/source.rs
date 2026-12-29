@@ -882,15 +882,16 @@ impl Files {
             matches!(written.root, Root::External(_))
                 || written.path.iter().any(|&word| self.words.is_telling(word))
         };
-        let mut folders: BTreeSet<String> = self
+        let folders: BTreeSet<&str> = self
             .globals
             .iter()
             .filter(|(_, using)| interesting(using))
-            .map(|(folder, _)| folder.clone())
+            .map(|(folder, _)| folder.as_str())
             .collect();
+        let mut declared = BTreeSet::new();
         for source in &self.sources {
             if source.unit.globals.iter().any(interesting) {
-                folders.insert(project_folder(&self.projects, &source.path).to_owned());
+                declared.insert(project_folder(&self.projects, &source.path).to_owned());
             }
         }
         let budget = Budget::new(WORK + MAX_DEFERRED as u64 * WORK_PER_BYTE);
@@ -902,7 +903,9 @@ impl Files {
             while !at.is_empty() && !folders.contains(at) {
                 at = folder(at);
             }
-            if !folders.contains(at) {
+            if !folders.contains(at)
+                && !declared.contains(project_folder(&self.projects, &source.path))
+            {
                 continue;
             }
             let expanded = body.expanded_size.saturating_sub(source.unit.size());
@@ -1159,10 +1162,11 @@ impl<'a> Follower<'a> {
         for (folder, using) in globals {
             shared.entry(folder.clone()).or_default().push(using);
         }
+        let mut declared: BTreeMap<&str, Vec<&Using>> = BTreeMap::new();
         for source in self.files {
             if !source.unit.globals.is_empty() {
-                let all = shared
-                    .entry(project_folder(projects, &source.path).to_owned())
+                let all = declared
+                    .entry(project_folder(projects, &source.path))
                     .or_default();
                 all.extend(&source.unit.globals);
             }
@@ -1187,8 +1191,16 @@ impl<'a> Follower<'a> {
                     }
                 }
             }
+            let globals = declared
+                .get(project_folder(projects, &source.path))
+                .map_or(&[][..], Vec::as_slice);
+            if self.budget.spend(globals.len()).is_some() {
+                usings.extend(globals);
+            } else {
+                into.missed(&source.path, SPENT);
+            }
             let mut at = folder(&source.path);
-            let mut read_bodies = unit.read_bodies;
+            let mut read_bodies = unit.read_bodies || !globals.is_empty();
             loop {
                 let all = shared.get(at).map_or(&[][..], Vec::as_slice);
                 let razor = source
@@ -1345,20 +1357,20 @@ impl<'a> Follower<'a> {
                     return self.import_target(file, namespace, written, depth + 1);
                 }
                 Using::Alias(..) => None,
-                Using::Space(written) | Using::Basic(written) => {
-                    let space = self.space(node, &written.path)?;
-                    let reference = match written.root {
-                        Root::External(word) => Some(word),
-                        _ => None,
-                    };
-                    space
-                        .and_then(|space| self.below(space, name, count))
-                        .filter(|found| {
-                            !matches!(written.root, Root::External(_)) || self.in_reference(*found)
-                        })
-                        .filter(|found| self.files[file].basic || self.is_type(*found))
-                        .map(|node| (node, reference))
-                }
+                Using::Space(written) if depth == 0 => self
+                    .import_target(file, namespace, written, depth + 1)
+                    .filter(|(space, _)| !self.is_type(*space))
+                    .and_then(|(space, reference)| {
+                        let node = self.below(space, name, count)?;
+                        (self.is_type(node) && (reference.is_none() || self.in_reference(node)))
+                            .then_some((node, reference))
+                    }),
+                Using::Space(_) => None,
+                Using::Basic(written) => self
+                    .space(node, &written.path)?
+                    .and_then(|space| self.below(space, name, count))
+                    .filter(|found| self.files[file].basic || self.is_type(*found))
+                    .map(|node| (node, None)),
                 Using::Static(written) if depth < 4 => self
                     .import_target(file, namespace, written, depth + 1)
                     .and_then(|(owner, reference)| {
@@ -3233,11 +3245,13 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// A value and all that is asked of it.
     fn operand(&mut self, wanted: Option<&Type>) -> Value {
         let mut is_less = false;
+        let mut negated = false;
         let (mut waits, mut is_out, mut is_lent) = (false, false, false);
         loop {
             match self.what() {
                 What::Sign(b'-') => is_less = !is_less,
-                What::Sign(b'!' | b'~' | b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
+                What::Sign(b'!') => negated = !negated,
+                What::Sign(b'~' | b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
                 What::Name(AWAIT) if !matches!(self.ahead(1), What::Sign(b'=' | b';' | b')')) => {
                     waits = true;
                 }
@@ -3298,6 +3312,14 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         if is_less {
             value.number = value.number.and_then(i64::checked_neg);
+        }
+        if negated {
+            value.number = if value.is_choice && value.of.is == Is::Outside(BOOL) {
+                value.number.map(|number| i64::from(number == 0))
+            } else {
+                None
+            };
+            value.bits = value.number.unwrap_or_default() as i32;
         }
         value
     }
@@ -4466,9 +4488,17 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let given = self.arguments(&[]);
             return Value::of(self.known(*extends, text, &given, line));
         }
+        let generic = match (text, types) {
+            (
+                "GetService" | "GetRequiredService" | "CreateInstance" | "Resolve" | "Cast"
+                | "OfType",
+                [only],
+            ) => Some(only),
+            _ => None,
+        };
         if external {
             self.arguments(&[]);
-            return Value::unknown();
+            return Value::of(generic.cloned().unwrap_or_else(Type::unknown));
         }
         // A name can also name a class with a member the local's type lacks.
         if let Some(local) = on.local.filter(|_| {
@@ -4529,12 +4559,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             "GetResult" | "First" | "FirstOrDefault" | "Single" | "SingleOrDefault" | "Last"
             | "LastOrDefault" | "Invoke" | "Rent" | "Peek" | "Pop" | "Dequeue" | "GetOrAdd"
             | "GetValueOrDefault" | "ElementAt" | "Find" | "Get" => element(),
-            "GetService" | "GetRequiredService" | "CreateInstance" | "Resolve" | "Cast"
-            | "OfType" => match types {
-                [only] => only.clone(),
-                _ => Type::unknown(),
-            },
-            _ => Type::unknown(),
+            _ => generic.cloned().unwrap_or_else(Type::unknown),
         };
         Value {
             from: From::open().told(noted),
