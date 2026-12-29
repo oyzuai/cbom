@@ -236,7 +236,14 @@ pub(super) fn module(
             // mov $literal,%rdi or lea literal(%rip),%rdi
             let adjust = match r_type {
                 elf::R_X86_64_32S if prefix.ends_with(&[0x48, 0xc7, 0xc7]) => Some(0),
-                elf::R_X86_64_32 if prefix.ends_with(&[0xbf]) => Some(0),
+                // Only unprefixed mov $literal,%edi. A REX or operand-size
+                // prefix can change the register or the immediate width.
+                elf::R_X86_64_32
+                    if prefix.ends_with(&[0xbf])
+                        && !matches!(prefix.iter().rev().nth(1), Some(0x40..=0x4f | 0x66)) =>
+                {
+                    Some(0)
+                }
                 elf::R_X86_64_PC32 if prefix.ends_with(&[0x48, 0x8d, 0x3d]) => Some(4),
                 _ => None,
             };
