@@ -851,7 +851,7 @@ impl<'a> Follower<'a> {
             .scoped_usings
             .iter()
             .rev()
-            .map(|(scope, using)| (scope.contains(&at), using))
+            .map(move |(scope, using)| (scope.contains(&at), using))
             .chain(self.usings[file].iter().map(|&using| (true, using)))
             .scan((), |_, (in_scope, using)| {
                 self.budget.spend(8)?;
