@@ -2161,13 +2161,16 @@ impl<'a> Follower<'a> {
                 self.unit(at.0).classes[about.class as usize].is_file
             };
             let found = match target {
-                Target::Methods(all, _) => all.iter().any(is_file),
+                Target::Methods(all, _) | Target::UnresolvedImport(all) => all.iter().any(is_file),
                 _ => true,
             };
             let outside = found.then(|| self.outside_by_import(program, file, about.name));
             if let Some(outside) = outside.flatten() {
                 return Some(outside);
             }
+        }
+        if matches!(target, Target::UnresolvedImport(..)) {
+            return None;
         }
         let path = if let Some(made) = about.made {
             let class = unit.methods[about.method as usize].class;
@@ -3003,15 +3006,16 @@ impl<'a> Follower<'a> {
                     }
                     let name = about.name;
                     let count = unit.list(about.arguments).len();
-                    let known = &self.known[file];
-                    let receivers = self.possible_receivers(known, file, call);
+                    let receivers = self
+                        .possible_receivers(&self.known[file], file, call)
+                        .to_vec();
                     from.open |= !receivers.is_empty();
-                    for receiver in std::iter::once(None).chain(receivers.iter().copied().map(Some))
-                    {
+                    for receiver in std::iter::once(None).chain(receivers.into_iter().map(Some)) {
                         if receiver.is_some() {
                             self.budget.spend(4)?;
                         }
-                        let target = self.target_on(program, known, file, call, receiver);
+                        let target =
+                            self.target_on(program, &self.known[file], file, call, receiver);
                         from.open |= matches!(target, Target::UnresolvedImport(..));
                         match target {
                             Target::Methods(methods, _) | Target::UnresolvedImport(methods) => {
@@ -3954,7 +3958,7 @@ impl<'a> Follower<'a> {
         // None that has the name takes what is given, so it is another one.
         let is_nowhere = matches!(target, Target::Outside(owner)
             if into.java.program.name(owner).is_empty());
-        if is_nowhere || matches!(target, Target::Methods(..)) {
+        if is_nowhere || matches!(target, Target::Methods(..) | Target::UnresolvedImport(..)) {
             if let Some(owner) =
                 self.hidden(&mut into.java.program, (file, call), &target, receiver)
             {
