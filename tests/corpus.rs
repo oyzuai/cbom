@@ -2184,7 +2184,8 @@ the lists under the table say what is known to go wrong.
          \x20 iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,\n\
          \x20 management frame protection and a passphrase alone do not select a cipher.\n\
          \x20 802.1X is recorded as TLS without identifying the negotiated EAP method.\n\
-         \x20 Defaults, negotiated suites and credentials are outside this inventory.\n\
+         \x20 Only recognized security sections count in NetworkManager and iwd files.\n\
+         \x20 Split XML values are unread. Defaults and credentials are outside scope.\n\
          - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,\n\
          \x20\x20Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven\n\
          \x20\x20dependencies identify known cryptography libraries. Go sums must match go.mod.\n\

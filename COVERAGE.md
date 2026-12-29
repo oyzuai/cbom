@@ -611,7 +611,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   iwd `.psk` and `.8021x` files and Windows WLAN profile XML. Protocol versions,
   management frame protection and a passphrase alone do not select a cipher.
   802.1X is recorded as TLS without identifying the negotiated EAP method.
-  Defaults, negotiated suites and credentials are outside this inventory.
+  Only recognized security sections count in NetworkManager and iwd files.
+  Split XML values are unread. Defaults and credentials are outside scope.
 - In source projects, exact versions in npm, Yarn, pnpm, Cargo, Poetry, uv, Pipenv,
   Bundler, Composer, NuGet, Gradle and Hex lock files, pinned requirements and Maven
   dependencies identify known cryptography libraries. Go sums must match go.mod.

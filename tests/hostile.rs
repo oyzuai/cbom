@@ -15784,6 +15784,11 @@ fn wifi_settings_bound_repeated_values() {
     let answer = scan("hostapd.conf", text.as_bytes(), Limits::default());
     assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
     assert!(finds(&answer, "AES-CCM-128"), "{answer}");
+    let xml = format!("<WLANProfile><MSM><security><authEncryption><encryption>AES{}</encryption></authEncryption></security></MSM></WLANProfile>", "<![CDATA[X]]>".repeat(66_000));
+    let answer = scan("net.xml", xml.as_bytes(), Limits::default());
+    assert_eq!(answer["detectors"][0]["state"], "not-covered", "{answer}");
+    assert!(unread(&answer).contains("has more settings"), "{answer}");
+    assert!(!finds(&answer, "AES-CCM-128"), "{answer}");
 }
 
 #[test]
