@@ -433,14 +433,19 @@ impl Reader<'_, '_> {
         self.into.found(tls(), None, place);
     }
 
-    pub(super) fn at_setting(&mut self, context: String, read: impl FnOnce(&mut Self)) {
+    pub(super) fn at_setting<T>(
+        &mut self,
+        context: String,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let full = match &self.caller {
             Some(caller) => format!("{context} in {caller}"),
             None => context,
         };
         let outer = self.caller.replace(full);
-        read(self);
+        let told = read(self);
         self.caller = outer;
+        told
     }
 
     pub(super) fn named_group(

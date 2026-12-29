@@ -12,6 +12,7 @@ use super::{
         UNKNOWN,
     },
     names::{self, Algorithms},
+    tls_groups,
 };
 
 /// Whether a text is one, by its groups or by names that no other program has.
@@ -111,6 +112,8 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
     // A session's passphrase, and whether a cipher is named for it.
     let (mut secret, mut has_cipher) = (None, false);
     let (mut domain, mut has_keys) = (None, false);
+    let mut groups = None;
+    let mut ambiguous_groups = false;
     for (line, row) in joined(text) {
         let row = row.trim();
         if row.is_empty() || row.starts_with('#') {
@@ -138,9 +141,31 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                 domain.get_or_insert(line);
             }
             "mdprivatekeys" => has_keys = true,
+            "include" | "includeoptional" => ambiguous_groups = true,
+            "sslopensslconfcmd" => {
+                if let Some((command, values)) = values.split_first() {
+                    if tls_groups::is_openssl_command(command) {
+                        if let Some((previous, value, line)) =
+                            groups.replace((command.clone(), values.join(" "), line))
+                        {
+                            tls_groups::openssl_inventory(reader, &value, &previous, line);
+                            ambiguous_groups = true;
+                        }
+                        continue;
+                    }
+                }
+            }
             _ => {}
         }
         directive(reader, name, &known, values, line);
+    }
+    if let Some((command, value, line)) = groups {
+        if ambiguous_groups {
+            tls_groups::openssl_inventory(reader, &value, &command, line);
+            reader.missed(&command, line, LEFT);
+        } else {
+            tls_groups::offers(reader, &value, &command, line, true);
+        }
     }
     // Another file can have the rest, so the defaults aren't taken for it.
     if let Some(line) = secret.filter(|_| !has_cipher) {
@@ -259,12 +284,7 @@ fn directive(reader: &mut Reader, name: &str, known: &str, values: &[String], li
         }
         "sslopensslconfcmd" => {
             if let Some((command, value)) = values.split_first() {
-                let value = value.join(" ");
-                if super::tls_groups::is_openssl_command(command) {
-                    super::tls_groups::offers(reader, &value, command, line, true);
-                } else {
-                    setting(command, &value, true);
-                }
+                setting(command, &value.join(" "), true);
             }
         }
         // The rest of the program's own list stays on.

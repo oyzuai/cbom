@@ -306,17 +306,24 @@ fn directive(reader: &mut Reader, name: &str, values: &[String], line: u32) {
 /// What `bind` and `server` have behind their address.
 fn options(reader: &mut Reader, words: &[String], line: u32) {
     let mut words = words.iter().map(String::as_str);
+    let (mut curves, mut ecdhe) = (None, None);
     while let Some(word) = words.next() {
         match word {
             "ssl" | "check-ssl" => {
                 reader.tls(word, line);
             }
-            "ciphers" | "ciphersuites" | "curves" | "sigalgs" | "client-sigalgs" => {
+            "ciphers" | "ciphersuites" | "sigalgs" | "client-sigalgs" => {
                 setting(reader, word, word, words.next().unwrap_or_default(), line);
             }
-            "ecdhe" => {
-                let value = words.next().unwrap_or_default();
-                setting(reader, "curves", word, value, line);
+            "curves" | "ecdhe" => {
+                let selected = if word == "curves" {
+                    &mut curves
+                } else {
+                    &mut ecdhe
+                };
+                if let Some(earlier) = selected.replace(words.next().unwrap_or_default()) {
+                    super::tls_groups::group_inventory(reader, earlier, word, line);
+                }
             }
             "ssl-min-ver" | "ssl-max-ver" => {
                 let value = words.next().unwrap_or_default();
@@ -332,6 +339,14 @@ fn options(reader: &mut Reader, words: &[String], line: u32) {
                 }
             }
         }
+    }
+    if let Some(curves) = curves {
+        if let Some(ecdhe) = ecdhe {
+            super::tls_groups::group_inventory(reader, ecdhe, "ecdhe", line);
+        }
+        setting(reader, "curves", "curves", curves, line);
+    } else if let Some(ecdhe) = ecdhe {
+        setting(reader, "curves", "ecdhe", ecdhe, line);
     }
 }
 

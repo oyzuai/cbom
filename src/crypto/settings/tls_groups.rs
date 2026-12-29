@@ -154,10 +154,26 @@ pub(super) fn group_inventory(reader: &mut Reader, value: &str, shown: &str, lin
 }
 
 pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, openssl: bool) {
+    read_offers(reader, value, shown, line, openssl, true);
+}
+
+pub(super) fn openssl_inventory(reader: &mut Reader, value: &str, shown: &str, line: u32) -> bool {
+    read_offers(reader, value, shown, line, true, false)
+}
+
+fn read_offers(
+    reader: &mut Reader,
+    value: &str,
+    shown: &str,
+    line: u32,
+    openssl: bool,
+    is_selected: bool,
+) -> bool {
     reader.group_setting(shown, line);
     let work = value.len().saturating_mul(if openssl { 17 } else { 1 });
     if value.len() > MAX_VALUE || reader.file.budget.spend(work).is_none() {
-        return reader.missed(shown, line, TOO_MUCH);
+        reader.missed(shown, line, TOO_MUCH);
+        return false;
     }
     let mut allowed = BTreeSet::new();
     let words = value
@@ -170,7 +186,7 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, o
         if index >= MAX_GROUPS {
             reader.missed(shown, line, TOO_MUCH);
             // The unread suffix might remove an earlier group.
-            return;
+            return false;
         }
         let mut remove = false;
         let mut optional = false;
@@ -185,7 +201,8 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, o
                     .iter()
                     .any(|sign| signs.matches(*sign).count() > 1)
             {
-                return reader.missed(shown, line, UNKNOWN);
+                reader.missed(shown, line, UNKNOWN);
+                return false;
             }
             remove = signs.contains('-');
             optional = signs.contains('?');
@@ -194,7 +211,8 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, o
                 "default" | "default_suite_b"
             ) {
                 if remove || optional {
-                    return reader.missed(shown, line, UNKNOWN);
+                    reader.missed(shown, line, UNKNOWN);
+                    return false;
                 }
                 reader.missed(shown, line, LEFT);
                 continue;
@@ -224,14 +242,19 @@ pub(super) fn offers(reader: &mut Reader, value: &str, shown: &str, line: u32, o
             None => {
                 reader.missed(shown, line, if is_open(word) { CHOSEN } else { UNKNOWN });
                 if openssl && !optional {
-                    return;
+                    return false;
                 }
             }
         }
     }
     for group in allowed {
-        reader.named_group(group, shown, line, Evidence::Config);
+        if is_selected {
+            reader.named_group(group, shown, line, Evidence::Config);
+        } else if let Some(algorithm) = agreement(group) {
+            reader.set(&[algorithm], shown, line);
+        }
     }
+    true
 }
 
 #[cfg(test)]

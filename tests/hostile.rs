@@ -137,7 +137,7 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
         ),
         (
             "stunnel.conf",
-            "[service]\naccept = 443\nconnect = 80\nconfig = Groups:ffdhe3072\n",
+            "[service]\naccept = 443\nconnect = 80\ncurves = ffdhe3072\n",
             "ffdhe3072",
             "DH-ffdhe3072",
         ),
@@ -343,7 +343,7 @@ fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
         );
     }
 
-    let text = b"[service]\naccept = 443\n# curves = ffdhe8192\nconfig = Groups:ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";
+    let text = b"[service]\naccept = 443\n# curves = ffdhe8192\ncurves = ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";
     let answer = scan("stunnel.conf", text, Limits::default());
     let findings = answer["findings"]["cryptography"].as_array().unwrap();
     let tls = findings

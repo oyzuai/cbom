@@ -357,12 +357,16 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
     {
         return reader.missed("", 1, TOO_MUCH);
     }
+    let mut groups = Vec::new();
+    let mut curves = None;
+    let mut includes = false;
     for (line, row) in (1..).zip(text.lines()) {
         let row = row.trim();
-        if row.is_empty()
-            || row.starts_with([';', '#'])
-            || row.starts_with('[') && row.ends_with(']')
-        {
+        if row.starts_with('[') && row.ends_with(']') {
+            groups.push(curves.take());
+            continue;
+        }
+        if row.is_empty() || row.starts_with([';', '#']) {
             continue;
         }
         let Some((name, value)) = row.split_once('=') else {
@@ -376,7 +380,9 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
         match known.as_str() {
             // Its older name.
             "curve" | "curves" => {
-                super::tls_groups::offers(reader, &variables(value), name, line, true)
+                if let Some((value, name, line)) = curves.replace((value, name, line)) {
+                    super::tls_groups::group_inventory(reader, &variables(value), name, line);
+                }
             }
             "ciphers" | "ciphersuites" | "sslversion" | "sslversionmin" | "sslversionmax" => {
                 tls_setting(reader, name, name, value, line);
@@ -386,14 +392,17 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
                     let command = command.trim();
                     let value = value.trim();
                     if super::tls_groups::is_openssl_command(command) {
-                        super::tls_groups::offers(reader, &variables(value), name, line, true);
+                        super::tls_groups::openssl_inventory(reader, &variables(value), name, line);
                     } else {
                         tls_setting(reader, command, name, value, line);
                     }
                 }
                 _ => reader.missed(name, line, UNKNOWN),
             },
-            "include" => reader.missed_at(name, line, "includes an unresolved stunnel directory"),
+            "include" => {
+                includes = true;
+                reader.missed_at(name, line, "includes an unresolved stunnel directory");
+            }
             "verify" | "verifychain" | "verifypeer" | "requirecert" | "checkhost" | "checkip"
             | "checkemail" | "cafile" | "capath" | "cert" | "key" | "psksecrets"
             | "pskidentity" | "crlfile" | "crlpath" => {
@@ -402,6 +411,19 @@ pub(super) fn stunnel(reader: &mut Reader, text: &str) {
             "options" if !value.is_empty() => reader.missed(name, line, UNKNOWN),
             _ if names_any(name) => reader.missed(name, line, UNKNOWN),
             _ => {}
+        }
+    }
+    groups.push(curves);
+    let inherits = groups.len() == 1 || groups[1..].iter().any(Option::is_none);
+    for (section, (value, name, line)) in groups
+        .into_iter()
+        .enumerate()
+        .filter_map(|(section, groups)| groups.map(|groups| (section, groups)))
+    {
+        if includes || section == 0 && !inherits {
+            super::tls_groups::openssl_inventory(reader, &variables(value), name, line);
+        } else {
+            super::tls_groups::offers(reader, &variables(value), name, line, true);
         }
     }
 }
