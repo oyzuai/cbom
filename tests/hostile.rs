@@ -15178,3 +15178,44 @@ fn f() void {
     );
     assert_ne!(state(&a), "covered", "{a}");
 }
+
+#[test]
+fn zig_container_aliases_do_not_depend_on_declaration_order() {
+    let source = br#"
+fn f() void { H.hash(data, &out, .{}); }
+const H: type = c.hash.sha2.Sha256;
+const c = std.crypto;
+const S = struct {
+    fn g() void { M.hash(data, &out, .{}); }
+    const M = c.hash.Md5;
+};
+fn unrelated() void { const M = @import("mine"); M.hash(data); }
+const std = @import("std");
+"#;
+    let answer = scan("late.zig", source, Limits::default());
+    assert!(
+        finds(&answer, "SHA-256") && finds(&answer, "MD5"),
+        "{answer}"
+    );
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let separate = br#"const S = struct { const M = @import("std").crypto.hash.Md5; };
+        fn f() void { M.hash(data); }"#;
+    assert!(!finds(
+        &scan("scope.zig", separate, Limits::default()),
+        "MD5"
+    ));
+}
+
+#[test]
+fn zig_computed_standard_library_selection_reports_uncertainty() {
+    let computed = br#"const c = @field(@import("std"), "cry" ++ "pto");
+        fn f() void { c.hash.sha2.Sha256.hash(data, &out, .{}); }"#;
+    let answer = scan("choice.zig", computed, Limits::default());
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let other = br#"const std = @import("std");
+        const H = std.crypto.hash.Md5;
+        const math = @field(std, "math");
+        fn f(row: anytype) void { _ = @field(row, "crypto"); }"#;
+    let answer = scan("other.zig", other, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
