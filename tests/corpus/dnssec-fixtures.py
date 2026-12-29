@@ -30,6 +30,7 @@ write("clean-dns.zone", zone)
 # An RSA field has one length byte, the exponent, and a 1024-bit modulus.
 # These are presentation fixtures. The key bytes and signature are test data.
 rsa = b64encode(bytes.fromhex("03010001") + b"\x81" * 128).decode()
+rsa_signature = b64encode(bytes(range(128))).decode()
 p256 = b64encode(bytes(range(64))).decode()
 ed25519 = b64encode(bytes(range(32))).decode()
 parts = "\n    ".join(wrap(rsa, 52))
@@ -40,7 +41,7 @@ child IN DS 12345 5 2 ( {'42' * 16} ; digest continued below
                          {'42' * 16} )
   3600 IN CDS 23456 13 4 {'13' * 48}
 @ IN DNSKEY 256 3 13 {p256}
-@ IN RRSIG DNSKEY 8 1 3600 20300101000000 20200101000000 12345 example. {p256}
+@ IN RRSIG DNSKEY 8 1 3600 20300101000000 20200101000000 12345 example. {rsa_signature}
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA IN NSEC3 1 0 0 - AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA A RRSIG
 @ IN NSEC3PARAM 1 0 0 -
 _443._tcp IN TLSA 3 1 2 {'23' * 64}

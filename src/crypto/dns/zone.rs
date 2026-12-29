@@ -222,8 +222,7 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         return match data {
             [r"\#", length, body @ ..]
                 if number::<u16>(length).is_some_and(|len| {
-                    (body.is_empty() || hex(body))
-                        && body.iter().map(|part| part.len()).sum::<usize>() == usize::from(len) * 2
+                    hex_len(body).or_else(|| body.is_empty().then_some(0)) == Some(usize::from(len))
                 }) =>
             {
                 Row::Gap(GENERIC)
@@ -547,17 +546,15 @@ fn text_record(kind: &str, data: &[&str]) -> bool {
     ) || data.len() == 2 && word!(kind, b"HINFO", b"RP", b"MINFO")
 }
 
-fn hex(words: &[&str]) -> bool {
-    !words.is_empty()
+fn hex_len(words: &[&str]) -> Option<usize> {
+    let digits: usize = words.iter().map(|word| word.len()).sum();
+    (digits != 0
+        && digits.is_multiple_of(2)
         && words
             .iter()
             .flat_map(|word| word.bytes())
-            .all(|byte| byte.is_ascii_hexdigit())
-        && words
-            .iter()
-            .map(|word| word.len())
-            .sum::<usize>()
-            .is_multiple_of(2)
+            .all(|byte| byte.is_ascii_hexdigit()))
+    .then_some(digits / 2)
 }
 
 pub(super) fn base64_words(words: &[&str]) -> bool {
@@ -584,10 +581,10 @@ pub(super) fn base64_len(bytes: impl Iterator<Item = u8>) -> Option<usize> {
 enum Action<'a> {
     Key(u8, &'a [&'a str], usize),
     Ds(u8, u8, usize),
-    Sig(u8),
+    Sig(u8, usize),
     Nsec(u8),
-    Tlsa(u8, u8, u8),
-    Sshfp(u8, u8),
+    Tlsa(u8, u8, u8, usize),
+    Sshfp(u8, u8, usize),
     Ech(&'a [&'a str]),
     Delete,
 }
@@ -626,13 +623,7 @@ fn ds<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
     {
         return Some(Action::Delete);
     }
-    hex(body).then(|| {
-        Action::Ds(
-            algorithm,
-            digest,
-            body.iter().map(|part| part.len()).sum::<usize>() / 2,
-        )
-    })
+    Some(Action::Ds(algorithm, digest, hex_len(body)?))
 }
 
 fn signature<'a>(data: &[&str]) -> Option<Action<'a>> {
@@ -646,9 +637,12 @@ fn signature<'a>(data: &[&str]) -> Option<Action<'a>> {
         && time_field(end)
         && time_field(start)
         && number::<u16>(tag).is_some()
-        && domain(signer)
-        && base64_words(sig))
-    .then_some(Action::Sig(algorithm))
+        && domain(signer))
+    .then_some(())?;
+    Some(Action::Sig(
+        algorithm,
+        base64_len(sig.iter().flat_map(|word| word.bytes()))?,
+    ))
 }
 
 fn time_field(value: &str) -> bool {
@@ -672,17 +666,18 @@ fn nsec3<'a>(kind: &str, data: &[&str]) -> Option<Action<'a>> {
                 && types.iter().all(|kind| rrtype(kind))
         }
     };
-    (next && (*salt == "-" || hex(&[*salt]))).then_some(Action::Nsec(algorithm))
+    (next && (*salt == "-" || hex_len(&[*salt]).is_some())).then_some(Action::Nsec(algorithm))
 }
 
 fn tlsa<'a>(data: &[&str]) -> Option<Action<'a>> {
     let [usage, selector, matching, body @ ..] = data else {
         return None;
     };
-    hex(body).then_some(Action::Tlsa(
+    Some(Action::Tlsa(
         number(usage)?,
         number(selector)?,
         number(matching)?,
+        hex_len(body)?,
     ))
 }
 
@@ -690,7 +685,11 @@ fn sshfp<'a>(data: &[&str]) -> Option<Action<'a>> {
     let [algorithm, digest, body @ ..] = data else {
         return None;
     };
-    hex(body).then_some(Action::Sshfp(number(algorithm)?, number(digest)?))
+    Some(Action::Sshfp(
+        number(algorithm)?,
+        number(digest)?,
+        hex_len(body)?,
+    ))
 }
 
 fn rsa_bits(words: &[&str]) -> Option<i32> {
@@ -796,7 +795,27 @@ impl Action<'_> {
                     missed(into, file, line, "has a DNS key with an invalid length");
                 }
             }
-            Self::Sig(code) => report("algorithm number", code, signature_names(code)),
+            Self::Sig(code, length) => {
+                report("algorithm number", code, signature_names(code));
+                let valid = match code {
+                    1 | 5 | 7 | 8 => (64..=512).contains(&length),
+                    10 => (128..=512).contains(&length),
+                    3 | 6 => length == 41,
+                    12 | 13 | 15 | 17 | 23 => length == 64,
+                    14 => length == 96,
+                    16 => length == 114,
+                    18 => length == 2420,
+                    _ => true,
+                };
+                if !valid {
+                    missed(
+                        into,
+                        file,
+                        line,
+                        "has a DNS signature with an invalid length",
+                    );
+                }
+            }
             Self::Ds(code, digest, length) => {
                 report("algorithm number", code, signature_names(code));
                 report(
@@ -827,7 +846,7 @@ impl Action<'_> {
                 code,
                 if code == 1 { &["SHA-1"] } else { &[] },
             ),
-            Self::Tlsa(usage, selector, matching) => {
+            Self::Tlsa(usage, selector, matching, length) => {
                 if usage > 3 {
                     report("certificate usage", usage, &[]);
                 }
@@ -852,9 +871,17 @@ impl Action<'_> {
                         "has full TLSA association data whose key or certificate is not read",
                     );
                 }
+                if matching == 1 && length != 32 || matching == 2 && length != 64 {
+                    missed(
+                        into,
+                        file,
+                        line,
+                        "has a TLSA association with an invalid length",
+                    );
+                }
                 found(into, file, line, &label, tls());
             }
-            Self::Sshfp(code, digest) => {
+            Self::Sshfp(code, digest, length) => {
                 report(
                     "key algorithm",
                     code,
@@ -878,6 +905,14 @@ impl Action<'_> {
                         _ => &[],
                     },
                 );
+                if digest == 1 && length != 20 || digest == 2 && length != 32 {
+                    missed(
+                        into,
+                        file,
+                        line,
+                        "has an SSHFP fingerprint with an invalid length",
+                    );
+                }
             }
             Self::Ech(parameters) => ech::read(into, file, line, &label, parameters),
             Self::Delete => {}

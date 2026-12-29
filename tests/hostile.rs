@@ -1964,14 +1964,16 @@ fn dns_reads_algorithm_and_digest_mnemonics() {
     let sha256 = "01".repeat(32);
     let sha384 = "02".repeat(48);
     let dsa = format!("AAID{}", "AQID".repeat(70));
+    let p256_signature = format!("{}AA==", "AQID".repeat(21));
+    let rsa_signature = format!("{}AAA=", "AQID".repeat(42));
     let text = format!(
         "$ORIGIN example.\n\
         @ IN DNSKEY 257 3 eD25519 {ed25519}\n\
         @ IN CDNSKEY 257 3 Ed448 {ed448}\n\
         child IN DS 12345 rSaShA1 ShA-256 {sha256}\n\
         child IN CDS 12345 RSASHA256 sha384 {sha384}\n\
-        @ IN RRSIG SOA ECDSAP256SHA256 1 300 20300101000000 20200101000000 12345 example. AQID\n\
-        @ IN SIG SOA RSAMD5 1 300 20300101000000 20200101000000 12345 example. AQID\n\
+        @ IN RRSIG SOA ECDSAP256SHA256 1 300 20300101000000 20200101000000 12345 example. {p256_signature}\n\
+        @ IN SIG SOA RSAMD5 1 300 20300101000000 20200101000000 12345 example. {rsa_signature}\n\
         @ IN KEY 0 2 DsA {dsa}\n"
     );
     let answer = scan("example.zone", text.as_bytes(), Limits::default());
