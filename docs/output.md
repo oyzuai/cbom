@@ -50,6 +50,8 @@ oyzu-cbom scan --format markdown --output inventory.md ./server
 
 Artifact summaries and unread parts come before the findings. Each recorded
 place gets a row with the asset name, location, line, caller and evidence.
+When a finding has no direct line, the Line column uses the line from its
+source mapping. The Location column still includes the original artifact.
 The UTF-8 CSV quotes every cell, prefixes possible spreadsheet formulas with
 an apostrophe and stops with an error above 64 MiB. The Markdown table fits
 in 64 KiB and counts the omitted rows by kind. With `--baseline`, Markdown
