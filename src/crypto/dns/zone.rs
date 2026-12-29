@@ -256,13 +256,12 @@ fn parse<'a>(words: &'a [&'a str], indented: bool, owner: &mut bool) -> Row<'a> 
         if parameters.iter().any(|value| ech::malformed(value)) {
             return Row::Gap(BAD);
         }
-        let missing_ech = ech::missing_required(parameters);
-        if missing_ech
-            || parameters
-                .iter()
-                .any(|value| ech::parameter(value).is_some())
-        {
-            Some(Action::Ech(parameters, missing_ech))
+        let has_ech = parameters
+            .iter()
+            .any(|value| ech::parameter(value).is_some());
+        let missing_required = ech::missing_required(parameters, has_ech);
+        if has_ech || missing_required {
+            Some(Action::Ech(parameters, missing_required))
         } else {
             return Row::Plain(true);
         }
@@ -937,7 +936,7 @@ impl Action<'_> {
                         into,
                         file,
                         line,
-                        "requires an ECH parameter that is not present",
+                        "has a mandatory service parameter that is missing or not read",
                     );
                 }
                 ech::read(into, file, line, &label, parameters);

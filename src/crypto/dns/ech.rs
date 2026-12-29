@@ -1,10 +1,15 @@
 //! ECH configuration lists in service binding records (RFC 9848 and RFC 9849).
 
-use super::{character_bytes, found, missed, zone::base64_digits, Cryptography, File};
+use super::{
+    character_bytes, found, missed,
+    zone::{base64_digits, number},
+    Cryptography, File,
+};
 use crate::crypto::{
     algorithms::{named, Algorithm},
     material,
 };
+use std::collections::BTreeSet;
 
 const UNREAD: &str = "has an ECH configuration that is not read";
 
@@ -19,28 +24,78 @@ pub(super) fn parameter(text: &str) -> Option<(bool, &str)> {
     }
 }
 
-pub(super) fn missing_required(parameters: &[&str]) -> bool {
-    !parameters.iter().any(|text| {
-        let key = text.split_once('=').map_or(*text, |(key, _)| key);
-        word!(key, b"ech", b"key5")
-    }) && parameters.iter().any(|text| {
-        let Some((key, value)) = text.split_once('=') else {
-            return false;
-        };
+pub(super) fn missing_required(parameters: &[&str], has_ech: bool) -> bool {
+    let fields = parameters
+        .iter()
+        .map(|&text| text.split_once('=').unwrap_or((text, "")));
+    let mut lists = fields
+        .clone()
+        .filter(|(key, _)| word!(key, b"mandatory", b"key0"));
+    if lists.clone().next().is_none() {
+        return false;
+    }
+
+    let mut codes = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for (key, _) in fields {
+        if let Some(code) = key_code(key) {
+            codes.insert(code);
+        } else if has_ech {
+            names.insert(key.to_ascii_lowercase());
+        }
+    }
+
+    let missing_code = |code| (has_ech || code == 5) && !codes.contains(&code);
+    lists.any(|(key, value)| {
         if word!(key, b"mandatory") {
             let value = value
                 .strip_prefix('"')
                 .and_then(|value| value.strip_suffix('"'))
                 .unwrap_or(value);
-            value.split(',').any(|key| word!(key, b"ech", b"key5"))
-        } else if word!(key, b"key0") {
-            let mut bytes = Vec::new();
-            character_bytes(value, &mut bytes).is_some()
-                && bytes.as_chunks::<2>().0.contains(&[0, 5])
+            value.split(',').any(|key| match key_code(key) {
+                Some(code) => missing_code(code),
+                None => has_ech && !names.contains(&key.to_ascii_lowercase()),
+            })
         } else {
-            false
+            let mut bytes = Vec::new();
+            if character_bytes(value, &mut bytes).is_none() {
+                return has_ech;
+            }
+            let (keys, trailing) = bytes.as_chunks::<2>();
+            has_ech && (keys.is_empty() || !trailing.is_empty())
+                || keys
+                    .iter()
+                    .copied()
+                    .map(u16::from_be_bytes)
+                    .any(missing_code)
         }
     })
+}
+
+fn key_code(key: &str) -> Option<u16> {
+    let code = match key {
+        key if word!(key, b"mandatory") => 0,
+        key if word!(key, b"alpn") => 1,
+        key if word!(key, b"no-default-alpn") => 2,
+        key if word!(key, b"port") => 3,
+        key if word!(key, b"ipv4hint") => 4,
+        key if word!(key, b"ech") => 5,
+        key if word!(key, b"ipv6hint") => 6,
+        key if word!(key, b"dohpath") => 7,
+        key if word!(key, b"ohttp") => 8,
+        key if word!(key, b"tls-supported-groups") => 9,
+        key if word!(key, b"docpath") => 10,
+        key if word!(key, b"pvd") => 11,
+        key if word!(key, b"oots") => 12,
+        _ => {
+            let (prefix, digits) = key.split_at_checked(3)?;
+            if word!(prefix, b"key") && (digits.len() == 1 || !digits.starts_with('0')) {
+                return number(digits);
+            }
+            return None;
+        }
+    };
+    Some(code)
 }
 
 /// A key that RFC 9460 does not allow, such as one in quotes or with escapes.
