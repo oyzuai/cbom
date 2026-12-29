@@ -23,7 +23,7 @@ pub struct Artifact<'a> {
     pub is_source: bool,
 }
 
-type Uses<'a> = Vec<(&'a Artifact<'a>, &'a Layers<'a>, &'a Value)>;
+type Uses<'a> = Vec<(usize, &'a Artifact<'a>, &'a Layers<'a>, &'a Value)>;
 
 /// The whole bill. The same answers give the same bill.
 pub fn bill(artifacts: &[Artifact]) -> Value {
@@ -36,6 +36,22 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         let reference = format!("artifact:{}:{}", index + 1, artifact.name);
         let record = record(artifact.answer);
         let mut properties = coverage(record);
+        if let Some(paths) = artifact.answer.get("unread_paths") {
+            let status = if paths.is_array() {
+                "complete"
+            } else {
+                "limited"
+            };
+            properties.push(property("unread-paths", status));
+            properties.extend(
+                paths
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|path| property("unread-path", path)),
+            );
+        }
         let lines = Layers::lines(artifact.answer);
         properties.extend(lines.iter().map(|line| property("layer", line)));
         for finding in findings(artifact.answer).filter(|one| one["with_certificate"] == true) {
@@ -94,7 +110,7 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
             merged
                 .entry(asset)
                 .or_default()
-                .push((artifact, &layers[index], finding));
+                .push((index + 1, artifact, &layers[index], finding));
         }
         let mut dependency = json!({"ref": reference, "dependsOn": uses});
         if !has.is_empty() {
@@ -116,12 +132,18 @@ pub fn bill(artifacts: &[Artifact]) -> Value {
         "metadata": {"tools": {"components": [{"type": "application", "name": TOOL,
             "version": env!("CARGO_PKG_VERSION")}]}, "lifecycles": phases},
         "components": components, "dependencies": dependencies, "compositions": compositions});
+    if artifacts
+        .iter()
+        .any(|artifact| artifact.answer.get("unread_paths").is_some())
+    {
+        bill["metadata"]["properties"] = json!([property("reader-version", crate::WALKER)]);
+    }
     bill["serialNumber"] = json!(serial(&bill));
     bill
 }
 
 /// Other bills refer to this one by its number, so the same bill has the same.
-fn serial(bill: &Value) -> String {
+pub(crate) fn serial(bill: &Value) -> String {
     let digest = sha256(bill.to_string().as_bytes());
     // The marks of a UUID whose bits are made in a way of one's own.
     format!(
@@ -317,10 +339,29 @@ pub(crate) fn reference_of(finding: &Value, artifact: usize) -> String {
     }
 }
 
+/// Root and caller travel with each occurrence. The rest keeps the reference
+/// unique even when two uses have the same file, symbol, caller and line.
+pub(crate) fn occurrence_ref(root: usize, index: usize, asset: &str, place: &Value) -> String {
+    let caller = place["caller"].as_str().unwrap_or_default();
+    format!(
+        "occurrence:{root}:{index}:{}:{caller}:{asset}",
+        caller.len()
+    )
+}
+
+pub(crate) fn occurrence_parts(reference: &str) -> Option<(usize, &str, &str)> {
+    let mut parts = reference.strip_prefix("occurrence:")?.splitn(4, ':');
+    let root = parts.next()?.parse().ok()?;
+    parts.next()?.parse::<usize>().ok()?;
+    let length = parts.next()?.parse().ok()?;
+    let (caller, asset) = parts.next()?.split_at_checked(length)?;
+    Some((root, caller, asset.strip_prefix(':')?))
+}
+
 fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     use crate::crypto::chrome_p256 as chrome;
 
-    let first = uses[0].2;
+    let first = uses[0].3;
     let all = |key: &str| -> BTreeSet<&str> {
         let lists = uses
             .iter()
@@ -358,6 +399,21 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
     }
     let crypto = match first["kind"].as_str() {
         Some("protocol") => {
+            for entry in uses.iter().flat_map(|(.., finding)| {
+                finding["key_exchange_defaults"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            }) {
+                let key = match entry["status"].as_str() {
+                    Some(status) if status.starts_with("offers by default") => "offers-by-default",
+                    Some(status) if status.starts_with("offers with build settings") => {
+                        "offers-with-build-settings"
+                    }
+                    _ => "key-exchange-default",
+                };
+                properties.push(property(key, &entry.to_string()));
+            }
             if let Some(from) = first["groups_from"].as_str() {
                 properties.push(property("groups-from", from));
             }
@@ -408,6 +464,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         }
         _ => {
             let mut algorithm = Map::new();
+            if let Some(successor) = first["standardized_as"].as_str() {
+                properties.push(property("standardized-as", successor));
+            }
             for (key, from) in [
                 ("primitive", "primitive"),
                 ("algorithmFamily", "family"),
@@ -447,9 +506,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
         }
     };
     let mut occurrences = Vec::new();
-    for (artifact, layers, finding) in uses {
+    for (root, artifact, layers, finding) in uses {
         let places = finding["occurrences"].as_array().into_iter().flatten();
-        for place in shown(places) {
+        for (index, place) in shown(places).enumerate() {
             let mut context = place["evidence"].as_str().unwrap_or_default().to_owned();
             if let Some(caller) = place["caller"].as_str() {
                 context = format!("{context} from {caller}");
@@ -469,6 +528,9 @@ fn asset(id: &str, uses: &Uses, known: &BTreeSet<&str>) -> Value {
             }
             let mut occurrence = json!({"location": place["location"],
                 "symbol": place["symbol"], "additionalContext": context});
+            if artifact.answer.get("unread_paths").is_some() {
+                occurrence["bom-ref"] = json!(occurrence_ref(*root, index, id, place));
+            }
             if let Some(line) = place["line"].as_u64() {
                 occurrence["line"] = json!(line);
             }
@@ -659,6 +721,6 @@ fn curve(name: &str) -> Option<String> {
     })
 }
 
-fn property(name: &str, value: &str) -> Value {
+pub(crate) fn property(name: &str, value: &str) -> Value {
     json!({"name": format!("{TOOL}:{name}"), "value": value})
 }

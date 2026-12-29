@@ -7,6 +7,7 @@ mod checks;
 mod class;
 mod commands;
 pub(super) mod dex;
+mod dispatch;
 mod flow;
 mod kotlin;
 mod libraries;
@@ -27,7 +28,7 @@ use super::{
     archives,
     checks::{Checks, MAYBE},
     derivations,
-    marks::Table,
+    marks::{self, Rotations, Table},
     name,
     rust::algorithm,
     settings, shortened, Cryptography, Evidence, File, Occurrence, WorkValue, LIBRARY, MAX_KEPT,
@@ -43,7 +44,7 @@ use names::{asked_of, choice, meaning, padding, says_enough, tink_template};
 use program::{Name, Part, Piece, Place, Program, Written, MAX_LENGTH};
 use std::{
     borrow::Cow,
-    cell::{Cell, OnceCell},
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashSet},
     rc::Rc,
 };
@@ -133,6 +134,8 @@ const TEXT: &str = "Ljava/lang/String;";
 /// What a call asks for that opens an address: how it gets there.
 const CONNECTION: &str = "Address";
 const TEXTS: &str = "[Ljava/lang/String;";
+const GROOVY_ENCODING: &str = "org/codehaus/groovy/runtime/EncodingGroovyMethods";
+const FACTORY_KIND: &str = "(Ljava/lang/String;)V";
 
 /// Everything that has to wait until all classes are known.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -352,12 +355,26 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     runtime::compiled(into, file);
     let mut reader = Reading::new(file, &class, evidence, None);
     reader.declare(&mut into.java.program);
-    let mut complete = true;
+    let mut complete = class.bindings_valid().ok_or(SPENT)?;
+    if !complete {
+        into.missed(file.path, dispatch::DYNAMIC);
+    }
+    let mut legacy = dispatch::Legacy::default();
     for method in &class.methods {
         let Some(code) = &method.code else { continue };
-        reader.method = method.name;
         match follow(&class, code, method.is_static(), method.kind, file.budget) {
             Some(flow) => {
+                if reader.recipes.get().is_none() {
+                    file.budget.spend(flow.calls.len()).ok_or(SPENT)?;
+                    if flow.calls.values().any(|call| reader.needs_recipes(call)) {
+                        reader.recipes.get_or_init(|| reader.recipes());
+                    }
+                }
+                legacy.see(&class, method, &flow).ok_or(SPENT)?;
+                let calls = dispatch::Calls::read(into, file, &class, method, &flow, &mut legacy)
+                    .ok_or(SPENT)?;
+                let flow = calls.apply(flow, file.budget).ok_or(SPENT)?;
+                reader.method = method.name;
                 let ways = |stops: &[u32]| ways_past(stops, code, file.budget);
                 reader.unchecked(into, method, code, &flow, ways);
                 reader.method(into, method, code, &flow).ok_or(SPENT)?;
@@ -368,6 +385,8 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             }
         }
     }
+    legacy.finish(into, file).ok_or(SPENT)?;
+    reader.method = "";
     let table = numbers::of_class(&class, file.budget).ok_or(SPENT)?;
     reader.choices(into);
     reader.classes(into);
@@ -392,6 +411,14 @@ fn class_read(into: &mut Cryptography, path: &str, class: &str) {
 
 const SHORT: &str = "has classes with shortened names and no mapping file, so whose code \
     asks for something, and which libraries it has, can't always be told";
+
+pub(super) fn tasty(file: &File) -> Result<bool, &'static str> {
+    class::tasty_names(file.bytes, file.budget).ok_or(if file.budget.is_spent() {
+        SPENT
+    } else {
+        "is not Scala code that can be read"
+    })
+}
 const OTHER: &str = "has classes with shortened names, and the mapping file beside it is about \
     something else, so whose code asks for something, and which libraries it has, can't always be told";
 const ALONE: &str = "has classes with shortened names, and is too large to be kept until its \
@@ -690,11 +717,120 @@ fn gives_factory(kind: &str) -> bool {
     let given = kind
         .rsplit_once(")L")
         .and_then(|(_, kind)| kind.strip_suffix(';'));
-    given.is_some_and(|given| asks(given, "getInstance", "(Ljava/lang/String;)V", 1).is_some())
+    given.is_some_and(|given| asks(given, "getInstance", FACTORY_KIND, 1).is_some())
 }
+
+// Others that take a name, by class and method.
+const OTHERS: &[(&str, &str, &str, &str)] = &[
+    (
+        "org/apache/commons/codec/digest/DigestUtils",
+        "<init>",
+        "MessageDigest",
+        "DigestUtils",
+    ),
+    (
+        "org/apache/commons/codec/digest/DigestUtils",
+        "getDigest",
+        "MessageDigest",
+        "DigestUtils.getDigest",
+    ),
+    (
+        "org/apache/commons/codec/digest/HmacUtils",
+        "<init>",
+        "Mac",
+        "HmacUtils",
+    ),
+    (
+        "org/apache/commons/codec/digest/HmacUtils",
+        "getInitializedMac",
+        "Mac",
+        "HmacUtils.getInitializedMac",
+    ),
+    (
+        "java/security/spec/ECGenParameterSpec",
+        "<init>",
+        CURVE,
+        "ECGenParameterSpec",
+    ),
+    (
+        "java/security/spec/NamedParameterSpec",
+        "<init>",
+        CURVE,
+        "NamedParameterSpec",
+    ),
+    (
+        "org/bouncycastle/operator/jcajce/JcaContentSignerBuilder",
+        "<init>",
+        "Signature",
+        "JcaContentSignerBuilder",
+    ),
+    (
+        "javax/net/ssl/SSLSocket",
+        "setEnabledProtocols",
+        "SSLContext",
+        "SSLSocket.setEnabledProtocols",
+    ),
+    (
+        "javax/net/ssl/SSLServerSocket",
+        "setEnabledProtocols",
+        "SSLContext",
+        "SSLServerSocket.setEnabledProtocols",
+    ),
+    (
+        "javax/net/ssl/SSLEngine",
+        "setEnabledProtocols",
+        "SSLContext",
+        "SSLEngine.setEnabledProtocols",
+    ),
+    (
+        "javax/net/ssl/SSLParameters",
+        "setProtocols",
+        "SSLContext",
+        "SSLParameters.setProtocols",
+    ),
+    (
+        "javax/net/ssl/SSLParameters",
+        "setNamedGroups",
+        "NamedGroup",
+        "SSLParameters.setNamedGroups",
+    ),
+    (
+        "com/google/crypto/tink/KeyTemplates",
+        "get",
+        "Tink",
+        "KeyTemplates.get",
+    ),
+];
+// What a key in Android's own store may be used for.
+const KEYS: &[(&str, &str, &str)] = &[
+    ("setBlockModes", UNTOLD, "KeyGenParameterSpec.setBlockModes"),
+    ("setDigests", "Digest", "KeyGenParameterSpec.setDigests"),
+    (
+        "setEncryptionPaddings",
+        "EncryptionPadding",
+        "KeyGenParameterSpec.setEncryptionPaddings",
+    ),
+    (
+        "setSignaturePaddings",
+        "SignaturePadding",
+        "KeyGenParameterSpec.setSignaturePaddings",
+    ),
+];
 
 /// Whether a call is given the name of an algorithm.
 fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
+    if (owner, name) == (GROOVY_ENCODING, "digest") {
+        let (types, _) = types(kind)?;
+        return matches!(
+            types.as_slice(),
+            ["[B" | "Ljava/lang/CharSequence;" | TEXT, TEXT]
+        )
+        .then_some(Asked {
+            on: "MessageDigest",
+            argument: 1,
+            symbol: "EncodingGroovyMethods.digest",
+        });
+    }
     const FACTORIES: &[(&str, &str, &str)] = &[
         ("javax/crypto/Cipher", "Cipher", "Cipher.getInstance"),
         ("javax/crypto/KDF", "KDF", "KDF.getInstance"),
@@ -756,96 +892,6 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
             "Signature.getInstance",
         ),
     ];
-    // Others that take a name, by class and method.
-    const OTHERS: &[(&str, &str, &str, &str)] = &[
-        (
-            "org/apache/commons/codec/digest/DigestUtils",
-            "<init>",
-            "MessageDigest",
-            "DigestUtils",
-        ),
-        (
-            "org/apache/commons/codec/digest/DigestUtils",
-            "getDigest",
-            "MessageDigest",
-            "DigestUtils.getDigest",
-        ),
-        (
-            "org/apache/commons/codec/digest/HmacUtils",
-            "<init>",
-            "Mac",
-            "HmacUtils",
-        ),
-        (
-            "org/apache/commons/codec/digest/HmacUtils",
-            "getInitializedMac",
-            "Mac",
-            "HmacUtils.getInitializedMac",
-        ),
-        (
-            "java/security/spec/ECGenParameterSpec",
-            "<init>",
-            CURVE,
-            "ECGenParameterSpec",
-        ),
-        (
-            "java/security/spec/NamedParameterSpec",
-            "<init>",
-            CURVE,
-            "NamedParameterSpec",
-        ),
-        (
-            "org/bouncycastle/operator/jcajce/JcaContentSignerBuilder",
-            "<init>",
-            "Signature",
-            "JcaContentSignerBuilder",
-        ),
-        (
-            "javax/net/ssl/SSLSocket",
-            "setEnabledProtocols",
-            "SSLContext",
-            "SSLSocket.setEnabledProtocols",
-        ),
-        (
-            "javax/net/ssl/SSLServerSocket",
-            "setEnabledProtocols",
-            "SSLContext",
-            "SSLServerSocket.setEnabledProtocols",
-        ),
-        (
-            "javax/net/ssl/SSLEngine",
-            "setEnabledProtocols",
-            "SSLContext",
-            "SSLEngine.setEnabledProtocols",
-        ),
-        (
-            "javax/net/ssl/SSLParameters",
-            "setProtocols",
-            "SSLContext",
-            "SSLParameters.setProtocols",
-        ),
-        (
-            "com/google/crypto/tink/KeyTemplates",
-            "get",
-            "Tink",
-            "KeyTemplates.get",
-        ),
-    ];
-    // What a key in Android's own store may be used for.
-    const KEYS: &[(&str, &str, &str)] = &[
-        ("setBlockModes", UNTOLD, "KeyGenParameterSpec.setBlockModes"),
-        ("setDigests", "Digest", "KeyGenParameterSpec.setDigests"),
-        (
-            "setEncryptionPaddings",
-            "EncryptionPadding",
-            "KeyGenParameterSpec.setEncryptionPaddings",
-        ),
-        (
-            "setSignaturePaddings",
-            "SignaturePadding",
-            "KeyGenParameterSpec.setSignaturePaddings",
-        ),
-    ];
     if name == "getInstance" && kind.starts_with("(Ljava/lang/String;") {
         let factory = FACTORIES.iter().find(|(class, ..)| *class == owner);
         return factory.map(|(_, on, symbol)| Asked {
@@ -868,7 +914,7 @@ fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> 
     first.then_some(Asked {
         on,
         // Behind the object itself, if there is one.
-        argument: arguments - types(kind)?.0.len(),
+        argument: arguments.checked_sub(types(kind)?.0.len())?,
         symbol,
     })
 }
@@ -938,6 +984,15 @@ fn uses(
         sizes.push(None);
     }
     for algorithm in meaning(on, name) {
+        if algorithm.uses_named_parameters() && !parameters.is_empty() {
+            into.missed(&at.location, CHOSEN_SIZE);
+            into.found(
+                algorithm,
+                on.ends_with("Generator").then_some("keygen"),
+                at.clone(),
+            );
+            continue;
+        }
         for size in &sizes {
             let function = on.ends_with("Generator").then_some("keygen");
             let finding = into.found(algorithm.with(*size), function, at.clone());
@@ -1289,6 +1344,8 @@ fn passes(owner: &str, name: &str, arguments: usize) -> Option<(usize, bool)> {
         | ("java/util/Objects", "requireNonNull", 1..=2)
         | ("java/util/Objects", "toString", 1)
         | ("java/lang/Object", "clone" | "toString", 1)
+        | (dispatch::ADAPTER, "createList", 1)
+        | (dispatch::ADAPTER, "asType", 2)
         | (TEXTS, "clone", 1) => (0, false),
         (
             "java/net/URL",
@@ -1540,8 +1597,10 @@ impl<'a, 'b> Reading<'a, 'b> {
 
     /// Whether a method is the body of a function without a name.
     fn is_inner(&self, owner: &str, name: &str) -> bool {
-        // `lambda$login$0` from Java, `login$lambda$0` from Kotlin.
-        owner == self.class.name && (name.starts_with("lambda$") || name.contains("$lambda$"))
+        owner == self.class.name
+            && (name.starts_with("lambda$")
+                || name.contains("$lambda$")
+                || name.contains("$anonfun$"))
     }
 
     /// The body of a function without a name gets what it uses of the method
@@ -1556,7 +1615,7 @@ impl<'a, 'b> Reading<'a, 'b> {
         let given = self.class.binding(call.index).unwrap_or_default();
         self.file.budget.spend(given.len())?;
         for constant in given {
-            let Constant::Handle(member) = self.class.get(*constant) else {
+            let Constant::Handle(_, member) = self.class.get(*constant) else {
                 continue;
             };
             let Some(inner) = self.class.member(member) else {
@@ -1674,6 +1733,19 @@ impl<'a, 'b> Reading<'a, 'b> {
                     from.places.insert(self.held(program, method, source)?);
                 }
                 Source::Made(at) => {
+                    if let Some(constructor) = method.flow.gstrings.get(&at) {
+                        let assembled = constructor.and_then(|constructor| {
+                            let pieces = self.gstring(method, constructor)?;
+                            self.whole_from(program, method, at, pieces)
+                        });
+                        if let Some(whole) = assembled {
+                            from.places.insert((whole.place, false));
+                            from.wholes.push(whole);
+                        } else {
+                            from.open = true;
+                        }
+                        continue;
+                    }
                     let given = method.given.get(&at).into_iter().flatten();
                     from.places.extend(given.map(|place| (*place, false)));
                     let is_address = method.flow.addresses.contains(&at);
@@ -1743,7 +1815,17 @@ impl<'a, 'b> Reading<'a, 'b> {
         } else {
             self.builder(method.flow, at, call)?
         };
-        if pieces.len() > MAX_PIECES {
+        self.whole_from(program, method, at, pieces)
+    }
+
+    fn whole_from(
+        &self,
+        program: &mut Program,
+        method: &Followed<'a, '_>,
+        at: u32,
+        pieces: Vec<Result<String, Value<'a>>>,
+    ) -> Option<Whole<'a>> {
+        if self.depth.get() >= MAX_DEPTH || pieces.len() > MAX_PIECES {
             return None;
         }
         self.depth.set(self.depth.get() + 1);
@@ -1771,11 +1853,43 @@ impl<'a, 'b> Reading<'a, 'b> {
         })
     }
 
-    /// The pieces that newer compilers write as one text with marks in it.
-    fn recipe(&self, call: &Call<'a>) -> Option<Vec<Result<String, Value<'a>>>> {
-        if call.name != "makeConcatWithConstants" {
+    /// Groovy stores the text between values and the values in separate arrays.
+    fn gstring(
+        &self,
+        method: &Followed<'a, '_>,
+        constructor: u32,
+    ) -> Option<Vec<Result<String, Value<'a>>>> {
+        let flow = method.flow;
+        let [_, Value::One(Source::Made(values)), Value::One(Source::Made(strings))] =
+            flow.calls.get(&constructor)?.arguments.as_slice()
+        else {
+            return None;
+        };
+        if [values, strings].into_iter().any(|at| {
+            flow.scattered.contains(at)
+                || method.loose.contains(at)
+                || method.given.contains_key(at)
+        }) {
             return None;
         }
+        let count = flow.array_lengths.get(values).copied().flatten()?;
+        let parts = flow.array_lengths.get(strings).copied().flatten()?;
+        if count >= MAX_PIECES / 2 || parts != count + 1 {
+            return None;
+        }
+        self.file.budget.spend(parts + count)?;
+        let mut pieces = Vec::new();
+        for index in 0..parts as i32 {
+            pieces.push(Err(flow.placed.get(&(*strings, index))?.clone()));
+            if index < count as i32 {
+                pieces.push(Err(flow.placed.get(&(*values, index))?.clone()));
+            }
+        }
+        Some(pieces)
+    }
+
+    /// The pieces that newer compilers write as one text with marks in it.
+    fn recipe(&self, call: &Call<'a>) -> Option<Vec<Result<String, Value<'a>>>> {
         let mut given = self.class.binding(call.index)?.iter().map(|constant| {
             match self.class.get(*constant) {
                 Constant::String(text) => self.class.text(text),
@@ -1887,16 +2001,21 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// themselves what it names. `None` if it is another call.
     fn put_together(&self, flow: &Flow<'a>, call: &Call<'a>) -> Option<Vec<&'a str>> {
         if call.owner.is_empty() {
+            if call.name != "makeConcatWithConstants" {
+                return None;
+            }
+            let (owner, method, _) = self.class.bootstrap(call.index)?;
+            if owner != "java/lang/invoke/StringConcatFactory" || method != call.name {
+                return None;
+            }
             // The text has a mark for each part that comes later.
-            return (call.name == "makeConcatWithConstants").then(|| {
-                if let Some(parts) = self.own_parts(call) {
-                    return parts;
-                }
-                let recipes = self.recipes.get_or_init(|| self.recipes());
-                // Whoever has nothing left to spend says so by itself.
-                let is_paid = self.file.budget.spend(recipes.len()).is_some();
-                recipes.iter().copied().filter(|_| is_paid).collect()
-            });
+            if let Some(parts) = self.own_parts(call) {
+                return Some(parts);
+            }
+            let recipes = self.recipes.get().map_or(&[][..], Vec::as_slice);
+            // Whoever has nothing left to spend says so by itself.
+            let is_paid = self.file.budget.spend(recipes.len()).is_some();
+            return Some(recipes.iter().copied().filter(|_| is_paid).collect());
         }
         let budget = self.file.budget;
         let texts = |value: &Value<'a>| {
@@ -1956,10 +2075,7 @@ impl<'a, 'b> Reading<'a, 'b> {
     /// The parts of the text that this call has the marks of, with what is
     /// given for them. `None` if it can't be told which text that is.
     fn own_parts(&self, call: &Call<'a>) -> Option<Vec<&'a str>> {
-        let recipe = match self.class.get(*self.class.binding(call.index)?.first()?) {
-            Constant::String(text) => self.class.text(text)?,
-            _ => return None,
-        };
+        let recipe = self.recipe_text(call)?;
         let budget = self.file.budget;
         budget.spend(1 + recipe.len() / 4)?;
         let mut parts: Vec<_> = recipe.split('\u{1}').collect();
@@ -1972,6 +2088,28 @@ impl<'a, 'b> Reading<'a, 'b> {
         }
         parts.retain(|part| says_enough(part));
         Some(parts)
+    }
+
+    fn needs_recipes(&self, call: &Call) -> bool {
+        call.owner.is_empty()
+            && call.name == "makeConcatWithConstants"
+            && matches!(
+                self.class.bootstrap(call.index),
+                Some((
+                    "java/lang/invoke/StringConcatFactory",
+                    "makeConcatWithConstants",
+                    _
+                ))
+            )
+            && self.recipe_text(call).is_none()
+    }
+
+    fn recipe_text(&self, call: &Call) -> Option<&'a str> {
+        let Constant::String(text) = self.class.get(*self.class.binding(call.index)?.first()?)
+        else {
+            return None;
+        };
+        self.class.text(text)
     }
 
     /// The parts of all such texts in the class.
@@ -2266,8 +2404,30 @@ impl<'a, 'b> Reading<'a, 'b> {
         flow: &Flow<'a>,
     ) -> Option<()> {
         let budget = self.file.budget;
+        budget.spend(flow.calls.len())?;
+        into.java_sets_groups |= flow.calls.values().any(|call| {
+            match (call.owner, call.name, call.arguments.as_slice()) {
+                ("java/lang/System", "setProperty", [Value::One(Source::Text(name)), _]) => {
+                    runtime::groups(name)
+                }
+                ("javax/net/ssl/SSLParameters", "setNamedGroups", _) => true,
+                _ => false,
+            }
+        });
         budget.spend(of.kind.len())?;
         let (parameters, back) = types(of.kind)?;
+        if libraries::scrypt_parameters(&parameters, back) {
+            if let Some(scrypt) = named("scrypt") {
+                into.found(
+                    scrypt,
+                    None,
+                    Occurrence {
+                        evidence: Evidence::Linked,
+                        ..self.seen("scrypt parameter type", line(code, 0))
+                    },
+                );
+            }
+        }
         let own = (!of.is_static()).then_some("L;");
         let mut method = Followed {
             of,
@@ -2305,11 +2465,15 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
         }
         let line = |at: u32| line(code, at);
+        let mut rotations = Rotations::default();
         for (at, call) in &flow.calls {
             if into.java.program.is_full() {
                 break;
             }
             budget.spend(self.cost())?;
+            if let Some(rotation) = numbers::rotation(call) {
+                rotations.push(rotation, *at);
+            }
             if call.owner.is_empty() {
                 self.binds(into, &method, call, Spot::of(line(*at)))?;
                 // It makes an object for an interface, with one method.
@@ -2330,6 +2494,7 @@ impl<'a, 'b> Reading<'a, 'b> {
                 Some(LookedUp::Anything) => into.missed(self.file.path, LOOKED_UP),
                 None => {}
             }
+            self.field_queries(into, flow, call)?;
             let called = known.unwrap_or(call.name);
             if owner == SECRET_FACTORY && called == "generateSecret" {
                 if let [factory, spec] = call.arguments.as_slice() {
@@ -2415,11 +2580,18 @@ impl<'a, 'b> Reading<'a, 'b> {
                     into.java.inherited.insert((class, path));
                 }
             }
-            if let Some(generator) = password::bouncy(&owner).filter(|one| one.parameters(called)) {
+            let lightweight = libraries::lightweight(&owner, called, call.kind);
+            if let Some(generator) = password::bouncy(&owner).filter(|one| {
+                one.parameters(called)
+                    && (!matches!(one, password::Bouncy::Scrypt) || lightweight.is_some())
+            }) {
                 budget.spend(1 + call.kind.len() / 4)?;
                 let count = types(call.kind)?.0.len();
                 let offset = call.arguments.len().checked_sub(count)?;
-                let place = self.seen(&libraries::symbol(&owner, called), line(*at));
+                let mut place = self.seen(&libraries::symbol(&owner, called), line(*at));
+                if lightweight.is_some() && libraries::is_same(self.class.name, &owner) {
+                    place.evidence = Evidence::Linked;
+                }
                 generator.reads(
                     into,
                     called,
@@ -2430,6 +2602,20 @@ impl<'a, 'b> Reading<'a, 'b> {
                     },
                     place,
                 );
+            } else if let Some(algorithm) = lightweight {
+                let symbol = libraries::symbol(&owner, called);
+                let mut place = self.seen(&symbol, line(*at));
+                if libraries::is_same(self.class.name, &owner) {
+                    place.evidence = Evidence::Linked;
+                }
+                into.found(algorithm, None, place);
+            } else if libraries::lightweight_owner(&owner).is_some()
+                && matches!(
+                    called,
+                    "generate" | "salsaCore" | "processBytes" | "returnByte"
+                )
+            {
+                self.not_told(into, &libraries::symbol(&owner, called));
             }
             let does = match libraries::is_same(self.class.name, &owner) {
                 true => None,
@@ -2454,6 +2640,12 @@ impl<'a, 'b> Reading<'a, 'b> {
                 let (owner, name) = self.libraries?.moved(call.owner, call.name)?;
                 opens(&owner, name)
             });
+            if asked.is_none()
+                && flow.dispatched.contains(at)
+                && (&*owner, called) == (GROOVY_ENCODING, "digest")
+            {
+                chosen(into, self.file.path);
+            }
             if let Some(mut asked) = asked {
                 let mut others = Vec::new();
                 if asked.on == UNTOLD {
@@ -2463,10 +2655,17 @@ impl<'a, 'b> Reading<'a, 'b> {
                         asked.on = on;
                     }
                 }
-                let value = &call.arguments[asked.argument];
+                let Some(value) = call.arguments.get(asked.argument) else {
+                    chosen(into, self.file.path);
+                    continue;
+                };
                 let from = self.from(into, &method, value, Spot::of(line(*at)));
                 // One that is written here is told with what it is for.
-                if asked.on == CURVE && from.places.is_empty() && !from.open {
+                if asked.on == CURVE
+                    && !flow.dispatched.contains(at)
+                    && from.places.is_empty()
+                    && !from.open
+                {
                     let is_curve = |text: &&str| curve(text).is_some();
                     if from.texts.iter().all(is_curve) {
                         continue;
@@ -2507,6 +2706,20 @@ impl<'a, 'b> Reading<'a, 'b> {
             for (index, to, is_array) in given {
                 let value = &call.arguments[index];
                 self.flows(into, &method, value, (to, is_array), spot);
+            }
+        }
+        // Salsa20/8 in scrypt starts with caller-provided words. Eight
+        // quarter rounds in one method show its core without sigma.
+        if rotations.salsa_rounds >= 8 {
+            if let Some((at, salsa)) = rotations.salsa.zip(named("Salsa20")) {
+                into.found(
+                    salsa,
+                    None,
+                    Occurrence {
+                        evidence: Evidence::Linked,
+                        ..self.seen("Salsa quarter rounds", line(at))
+                    },
+                );
             }
         }
         for ((class, name, kind), value) in &flow.fields {
@@ -3113,7 +3326,11 @@ impl<'a, 'b> Reading<'a, 'b> {
         let names: BTreeSet<_> = table.marks().into_iter().map(|(name, _)| name).collect();
         for name in names {
             let place = Occurrence {
-                evidence: Evidence::LibraryName,
+                evidence: if marks::presence_only(name) {
+                    Evidence::Linked
+                } else {
+                    Evidence::LibraryName
+                },
                 ..self.seen(&numbers::symbol(name), None)
             };
             let algorithm = algorithm(name).expect("marks have known names");
@@ -3185,6 +3402,60 @@ impl<'a, 'b> Reading<'a, 'b> {
         );
     }
 
+    fn field_queries(&self, into: &mut Cryptography, flow: &Flow, call: &Call) -> Option<()> {
+        if !libraries::bytecode_field_query(call.owner, call.name) {
+            return Some(());
+        }
+        let budget = self.file.budget;
+        let mut waiting = vec![call.arguments.first()?];
+        let mut seen = BTreeSet::new();
+        while let Some(value) = waiting.pop() {
+            for source in value.sources() {
+                budget.spend(1)?;
+                if !seen.insert(source) {
+                    continue;
+                }
+                match source {
+                    Source::Class(class) => {
+                        budget.spend(class.len())?;
+                        self.unread_fields(into, class, call.name);
+                    }
+                    Source::Field(owner, member, kind) => {
+                        budget.spend(owner.len() + member.len() + kind.len())?;
+                        waiting.extend(flow.fields.get(&(owner, member, kind)));
+                    }
+                    Source::Made(at) => {
+                        let Some(made) = flow.calls.get(&at) else {
+                            continue;
+                        };
+                        if libraries::class_object_conversion(made.owner, made.name) {
+                            waiting.extend(made.arguments.first());
+                        } else if (made.owner, made.name) == ("java/lang/Class", "forName") {
+                            for source in
+                                made.arguments.first().into_iter().flat_map(Value::sources)
+                            {
+                                budget.spend(1)?;
+                                if let Source::Text(class) = source {
+                                    budget.spend(class.len())?;
+                                    self.unread_fields(into, &class.replace('.', "/"), call.name);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn unread_fields(&self, into: &mut Cryptography, class: &str, member: &str) {
+        let owner = self.original(class);
+        if libraries::has_constants(&owner) && !libraries::is_same(self.class.name, &owner) {
+            self.not_told(into, &libraries::symbol(&owner, member));
+        }
+    }
+
     /// What is used of a known library without a call: a method that is handed on, as
     /// `DigestUtils::md5Hex`, and a class that is made from one of it.
     fn hands_on(&self, into: &mut Cryptography) {
@@ -3211,9 +3482,11 @@ impl<'a, 'b> Reading<'a, 'b> {
             if commands::starts(&owner, name).is_some() {
                 self.runs(into, None);
             }
+            let lightweight = libraries::lightweight(&owner, name, kind);
             let password_reference =
                 password::bouncy(&owner).is_some_and(|generator| generator.parameters(name));
             if !password_reference
+                && lightweight.is_none()
                 && (libraries::is_same(self.class.name, &owner) || !libraries::has_methods(&owner))
             {
                 continue;
@@ -3222,6 +3495,15 @@ impl<'a, 'b> Reading<'a, 'b> {
             // Those of an Android file are in one list, and not in the class.
             if !self.class.named.handles.is_empty() {
                 (place.caller, place.source) = (None, None);
+            }
+            if let Some(algorithm) = lightweight {
+                place.evidence = Evidence::Linked;
+                into.found(algorithm, None, place);
+                into.missed(
+                    self.file.path,
+                    "has a lightweight cryptography method reference whose invocation is not known",
+                );
+                continue;
             }
             for algorithm in libraries::by_call(&owner, name).unwrap_or_default() {
                 into.found(algorithm, None, place.clone());
@@ -3275,7 +3557,11 @@ impl<'a, 'b> Reading<'a, 'b> {
             }
             let last = name.rsplit('/').next().unwrap_or(&name);
             if let Some((algorithm, function)) = by_class(&name) {
-                into.found(algorithm, function, self.seen(last, None));
+                let mut place = self.seen(last, None);
+                if libraries::lightweight_owner(&name).is_some() {
+                    place.evidence = Evidence::Linked;
+                }
+                into.found(algorithm, function, place);
             }
         }
         // Which key is to be made is a field, in Tink and in what uses it.
@@ -3482,6 +3768,8 @@ fn only_reads(call: &Call) -> bool {
         "java/util/stream/Stream" => call.name == "of",
         "java/util/Collections" => call.name == "addAll",
         "java/io/PrintStream" => matches!(call.name, "print" | "println" | "printf" | "format"),
+        dispatch::ADAPTER => matches!(call.name, "createList" | "asType"),
+        dispatch::GSTRING => call.name == "<init>",
         "java/lang/Object" => matches!(call.name, "clone" | "equals" | "hashCode" | "getClass"),
         TEXTS => call.name == "clone",
         _ => matches!(call.name, "toArray" | "copyInto"),
@@ -3519,9 +3807,10 @@ fn reads_list(call: &Call, index: usize) -> bool {
 
 /// Nothing of the platform keeps a name and gives it back later.
 fn is_platform(class: &str) -> bool {
-    ["java/", "javax/", "kotlin/", "scala/"]
-        .iter()
-        .any(|platform| class.starts_with(platform))
+    matches!(class, dispatch::ADAPTER | dispatch::GSTRING)
+        || ["java/", "javax/", "kotlin/", "scala/"]
+            .iter()
+            .any(|platform| class.starts_with(platform))
 }
 
 /// The line of the source that a place in the code is from.
@@ -3533,6 +3822,10 @@ fn line(code: &Code, at: u32) -> Option<u32> {
 
 /// The parts of a class that decide which algorithm its method gives.
 const CRYPTOGRAPHY: &[&str] = &["javax/crypto", "java/security", "javax/net/ssl"];
+
+fn cryptographic_class(class: &str) -> bool {
+    CRYPTOGRAPHY.iter().any(|group| class.starts_with(group)) || library(class).is_some()
+}
 
 /// A method that is looked up by its name can be one that gives an algorithm.
 enum LookedUp {
@@ -3571,8 +3864,10 @@ fn looked_up(flow: &Flow, call: &Call, budget: &Budget) -> Option<LookedUp> {
     if takes_none {
         return None;
     }
-    let mut names = method.sources();
-    let is_factory = names.any(|name| name == Source::Text("getInstance"));
+    budget.spend(method.sources().count())?;
+    let is_factory = method
+        .sources()
+        .any(|name| matches!(name, Source::Text(name) if dispatch::intrinsic(name)));
     let is_open = method
         .sources()
         .any(|name| !matches!(name, Source::Text(_)));
@@ -3602,9 +3897,7 @@ fn class_named(flow: &Flow, class: &Value, budget: &Budget) -> Option<bool> {
             match source {
                 Source::Text(text) | Source::Class(text) => {
                     budget.spend(1 + text.len())?;
-                    let text = text.replace('.', "/");
-                    is_crypto |= CRYPTOGRAPHY.iter().any(|group| text.starts_with(group));
-                    is_crypto |= library(&text).is_some();
+                    is_crypto |= cryptographic_class(&text.replace('.', "/"));
                 }
                 _ => {
                     budget.spend(1)?;
@@ -3869,7 +4162,7 @@ fn keys(
 /// Once all classes are known, see which names get to the calls that take one.
 pub(super) fn finish(into: &mut Cryptography) {
     source::follow(into);
-    let is_factory = |class: &str| asks(class, "getInstance", "(Ljava/lang/String;)V", 1).is_some();
+    let is_factory = |class: &str| asks(class, "getInstance", FACTORY_KIND, 1).is_some();
     let mappings = std::mem::take(&mut into.java.mappings);
     let known = read_waiting(into, &mappings);
     let mut reported = BTreeSet::new();

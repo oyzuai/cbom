@@ -27,9 +27,10 @@ use kept::Kept;
 use layers::{Held, Layer, Pending, Pool};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -79,6 +80,8 @@ const FIRST_WORK: u64 = 1 << 32;
 const WORK_PER_BYTE: u64 = 1 << 10;
 
 const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
+/// What is said of an archive or a folder whose links lead out of it.
+pub(crate) const LEADS_OUT: &str = "to something that is not in the artifact";
 const DAMAGED: &str = "is damaged, so the rest of it could not be read";
 const BROKE: &str = "could not be read, because reading it broke this tool";
 const CHANGED: &str = "changed while it was read";
@@ -89,6 +92,7 @@ const MORE: &str = "is an archive with something between or behind its files tha
 const MAX_PATH: usize = 4 << 10;
 /// The contents of a link are the path it leads to.
 const MAX_LINK: u64 = 4 << 10;
+const MAX_ARCHIVE_DEPTH: usize = 16;
 
 /// Show one artifact, a file or a folder, to the detectors. `name` begins every
 /// location in the answer.
@@ -214,13 +218,21 @@ impl Readers<'_, '_> {
     }
 }
 
+fn unread_at<'a>(path: &'a str, reason: Cow<'static, str>) -> impl FnMut(&mut dyn Detector) + 'a {
+    move |detector| match &reason {
+        Cow::Borrowed(text) => detector.unread_fixed(path, text),
+        Cow::Owned(text) => detector.unread(path, text),
+    }
+}
+
 fn run_mode(
     name: &str,
     detectors: Readers<'_, '_>,
-    limits: Limits,
+    mut limits: Limits,
     cache: Option<Arc<Kept>>,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Option<(Value, usize)> {
+    limits.depth = limits.depth.min(MAX_ARCHIVE_DEPTH);
     let retry = Arc::new(Reached::default());
     let parallel = matches!(detectors, Readers::Layered(_));
     let initial = limits.work.min(FIRST_WORK);
@@ -379,7 +391,7 @@ impl unpack::Out for Files<'_, '_, '_> {
         }
     }
 
-    fn missed(&mut self, name: &str, reason: &str) {
+    fn missed(&mut self, name: &str, reason: &'static str) {
         let none = &mut io::empty();
         self.walk
             .inner(self.path, name, Some(reason), none, self.depth);
@@ -513,10 +525,10 @@ impl Walk<'_, '_> {
         let out = self.links.leading_out(|work| budget.unpack(work).is_some());
         for (archive, count) in out {
             let reason = match count {
-                1 => "has a link to something that is not in the artifact".to_owned(),
-                _ => format!("has {count} links to something that is not in the artifact"),
+                1 => Cow::Borrowed("has a link to something that is not in the artifact"),
+                _ => Cow::Owned(format!("has {count} links {LEADS_OUT}")),
             };
-            self.unread(&archive, &reason);
+            self.unread(&archive, reason);
         }
     }
 
@@ -537,7 +549,7 @@ impl Walk<'_, '_> {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
         let mut images = std::mem::take(&mut self.images);
         for (path, reason) in images.resolve(&self.contents) {
-            self.unread(&path, &reason);
+            self.unread(&path, reason);
         }
         let files = self.files;
         self.detectors.each(|detector| {
@@ -576,9 +588,8 @@ impl Walk<'_, '_> {
         answer
     }
 
-    fn unread(&mut self, path: &str, reason: &str) {
-        self.detectors
-            .each(|detector| detector.unread(path, reason));
+    fn unread(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
+        self.detectors.each(unread_at(path, reason.into()));
     }
 
     /// Why reading failed: the limit, or else this.
@@ -611,6 +622,23 @@ impl Walk<'_, '_> {
     /// An artifact is a file or a folder. A link isn't followed: what it leads
     /// to is either a file of the artifact too or not part of it.
     fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
+        let mut pending = Vec::new();
+        self.top_entry(path, name, root, &mut pending)?;
+        while let Some((path, name)) = pending.pop() {
+            self.guarded(&name, "could not be read", |walk| {
+                walk.top_entry(&path, &name, root, &mut pending)
+            });
+        }
+        Ok(())
+    }
+
+    fn top_entry(
+        &mut self,
+        path: &Path,
+        name: &str,
+        root: &Path,
+        pending: &mut Vec<(PathBuf, String)>,
+    ) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
         if kind.is_dir() {
             let entries = std::fs::read_dir(path)?.map(|entry| {
@@ -624,10 +652,9 @@ impl Walk<'_, '_> {
                     .then_with(|| a.file_name().cmp(&b.file_name()))
             });
             let slash = if name.ends_with('/') { "" } else { "/" };
-            for (entry_name, entry) in entries {
+            for (entry_name, entry) in entries.into_iter().rev() {
                 let inner = format!("{name}{slash}{entry_name}");
-                let read = |walk: &mut Self| walk.top(&entry.path(), &inner, root);
-                self.guarded(&inner, "could not be read", read);
+                pending.push((entry.path(), inner));
             }
         } else if kind.is_file() {
             let mut file = open(path)?;
@@ -899,7 +926,8 @@ impl Walk<'_, '_> {
         }
         // The files that an Electron archive leaves out are in a folder beside it.
         let is_alone = !path.contains('/');
-        let mut each = |name: &str, file: Result<&[u8], &str>| self.packed(path, name, file, depth);
+        let mut each =
+            |name: &str, file: Result<&[u8], &'static str>| self.packed(path, name, file, depth);
         if let Some(wrong) = packed::asar(bytes, is_alone, &mut each) {
             if let Some(wrong) = wrong {
                 self.unread(path, wrong);
@@ -941,7 +969,13 @@ impl Walk<'_, '_> {
     }
 
     /// Returns whether more files may follow.
-    fn packed(&mut self, path: &str, name: &str, file: Result<&[u8], &str>, depth: usize) -> bool {
+    fn packed(
+        &mut self,
+        path: &str,
+        name: &str,
+        file: Result<&[u8], &'static str>,
+        depth: usize,
+    ) -> bool {
         let skipped = file.err();
         let mut bytes = Cursor::new(file.unwrap_or_default());
         self.inner(path, name, skipped, &mut bytes, depth);
@@ -966,7 +1000,7 @@ impl Walk<'_, '_> {
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
             let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
-                detector.unread(path, &reason);
+                unread_at(path, reason)(detector);
             }
         });
     }
@@ -1181,7 +1215,7 @@ impl Walk<'_, '_> {
         &mut self,
         archive: &str,
         name: &str,
-        skipped: Option<&str>,
+        skipped: Option<&'static str>,
         input: &mut dyn Read,
         depth: usize,
     ) {

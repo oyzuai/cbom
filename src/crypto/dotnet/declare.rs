@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// How deep the types in others may go, as in `List<List<string>>`.
-const MAX_TYPES: usize = 32;
+pub(super) const MAX_TYPES: usize = 32;
 /// The same for one type inside of another.
 const MAX_OUTER: usize = 64;
 /// More parameters are not looked at.
@@ -36,6 +36,8 @@ pub(super) enum Using {
     Space(Vec<Word>),
     /// The members of a type can be named without it.
     Static(Written),
+    /// Visual Basic imports the contents of a type or of a namespace.
+    Basic(Written),
     Alias(Word, Written),
 }
 
@@ -44,7 +46,7 @@ impl Using {
     pub(super) fn path(&self) -> &[Word] {
         match self {
             Self::Space(path) => path,
-            Self::Static(written) | Self::Alias(_, written) => &written.path,
+            Self::Basic(written) | Self::Static(written) | Self::Alias(_, written) => &written.path,
         }
     }
 }
@@ -340,6 +342,16 @@ pub(super) fn declared(
     budget: &Budget,
 ) -> std::result::Result<Unit, &'static str> {
     let (tokens, left_out) = tokens::tokens(text, words, budget)?;
+    from_tokens(tokens, left_out, words, budget, false)
+}
+
+pub(super) fn from_tokens(
+    tokens: Vec<Token>,
+    left_out: Option<&'static str>,
+    words: &mut Words,
+    budget: &Budget,
+    basic: bool,
+) -> Result<Unit> {
     let is_telling = tokens.iter().any(|token| match token.what {
         What::Name(word) => words.is_telling(word),
         What::Text(word) => {
@@ -374,7 +386,7 @@ pub(super) fn declared(
     parser.marked(left, None);
     let Parser { code, mut unit, .. } = parser;
     unit.code = code;
-    if !is_telling {
+    if !is_telling && !basic {
         unit.shorten()?;
     }
     Ok(unit)
@@ -1228,6 +1240,7 @@ impl Parser<'_> {
                 What::Name(SET | INIT) => "set",
                 What::Name(ADD) => "add",
                 What::Name(REMOVE) => "remove",
+                What::Name(RAISE) => "raise",
                 _ => {
                     self.at += 1;
                     continue;

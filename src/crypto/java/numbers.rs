@@ -3,10 +3,26 @@
 
 use super::{
     class::{Class, Constant, Reader},
-    flow::instruction,
+    flow::{instruction, Call, Source, Value},
 };
-use crate::{crypto::marks::Table, Budget};
+use crate::{crypto::marks::Table, mark, turned, Budget};
 use std::collections::BTreeMap;
+
+/// An actual Integer.rotateLeft(int, int) call with a fixed distance.
+pub(super) fn rotation(call: &Call<'_>) -> Option<u8> {
+    let [_, Value::One(Source::Number(distance))] = call.arguments.as_slice() else {
+        return None;
+    };
+    if call.kind != "(II)I"
+        || call.owner.as_bytes() != mark(const { &turned(b"java/lang/Integer") })
+        || call.name.as_bytes() != mark(const { &turned(b"rotateLeft") })
+    {
+        return None;
+    }
+    u8::try_from(*distance)
+        .ok()
+        .filter(|distance| *distance < 32)
+}
 
 /// What is said of an algorithm that is found by its numbers.
 pub(super) fn symbol(name: &str) -> String {

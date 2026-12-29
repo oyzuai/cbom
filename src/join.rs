@@ -320,11 +320,26 @@ fn is_alike(one: &Value, other: &Value) -> bool {
         return one["mode"] == other["mode"];
     }
     let fits = |key: &str| one[key].is_null() || other[key].is_null() || one[key] == other[key];
+    let is_legacy_set = |bare: &Value, set: &Value| {
+        let Some(base @ ("Kyber" | "Dilithium" | "SPHINCS+")) = bare["name"].as_str() else {
+            return false;
+        };
+        let Some(parameter) = set["parameter"].as_str().filter(|name| !name.is_empty()) else {
+            return false;
+        };
+        bare["parameter"].is_null()
+            && bare["family"].is_null()
+            && set["family"].is_null()
+            && set["name"]
+                .as_str()
+                .and_then(|name| name.strip_suffix(parameter))
+                .is_some_and(|name| name.strip_suffix('-').unwrap_or(name) == base)
+    };
     one["name"] == other["name"]
-        || !one["family"].is_null()
-            && one["family"] == other["family"]
-            && fits("parameter")
-            && fits("mode")
+        || fits("mode")
+            && ((!one["family"].is_null() && one["family"] == other["family"] && fits("parameter"))
+                || is_legacy_set(one, other)
+                || is_legacy_set(other, one))
 }
 
 /// The path of the file that a place is in, and its line.
@@ -426,7 +441,8 @@ fn stem(path: &str, from_compiler: bool) -> String {
         }
     }
     let start = out.rfind('/').map_or(0, |at| at + 1);
-    let name = &out[start..];
+    let stable = build_name(&out[start..]);
+    let name = stable.as_ref();
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     // `seal.h` is beside `seal.c`, and has code of its own.
     let extension = name.rsplit_once('.').map_or("", |(_, end)| end);
@@ -434,9 +450,91 @@ fn stem(path: &str, from_compiler: bool) -> String {
         return out;
     }
     let class = stem.split('$').next().filter(|class| !class.is_empty());
-    let end = start + class.unwrap_or(stem).len();
-    out.truncate(end);
+    let stem = class.unwrap_or(stem);
+    // Build suffixes only remove text after this stem, so it still starts at `start`.
+    out.truncate(start + stem.len());
     out
+}
+
+/// Build suffixes do not belong to the name of a package or a script.
+pub(crate) fn build_name(name: &str) -> Cow<'_, str> {
+    let Some((stem, end)) = name.rsplit_once('.') else {
+        return name.into();
+    };
+    let (stem, end) = match (stem.strip_suffix(".tar"), end) {
+        (Some(stem), "gz" | "xz" | "bz2" | "zst") => (stem, &name[stem.len() + 1..]),
+        _ => (stem, end),
+    };
+    let script = matches!(end, "js" | "mjs" | "cjs" | "css");
+    if end == "deb" {
+        if let Some((base, version)) = stem.split_once('_') {
+            if let Some((version, arch)) = version.rsplit_once('_') {
+                if !base.is_empty()
+                    && !arch.is_empty()
+                    && version.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    return format!("{base}_{arch}.deb").into();
+                }
+            }
+        }
+    }
+    let packages = [
+        "jar",
+        "war",
+        "ear",
+        "zip",
+        "tgz",
+        "tar.gz",
+        "tar.xz",
+        "tar.bz2",
+        "tar.zst",
+        "whl",
+        "gem",
+        "crate",
+        "dll",
+        "exe",
+        "so",
+        "deb",
+        "rpm",
+        "apk",
+        "pkg",
+        "msi",
+        "dmg",
+        "dist-info",
+        "egg-info",
+    ];
+    if !script && !packages.contains(&end) {
+        return name.into();
+    }
+    let version_chars = |c: char| c.is_ascii_alphanumeric() || ".-_+".contains(c);
+    let suffix = stem.rsplit(|c| !version_chars(c)).next().unwrap_or(stem);
+    let version = suffix.match_indices(['-', '_']).find_map(|(at, _)| {
+        let tail = &suffix[at + 1..];
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let rest = tail.get(digits..)?;
+        let ends_in_version = matches!(
+            end,
+            "deb" | "rpm" | "apk" | "pkg" | "msi" | "dmg" | "dist-info" | "egg-info"
+        );
+        let minor = rest
+            .strip_prefix('.')
+            .is_some_and(|minor| minor.starts_with(|c: char| c.is_ascii_digit()));
+        let cut = stem.len() - suffix.len() + at;
+        (cut > 0
+            && digits > 0
+            && (minor || ends_in_version && (rest.is_empty() || rest.starts_with('-'))))
+        .then_some(&stem[..cut])
+    });
+    let hash = stem.rsplit_once('.').filter(|(_, hash)| {
+        script
+            && (4..=64).contains(&hash.len())
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && hash.bytes().any(|b| b.is_ascii_digit())
+    });
+    match version.or(hash.map(|(base, _)| base)) {
+        Some(base) => format!("{base}.{end}").into(),
+        None => name.into(),
+    }
 }
 
 /// A function without what compilers add for code inside of it.
@@ -870,6 +968,67 @@ mod tests {
         ] {
             let (words, _) = joined(key(source.0, source.1), key(built.0, built.1));
             assert_eq!(words, [expected], "{source:?} {built:?}");
+        }
+    }
+
+    #[test]
+    fn bare_algorithm_names_join_only_their_own_parameter_sets() {
+        let algorithm = |name, family: Option<&str>, parameter: Option<&str>| json!({"kind": "algorithm", "name": name, "family": family, "parameter": parameter});
+        let kyber = algorithm("Kyber", None, None);
+        let kyber768 = algorithm("Kyber768", None, Some("768"));
+        let dilithium = algorithm("Dilithium", None, None);
+        let dilithium3 = algorithm("Dilithium3", None, Some("3"));
+        let sphincs = algorithm("SPHINCS+", None, None);
+        let sphincs128 = algorithm("SPHINCS+-SHA2-128f-simple", None, Some("SHA2-128f-simple"));
+        let ml_kem = algorithm("ML-KEM", Some("ML-KEM"), None);
+        let ml_kem768 = algorithm("ML-KEM-768", Some("ML-KEM"), Some("768"));
+        for (one, other, expected) in [
+            (&kyber, &kyber768, true),
+            (&dilithium, &dilithium3, true),
+            (&sphincs, &sphincs128, true),
+            (&kyber768, &algorithm("Kyber512", None, Some("512")), false),
+            (
+                &dilithium3,
+                &algorithm("Dilithium5", None, Some("5")),
+                false,
+            ),
+            (
+                &sphincs128,
+                &algorithm("SPHINCS+-SHA2-128s-simple", None, Some("SHA2-128s-simple")),
+                false,
+            ),
+            (&kyber, &ml_kem, false),
+            (&kyber, &ml_kem768, false),
+            (&kyber768, &ml_kem768, false),
+            (&ml_kem, &ml_kem768, true),
+            (
+                &algorithm("AES", Some("AES"), None),
+                &algorithm("AES-256", Some("AES"), Some("256")),
+                true,
+            ),
+            (
+                &algorithm("RSA", None, None),
+                &algorithm("RSA-2048", None, Some("2048")),
+                false,
+            ),
+            (
+                &algorithm("RSAES-OAEP", Some("RSAES-OAEP"), None),
+                &algorithm("RSAES-OAEP-2048", Some("RSAES-OAEP"), Some("2048")),
+                true,
+            ),
+            (
+                &algorithm("ECDH", Some("ECDH"), None),
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                true,
+            ),
+            (
+                &algorithm("ECDH-P-256", Some("ECDH"), Some("P-256")),
+                &algorithm("ECDH-P-384", Some("ECDH"), Some("P-384")),
+                false,
+            ),
+        ] {
+            assert_eq!(is_alike(one, other), expected, "{one} and {other}");
+            assert_eq!(is_alike(other, one), expected, "{other} and {one}");
         }
     }
 

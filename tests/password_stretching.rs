@@ -455,6 +455,37 @@ fn compiled_java_and_dotnet_keep_the_same_iterations() {
 }
 
 #[test]
+fn visual_basic_reads_named_iterations_in_any_spelling() {
+    let source = br#"Imports System.Security.Cryptography
+Public Class K
+  Public Sub Go(p As String, s As Byte(), Iterations As Integer)
+    Dim a = New Rfc2898DeriveBytes(p, s, iterations:=10000)
+    Dim b = New Rfc2898DeriveBytes(p, s, ITERATIONS:=Iterations)
+    Dim c = New Rfc2898DeriveBytes(p, s)
+  End Sub
+End Class"#;
+    let answer = walk::bytes(
+        source,
+        "K.vb",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    let found = occurrences(&answer, "PBKDF2-SHA-1");
+    assert_eq!(
+        found
+            .iter()
+            .map(|place| place["password_stretching"].clone())
+            .collect::<Vec<_>>(),
+        [
+            json!({"iterations": 10000}),
+            json!({"iterations": "chosen when it runs"}),
+            json!({"iterations": "default applies"}),
+        ],
+        "{answer}"
+    );
+}
+
+#[test]
 fn csharp_distinguishes_explicit_runtime_and_default_iterations() {
     let answer = walk::bytes(
         include_bytes!("corpus/built/stretch-csharp-source.zip"),

@@ -15,7 +15,9 @@ and the folder beside it.
 | Terraform | `.tf`, `.tfvars`, `.hcl` |
 | Dockerfile | Its commands, variables and the scripts in it |
 | nginx, Apache, HAProxy | By what is in the file, since their settings have no name of their own |
-| Lines | `openssl.cnf`, `.env`, `.ini` |
+| OpenSSL and MySQL | `.cnf` |
+| Plain lines | `.conf`, `.cfg`, `.ini`, `.env` when no program-specific reader applies |
+| TOML | `.toml` with the TOML 1.0 grammar. The Cargo manifest has its own reader |
 | Java | `.properties`, `java.security`, and `server.xml`, `context.xml` and `web.xml` of Tomcat |
 | Jetty, WildFly, Liberty | Jetty's XML and `start.d/*.ini`; `standalone.xml`, `domain.xml`, `wildfly-config.xml` and scripts for `jboss-cli`, also of JBoss EAP; `server.xml` of Liberty |
 | Passwords | `.htpasswd` and `shadow`: only how each is kept |
@@ -29,6 +31,61 @@ and the folder beside it.
 A text in one language is often within another: `nginx.conf` in a ConfigMap, a script
 in Terraform, SQL in a command. It goes to its own reader, and what is found has the
 line in the file it was written in.
+
+## Files of other programs
+
+The program-specific readers have first choice. For example, a HAProxy `listen`
+section has a name after `listen`. A `listen = …` assignment is plain settings.
+Unclaimed `.conf`, `.cfg`, `.ini` and `.env` files use the same assignment reader.
+It accepts `=` and `:` assignments even when there are other kinds of lines in
+the file. Space alone works when all assignments use space, every value is one
+word or one quoted string, and the file contains only assignments, sections and
+comments. A free-standing value such as `cipher=AES-256-GCM` or `tls:on` does not
+meet the space rule. `[section]` and dotted names supply context.
+
+`#`, `;` and `//` start a comment at the start of a line or after whitespace
+outside a quote. `.ini` and `.env` join lines ending in a backslash, and `.env`
+accepts `export NAME=value`. Their signed assignments retain the earlier TLS
+address, Java option and password-hash interpretation. For compatibility, an
+occurrence in one of these assignments shows the original setting name.
+`.properties` uses the Java properties reader, including escaping and continuations.
+
+Plain settings report the first unrecognized line that names cryptography, including
+an include directive whose path names it. Braced blocks and their contents stay unread.
+An unrecognized directive without a cryptographic name gives no unread reason.
+
+TOML validates assignments, quoted and dotted keys, tables, arrays of tables, inline
+tables, arrays and single-line and multiline strings. It validates booleans, numbers,
+dates and times. An invalid document reports where reading stopped and contributes no
+settings. The reader allows up to 4 MiB of text, 64 nested levels, 65,536 key parts and
+values, and 1,024 bytes per decoded key part. Work on names and values also uses the
+file's work budget.
+
+The last key part names the setting. A dot inside a quoted TOML key is part of that
+key. Earlier parts and enclosing tables carry TLS or cryptography context through all
+levels. For example, `[tls]` makes `min_version` a TLS version. The occurrence shows
+the two closest enclosing names and the last key part, at the line of the assignment.
+Each value of a TOML list counts as it would alone. Without a name that selects
+algorithms, only a value with a specific full algorithm or suite name counts, or one
+with several of them, separated by commas, colons, semicolons or spaces. A text that
+names one in any other way gives an unread reason, whatever stands between the names.
+Bare labels such as `AES`, `DES` and `RSA`, and lists of features or keywords supply no
+choice and give no reason. Fields for exclusions and disabled algorithms supply none either. A checksum digest is data.
+An explicit hash name in a checksum setting can name the algorithm.
+
+A setting that is turned on and has a version of TLS in its name allows that version.
+Where the program isn't known, a number other than `0` under a name for cryptography
+gives an unread reason, unless the name says that it is an amount, such as a time limit,
+a size or a port.
+
+Names of packages can be those of algorithms. They are passed over only in the places
+where `pyproject.toml`, `setup.cfg`, `tox.ini`, `Pipfile` and Gradle's `*.versions.toml`
+list them. In `pyproject.toml`, the warnings that tests and checks are told to ignore
+are passed over too. Every other setting in these files is read as anywhere else.
+
+Credential sections can contain ordinary algorithm settings. A scalar whose own
+name is a credential counts only if its complete value names an algorithm.
+Credential values themselves are never quoted in findings or unread reasons.
 
 ## One table for all
 
@@ -289,13 +346,13 @@ are no such numbers for the others, so their place is a judgement.
 | | What | Files | What they say |
 | --- | --- | --- | --- |
 | 1 | Accounts and policy of Linux, in most images | `/etc/login.defs`, `/etc/pam.d/*`, `/etc/crypto-policies/state/CURRENT.pol`, `/etc/crypttab` | How passwords are kept, what the whole system allows, how disks are encrypted |
-| 2 | PostgreSQL (56%) | `postgresql.conf`, `pg_hba.conf` | Versions and ciphers of TLS, MD5 or SCRAM for passwords |
+| 2 | PostgreSQL (56%) | `pg_hba.conf` and PostgreSQL-specific settings | Authentication rules and the settings that need PostgreSQL's own meanings |
 | 3 | Redis and Valkey (28%, 2%), MongoDB (24%) | `redis.conf`, `mongod.conf`, which is YAML | TLS, encryption of what is stored |
 | 4 | Make (23%), Maven (16%), Gradle (14%), CMake, Jenkins | `Makefile`, `pom.xml`, `build.gradle`, `CMakeLists.txt`, `Jenkinsfile` | Commands in them, checksums, signing. The reader for shell can be used again |
 | 5 | systemd | `*.service` | The command and variables of each program |
 | 6 | Oracle (11%) | `sqlnet.ora` | Encryption and checksums of its connections |
 | 7 | Mail: Exim, Postfix, Dovecot | `exim.conf`, `main.cf`, `master.cf`, `dovecot.conf` | TLS, how passwords are kept |
-| 8 | Proxies: Traefik in TOML, Caddy, Squid, stunnel | `traefik.toml`, `Caddyfile`, `squid.conf`, `stunnel.conf` | Versions, ciphers and groups of TLS. A reader for TOML would serve many others |
+| 8 | Proxies: Traefik, Caddy, Squid, stunnel | `traefik.toml`, `Caddyfile`, `squid.conf`, `stunnel.conf` | Settings that need the proxy's own syntax or meanings |
 | 9 | VPN: OpenVPN, WireGuard, strongSwan | `*.ovpn`, `server.conf`, `wg0.conf`, `ipsec.conf`, `swanctl.conf` | Ciphers, digests and groups |
 | 10 | Names and accounts: Samba, Kerberos, OpenLDAP, BIND | `smb.conf`, `krb5.conf`, `slapd.conf`, `named.conf` | Kinds of tickets, signing, TLS, DNSSEC |
 | 11 | More servers for Java: Spring's XML, WebLogic, traditional WebSphere, ActiveMQ | `applicationContext.xml`, `config.xml`, `security.xml`, `broker.xml` | TLS, how passwords are kept |
