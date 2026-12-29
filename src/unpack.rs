@@ -180,7 +180,7 @@ pub fn damaged() -> io::Error {
 /// What is known by how it begins, and can't be read.
 pub fn unknown(head: &[u8]) -> Option<&'static str> {
     const PACKED: &str = "is compressed in a way that is not read yet";
-    const KNOWN: [(&[u8], &str); 14] = [
+    const KNOWN: [(&[u8], &str); 13] = [
         // compress, pack, lzop and lrzip.
         (b"\x1f\x9d", PACKED),
         (b"\x1f\x1e", PACKED),
