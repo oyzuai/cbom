@@ -926,7 +926,13 @@ impl<'a> End<'a> {
         }
     }
 
-    fn list_choices(&self, list: &'a Text, known: &mut Vec<&'a Text>, depth: usize) -> bool {
+    fn list_choices(
+        &self,
+        list: &'a Text,
+        sizes: &mut Vec<usize>,
+        known: &mut Vec<(&'a Text, Vec<usize>)>,
+        depth: usize,
+    ) -> bool {
         if depth > MAX_DEPTH || self.budget.spend(8).is_none() {
             return false;
         }
@@ -937,14 +943,23 @@ impl<'a> End<'a> {
                 None => return false,
             },
             Text::Made(made) if made.how == How::Any => &made.parts,
+            Text::Made(made) if let How::Prefix(length) = made.how => {
+                sizes.push(length);
+                let is_all = self.list_choices(&made.parts[0], sizes, known, depth + 1);
+                sizes.pop();
+                return is_all;
+            }
             Text::Object(_) | Text::Made(_) => {
-                if known.iter().any(|other| list.is(other)) {
+                if known
+                    .iter()
+                    .any(|(other, other_sizes)| list.is(other) && sizes == other_sizes)
+                {
                     return true;
                 }
                 if known.len() == MAX_COMMANDS {
                     return false;
                 }
-                known.push(list);
+                known.push((list, sizes.clone()));
                 return true;
             }
             _ => return false,
@@ -954,7 +969,7 @@ impl<'a> End<'a> {
             if self.budget.is_spent() {
                 return false;
             }
-            is_all &= self.list_choices(alternative, known, depth + 1);
+            is_all &= self.list_choices(alternative, sizes, known, depth + 1);
         }
         is_all
     }
@@ -966,11 +981,29 @@ impl<'a> End<'a> {
         depth: usize,
     ) -> Vec<String> {
         let mut lists = Vec::new();
-        let mut is_all = self.list_choices(list, &mut lists, depth);
+        let mut is_all = self.list_choices(list, &mut Vec::new(), &mut lists, depth);
         let mut out = Vec::new();
-        for list in lists {
+        for (list, sizes) in lists {
             let mut words = Vec::new();
-            is_all &= self.words(list, &mut words, depth);
+            let complete = self.words(list, &mut words, depth);
+            is_all &= complete;
+            if !sizes.is_empty() {
+                if !complete {
+                    continue;
+                }
+                for &size in sizes.iter().rev() {
+                    let kept = size.min(MAX_WORDS);
+                    if self
+                        .budget
+                        .spend(kept.saturating_sub(words.len()))
+                        .is_none()
+                    {
+                        return vec![OPEN.to_string()];
+                    }
+                    words.resize_with(kept, || vec![String::new()]);
+                }
+                is_all &= sizes[0] <= MAX_WORDS;
+            }
             if let Some(separator) = separator {
                 let mut row = vec![String::new()];
                 for (index, word) in words.into_iter().enumerate() {
