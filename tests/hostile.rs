@@ -15189,12 +15189,17 @@ const S = struct {
     fn g() void { M.hash(data, &out, .{}); }
     const M = c.hash.Md5;
 };
+const K = enum(u8) {
+    a,
+    fn digest() void { SHA.hash(data, &out, .{}); }
+    const SHA = c.hash.sha2.Sha512;
+};
 fn unrelated() void { const M = @import("mine"); M.hash(data); }
 const std = @import("std");
 "#;
     let answer = scan("late.zig", source, Limits::default());
     assert!(
-        finds(&answer, "SHA-256") && finds(&answer, "MD5"),
+        finds(&answer, "SHA-256") && finds(&answer, "MD5") && finds(&answer, "SHA-512"),
         "{answer}"
     );
     assert_eq!(state(&answer), "covered", "{answer}");
