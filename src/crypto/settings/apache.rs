@@ -163,7 +163,6 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
         let known = low(name);
         if matches!(&*known, "sslprotocol" | "sslproxyprotocol") {
             let (mut fact, versions, mut missed) = protocols(values);
-            let conditional = templated || scopes.last().is_some_and(Option::is_none);
             let proxy = known == "sslproxyprotocol";
             let index = scopes
                 .iter()
