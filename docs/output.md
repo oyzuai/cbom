@@ -22,6 +22,25 @@ document itself) and a `message`. Diagnostics omit the offending value.
 Schema validation checks document structure. It cannot confirm that the
 reported cryptography is present in software or that signatures are authentic.
 
+## Portable PDB source locations
+
+Pass a symbol file or package as an input alongside the assembly, in either order.
+
+```sh
+oyzu-cbom scan app.dll app.pdb
+oyzu-cbom scan app.dll symbols.snupkg
+```
+
+The reader also checks embedded Portable PDBs. It matches the build identifier
+before adding a source file name and line to a managed call. A missing or
+mismatched file leaves the method location unchanged. The scanner never opens
+a path from a debug record or automatically adds a sibling of a file argument.
+When a separate symbol file is supplied, the scan skips layer cache reuse.
+
+HTML, CSV and Markdown retain the assembly location alongside the source file
+and line. The source name omits directory components. Hidden sequence points
+keep the method location. The older Windows PDB format is reported as unread.
+
 ## Spreadsheets and Markdown
 
 ```sh

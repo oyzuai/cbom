@@ -2334,6 +2334,14 @@ the lists under the table say what is known to go wrong.
          - Code that is only made during a build, by a macro or a build script, is not\n\
          \x20 in the source. It is found in what was built.\n\
          - A program put behind the end of a picture is taken for a part of the picture.\n\
+         - Portable PDBs can identify a .NET call by file name and line when\n\
+         \x20 the build identifiers match. The reader stops at 8 MiB per symbol stream\n\
+         \x20 and 131072 sequence points. Hidden instructions keep method locations.\n\
+         \x20 Embedded symbols take priority. Separate PDBs in the same artifact and\n\
+         \x20 explicit .pdb or .snupkg inputs use the CodeView identifier and stamp.\n\
+         \x20 Repeated identifiers are ignored. At most 256 tables and 16 MiB of line\n\
+         \x20 data are retained per collection. Windows PDBs are reported\n\
+         \x20 as unread. The reader never opens a path from the debug directory.\n\
          - The small program that starts a .NET one is known by what it says of itself.\n\
          \x20 Whether its own native code was changed is not looked at.\n\
          - The sums in dmg images and packages are not checked, so a change there\n\

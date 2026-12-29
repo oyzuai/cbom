@@ -761,6 +761,14 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Code that is only made during a build, by a macro or a build script, is not
   in the source. It is found in what was built.
 - A program put behind the end of a picture is taken for a part of the picture.
+- Portable PDBs can identify a .NET call by file name and line when
+  the build identifiers match. The reader stops at 8 MiB per symbol stream
+  and 131072 sequence points. Hidden instructions keep method locations.
+  Embedded symbols take priority. Separate PDBs in the same artifact and
+  explicit .pdb or .snupkg inputs use the CodeView identifier and stamp.
+  Repeated identifiers are ignored. At most 256 tables and 16 MiB of line
+  data are retained per collection. Windows PDBs are reported
+  as unread. The reader never opens a path from the debug directory.
 - The small program that starts a .NET one is known by what it says of itself.
   Whether its own native code was changed is not looked at.
 - The sums in dmg images and packages are not checked, so a change there
