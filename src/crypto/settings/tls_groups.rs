@@ -88,6 +88,7 @@ pub(super) fn agreement(group: &'static str) -> Option<Algorithm> {
         family: None,
         parameter: None,
         mode: None,
+        in_signature: false,
     })
 }
 
