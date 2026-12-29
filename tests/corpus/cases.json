@@ -1,7 +1,70 @@
 {
   "planted": {
+    "aot-dotnet-linux": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-256", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-384", "kind": "digest", "evidence": "linked"},
+      {"name": "SHA3-512", "kind": "digest", "evidence": "linked"}
+    ],
+    "aot-layout": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "linked"
+      }
+    ],
+    "aot-dotnet-runtime": [
+      {"name": "SHA-1", "kind": "digest", "evidence": "linked"}
+    ],
+    "aot-library-name": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "library-name"}
+    ],
+    "dnssec": [
+      {"name": "RSASSA-PKCS1-1024", "kind": "signature", "evidence": "config"},
+      {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "config"},
+      {"name": "ECDSA-P-256", "kind": "signature", "evidence": "config"},
+      {"name": "Ed25519", "kind": "signature", "evidence": "config"},
+      {"name": "SHA-1", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-384", "kind": "digest", "evidence": "config"},
+      {"name": "SHA-512", "kind": "digest", "evidence": "config"},
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
+    ],
+    "bind-tsig": [
+      {"name": "HMAC-MD5", "kind": "digest", "evidence": "config"},
+      {"name": "HMAC-MD5 secret key", "kind": "private key", "evidence": "config"}
+    ],
+    "cipher-marks": [
+      {"name": "ChaCha20", "kind": "cipher", "evidence": "linked"},
+      {"name": "Salsa20", "kind": "cipher", "evidence": "linked"},
+      {"name": "BLAKE2s", "kind": "digest", "evidence": "linked"},
+      {"name": "scrypt", "kind": "password", "evidence": "linked"}
+    ],
+    "linux-kernel": [
+      {"name": "AES-CBC", "kind": "cipher", "in": "cipher.c"},
+      {"name": "HMAC-SHA-1", "kind": "digest", "in": "digest.cpp"},
+      {"name": "AES-GCM", "kind": "cipher", "in": "aead.rs"},
+      {"name": "3DES-ECB", "kind": "cipher", "in": "cipher.go"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "aead.py"},
+      {"name": "HMAC-SHA-256", "kind": "digest", "in": "aead.py"}
+    ],
+    "java-newer-algorithms": [
+      {"name": "SLH-DSA-SHAKE-192s", "kind": "signature"},
+      {"name": "Kyber768", "kind": "key exchange"},
+      {"name": "X25519 + ML-KEM-768", "kind": "key exchange"},
+      {"name": "Falcon-512", "kind": "signature"},
+      {"name": "XMSS-SHA2_16_256", "kind": "signature"}
+    ],
+    "kotlin-newer-algorithms": [
+      {"name": "ML-DSA-65", "kind": "signature"},
+      {"name": "FrodoKEM-976-SHAKE", "kind": "key exchange"},
+      {"name": "AES-GCM-256", "kind": "cipher"}
+    ],
     "real-jvm-des": [{"name": "DES-ECB", "kind": "cipher"}],
     "real-jvm-p192": [{"name": "EC-P-192", "kind": "signature"}],
+    "dotnet-library-calls": [
+      {"name": "bcrypt", "kind": "password"}
+    ],
     "java-library-calls": [
       {"name": "bcrypt", "kind": "password"},
       {"name": "SHA-256", "kind": "digest"},
@@ -539,6 +602,24 @@
         "kind": "digest"
       }
     ],
+    "dotnet-pages": [
+      {"name": "SHA-256", "kind": "digest", "in": "Seal.vb"},
+      {"name": "SHA-384", "kind": "digest", "in": "Seal.vb"},
+      {"name": "AES", "kind": "cipher", "in": "Seal.vb"},
+      {"name": "AES-CBC", "kind": "cipher", "in": "Seal.vb"},
+      {"name": "SHA-512", "kind": "digest", "in": "Default.aspx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.ascx"},
+      {"name": "SHA-1", "kind": "digest", "in": "Hash.ashx"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-512", "kind": "digest", "in": "Hash.cshtml"},
+      {"name": "SHA-256", "kind": "digest", "in": "Hash.razor"},
+      {"name": "SHA-384", "kind": "digest", "in": "Hash.razor"}
+    ],
+    "webforms-compiled": [
+      {"name": "SHA-1", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-512", "kind": "digest"}
+    ],
     "basic": [
       {
         "name": "AES-ECB",
@@ -1034,6 +1115,16 @@
     ],
     "chart": [
       {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "3DES-CBC",
         "kind": "cipher",
         "evidence": "config"
@@ -1243,6 +1334,16 @@
     ],
     "nginx": [
       {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "ECDH",
         "kind": "key exchange",
         "evidence": "config"
@@ -1293,7 +1394,58 @@
         "evidence": "config"
       }
     ],
+    "generic-lines": [
+      {
+        "name": "AES-GCM-256",
+        "kind": "cipher",
+        "evidence": "config"
+      }
+    ],
+    "generic-toml": [
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      }
+    ],
+    "stunnel": [
+      {
+        "name": "TLS",
+        "kind": "protocol",
+        "evidence": "config"
+      },
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "DH-ffdhe2048",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "AES-GCM-128",
+        "kind": "cipher",
+        "evidence": "config"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest",
+        "evidence": "config"
+      }
+    ],
     "openssl": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-521",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "ECDH",
         "kind": "key exchange",
@@ -1436,6 +1588,22 @@
         "kind": "protocol",
         "evidence": "config"
       }
+    ],
+    "compare-old": [
+      {"name": "SHA-256", "kind": "digest", "in": "keep.sh"},
+      {"name": "SHA-1", "kind": "digest", "in": "gone.sh"},
+      {"name": "SHA-512", "kind": "digest", "in": "missing.sh"}
+    ],
+    "compare-new": [
+      {"name": "SHA-256", "kind": "digest", "in": "keep.sh"},
+      {"name": "SHA-256", "kind": "digest", "in": "extra.sh"},
+      {"name": "SHA-384", "kind": "digest", "in": "extra.sh"}
+    ],
+    "compare-packages": [
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "SHA-384", "kind": "digest"},
+      {"name": "SHA-1", "kind": "digest", "in": "partial-1.0.zip"},
+      {"name": "SHA-512", "kind": "digest", "in": "partial-2.0.zip"}
     ],
     "shell": [
       {
@@ -2047,6 +2215,16 @@
     ],
     "apache": [
       {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "AES-192",
         "kind": "cipher",
         "evidence": "config"
@@ -2108,6 +2286,16 @@
       }
     ],
     "haproxy": [
+      {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-384",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES-CBC-256",
         "kind": "cipher",
@@ -2488,6 +2676,16 @@
       }
     ],
     "envoy": [
+      {
+        "name": "X25519 + ML-KEM-768",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
+        "name": "ECDH-P-256",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
       {
         "name": "AES-CBC-256",
         "kind": "cipher",
@@ -3142,6 +3340,12 @@
         "kind": "digest"
       }
     ],
+    "rust-library-tls": [
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      }
+    ],
     "machines": [
       {
         "name": "AES-CBC-256",
@@ -3424,6 +3628,11 @@
     ],
     "java-servers": [
       {
+        "name": "X25519",
+        "kind": "key exchange",
+        "evidence": "config"
+      },
+      {
         "name": "AES",
         "kind": "cipher",
         "evidence": "config"
@@ -3610,6 +3819,50 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "db.dnssec-example",
+      "stack": "DNSSEC",
+      "shape": "Zone",
+      "planted": ["dnssec"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-dns.zone",
+      "stack": "DNSSEC",
+      "shape": "Unsigned zone",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-dnssec.conf",
+      "stack": "DNSSEC",
+      "shape": "BIND key",
+      "planted": ["bind-tsig"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-dnssec.conf",
+      "stack": "DNSSEC",
+      "shape": "BIND without keys",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "linux-kernel-source.tar",
+      "stack": "Linux kernel cryptography",
+      "shape": "C, C++, Rust, Go and Python sources using AF_ALG",
+      "planted": ["linux-kernel"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "linux-kernel-clean.tar",
+      "stack": "Linux kernel cryptography",
+      "shape": "Sources using ordinary socket addresses",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
     {
       "artifact": "stretch-rust-source.zip",
       "stack": "Rust",
@@ -3972,7 +4225,7 @@
     {
       "artifact": "go-tls.zst",
       "stack": "Go",
-      "shape": "TLS server",
+      "shape": "TLS server with Go 1.27.5 build information",
       "planted": [
         "tls"
       ],
@@ -4056,6 +4309,58 @@
         "names cryptography, and a variable or template chooses which when it is used",
         "runs a command that is only known when it runs"
       ]
+    },
+    {
+      "artifact": "dotnet-library-calls.zip",
+      "stack": "C#",
+      "shape": "Aliased, static-imported and qualified calls of external libraries",
+      "planted": ["dotnet-library-calls"],
+      "coverage": "partial",
+      "source": true,
+      "unread": [
+        "uses an unknown cryptography library: Example.Unlisted.Jwt",
+        "uses an unknown cryptography library: Example.Vendor.Cryptography.Tool",
+        "uses Sodium.Utilities, whose cryptography is not known"
+      ]
+    },
+    {
+      "artifact": "dotnet-library-calls.dll",
+      "stack": "Third-party .NET cryptography calls",
+      "shape": "Compiler-built assembly calling the BCrypt package",
+      "planted": ["dotnet-library-calls"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "dotnet-library-clean.zip",
+      "stack": "C#",
+      "shape": "A checkout calls its own type in a cryptography-named namespace",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "java-newer-algorithms.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Java factories and Bouncy Castle parameter constants",
+      "planted": ["java-newer-algorithms"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "kotlin-newer-algorithms.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Aliased factory and Bouncy Castle and AndroidX parameter constants",
+      "planted": ["kotlin-newer-algorithms"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "java-newer-algorithms-clean.zip",
+      "stack": "Newer algorithms in Java and Kotlin",
+      "shape": "Unrelated local factories and constants",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "java-library-calls.zip",
@@ -4879,6 +5184,29 @@
       ]
     },
     {
+      "artifact": "dotnet-pages.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor source",
+      "planted": ["dotnet-pages"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "dotnet-pages-clean.zip",
+      "stack": "Visual Basic and ASP.NET pages",
+      "shape": "Visual Basic project, Web Forms and Razor without cryptography",
+      "planted": [],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "webforms-compiled.zip",
+      "stack": "ASP.NET Web Forms",
+      "shape": "Precompiled pages, controls and handlers for .NET Framework 4.8.1",
+      "planted": ["webforms-compiled"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "Basic.dll",
       "stack": ".NET Framework",
       "shape": "Library in Visual Basic, with a cipher of its own",
@@ -5460,7 +5788,8 @@
       "planted": [
         "node"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5473,7 +5802,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       }
@@ -5505,7 +5835,8 @@
         "node",
         "node-library"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["uses TLS options that could not be read"],
       "also": {
         "HMAC-SHA-256": "PBKDF2 and HKDF use it"
       },
@@ -5529,6 +5860,21 @@
         "AES-GCM": "The call that encrypts, without the size",
         "ECDSA": "The call that signs, without the curve"
       }
+    },
+    {
+      "artifact": "cipher-marks-planted.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified cipher signatures",
+      "planted": ["cipher-marks"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "cipher-marks-clean.html",
+      "stack": "Node.js",
+      "shape": "Web page with minified integer operations",
+      "planted": [],
+      "coverage": "covered",
+      "nameless": true
     },
     {
       "artifact": "web.min.js",
@@ -5667,7 +6013,6 @@
       "coverage": "partial",
       "unread": [
         "an algorithm is chosen when it runs",
-        "pyproject.toml",
         "needs the cryptography library Crypto, which",
         "needs the cryptography library argon2, which",
         "needs the cryptography library bcrypt, which",
@@ -6044,6 +6389,34 @@
       ]
     },
     {
+      "artifact": "planted-settings.conf",
+      "stack": "Plain settings",
+      "shape": "Assignments and sections",
+      "planted": ["generic-lines"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-settings.conf",
+      "stack": "Plain settings",
+      "shape": "Assignments without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "planted-settings.toml",
+      "stack": "TOML settings",
+      "shape": "Tables and arrays",
+      "planted": ["generic-toml"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-settings.toml",
+      "stack": "TOML settings",
+      "shape": "Tables without cryptography",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
       "artifact": "nginx.conf",
       "stack": "Server settings",
       "shape": "nginx",
@@ -6054,6 +6427,22 @@
       "unread": [
         "only as a group"
       ]
+    },
+    {
+      "artifact": "stunnel.conf",
+      "stack": "stunnel settings",
+      "shape": "Groups and cipher suites",
+      "planted": [
+        "stunnel"
+      ],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "stunnel-clean.conf",
+      "stack": "stunnel settings",
+      "shape": "Process settings",
+      "planted": [],
+      "coverage": "covered"
     },
     {
       "artifact": "openssl.cnf",
@@ -6114,6 +6503,35 @@
       "unread": [
         "a variable or template chooses which"
       ]
+    },
+    {
+      "artifact": "compare-1.0.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP before changes",
+      "planted": ["compare-old"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare-2.0.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP after changes",
+      "planted": ["compare-new"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare-clean.zip",
+      "stack": "Shell archives",
+      "shape": "ZIP with clean scripts",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "compare",
+      "stack": "Shell archives",
+      "shape": "Debian, wheel and image pairs",
+      "planted": ["compare-packages"],
+      "coverage": "partial",
+      "unread": ["runs a command that is only known when it runs"]
     },
     {
       "artifact": "schema.sql",
@@ -6554,8 +6972,8 @@
           "Only that it is there, and not in which size or mode, since no names are left"
         ],
         "ChaCha20-Poly1305": [
-          "ChaCha",
-          "Only that it is there, and not in which size or mode, since no names are left"
+          "ChaCha20 or Salsa20",
+          "The shared constants do not distinguish the stream ciphers"
         ],
         "3DES-CBC": [
           "DES",
@@ -6621,7 +7039,7 @@
       "also": {
         "EC-P-256": "The curve of ECDSA",
         "SHA-512": "Ed25519 uses it",
-        "BLAKE2": "Argon2 uses it"
+        "BLAKE2b": "Argon2 uses it"
       }
     },
     {
@@ -6734,7 +7152,7 @@
         ],
         "ChaCha20-Poly1305": [
           "ChaCha20-Poly1305",
-          "Only that it is there, since no names are left to say who uses it"
+          "Its constants show that it is linked, without telling who uses it"
         ],
         "3DES-CBC": [
           "DES",
@@ -6808,7 +7226,7 @@
     {
       "artifact": "rust-tls.zst",
       "stack": "Rust",
-      "shape": "Program that uses ring and rustls",
+      "shape": "Program that supplies the ring provider to rustls 0.23.49",
       "planted": [
         "rust-tls"
       ],
@@ -6909,6 +7327,22 @@
         "rust",
         "rust-off"
       ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-planted.zip",
+      "stack": "Rust",
+      "shape": "Source using TLS libraries",
+      "planted": ["rust-library-tls"],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "rust-library-tls-clean.zip",
+      "stack": "Rust",
+      "shape": "Source using plain connections and local types",
+      "planted": [],
       "coverage": "covered",
       "source": true
     },
@@ -7123,6 +7557,81 @@
         "SHA-256": "What the signature uses",
         "SHA-512": "What the signature uses"
       }
+    },
+    {
+      "artifact": "aot-layout-dotnet-linux",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with no sections",
+      "planted": ["aot-layout"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-windows.exe",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT PE layout model with a CNG import and a frozen string",
+      "planted": [],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
+    },
+    {
+      "artifact": "aot-layout-graal-linux",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with no sections",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-windows.exe",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM PE layout model with a heap section",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "names a cryptography package in its GraalVM SBOM"]
+    },
+    {
+      "artifact": "aot-layout-dotnet-clean",
+      "stack": "Compiled ahead",
+      "shape": "Native AOT ELF layout model with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "aot-layout-graal-clean",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM ELF layout model with an ordinary string",
+      "planted": [],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": ["GraalVM Native Image", "has code of its own"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": ".NET 10.0.1 Native AOT, Linux x86-64",
+      "planted": ["aot-dotnet-linux"],
+      "coverage": "partial",
+      "unread": [".NET Native AOT", "has code of its own", "can load"]
+    },
+    {
+      "artifact": "dotnet-aot-linux-x64-clean.zst",
+      "stack": "Compiled ahead",
+      "shape": "Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64",
+      "planted": ["aot-dotnet-runtime"],
+      "coverage": "partial",
+      "nameless": true,
+      "unread": [".NET Native AOT", "has code of its own"]
+    },
+    {
+      "artifact": "graal-aot-linux-x64-planted.zst",
+      "stack": "Compiled ahead",
+      "shape": "GraalVM 25.0.1 Native Image with SBOM, Linux x86-64",
+      "planted": ["aot-library-name"],
+      "coverage": "partial",
+      "unread": ["GraalVM Native Image", "has code of its own", "can load cryptography when it runs"]
     },
     {"artifact": "secret-generators-planted.zip", "stack": "Generators used for secrets", "shape": "Source ZIP", "planted": ["secret-generator-mt@example.py", "secret-generator-math@example.js", "secret-generator-math@example.ts", "secret-generator-mt@example.php", "secret-generator-mt@example.rb"], "coverage": "covered"},
     {"artifact": "secret-generators-clean.zip", "stack": "Generators used for secrets", "shape": "Clean source ZIP", "planted": [], "coverage": "covered"}

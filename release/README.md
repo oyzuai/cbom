@@ -50,12 +50,12 @@ signs runs nothing that was built.
 With the [GitHub CLI](https://cli.github.com), in the folder of the download:
 
 ```
-gh attestation verify oyzu-cbom-0.1.0-x86_64-linux.tar.gz --repo oyzuai/cbom \
+gh attestation verify oyzu-cbom-0.2.0-x86_64-linux.tar.gz --repo oyzuai/cbom \
   --signer-workflow oyzuai/cbom/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 It fails unless this workflow built exactly this file from `main`. With
-`--bundle oyzu-cbom-0.1.0.sigstore.json` it takes the signature from the release in place of
+`--bundle oyzu-cbom-0.2.0.sigstore.json` it takes the signature from the release in place of
 asking GitHub for it. With `--predicate-type https://cyclonedx.org/bom --format json` it
 gives you the two lists of what is in the program.
 

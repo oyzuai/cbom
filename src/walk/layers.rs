@@ -99,6 +99,7 @@ pub(super) struct Layer {
     pub(super) doubts: u64,
     pub(super) bytes: u64,
     pub(super) work: u64,
+    pub(super) aot_work: u64,
     pub(super) memory: u64,
     pub(super) reused: bool,
 }
@@ -113,6 +114,7 @@ pub(super) struct Saved<D, C, I, L> {
     doubts: u64,
     bytes: u64,
     work: u64,
+    aot_work: u64,
     memory: u64,
 }
 
@@ -129,6 +131,7 @@ impl Snapshot {
             doubts,
             bytes,
             work,
+            aot_work,
             memory,
         } = self;
         detector.restore_cache()?;
@@ -143,6 +146,7 @@ impl Snapshot {
             doubts,
             bytes,
             work,
+            aot_work,
             memory,
             reused: true,
         })
@@ -163,6 +167,7 @@ impl Layer {
             doubts: self.doubts,
             bytes: self.bytes,
             work: self.work,
+            aot_work: self.aot_work,
             memory: self.memory,
         })
     }

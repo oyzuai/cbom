@@ -458,6 +458,31 @@ offer, and registry ID. Base the document identifier on the evidence before
 adding the timestamp. If the replies and preflight results stay the same,
 changing the clock changes only the timestamp shown in both formats.
 
+### Apply rules to a saved server bill
+
+Save the server's CycloneDX report, then run the opt-in [rules check](rules.md).
+
+```sh
+oyzu-cbom check server.cdx.json --rules broken-today
+```
+
+The proposed rules reader uses the service and offer references to pass observed
+facts to the evaluator. Those facts include a selected TLS version, suite or
+group, a certificate's recorded cryptography, or an advertised SSH algorithm.
+Use the same canonical names and known fields as in a file scan. Rule results
+point back to the endpoint and offer. File paths, call provenance, and peer
+trust stay unknown when a rule needs them.
+
+A refused, skipped, or inconclusive offer supplies no positive finding. Keep
+each endpoint's coverage and gaps in the rules report, including targets that
+were never reached. Sampling always leaves coverage incomplete, so strict checking
+returns `4` even when every target answers and no rule breaks. A broken rule
+still takes precedence (exit `3`).
+
+`check` reads the saved report offline and leaves its bytes unchanged. `server`
+uses the exit codes below. Rules stay explicit and file scan rules keep their
+existing behavior.
+
 ### Example and exit codes
 
 This is an excerpt of the proposed text for
@@ -484,7 +509,7 @@ The example returns exit 5 and keeps all three entries in the CBOM.
 | `0` | Every target completed a TCP connection. If a peer connects and sends nothing, its offer is still marked `couldn't tell`. |
 | `1` | A local failure, such as a failed report write. |
 | `2` | An invalid argument or a forbidden address. Report that no check ran. |
-| `3`, `4` | Reserved here for the rules that apply to reports. |
+| `3`, `4` | Reserved for the separate `check` command's rules results. |
 | `5` | At least one target was `not reached`. Keep the results for the other targets. |
 
 ## What could go wrong
@@ -512,6 +537,7 @@ the implementation removes it. [OpenSSL server options][opensslserver].
 | Malformed lengths or repeated messages consume memory | Byte readers have no sockets. Check each length before reading or allocating. Charge repeated and discarded bytes to the same limits. | Feed split and coalesced records, truncated vectors, oversized certificate lists and entries, bad SSH lengths and padding, overlong lines and names, and too many pre-banner or ignored packets. Check the TLS and SSH input caps, 2 MiB of active state, 64 KiB of retained data per target, and the reported reasons. Put both byte readers in `fuzz/targets.json`. |
 | A peer name, error, or address leaks more than the report allows | Keep registry IDs and bounded, validated names. Use `name()` and the terminal sanitizer. Escape JSON with the serializer. | Include ANSI escapes, invalid UTF-8, overlong names, certificate names, aliases, alternate addresses, and a forbidden address. Check JSON, text, stderr, and verbose or debug output. Assert that only the pinned address and allowed names appear. Replay identical evidence at different times and check that only the timestamp changes. |
 | The bill looks like a file scan or suggests full coverage | Put endpoints in services and connect evidence to a service and offer. Keep every gap visible. | Check the mode, service endpoints, property values, and certificate references. Assert no file locations, SARIF, `complete` coverage, or clean scan wording. Check exact output for all exit codes, a cookie-only retry, an ignored key share, required SNI, a general alert or reset, and mixed balancer replies. Early replies imply no trust verdict, hybrid requirement, or SSH negotiation. |
+| A rules check misses a live finding or treats a partial reply as conclusive | Feed observed facts and endpoint coverage from the saved bill to the offline rules check. | Check a bill with selected TLS 1.0 and a target that was never reached. Verify that the rule reports the endpoint and offer, keeps the gap, and exits `3` even in strict mode. With only inconclusive evidence, check exits `0` by default and `4` in strict mode. Assert the bill stays byte-for-byte identical. |
 | An older TLS offer overstates what the reply shows | Use fixed legacy offers after the modern ones. Show the selected version and suite for each reply at that address. | Verify the seven-offer order, initial record version `03 01`, exact suite and extension bytes, and cutoff after ServerHello or the optional certificate. Check both offer 5 byte limits and TLS 1.0, 1.1, 1.2-only, and 1.3-only reply patterns. Check CBC and RC4 with local peers. Assert that `--no-legacy` sends exactly four hellos, shows the omitted offers, and records only sent IDs. Check differing replies to offers 1 and 5. |
 
 ## TLS 1.3 certificate collection comes later

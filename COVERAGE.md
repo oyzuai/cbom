@@ -11,6 +11,12 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| DNSSEC | Zone | Yes | – | 4 of 4 | 4 of 4 | – | – | 1 of 1 | – | – | – |
+| DNSSEC | Unsigned zone | Yes | – | – | – | – | – | – | – | – | – |
+| DNSSEC | BIND key | Yes | – | 1 of 1 | – | – | – | – | – | 1 of 1 | – |
+| DNSSEC | BIND without keys | Yes | – | – | – | – | – | – | – | – | – |
+| Linux kernel cryptography | C, C++, Rust, Go and Python sources using AF_ALG | Yes | 4 of 4 | 2 of 2 | – | – | – | – | – | – | – |
+| Linux kernel cryptography | Sources using ordinary socket addresses | Yes | – | – | – | – | – | – | – | – | – |
 | Rust | Source with password stretching calls and parameter constructors | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
 | Rust | Source with an unrelated numeric return | Yes | – | – | – | – | – | – | – | – | – |
 | Ruby | Source with OpenSSL KDF arguments and bcrypt cost | Yes | – | 1 of 1 | – | – | 4 of 4 | – | – | – | – |
@@ -49,7 +55,7 @@ the lists under the table say what is known to go wrong.
 | Go | Program that loads at any address (PIE) | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
 | Go | Program for macOS on ARM | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
 | Go | Program for Windows on x86-64 | Yes | 5 of 5 | 5 of 5 | 5 of 6, 1 in part | 2 of 2 | 5 of 5 | – | – | – | – |
-| Go | TLS server | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Go | TLS server with Go 1.27.5 build information | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | TLS client for Linux on ARM | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Go | Program without cryptography | Yes | – | – | – | – | – | – | – | – | – |
@@ -58,6 +64,12 @@ the lists under the table say what is known to go wrong.
 | Java | Jar that starts other programs | Yes | 1 of 1 | 6 of 6 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Java | Jar with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | Java | Jar that puts its commands together in several methods | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| C# | Aliased, static-imported and qualified calls of external libraries | In part, and it says so | – | – | – | – | 1 of 1 | – | – | – | – |
+| Third-party .NET cryptography calls | Compiler-built assembly calling the BCrypt package | Yes | – | – | – | – | 1 of 1 | – | – | – | – |
+| C# | A checkout calls its own type in a cryptography-named namespace | Yes | – | – | – | – | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Java factories and Bouncy Castle parameter constants | Yes | – | – | 3 of 3 | 2 of 2 | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Aliased factory and Bouncy Castle and AndroidX parameter constants | Yes | 1 of 1 | – | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| Newer algorithms in Java and Kotlin | Unrelated local factories and constants | Yes | – | – | – | – | – | – | – | – | – |
 | Java | Source with password, SSH and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
 | Kotlin | Source with password, sodium and unlisted library imports | In part, and it says so | – | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
 | Java | Calls of password and SSH libraries that are elsewhere | Yes | – | 1 of 1 | – | – | 1 of 1 | 1 of 1 | – | – | – |
@@ -131,6 +143,9 @@ the lists under the table say what is known to go wrong.
 | .NET Framework | Program for .NET Framework 2.0 | Yes | 6 of 6 | 7 of 7 | 3 of 3 | – | 2 of 2 | – | – | – | – |
 | .NET Framework | Program for .NET Framework 4.8 | Yes | 6 of 6 | 8 of 8 | 4 of 4 | – | 2 of 2 | – | – | – | – |
 | .NET | TLS client | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
+| Visual Basic and ASP.NET pages | Visual Basic project, Web Forms and Razor source | Yes | 2 of 2 | 9 of 9 | – | – | – | – | – | – | – |
+| Visual Basic and ASP.NET pages | Visual Basic project, Web Forms and Razor without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| ASP.NET Web Forms | Precompiled pages, controls and handlers for .NET Framework 4.8.1 | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
 | .NET Framework | Library in Visual Basic, with a cipher of its own | In part, and it says so | 2 of 2 | 1 of 1 | – | – | – | – | – | – | – |
 | Certificates and keys | Repeated and distinct keys, a matching certificate, and public-only exports | Yes | – | – | – | – | – | – | 1 of 1 | 11 of 11 | – |
 | Certificates and keys | ZIP without keys or certificates | Yes | – | – | – | – | – | – | – | – | – |
@@ -158,11 +173,13 @@ the lists under the table say what is known to go wrong.
 | Disk images and firmware | CD image (iso) | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – | – |
 | Disk images and firmware | Disk of a virtual machine (qcow2), with FAT and ext4 | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – | – |
 | Disk images and firmware | Disk of a virtual machine (vmdk), with ext2, FAT and SquashFS | In part, and it says so | 13 of 13 | 11 of 11 | 9 of 9 | 2 of 2 | 3 of 3 | 2 of 2 | 1 of 1 | – | – |
-| Node.js | npm package | Yes | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
-| Node.js | Program with its `node_modules` | Yes | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
+| Node.js | npm package | In part, and it says so | 4 of 4 | 5 of 5 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
+| Node.js | Program with its `node_modules` | In part, and it says so | 4 of 4 | 6 of 6 | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | Bundle made by esbuild, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
-| Node.js | Bundle made by webpack, minified | Yes | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
+| Node.js | Bundle made by webpack, minified | In part, and it says so | 4 of 4 | 5 of 6, 1 in part | 5 of 5 | 2 of 2 | 4 of 4 | 1 of 1 | – | – | – |
 | Node.js | TypeScript for browsers | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – | – |
+| Node.js | Web page with minified cipher signatures | Yes | 2 of 2 | 1 of 1 | – | – | 1 of 1 | – | – | – | – |
+| Node.js | Web page with minified integer operations | Yes | – | – | – | – | – | – | – | – | – |
 | Node.js | Bundle for browsers, minified | Yes | 1 of 1 | 2 of 2 | 1 of 1 | – | 1 of 1 | – | – | – | – |
 | Node.js | Web page with a script | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Node.js | Minified bundle with its source map | Yes | 1 of 1 | 2 of 2 | – | – | 1 of 1 | – | – | – | – |
@@ -198,18 +215,28 @@ the lists under the table say what is known to go wrong.
 | System cryptography libraries | Library for Linux with a find_hash of its own | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | System cryptography libraries | C and C++ source calling LibTomCrypt, Crypto++, Botan and NSS | Yes | 1 of 1 | 3 of 3 | – | – | – | – | – | – | – |
 | System cryptography libraries | C source with a project-local find_hash | Yes | – | – | – | – | – | – | – | – | – |
-| Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – |
+| Helm and Kubernetes | Chart made by `helm package` | In part, and it says so | 5 of 5 | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | 1 of 1 | – | – | – |
 | Helm and Kubernetes | Manifests, with a certificate in a Secret | Yes | 3 of 3 | 3 of 3 | 4 of 4 | 1 of 1 | – | 1 of 1 | 1 of 1 | 1 of 1 | – |
 | Terraform | Plan as JSON | In part, and it says so | 2 of 2 | – | 3 of 3 | – | – | 1 of 1 | – | – | – |
 | Terraform | Module | In part, and it says so | 2 of 2 | 1 of 1 | 4 of 4 | – | – | 1 of 1 | – | – | – |
 | Dockerfiles | Dockerfile | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
-| Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
-| Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
+| Plain settings | Assignments without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
+| Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – | – |
+| stunnel settings | Groups and cipher suites | Yes | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
+| stunnel settings | Process settings | Yes | – | – | – | – | – | – | – | – | – |
+| Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
-| Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – | – |
-| Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
-| Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 1 of 1 | – | 1 of 1 | – | – | – |
+| Server settings | Apache | Yes | 5 of 5 | 4 of 4 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – | – |
+| Server settings | HAProxy | Yes | 2 of 2 | 5 of 5 | 3 of 3 | 5 of 5 | – | 1 of 1 | – | – | – |
+| Server settings | Envoy | Yes | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Shell | Script for Bash | In part, and it says so | 3 of 3 | 3 of 3 | 3 of 3 | – | 1 of 1 | 2 of 2 | – | – | – |
+| Shell archives | ZIP before changes | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
+| Shell archives | ZIP after changes | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
+| Shell archives | ZIP with clean scripts | Yes | – | – | – | – | – | – | – | – | – |
+| Shell archives | Debian, wheel and image pairs | In part, and it says so | – | 4 of 4 | – | – | – | – | – | – | – |
 | SQL | Script for PostgreSQL | In part, and it says so | 1 of 1 | 4 of 4 | – | – | 2 of 2 | – | – | – | – |
 | .NET Framework settings | web.config | Yes | 1 of 1 | 3 of 3 | 1 of 1 | – | – | 1 of 1 | – | 2 of 2 | – |
 | .NET Framework settings | app.config | Yes | 5 of 5 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
@@ -245,7 +272,7 @@ the lists under the table say what is known to go wrong.
 | Rust | Program for Linux on ARM, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 2 in part | – | – | – | – |
 | Rust | Program for Windows, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 1 in part | – | – | – | – |
 | Rust | Program made as small as it can be, without its names | In part, and it says so | 0 of 3, 3 in part | 0 of 6, 6 in part | 0 of 4, 4 in part | 0 of 2, 1 in part | 0 of 3, 3 in part | – | – | – | – |
-| Rust | Program that uses ring and rustls | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
+| Rust | Program that supplies the ring provider to rustls 0.23.49 | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | – | – | 1 of 1 | – | – | – |
 | Rust | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | Java settings | Spring, java.security and Tomcat | Yes | 5 of 5 | 6 of 6 | 4 of 4 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | IIS settings | applicationHost.config | Yes | 2 of 2 | – | – | – | – | 1 of 1 | – | – | – |
@@ -254,11 +281,13 @@ the lists under the table say what is known to go wrong.
 | WebAssembly | Component without names | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | WebAssembly | Module without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | Rust | Crate, which is source | Yes | 3 of 3 | 7 of 7 | 4 of 4 | 2 of 2 | 3 of 3 | – | – | – | – |
+| Rust | Source using TLS libraries | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Rust | Source using plain connections and local types | Yes | – | – | – | – | – | – | – | – | – |
 | iOS | App in Swift with a framework in Objective-C (ipa) | In part, and it says so | 4 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | iOS | The same as an app store encrypts it | In part, and it says so | 3 of 4 | 8 of 8 | 3 of 3 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – |
 | Mac | App in Swift for both processors | In part, and it says so | 2 of 2 | 5 of 5 | 2 of 2 | 1 of 1 | 1 of 1 | – | 1 of 1 | – | – |
 | Mac | Static library in Swift for both processors (xcframework) | In part, and it says so | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
-| Java server settings | Jetty, WildFly and Liberty | Yes | 4 of 4 | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | 1 of 1 | – | – | – |
+| Java server settings | Jetty, WildFly and Liberty | Yes | 4 of 4 | 4 of 4 | 3 of 3 | 2 of 2 | 3 of 3 | 1 of 1 | – | – | – |
 | Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – | – |
@@ -272,6 +301,15 @@ the lists under the table say what is known to go wrong.
 | Elixir and Erlang | OTP application archive | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | Hex package with a BEAM module and source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
+| Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM PE layout model with a heap section | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | Native AOT ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | .NET 10.0.1 Native AOT, Linux x86-64 | In part, and it says so | – | 4 of 4 | – | – | – | – | – | – | – |
+| Compiled ahead | Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Compiled ahead | GraalVM 25.0.1 Native Image with SBOM, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Generators used for secrets | Source ZIP | Yes | – | – | – | – | – | – | – | – | 5 of 5 |
 | Generators used for secrets | Clean source ZIP | Yes | – | – | – | – | – | – | – | – | – |
 
@@ -362,7 +400,7 @@ the lists under the table say what is known to go wrong.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - BLAKE3 is reported as BLAKE3. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
-- ChaCha20-Poly1305 is reported as ChaCha. Only that it is there, and not in which size or mode, since no names are left.
+- ChaCha20-Poly1305 is reported as ChaCha20 or Salsa20. The shared constants do not distinguish the stream ciphers.
   In: Rust (Program for Linux on ARM, without its names).
 - ECDSA-P-256 is reported as ECDSA. Only that it is there, and not in which size or mode, since no names are left.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
@@ -387,7 +425,9 @@ the lists under the table say what is known to go wrong.
 - SHA3-256 is reported as SHA-3. Only that it is there, and not in which size or mode, since no names are left.
   In: Rust (Program for Linux on ARM, without its names); Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
 - ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Only that it is there, since no names are left to say who uses it.
-  In: Rust (Program for Windows, without its names); Rust (Program made as small as it can be, without its names).
+  In: Rust (Program for Windows, without its names).
+- ChaCha20-Poly1305 is reported as ChaCha20-Poly1305. Its constants show that it is linked, without telling who uses it.
+  In: Rust (Program made as small as it can be, without its names).
 - HKDF is reported as HKDF. Only that it is there, since no names are left to say who uses it.
   In: Rust (Program made as small as it can be, without its names).
 
@@ -409,21 +449,25 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
-| Go | Programs, source ZIPs | **Started** | **Started** |
+| Go | Programs, source ZIPs, TLS defaults from build information | **Started** | **Started** |
 | Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
 | Scala | Jars with JVM classes | **Started** | Not yet |
 | Groovy | Jars with JVM classes, including the two call-site formats | **Started** | Not yet |
 | Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
-| F#, Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Third-party .NET cryptography calls | Assembly references | **Started** | **Started** |
+| F# | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
-| Classic .NET Framework, Visual Basic and ASP.NET pages | Assemblies, programs | **Started** | Not yet |
-| .NET and Java compiled ahead (Native AOT, GraalVM) | Native programs | Not yet | – |
-| JavaScript, TypeScript | npm packages, bundles, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
+| Classic .NET Framework, Visual Basic | Assemblies, programs | **Started** | **Started** |
+| ASP.NET Web Forms and Razor | Pages, controls, handlers, views and components | **Started** | **Started** |
+| .NET and Java compiled ahead (Native AOT, GraalVM) | Linux ELF programs, Windows PE layout models | **Started** | – |
+| JavaScript, TypeScript | npm packages, bundles, minified browser scripts, source ZIPs, Electron, Deno and Bun programs | **Started** | **Started** |
 | Python | Wheels, sdists, zipapps, source ZIPs, PyInstaller programs | **Started** | **Started** |
-| Rust | Programs, libraries, crates | **Started** | **Started** |
+| Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
+| Linux kernel cryptography | ELF programs | Not yet | **Started** |
 | Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Programs, libraries | Not yet | Not yet |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
@@ -441,10 +485,18 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
 | SQL | – | – | **Started** |
 
+### Newer cryptography
+
+| What | Shipped as | Artifact | Source |
+| --- | --- | --- | --- |
+| Post-quantum and stateful algorithms in Java and Kotlin | Classes and jars | Not yet | **Started** |
+| Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | See Languages | Not yet | Not yet |
+
 ### Packages and apps
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
+| Scan comparison fixtures | ZIP, Debian, wheels and container images with shell scripts | **Started** | – |
 | Bouncy Castle package attribution | Standalone JARs, Spring Boot library JARs and NuGet assemblies | Not yet | – |
 | Container images | Docker and OCI archives | **Started** | – |
 | Linux packages | deb, rpm, apk, Arch | **Started** | – |
@@ -462,6 +514,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 
 | What | Shipped as | Artifact | Source |
 | --- | --- | --- | --- |
+| DNSSEC and BIND TSIG | DNS master files, BIND key stanzas | **Started** | – |
 | Generators used for secrets | Python, JavaScript, TypeScript, PHP and Ruby source | **Started** | – |
 | Certificates and keys | PEM, DER, OpenSSH, PuTTY, PKCS#12, JKS; public key identity | **Started** | – |
 | Chrome P-256 plan | X.509 certificates and issuer keys | **Started** | – |
@@ -475,6 +528,9 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Dockerfiles | – | – | **Started** |
 | Build and CI files | – | – | Not yet |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
+| stunnel settings | Files | **Started** | **Started** |
+| Plain settings of other programs | Assignments and sections | **Started** | **Started** |
+| TOML settings of other programs | Tables and arrays | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
@@ -495,7 +551,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 - C and C++ source that connects with a library that brings TLS itself is only listed
   as using TLS for libcurl, and not for others such as Qt or cpr. In Rust it is for
-  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq` and `awc` (#40).
+  `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
+  connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc (#40).
 - In C, C++ and Rust, the check of certificates can be left out with OpenSSL, wolfSSL,
   mbedTLS, Boost, Qt, cpr, cpp-httplib and rustls, and that is told where it is written
   (#46). A client with OpenSSL that never asks for the check has none either, and that
@@ -569,9 +626,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   unlisted libraries they look for whole words such as `crypto` or `jwt`
   in imports and resolved type names. Unlisted names without a word on
   that list can go unreported.
-- C# source that uses a library for cryptography, such as `BCrypt.Net`, is
-  reported as not read, by a list of libraries. One that isn't in it is not
-  looked for yet, and nothing is said.
+- Source and assemblies share a table of third-party .NET APIs. Calls of a
+  known library whose cryptography isn't known are reported. C# also reports
+  unresolved external names with a word such as `Crypto` or `Jwt`. A name
+  without a word on that list can go unreported.
 - C# source is read as a current .NET builds it, with every other choice of an
   `#if` that is whole by itself. A choice that isn't is reported.
 - A list of shortened names is believed if it has the number that the Android app

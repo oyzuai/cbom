@@ -491,7 +491,11 @@ fn report(
     function: Option<&'static str>,
     place: Occurrence,
 ) {
-    // A digest in a signature only digests.
+    let algorithm = if matches!(function, Some("sign" | "verify")) {
+        algorithm.for_signature()
+    } else {
+        algorithm
+    };
     let own = algorithm.only_function();
     into.found(algorithm, own.or(function), place);
 }
@@ -766,7 +770,27 @@ fn code(
     };
     let bytes = &*ended;
     let code = code::read(bytes, language, is_page, budget)?;
-    for reason in &code.missed {
+    use super::linux_kernel::source_code as kernel;
+    if kernel::interested(bytes) {
+        let tokens = code.tokens.iter().map(|token| {
+            let Some(raw) = bytes
+                .get(token.start as usize..token.end as usize)
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+            else {
+                return kernel::Token::Other;
+            };
+            match token.kind {
+                code::Kind::Name | code::Kind::Variable => kernel::Token::Word(raw),
+                code::Kind::Number => kernel::number(raw),
+                code::Kind::Sign | code::Kind::Open | code::Kind::Close => kernel::Token::Sign(raw),
+                code::Kind::End => kernel::Token::End,
+                code::Kind::Text => kernel::Token::Text(raw),
+                _ => kernel::Token::Other,
+            }
+        });
+        kernel::look(into, file, tokens, usize::from(language == Language::Perl))?;
+    }
+    for &reason in &code.missed {
         into.missed(path, reason);
     }
     if is_page {
@@ -1816,12 +1840,12 @@ impl Reader<'_, '_> {
 
     /// PHP has a constant for what it takes for the best at the time.
     fn password(&mut self, given: Given, found: &Use, skip: usize, place: Occurrence) {
-        let position = |index, key| {
+        let position = |index: usize, key| {
             found
                 .arguments
                 .get(index + skip)
                 .copied()
-                .filter(|(from, _)| self.program.text(from + 1) != b":")
+                .filter(|&(from, _)| self.program.text(from + 1_u32) != b":")
                 .or_else(|| self.argument(Given::Key(key), found, skip))
         };
         let range = match given {

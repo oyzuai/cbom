@@ -1,5 +1,15 @@
 [
   {
+    "name": "rules",
+    "runs": 1500,
+    "reads": ["rules"],
+    "names": ["rules.jsonl"],
+    "seeds": ["src/rules/broken-today.jsonl"],
+    "starts": ["{\"bomFormat\":\"CycloneDX\",\"components\":["],
+    "words": ["{\"unsure\":\"fail\"}", "\"algorithm\":\"MD5\"",
+      "\"cryptoProperties\"", "\"occurrences\"", "\"oyzu-cbom:not-read\""]
+  },
+  {
     "name": "archives",
     "runs": 8000,
     "reads": ["archive", "bundle", "packed", "phar", "links", "contents", "unpack/compress",
@@ -90,6 +100,20 @@
       "application/vnd.oci.image.manifest.v1+json", "\"annotations\":", "ustar\u0000"]
   },
   {
+    "name": "linux-kernel",
+    "runs": 5000,
+    "reads": ["crypto/linux_kernel"],
+    "names": ["program", "program.tar", "a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.js",
+      "a.rb", "a.pl", "a.php", "a.lua", "a.sh", "a.sql"],
+    "source": ["a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.java", "a.kt", "a.cs"],
+    "seeds": ["tests/corpus/built/linux-kernel-*.tar", "tests/corpus/src/linux-kernel/*.*",
+      "tests/corpus/built/c-*.zst"],
+    "starts": ["\u007fELF"],
+    "words": ["AF_ALG", "sockaddr_alg", "salg_name", "sockaddr_alg_new", "SockaddrALG",
+      "skcipher\u0000", "aead\u0000", "cbc(aes)", "authenc(hmac(sha256),cbc(aes))",
+      "rfc4106(gcm(aes))", "cbc-aes-aesni", "import socket", "golang.org/x/sys/unix"]
+  },
+  {
     "name": "library-metadata",
     "runs": 2000,
     "reads": ["crypto/libraries"],
@@ -106,7 +130,7 @@
     "runs": 5000,
     "reads": ["crypto/native", "crypto/marks", "crypto/dart", "crypto/plist"],
     "names": ["program", "program.exe", "library.so", "library.dll", "library.dylib",
-      "code.wasm", "kernel_blob.bin", "Info.plist"],
+      "code.wasm", "kernel_blob.bin", "Info.plist", "ssh", "libssl.so.3"],
     "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm"],
     "seeds": ["tests/corpus/built/c-*.zst", "tests/corpus/built/*.wasm",
       "tests/corpus/built/dotnet-single-file.zst", "tests/corpus/built/node-*",
@@ -117,7 +141,8 @@
       ".dynsym", ".rodata", ".gnu_debuglink", ".note.gnu.build-id", "EVP_sha1",
       "EVP_aes_256_gcm", "EVP_CIPHER_fetch", "SSL_CTX_new", "SSL_CTX_set_cipher_list",
       "BCryptOpenAlgorithmProvider", "CCCrypt", "CC_MD5", "__swift5_types", "MD5_Init",
-      "#include <openssl/evp.h>", "#define ", "CMAC"]
+      "#include <openssl/evp.h>", "#define ", "CMAC", "libssl.so.3", "OpenSSL 3.5.0",
+      "OpenSSH_10.0p2", "SSH-%d.%d-%s%s%s"]
   },
   {
     "name": "go",
@@ -125,7 +150,8 @@
     "reads": ["crypto/go"],
     "names": ["program", "program.exe"],
     "source": ["main.go", "go.mod", "go.sum"],
-    "seeds": ["tests/corpus/built/go-clean.zst", "tests/corpus/src/go-wrappers/*.go"],
+    "seeds": ["tests/corpus/built/go-clean.zst", "tests/corpus/built/go-tls.zst",
+      "tests/corpus/src/go-wrappers/*.go"],
     "starts": ["\u00ff Go buildinf:"],
     "words": ["\u00ff Go buildinf:", "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0001\b",
       "\u00f1\u00ff\u00ff\u00ff\u0000\u0000\u0004\b", "go1.27.1", "crypto/md5.New",
@@ -164,7 +190,7 @@
   {
     "name": "dotnet",
     "runs": 5000,
-    "reads": ["crypto/dotnet"],
+    "reads": ["crypto/dotnet", "crypto/library_meanings"],
     "names": ["A.dll", "a.exe", "app.config", "A.deps.json", "A.runtimeconfig.json"],
     "source": ["A.cs", "A.csproj", "A.vb"],
     "seeds": ["tests/corpus/built/*.dll", "tests/corpus/built/*.exe",
@@ -227,13 +253,27 @@
     "reads": ["crypto/rust"],
     "names": ["program", "program.exe", "a.rs", "Cargo.toml", "Cargo.lock"],
     "source": ["src/a.rs"],
-    "seeds": ["tests/corpus/built/rust-small.zst", "tests/corpus/built/planted-1.0.0.crate"],
+    "seeds": ["tests/corpus/built/rust-small.zst", "tests/corpus/built/planted-1.0.0.crate",
+      "tests/corpus/src/rust/library-tls/planted.rs"],
     "starts": [],
     "words": ["\u007fELF",
       ".cargo/registry/src/index.crates.io-1949cf8c6b5b557f/ring-0.17.8/src/", "/rustc/",
       "_ZN4core", "_RNvC", "library/core/src/", "use sha2::{Digest, Sha256};", "fn main() {",
       "r#\"", "'a", "macro_rules! ", "#[cfg(test)]", "[dependencies]\n", "Sha1::new()", "impl ",
-      "::<"]
+      "::<", "rediss://", "ssl-mode", "Transport::tls_with_config"]
+  },
+  {
+    "name": "dns",
+    "runs": 10000,
+    "reads": ["crypto/dns"],
+    "names": ["db.example.org", "example.zone", "named.root.key", "named.conf", "Kexample.+008+00000.private", "anything"],
+    "seeds": ["tests/corpus/built/db.dnssec-example", "tests/corpus/built/clean-dns.zone",
+      "tests/corpus/built/planted-dnssec.conf", "tests/corpus/built/clean-dnssec.conf"],
+    "words": ["$ORIGIN example.\n", "$TTL 1h\n", "$INCLUDE ", "$GENERATE ", " IN DNSKEY ",
+      " CDNSKEY ", " IN DS ", " CDS ", " RRSIG ", " NSEC3 ", " NSEC3PARAM ", " TLSA ",
+      " SSHFP ", " TYPE48 \\# ", "(\n", ") ;", "key \"example\" {", "algorithm hmac-md5;",
+      "secret \"", "};", "view \"external\" {", "/*", "*/", " KEYDATA ", " IN TXT ",
+      "v=DKIM1; k=ed25519; p=", "Private-key-format: v1.3\nAlgorithm: ", "Modulus: "]
   },
   {
     "name": "settings",
@@ -244,8 +284,9 @@
       ".env", "a.yaml", "a.json", "a.tf", "a.bicep", "a.sh", "Dockerfile", "a.ps1", "a.bat",
       "a.reg", "a.sql", "a.properties", "java.security", "server.xml", "standalone.xml",
       "jetty.ini", "a.cli", "app.config", "applicationHost.config", "a.pp", "recipes/default.rb",
-      "a.conf.j2", "a.conf.erb", "templates/a.yaml", ".htpasswd", "shadow", "my.cnf", "a.txt",
-      "envoy.yaml", ".htaccess", "crypto-policies/java.config", "LICENSE"],
+      "a.conf.j2", "a.conf.erb", "a.conf", "a.cfg", "a.ini", "templates/a.yaml", ".htpasswd", "shadow", "my.cnf", "a.txt",
+      "envoy.yaml", "stunnel.conf", "postfix/main.cf", "Caddyfile", "jvm.options", "app.vmoptions",
+      ".htaccess", "crypto-policies/java.config", "LICENSE"],
     "seeds": ["tests/corpus/built/*.yaml", "tests/corpus/built/*.conf",
       "tests/corpus/built/*.cnf", "tests/corpus/built/*.cfg", "tests/corpus/built/*.sql",
       "tests/corpus/built/*.sh", "tests/corpus/built/*.json", "tests/corpus/built/*.config",
@@ -261,7 +302,17 @@
       "openssl enc -aes-256-cbc", "curl -k ", "<?xml version=\"1.0\"?>", "<!ENTITY ",
       "<![CDATA[", "]]>", "&#x41;", "Windows Registry Editor Version 5.00", "CREATE ",
       "PASSWORD(", "pgp_sym_encrypt(", "jdk.tls.disabledAlgorithms=", "HIGH:!aNULL:!MD5",
+      "-Djdk.tls.namedGroups=", "ssl-default-bind-curves ", "config = Groups:", "X25519MLKEM768", "ffdhe2048",
       "ECDHE-RSA-AES128-GCM-SHA256", "sha2 0.11.3: MIT OR Apache-2.0\n", "&a", "*a", "$ANSIBLE_VAULT;1.1;AES256", "\u00ff\u00fe"]
+  },
+  {
+    "name": "toml",
+    "runs": 10000,
+    "reads": ["crypto/settings"],
+    "names": ["a.toml", "settings.toml", "a.toml.j2"],
+    "seeds": ["tests/corpus/built/*-settings.toml"],
+    "words": ["[tls]\n", "[[workers]]\n", "cipher = ", "min_version = ", "AES-256-GCM",
+      "SHA-256", "[", "]", "{", "}", "\"\"\"", "'''", "\\u", "\\\n", "# ", ".", ","]
   },
   {
     "name": "keys",
@@ -295,6 +346,15 @@
       ["tests/corpus/src/joined/php", "tests/corpus/built/php-joined.zip"],
       ["tests/corpus/src/joined/node", "tests/corpus/built/node-shipped.tar.gz"]],
     "words": ["ustar\u0000", "PK\u0003\u0004"]
+  },
+  {
+    "name": "compare",
+    "runs": 2500,
+    "reads": ["compare"],
+    "names": ["scan.cdx.json"],
+    "seeds": ["tests/corpus/built/compare-*.zip"],
+    "words": ["CycloneDX", "cryptographic-asset", "evidence", "occurrences", "bom-ref",
+      "oyzu-cbom:unread-path", "additionalContext"]
   },
   {
     "name": "whole",

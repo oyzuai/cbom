@@ -265,7 +265,13 @@ fn signature(plain: &str) -> Option<Algorithms> {
                 "DSA" => "DSA",
                 _ => return None,
             };
-            return Some([all(&[scheme]), vec![digest]].concat());
+            return Some(
+                [all(&[scheme]), vec![digest]]
+                    .concat()
+                    .into_iter()
+                    .map(Algorithm::for_signature)
+                    .collect(),
+            );
         }
         // `ecdsa-with-SHA256`.
         let (scheme, digest) = (digest, hash(scheme)?);
@@ -274,7 +280,13 @@ fn signature(plain: &str) -> Option<Algorithms> {
             "ECDSA" | "DSA" => scheme,
             _ => return None,
         };
-        return Some([all(&[scheme]), vec![digest]].concat());
+        return Some(
+            [all(&[scheme]), vec![digest]]
+                .concat()
+                .into_iter()
+                .map(Algorithm::for_signature)
+                .collect(),
+        );
     }
     let (scheme, mut rest) = starts(
         plain,
@@ -333,7 +345,10 @@ fn signature(plain: &str) -> Option<Algorithms> {
     if rest == "256" && scheme.name == "RSAES-OAEP" {
         return Some(vec![scheme, named("SHA-256")?]);
     }
-    let digest = rest.starts_with("SHA").then(|| hash(rest))??;
+    let digest = (rest.starts_with("SHA") || rest.starts_with("MD5")).then(|| hash(rest))??;
+    if scheme.primitive == Some("signature") {
+        return Some(vec![scheme.for_signature(), digest.for_signature()]);
+    }
     Some(vec![scheme, digest])
 }
 
@@ -661,9 +676,9 @@ pub(super) fn group(name: &str) -> Option<&'static str> {
         "SECP256R1MLKEM768" | "P256MLKEM768" => "SecP256r1MLKEM768",
         "SECP384R1MLKEM1024" | "P384MLKEM1024" => "SecP384r1MLKEM1024",
         "X25519KYBER768DRAFT00" | "X25519KYBER768" => "X25519Kyber768Draft00",
-        "BRAINPOOLP256R1TLS13" => "brainpoolP256r1",
-        "BRAINPOOLP384R1TLS13" => "brainpoolP384r1",
-        "BRAINPOOLP512R1TLS13" => "brainpoolP512r1",
+        "BRAINPOOLP256R1TLS13" => "brainpoolP256r1tls13",
+        "BRAINPOOLP384R1TLS13" => "brainpoolP384r1tls13",
+        "BRAINPOOLP512R1TLS13" => "brainpoolP512r1tls13",
         // Those that TLS had before version 1.3.
         "SECT163K1" | "K163" => "sect163k1",
         "SECT163R1" => "sect163r1",

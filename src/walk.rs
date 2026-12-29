@@ -27,9 +27,10 @@ use kept::Kept;
 use layers::{Held, Layer, Pending, Pool};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     io::{self, Cursor, Read, Seek},
     panic::{catch_unwind, AssertUnwindSafe},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -79,6 +80,8 @@ const FIRST_WORK: u64 = 1 << 32;
 const WORK_PER_BYTE: u64 = 1 << 10;
 
 const PAST_LIMIT: &str = "is past the limit on what is read of one artifact";
+/// What is said of an archive or a folder whose links lead out of it.
+pub(crate) const LEADS_OUT: &str = "to something that is not in the artifact";
 const DAMAGED: &str = "is damaged, so the rest of it could not be read";
 const BROKE: &str = "could not be read, because reading it broke this tool";
 const CHANGED: &str = "changed while it was read";
@@ -89,6 +92,7 @@ const MORE: &str = "is an archive with something between or behind its files tha
 const MAX_PATH: usize = 4 << 10;
 /// The contents of a link are the path it leads to.
 const MAX_LINK: u64 = 4 << 10;
+const MAX_ARCHIVE_DEPTH: usize = 16;
 
 /// Show one artifact, a file or a folder, to the detectors. `name` begins every
 /// location in the answer.
@@ -214,13 +218,21 @@ impl Readers<'_, '_> {
     }
 }
 
+fn unread_at<'a>(path: &'a str, reason: Cow<'static, str>) -> impl FnMut(&mut dyn Detector) + 'a {
+    move |detector| match &reason {
+        Cow::Borrowed(text) => detector.unread_fixed(path, text),
+        Cow::Owned(text) => detector.unread(path, text),
+    }
+}
+
 fn run_mode(
     name: &str,
     detectors: Readers<'_, '_>,
-    limits: Limits,
+    mut limits: Limits,
     cache: Option<Arc<Kept>>,
     read: impl FnOnce(&mut Walk) -> io::Result<()>,
 ) -> Option<(Value, usize)> {
+    limits.depth = limits.depth.min(MAX_ARCHIVE_DEPTH);
     let retry = Arc::new(Reached::default());
     let parallel = matches!(detectors, Readers::Layered(_));
     let initial = limits.work.min(FIRST_WORK);
@@ -246,7 +258,7 @@ fn run_mode(
         budget: Rc::new(if parallel {
             Budget::parallel(initial, retry.clone())
         } else {
-            Budget::new(initial)
+            Budget::new(initial).with_aot(initial, retry.clone())
         }),
         size: 0,
         contents: Contents::default(),
@@ -379,7 +391,7 @@ impl unpack::Out for Files<'_, '_, '_> {
         }
     }
 
-    fn missed(&mut self, name: &str, reason: &str) {
+    fn missed(&mut self, name: &str, reason: &'static str) {
         let none = &mut io::empty();
         self.walk
             .inner(self.path, name, Some(reason), none, self.depth);
@@ -513,10 +525,10 @@ impl Walk<'_, '_> {
         let out = self.links.leading_out(|work| budget.unpack(work).is_some());
         for (archive, count) in out {
             let reason = match count {
-                1 => "has a link to something that is not in the artifact".to_owned(),
-                _ => format!("has {count} links to something that is not in the artifact"),
+                1 => Cow::Borrowed("has a link to something that is not in the artifact"),
+                _ => Cow::Owned(format!("has {count} links {LEADS_OUT}")),
             };
-            self.unread(&archive, &reason);
+            self.unread(&archive, reason);
         }
     }
 
@@ -537,7 +549,7 @@ impl Walk<'_, '_> {
         let (mut detectors, mut findings) = (Vec::new(), json!({}));
         let mut images = std::mem::take(&mut self.images);
         for (path, reason) in images.resolve(&self.contents) {
-            self.unread(&path, &reason);
+            self.unread(&path, reason);
         }
         let files = self.files;
         self.detectors.each(|detector| {
@@ -576,9 +588,8 @@ impl Walk<'_, '_> {
         answer
     }
 
-    fn unread(&mut self, path: &str, reason: &str) {
-        self.detectors
-            .each(|detector| detector.unread(path, reason));
+    fn unread(&mut self, path: &str, reason: impl Into<Cow<'static, str>>) {
+        self.detectors.each(unread_at(path, reason.into()));
     }
 
     /// Why reading failed: the limit, or else this.
@@ -611,6 +622,23 @@ impl Walk<'_, '_> {
     /// An artifact is a file or a folder. A link isn't followed: what it leads
     /// to is either a file of the artifact too or not part of it.
     fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
+        let mut pending = Vec::new();
+        self.top_entry(path, name, root, &mut pending)?;
+        while let Some((path, name)) = pending.pop() {
+            self.guarded(&name, "could not be read", |walk| {
+                walk.top_entry(&path, &name, root, &mut pending)
+            });
+        }
+        Ok(())
+    }
+
+    fn top_entry(
+        &mut self,
+        path: &Path,
+        name: &str,
+        root: &Path,
+        pending: &mut Vec<(PathBuf, String)>,
+    ) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
         if kind.is_dir() {
             let entries = std::fs::read_dir(path)?.map(|entry| {
@@ -624,10 +652,9 @@ impl Walk<'_, '_> {
                     .then_with(|| a.file_name().cmp(&b.file_name()))
             });
             let slash = if name.ends_with('/') { "" } else { "/" };
-            for (entry_name, entry) in entries {
+            for (entry_name, entry) in entries.into_iter().rev() {
                 let inner = format!("{name}{slash}{entry_name}");
-                let read = |walk: &mut Self| walk.top(&entry.path(), &inner, root);
-                self.guarded(&inner, "could not be read", read);
+                pending.push((entry.path(), inner));
             }
         } else if kind.is_file() {
             let mut file = open(path)?;
@@ -662,7 +689,7 @@ impl Walk<'_, '_> {
                     }
                     Ok(())
                 } else {
-                    walk.stream(name, &mut file, 0)
+                    walk.stream_from(name, &mut file, 0, Some(path))
                 }
             });
         } else if kind.is_symlink() {
@@ -691,6 +718,16 @@ impl Walk<'_, '_> {
 
     /// Read a file, and keep its digest if there are others in it.
     fn stream(&mut self, path: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
+        self.stream_from(path, input, depth, None)
+    }
+
+    fn stream_from(
+        &mut self,
+        path: &str,
+        input: &mut dyn Read,
+        depth: usize,
+        disk_file: Option<&Path>,
+    ) -> io::Result<()> {
         if self.files_left() == 0 || depth > self.limits.depth {
             self.unread(path, PAST_LIMIT);
             return Ok(());
@@ -710,7 +747,7 @@ impl Walk<'_, '_> {
         if !is_stream(&head) {
             hashed.stop();
         }
-        let read = self.open(path, &head, &mut hashed, depth);
+        let read = self.open(path, &head, &mut hashed, depth, disk_file);
         // What stands behind the end of an archive belongs to its digest too.
         let is_container = compress::kind(&head).is_none()
             || self.contents.digests(path).is_some()
@@ -732,6 +769,7 @@ impl Walk<'_, '_> {
         head: &[u8],
         mut whole: impl Read,
         depth: usize,
+        disk_file: Option<&Path>,
     ) -> io::Result<()> {
         if dmg::may_begin(head) {
             let most = self.room();
@@ -756,15 +794,21 @@ impl Walk<'_, '_> {
                 .is_some_and(|end| archive::is_last(&bytes, *end))
             {
                 self.count_file();
-                self.whole(path, &bytes, depth);
+                self.whole(path, &bytes, depth, disk_file);
                 Ok(())
             } else {
-                self.sequence(path, head, Cursor::new(&bytes).chain(whole), depth)
+                self.sequence(
+                    path,
+                    head,
+                    Cursor::new(&bytes).chain(whole),
+                    depth,
+                    disk_file,
+                )
             };
             self.held.release(bytes.len() as u64);
             return read;
         }
-        self.sequence(path, head, whole, depth)
+        self.sequence(path, head, whole, depth, disk_file)
     }
 
     /// How much more can be read at once.
@@ -780,6 +824,7 @@ impl Walk<'_, '_> {
         head: &[u8],
         mut whole: impl Read,
         depth: usize,
+        disk_file: Option<&Path>,
     ) -> io::Result<()> {
         if let Some(kind) = compress::kind(head) {
             let memory = self.limits.held.saturating_sub(self.held.get());
@@ -852,7 +897,7 @@ impl Walk<'_, '_> {
         self.images.file(path, &bytes);
         let before = self.contents.inside;
         if !self.image(path, &&bytes[..], depth)? {
-            self.whole(path, &bytes, depth);
+            self.whole(path, &bytes, depth, disk_file);
         }
         let is_program = contents::is_program(&bytes);
         if is_program || self.contents.inside > before {
@@ -865,13 +910,13 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    fn whole(&mut self, path: &str, bytes: &[u8], depth: usize) {
+    fn whole(&mut self, path: &str, bytes: &[u8], depth: usize, disk_file: Option<&Path>) {
         let starts = [&b"PK\x03\x04"[..], b"PK\x05\x06"];
         if let Some((_, zip)) = archive::crx(bytes) {
             if starts.iter().any(|start| zip.starts_with(start)) {
                 let header = within(path, "(signature)");
-                self.show(&header, &bytes[..bytes.len() - zip.len()]);
-                self.whole(path, zip, depth);
+                self.show(&header, &bytes[..bytes.len() - zip.len()], None);
+                self.whole(path, zip, depth, None);
                 return;
             }
             self.unread(path, "has a CRX payload that could not be opened as a ZIP");
@@ -885,7 +930,7 @@ impl Walk<'_, '_> {
                 0 => {}
                 _ if bytes.starts_with(b"PK\x03\x04") => self.unread(path, UNLISTED),
                 _ if depth >= self.limits.depth => self.unread(path, PAST_LIMIT),
-                start => self.whole(path, &bytes[..start], depth + 1),
+                start => self.whole(path, &bytes[..start], depth + 1, None),
             }
             return;
         }
@@ -899,7 +944,8 @@ impl Walk<'_, '_> {
         }
         // The files that an Electron archive leaves out are in a folder beside it.
         let is_alone = !path.contains('/');
-        let mut each = |name: &str, file: Result<&[u8], &str>| self.packed(path, name, file, depth);
+        let mut each =
+            |name: &str, file: Result<&[u8], &'static str>| self.packed(path, name, file, depth);
         if let Some(wrong) = packed::asar(bytes, is_alone, &mut each) {
             if let Some(wrong) = wrong {
                 self.unread(path, wrong);
@@ -932,7 +978,8 @@ impl Walk<'_, '_> {
         }
         // An AppImage has its files behind the program that starts it.
         let end = program::with_image(bytes).unwrap_or(bytes.len());
-        self.show(path, &bytes[..end]);
+        let disk_file = disk_file.filter(|_| end == bytes.len() && !has_files);
+        self.show(path, &bytes[..end], disk_file);
         if end < bytes.len() {
             let mut files = Files::new(self, path, depth);
             unpack::Out::disk(&mut files, "", &&bytes[end..]);
@@ -941,7 +988,13 @@ impl Walk<'_, '_> {
     }
 
     /// Returns whether more files may follow.
-    fn packed(&mut self, path: &str, name: &str, file: Result<&[u8], &str>, depth: usize) -> bool {
+    fn packed(
+        &mut self,
+        path: &str,
+        name: &str,
+        file: Result<&[u8], &'static str>,
+        depth: usize,
+    ) -> bool {
         let skipped = file.err();
         let mut bytes = Cursor::new(file.unwrap_or_default());
         self.inner(path, name, skipped, &mut bytes, depth);
@@ -953,8 +1006,9 @@ impl Walk<'_, '_> {
     }
 
     /// A file for the detectors. None of them has read it unless it says so.
-    fn show(&mut self, path: &str, bytes: &[u8]) {
+    fn show(&mut self, path: &str, bytes: &[u8], disk_file: Option<&Path>) {
         let budget = &self.budget;
+        budget.disk_file.replace(disk_file.map(Path::to_owned));
         self.detectors.each(|detector| {
             budget.begin(bytes.len());
             let file = File {
@@ -966,9 +1020,10 @@ impl Walk<'_, '_> {
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
             let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
-                detector.unread(path, &reason);
+                unread_at(path, reason)(detector);
             }
         });
+        budget.disk_file.take();
     }
 
     /// Returns where the first file in it starts.
@@ -995,6 +1050,10 @@ impl Walk<'_, '_> {
         // Where each file is, and the list, and what ends it.
         let mut known = vec![(start, start.saturating_add(length))];
         known.extend(end.map(|end| (end, archive::behind(bytes, end))));
+        let is_xpi = path
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|end| end.eq_ignore_ascii_case(b".xpi"));
         for index in 0..archive.len() {
             let name = match archive.name_for_index(index) {
                 Some(Ok(name)) => name.into_owned(),
@@ -1014,6 +1073,13 @@ impl Walk<'_, '_> {
                         continue;
                     }
                     if !entry.is_symlink() {
+                        if is_xpi && name.eq_ignore_ascii_case("META-INF/cose.manifest") {
+                            let previous =
+                                self.budget.xpi_manifest.replace(Some(within(path, &name)));
+                            self.inner(path, &name, None, &mut entry, depth);
+                            self.budget.xpi_manifest.replace(previous);
+                            continue;
+                        }
                         self.inner(path, &name, None, &mut entry, depth);
                         continue;
                     }
@@ -1038,7 +1104,7 @@ impl Walk<'_, '_> {
         }
         if let Some(signature) = archive::signature(bytes, list) {
             known.push((signature.start, signature.end));
-            self.show(&format!("{path}!/(signature)"), &bytes[signature]);
+            self.show(&format!("{path}!/(signature)"), &bytes[signature], None);
         }
         if archive::has_more(bytes, start, known) {
             self.unread(path, MORE);
@@ -1181,7 +1247,7 @@ impl Walk<'_, '_> {
         &mut self,
         archive: &str,
         name: &str,
-        skipped: Option<&str>,
+        skipped: Option<&'static str>,
         input: &mut dyn Read,
         depth: usize,
     ) {
@@ -1227,6 +1293,7 @@ impl Walk<'_, '_> {
             doubts,
             bytes,
             work,
+            aot_work,
             memory,
             reused,
         } = layer;
@@ -1235,6 +1302,7 @@ impl Walk<'_, '_> {
             || self.doubts.checked_add(doubts)? > MAX_DOUBTS
             || bytes > self.limits.total
             || work > self.limits.work
+            || aot_work > self.limits.work
             || memory > self.limits.held
         {
             return None;
@@ -1337,6 +1405,7 @@ impl LayerJob {
     fn charge(&self, layer: &Layer) {
         let bytes = self.left.take(layer.bytes);
         let work = self.budget.scan.take(layer.work);
+        let aot_work = self.budget.charge_aot(layer.aot_work);
         let files = self.counts.as_ref().map_or(0, |counts| {
             let previous = counts
                 .files
@@ -1346,6 +1415,7 @@ impl LayerJob {
         });
         if bytes.is_none()
             || work.is_none()
+            || aot_work.is_none()
             || files > self.limits.files as u64
             || layer.memory > self.limits.held
         {
@@ -1409,6 +1479,7 @@ impl LayerJob {
             doubts,
             bytes: left.spent(),
             work: budget.scan.spent(),
+            aot_work: budget.aot_spent(),
             memory: held.peak,
             reused: false,
         }
