@@ -324,7 +324,7 @@
     "reads": ["crypto/material"],
     "names": ["a.pem", "a.crt", "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys",
       "a.gpg", "a.asc", "pubring.kbx", "a.sig", "a.age", "unknown.bin", "a.pub", "a.ppk"],
-    "seeds": ["tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh",
+    "seeds": ["tests/public-packets/*.asc", "tests/corpus/built/keys.tar.gz", "tests/corpus/built/keys.sh",
       "tests/corpus/built/key-identity.zip",
       "tests/corpus/built/chrome-p256/root.der", "tests/corpus/built/chrome-p256/alternate.der"],
     "words": ["-----BEGIN CERTIFICATE-----\n", "-----END CERTIFICATE-----\n",

@@ -74,6 +74,17 @@ fn public(mut b: &[u8]) -> Option<(Algorithm, Fingerprint)> {
                 identity::public(RSA, &[], &rsa)?,
             )
         }
+        16 => {
+            let p = mpi(&mut b)?;
+            let first = identity::integer(&positive(p))?;
+            let second = identity::integer(&positive(mpi(&mut b)?))?;
+            let params = identity::tagged(super::SEQUENCE, &[&first, &second]);
+            let y = identity::integer(&positive(mpi(&mut b)?))?;
+            (
+                named("ElGamal")?.with(bits(p)),
+                identity::public(identity::ELGAMAL, &params, &y)?,
+            )
+        }
         17 => {
             let p = mpi(&mut b)?;
             let params = identity::dsa_params(
@@ -125,6 +136,27 @@ fn public(mut b: &[u8]) -> Option<(Algorithm, Fingerprint)> {
         _ => return None,
     };
     b.is_empty().then_some(result)
+}
+
+// Check only the declared shape and lengths, never verify a signature.
+fn signature_body(id: u8, mut tail: &[u8]) -> Option<()> {
+    match id {
+        27 => {
+            take(&mut tail, 64)?;
+        }
+        28 => {
+            take(&mut tail, 114)?;
+        }
+        1 | 3 => {
+            mpi(&mut tail)?;
+        }
+        17 | 19 | 22 => {
+            mpi(&mut tail)?;
+            mpi(&mut tail)?;
+        }
+        _ => return None,
+    }
+    tail.is_empty().then_some(())
 }
 
 fn length(b: &mut &[u8]) -> Option<(usize, bool)> {
@@ -231,7 +263,10 @@ impl Reader<'_, '_> {
             }
             2 | 4 => {
                 let (algorithm, digest) = match (kind, b.first()?) {
-                    (2, 3) if b.get(1) == Some(&5) && b.len() >= 19 => (b[15], b[16]),
+                    (2, 3) if b.get(1) == Some(&5) && b.len() >= 19 => {
+                        signature_body(b[15], &b[19..])?;
+                        (b[15], b[16])
+                    }
                     (2, 4 | 6) => {
                         let width = if b[0] == 4 { 2 } else { 4 };
                         let mut fields = b.get(4..)?;
@@ -244,9 +279,7 @@ impl Reader<'_, '_> {
                             let size = usize::from(byte(&mut fields)?);
                             take(&mut fields, size)?;
                         }
-                        if fields.is_empty() {
-                            return None;
-                        }
+                        signature_body(b[2], fields)?;
                         (b[2], b[3])
                     }
                     (4, 3 | 6) if b.len() >= 13 => (b[3], b[2]),
@@ -392,35 +425,75 @@ impl Reader<'_, '_> {
         Some(())
     }
 
+    // A v1 stanza ends with a body line shorter than 64 characters.
+    // Match declared shapes only. Keep neither arguments nor body contents.
     fn age(&mut self, b: &[u8]) -> Option<()> {
         self.into
             .missed(self.file.path, "has an encrypted age payload");
-        let rest = b.strip_prefix(b"age-encryption.org/v1\n")?;
-        let mut any = false;
-        for line in rest[..rest.len().min(1 << 20)].split(|&c| c == b'\n') {
+        let header = b.get(..b.len().min(1 << 20))?;
+        let mut lines = header.split_inclusive(|&c| c == b'\n');
+        if lines.next()? != b"age-encryption.org/v1\n" {
+            return None;
+        }
+        let raw = |field: &[u8]| {
+            field
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/".contains(c))
+        };
+        let valid = |field: &[u8], length: usize| field.len() == length && raw(field);
+        let mut count = 0;
+        loop {
             self.step()?;
-            if line.starts_with(b"--- ") {
-                return any.then_some(());
+            let row = lines.next()?.strip_suffix(b"\n")?;
+            if let Some(end) = row.strip_prefix(b"--- ") {
+                return (count != 0 && valid(end, 43)).then_some(());
             }
-            let Some(stanza) = line.strip_prefix(b"-> ") else {
-                continue;
-            };
-            any = true;
-            let typ = stanza.split(|&c| c == b' ').next()?;
-            let algorithm = match typ {
-                b"X25519" => "X25519",
-                b"scrypt" => "scrypt",
-                b"ssh-ed25519" => "Ed25519",
-                b"ssh-rsa" => "RSA",
+            count += 1;
+            if count > 1024 || row.len() > 4096 {
+                return None;
+            }
+            let mut words = row.strip_prefix(b"-> ")?.split(|&c| c == b' ');
+            let id = words.next()?;
+            let mut size = 0;
+            loop {
+                self.step()?;
+                let text = lines.next()?.strip_suffix(b"\n")?;
+                if text.len() > 64 || text.len() % 4 == 1 || !raw(text) {
+                    return None;
+                }
+                size += text.len();
+                if text.len() != 64 {
+                    break;
+                }
+            }
+            let algorithm = match id {
+                b"X25519" if size == 43 && valid(words.next()?, 43) => "X25519",
+                b"scrypt" if size == 43 && valid(words.next()?, 22) => {
+                    let cost = words.next()?;
+                    if cost.is_empty() || !cost.iter().all(u8::is_ascii_digit) {
+                        return None;
+                    }
+                    "scrypt"
+                }
+                b"ssh-ed25519"
+                    if size == 43 && valid(words.next()?, 6) && valid(words.next()?, 43) =>
+                {
+                    "Ed25519"
+                }
+                b"ssh-rsa" if size > 0 && valid(words.next()?, 6) => "RSA",
                 _ => {
-                    self.into
-                        .missed(self.file.path, "has an unknown age recipient type");
+                    self.into.missed(
+                        self.file.path,
+                        "has an unknown or malformed age recipient type",
+                    );
                     continue;
                 }
             };
+            if words.next().is_some() {
+                return None;
+            }
             self.choice(algorithm, None, "age recipient")?;
         }
-        None
     }
 }
 
@@ -437,6 +510,11 @@ fn reader<'a, 'f>(into: &'a mut Cryptography, file: &'a File<'f>, offset: usize)
 pub(super) fn armor(into: &mut Cryptography, file: &File, label: &str, body: &[u8], offset: usize) {
     let mut r = reader(into, file, offset);
     let parsed = (|| {
+        let end = offset + label.len() + 5 + body.len();
+        let footer = format!("-----END {label}-----");
+        if !file.bytes.get(end..)?.starts_with(footer.as_bytes()) {
+            return None;
+        }
         let mut b = body.trim_ascii();
         if label == "AGE ENCRYPTED FILE" {
             return r.age(&base64(b)?);
@@ -453,8 +531,13 @@ pub(super) fn armor(into: &mut Cryptography, file: &File, label: &str, body: &[u
             b = b[n + 1..].trim_ascii_start();
         }
         if let Some(index) = b.windows(2).position(|v| v == b"\n=") {
+            let check = b.get(index + 2..)?;
+            if check.len() != 4 || super::strict_base64_len(check.iter().copied()) != Some(3) {
+                return None;
+            }
             b = &b[..index]
         }
+        super::strict_base64_len(b.iter().copied().filter(|c| !c.is_ascii_whitespace()))?;
         r.packets(&base64(b)?, 0)
     })();
     if parsed.is_none() {
@@ -472,7 +555,7 @@ pub(super) fn armor(into: &mut Cryptography, file: &File, label: &str, body: &[u
 pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
     let b = file.bytes;
     let name = file.name();
-    let is_age = b.starts_with(b"age-encryption.org/v1\n");
+    let is_age = b.starts_with(b"age-encryption.org/");
     let is_box = name.ends_with(".kbx") && b.get(8..12) == Some(b"KBXf");
     let rpm = file.path.contains("!/(signature)/")
         && matches!(
@@ -490,7 +573,12 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> bool {
     if !(is_age || is_box || binary || rpm) {
         return false;
     }
-    if b.len() > MAX_BLOCK || file.budget.spend(b.len()).is_none() {
+    let billable = if is_age {
+        b.len().min(1 << 20)
+    } else {
+        b.len()
+    };
+    if billable > MAX_BLOCK || file.budget.spend(billable).is_none() {
         into.missed(
             file.path,
             "has an age or OpenPGP file over the reader limit",
