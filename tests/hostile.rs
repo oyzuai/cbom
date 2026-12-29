@@ -15612,3 +15612,63 @@ fn system_crypto_policy_reads_only_selected_lists() {
     )]);
     assert!(is_cheap("root.zip", &files).contains("system crypto policy"));
 }
+
+#[test]
+fn beam_source_import_except_filters_by_function_and_arity() {
+    let answer = scan(
+        "digest.exs",
+        br#"
+        import :crypto, except: [mac: 4]
+        hash(:sha256, data)
+        mac(:hmac, :sha384, key, data)
+    "#,
+        Limits::default(),
+    );
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert!(!finds(&answer, "HMAC-SHA-384"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+}
+
+#[test]
+fn beam_source_interpolation_reports_only_relevant_unknowns() {
+    let answer = scan(
+        "digest.exs",
+        br##"msg = "#{:crypto.hash(:sha256, data)}""##,
+        Limits::default(),
+    );
+    assert_ne!(state(&answer), "covered", "{answer}");
+    let other = scan(
+        "strings.exs",
+        br##"
+        title = "hello #{user} :crypto is literal text"
+        _ = value=~pattern
+        text = "\#{:crypto.hash(:md5, data)}"
+    "##,
+        Limits::default(),
+    );
+    assert_eq!(state(&other), "covered", "{other}");
+    assert!(!finds(&other, "MD5"), "{other}");
+}
+
+#[test]
+fn beam_source_literal_sigils_are_not_calls() {
+    let answer = scan(
+        "literal.exs",
+        br##"
+        plain = ~S|:crypto.hash(:md5, data)|
+        paired = ~S{:crypto.hash(:md5, data)}
+        quoted = ~S"#{:crypto.hash(:md5, data)}"
+        :crypto.hash(:sha256, data)
+    "##,
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "MD5"), "{answer}");
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let dynamic = scan(
+        "dynamic.exs",
+        br##"msg = ~s|#{:crypto.hash(:sha256, data)}|"##,
+        Limits::default(),
+    );
+    assert_ne!(state(&dynamic), "covered", "{dynamic}");
+}
