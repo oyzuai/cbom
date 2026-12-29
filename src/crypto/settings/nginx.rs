@@ -187,6 +187,7 @@ fn ssl_name(name: &str) -> (&str, Option<usize>) {
 struct Groups {
     settings: Vec<GroupSetting>,
     depths: [usize; 5],
+    command_depths: [usize; 5],
     inherited: [bool; 5],
     includes: bool,
 }
@@ -194,6 +195,7 @@ struct Groups {
 struct GroupSetting {
     block: usize,
     family: usize,
+    depth: usize,
     command: bool,
     valid: bool,
     name: String,
@@ -219,6 +221,9 @@ impl Groups {
         if base == "include" {
             self.includes |= !own_include(&values.join(" "));
         }
+        if base == "ssl_conf_command" {
+            self.command_depths[family] = self.command_depths[family].max(depth);
+        }
         let (name, values, command) = match (base, values.split_first()) {
             ("ssl_ecdh_curve", _) => (name, values, false),
             ("ssl_conf_command", Some((name, values))) if tls_groups::is_openssl_command(name) => {
@@ -231,6 +236,7 @@ impl Groups {
         self.settings.push(GroupSetting {
             block,
             family,
+            depth,
             command,
             valid: values.len() == 1,
             name: name.clone(),
@@ -255,7 +261,9 @@ impl Groups {
         {
             let (last, earlier) = settings.split_last().expect("nonempty block settings");
             let duplicates = settings.get(1).is_some_and(|setting| !setting.command);
-            let uncertain = self.includes || self.inherited[last.family];
+            let uncertain = self.includes
+                || self.inherited[last.family]
+                || last.command && last.depth < self.command_depths[last.family];
             if duplicates {
                 reader.missed(&last.name, last.line, BROKEN);
             } else if uncertain {

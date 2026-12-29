@@ -345,6 +345,7 @@ fn options(reader: &mut Reader, words: &[String], line: u32, default_used: Optio
     let mut words = words.iter().map(String::as_str);
     let (mut curves, mut ecdhe) = (None, None);
     let (mut tls_bind, mut known_bind) = (false, true);
+    let mut cert_list = false;
     while let Some(word) = words.next() {
         match word {
             "ssl" | "check-ssl" => {
@@ -369,6 +370,7 @@ fn options(reader: &mut Reader, words: &[String], line: u32, default_used: Optio
                 setting(reader, "MinProtocol", word, value, line);
             }
             "crt-list" => {
+                cert_list = true;
                 known_bind = false;
                 words.next();
             }
@@ -390,17 +392,21 @@ fn options(reader: &mut Reader, words: &[String], line: u32, default_used: Optio
         if let Some(used) = default_used {
             *used |= known_bind;
         }
-        if !known_bind {
-            reader.missed("bind", line, "leaves the bind's TLS groups unresolved");
-        }
+    }
+    if uses_default && !known_bind || cert_list && (curves.is_some() || ecdhe.is_some()) {
+        reader.missed("bind", line, "leaves the bind's TLS groups unresolved");
     }
     if let Some(curves) = curves {
         if let Some(ecdhe) = ecdhe {
             tls_groups::group_inventory(reader, ecdhe, "ecdhe", line);
         }
-        setting(reader, "curves", "curves", curves, line);
+        if cert_list {
+            tls_groups::group_inventory(reader, curves, "curves", line);
+        } else {
+            setting(reader, "curves", "curves", curves, line);
+        }
     } else if let Some(ecdhe) = ecdhe {
-        if uses_default {
+        if uses_default || cert_list {
             tls_groups::group_inventory(reader, ecdhe, "ecdhe", line);
         } else {
             setting(reader, "curves", "ecdhe", ecdhe, line);
