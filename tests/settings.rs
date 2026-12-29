@@ -1671,6 +1671,58 @@ fn cloud_tls_cloudfront_groups_are_service_capabilities() {
 }
 
 #[test]
+fn cloud_tls_gateway_policies_use_only_their_own_endpoint() {
+    let domain = |types: &str, policy: &str| {
+        format!("Resources:\n  Api:\n    Type: AWS::ApiGateway::DomainName\n    Properties:\n      SecurityPolicy: {policy}\n      EndpointConfiguration:\n        Types: [{types}]\n")
+    };
+    for (kind, policy, count) in [
+        ("REGIONAL", "TLS_1_2", 15),
+        ("REGIONAL", "TLS_1_0", 21),
+        ("EDGE", "TLS_1_2", 16),
+        ("EDGE", "TLS_1_0", 17),
+    ] {
+        let yaml = domain(kind, policy);
+        let tf = format!("resource \"aws_api_gateway_domain_name\" \"a\" {{\n endpoint_configuration {{\n types = [\"{kind}\"]\n }}\n security_policy = \"{policy}\"\n}}");
+        for (file, text) in [("a.yaml", yaml), ("a.tf", tf)] {
+            let answer = scan(file, &text);
+            let tls = &answer["findings"]["cryptography"][0];
+            assert_eq!(
+                tls["suites"].as_array().map(Vec::len),
+                Some(count),
+                "{answer}"
+            );
+            assert_eq!(
+                tls["versions"].to_string().contains("1.0"),
+                policy == "TLS_1_0"
+            );
+            assert!(unread(&answer).contains("key exchange groups"), "{answer}");
+        }
+    }
+    let private = domain("PRIVATE", "TLS_1_2").replace("::DomainName", "::DomainNameV2");
+    let answer = scan("a.yaml", &private);
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["suites"]
+            .as_array()
+            .map(Vec::len),
+        Some(15),
+        "{answer}"
+    );
+    for text in [
+        domain("EDGE, REGIONAL","TLS_1_2"),
+        domain("EDGE","TLS_1_2").replace("::DomainName","::DomainNameV2"),
+        domain("REGIONAL","TLS_1_2").replace("EndpointConfiguration:","OtherConfiguration:"),
+        domain("!Ref Kind","TLS_1_2"),
+        domain("EDGE","TLS_1_2").replace("::DomainName","::RestApi"),
+        domain("EDGE","TLS_1_2").replace("::DomainName","::Other"),
+        domain("EDGE","TLS_1_2").replace("      EndpointConfiguration:", "  Other:\n    Type: AWS::ApiGateway::DomainName\n    Properties:\n      EndpointConfiguration:"),
+    ] {
+        let answer=scan("a.yaml",&text);
+        assert!(unread(&answer).contains("endpoint type"),"{answer}");
+        assert!(answer["findings"]["cryptography"][0]["suites"].is_null(),"{answer}");
+    }
+}
+
+#[test]
 fn cloud_tls_policy_names() {
     for (file,text,name,suite) in [
         ("a.tf", "resource \"aws_lb_listener\" \"a\" {\n ssl_policy = \"ELBSecurityPolicy-2016-08\"\n}", "ELBSecurityPolicy-2016-08","TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"),

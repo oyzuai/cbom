@@ -665,8 +665,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   resources of a .NET assembly, are not opened. A zip in one is reported.
 - [Cloud TLS policy tables](knowledge/cloud-tls.txt) list provider capabilities
   on the date shown with each policy. AWS Application Load Balancer lists groups per policy.
-  CloudFront lists groups for the service only. API Gateway's endpoint-dependent TLS_1_0 and
-  TLS_1_2 remain unresolved. API Gateway and Azure Application Gateway and
+  CloudFront lists groups for the service only. API Gateway TLS_1_0 and TLS_1_2 use
+  explicit endpoint types in Terraform and CloudFormation. API Gateway and Azure Application Gateway and
   Front Door policies lack group lists. Google Cloud profiles are recognized
   on Terraform SSL policies. Minimum versions and optional key exchanges
   can further restrict what a profile offers. No negotiated suite is inferred.
