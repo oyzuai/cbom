@@ -207,7 +207,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
                 );
             }
             for (from, (raw, _)) in &runtimes {
-                record(into, raw, from, from, choice);
+                record(into, raw, from, from, None);
             }
         }
     }
