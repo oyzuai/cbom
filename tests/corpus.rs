@@ -2295,6 +2295,10 @@ the lists under the table say what is known to go wrong.
          \x20 table entries are reference data for review. Build options,\n\
          \x20 provider selection and distribution backports may change availability. A missing\n\
          \x20 row or empty field means unknown. Availability alone never creates a finding.\n\
+         - Offline Windows SYSTEM and SOFTWARE hives are partial. Only the selected\n\
+         \x20 control set, SCHANNEL protocol and cipher switches, FIPS policy and .NET\n\
+         \x20 SchUseStrongCrypto are considered. No transaction log is replayed. Policy\n\
+         \x20 switches alone cannot identify which algorithm an application will choose.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
          - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,\n\

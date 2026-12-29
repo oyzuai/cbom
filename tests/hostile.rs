@@ -85,6 +85,8 @@ fn merge_rejects_oversized_and_deep_documents() {
 
 mod limit;
 mod made;
+#[path = "hostile/policy.rs"]
+mod policy;
 #[path = "hostile/portable.rs"]
 mod portable;
 
