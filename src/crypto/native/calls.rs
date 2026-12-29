@@ -764,8 +764,8 @@ fn windows_slots<Pe: ImageNtHeaders>(
     let look = 32 + 2 * file.section_table().len();
     while let Ok(Some(descriptor)) = descriptors.next() {
         budget.spend(32)?;
-        let is_loader = text_of_windows(file, descriptor.name.get(object::LittleEndian))
-            .is_some_and(windows_loader_library);
+        let library = text_of_windows(file, descriptor.name.get(object::LittleEndian));
+        let is_loader = library.is_some_and(windows_loader_library);
         let first = descriptor.first_thunk.get(object::LittleEndian);
         let named = descriptor.original_first_thunk.get(object::LittleEndian);
         let names = if named == 0 { first } else { named };
@@ -783,7 +783,13 @@ fn windows_slots<Pe: ImageNtHeaders>(
                     let is_lookup = super::WINDOWS_LOADS
                         .iter()
                         .any(|(loader, ..)| *loader == name);
-                    if let Some(wanted) = wanted.get(name).filter(|_| !is_lookup || is_loader) {
+                    let is_cng = super::cng_selector(name).is_none_or(|(_, dll)| {
+                        library.is_some_and(|library| library.eq_ignore_ascii_case(dll))
+                    });
+                    if let Some(wanted) = wanted
+                        .get(name)
+                        .filter(|_| is_cng && (!is_lookup || is_loader))
+                    {
                         let base = file.relative_address_base();
                         let at = u64::from(first).wrapping_add(index.wrapping_mul(8));
                         slots.insert(base.wrapping_add(at), *wanted);

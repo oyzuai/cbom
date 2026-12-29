@@ -1,7 +1,7 @@
 //! Evidence that survives .NET Native AOT and GraalVM Native Image.
 
 use super::{
-    names::{spelled, WINDOWS_NAMES},
+    names::{spelled, windows, WINDOWS_NAMES},
     Cryptography, Evidence, File, Names, Occurrence,
 };
 use crate::{
@@ -344,7 +344,12 @@ pub(super) fn read(
             file.path,
             "has .NET Native AOT code, whose application calls are not read",
         );
-        if let Err(why) = read_dotnet(dotnet, into, file, object, names, &mut linked) {
+        let found = if object.format() == BinaryFormat::Pe {
+            &mut candidates
+        } else {
+            &mut linked
+        };
+        if let Err(why) = read_dotnet(dotnet, into, file, object, names, found) {
             into.missed(file.path, why);
         }
     }
@@ -391,7 +396,7 @@ fn read_dotnet(
     if object.format() == BinaryFormat::Elf {
         return shims(into, file, names, &dotnet.loaded, found);
     }
-    if !names.bcrypt_open {
+    if names.cng.is_empty() {
         return Ok(());
     }
     let mut bytes = None;
@@ -402,10 +407,18 @@ fn read_dotnet(
     }
     match bytes {
         Some(bytes) => {
-            if !cng_candidates(file, bytes)?.is_empty() {
+            let names = cng_candidates(file, bytes)?;
+            if !names.is_empty() {
                 into.note(
                     file.path,
                     "has Native AOT CNG names without a known provider argument",
+                );
+            }
+            for name in names {
+                found.extend(
+                    windows(name)
+                        .into_iter()
+                        .map(|(algorithm, _)| (algorithm, name.to_owned())),
                 );
             }
             Ok(())
