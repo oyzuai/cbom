@@ -2268,6 +2268,9 @@ the lists under the table say what is known to go wrong.
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
          \x20 not read.\n\
+         - C and C++ calls to `wc_LmsKey_SetParameters` with three literal choices\n\
+         \x20 are matched to 35 wolfSSL names. Other triples and compiled calls to\n\
+         \x20 this selector retain a runtime-choice notice.\n\
          - An algorithm that a program has its own code for, instead of asking a known\n\
          \x20 library for it, is recognised only in native code, by the names of its\n\
          \x20 functions or by its fixed tables. RC4 and X25519 have none.\n\

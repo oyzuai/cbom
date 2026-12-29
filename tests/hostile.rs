@@ -15911,7 +15911,10 @@ fn native_parameter_lms_triples_need_an_exact_header_choice() {
     for file in ["demo.c", "demo.cpp"] {
         let a = read(file, "wc_LmsKey_SetParameters(k, 2, 10, 8);");
         assert!(finds(&a, "L2_H10_W8"), "{a}");
+        let a = read(file, "wc_LmsKey_SetParameters(&keys[i], 2U, 012, 0x8);");
+        assert!(finds(&a, "L2_H10_W8"), "{a}");
         for args in [
+            "k, 2, 010, 8",
             "k, 2, 10, runtime",
             "k, 2, 10, 8 == x",
             "k, 2, 10, 8, 1",
@@ -15920,8 +15923,15 @@ fn native_parameter_lms_triples_need_an_exact_header_choice() {
         ] {
             let a = read(file, &format!("wc_LmsKey_SetParameters({args});"));
             assert!(!finds(&a, "L2_H10_W8") && !finds(&a, "L1_H10_W1"), "{a}");
-            assert!(!unread(&a).is_empty(), "{a}");
+            assert!(
+                unread(&a).contains("chooses an algorithm when it runs"),
+                "{a}"
+            );
         }
+        let a = read(file, "obj.wc_LmsKey_SetParameters(k, 2, 10, 8);");
+        assert!(!finds(&a, "L2_H10_W8"), "{a}");
+        let a = read(file, "wc_LmsKey_SetParameters(k, 4, 10, 8);");
+        assert!(finds(&a, "L4_H10_W8"), "{a}");
         let a = scan(
             file,
             b"void demo(void) { wc_LmsKey_SetParameters(k, 2, 10, 8); }",
