@@ -392,7 +392,8 @@ fn algorithm(name: &'static str) -> Option<Algorithm> {
     Some(Algorithm {
         name,
         primitive: Some(if family == "BIKE" { "kem" } else { "signature" }),
-        family: Some(family),
+        // Only the family identifiers admitted by CycloneDX 1.7.
+        family: matches!(family, "BIKE" | "Falcon" | "LMS" | "XMSS").then_some(family),
         parameter: Some(param),
         mode: None,
         in_signature: false,
@@ -614,4 +615,33 @@ pub(in crate::crypto::native) fn chosen(
         .map(|a| (a, None))
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oqs_parameter_names_and_families_match_the_catalog() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/schemas/cryptography-defs.schema.json"
+        ))
+        .unwrap();
+        let families = schema["definitions"]["algorithmFamiliesEnum"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(OQS.len(), 167);
+        for &(constant, name) in OQS {
+            let family = constant.split_once("_alg_").unwrap().0;
+            let entry = select(family, constant, None).unwrap();
+            assert_eq!(entry.name, name);
+            assert_eq!(select(family, name, None), Some(entry));
+            if let Some(family) = entry.family {
+                assert!(
+                    families.iter().any(|known| known == family),
+                    "{name}: {family}"
+                );
+            }
+        }
+    }
 }
