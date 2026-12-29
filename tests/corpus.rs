@@ -2395,7 +2395,9 @@ the lists under the table say what is known to go wrong.
          \x20 cut into pieces of up to 21 bytes, or written as a text of its own kind.\n\
          - Package checksum inventory covers Debian md5sums, RPM header, payload and file\n\
          \x20 digests, Arch .MTREE and Alpine PAX checksums, plus Linux IMA and EVM attributes.\n\
-         \x20 The reader records the algorithm without verifying the checksum or establishing trust.\n\
+         \x20 IMA type 4 requires a matching digest length. Truncated Tiger and Whirlpool\n\
+         \x20 variants retain their lengths. Streebog is listed as GOST R 34.11-2012-256 or\n\
+         \x20 GOST R 34.11-2012-512. The reader does not verify checksums or establish trust.\n\
          - Times, sums, numbers and names that a file system, an image or a compressed file\n\
          \x20 has of its parts are not files, and nothing says that they weren't read. None\n\
          \x20 is longer than 32 bytes but for the names. A disk with many files has many of\n\
