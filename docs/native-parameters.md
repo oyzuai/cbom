@@ -48,3 +48,32 @@ or infer which runtime choices a key object carries between calls.
 The Linux x86-64 fixture can be regenerated with
 `sh tests/corpus/native-parameters.sh`. Its shared libraries are empty
 link-time stand-ins. No fixture needs to run.
+
+## Explicit names in other languages
+
+These readers inventory the API and the selected name. An older Kyber,
+Dilithium or SPHINCS+ identifier remains a separate finding from its
+successor. The principal reference points for the planted examples are
+
+- [liboqs-python 0.14.0](https://github.com/open-quantum-safe/liboqs-python/tree/0.14.0/oqs),
+  [pqcrypto 0.3.4](https://pypi.org/project/pqcrypto/0.3.4/) and
+  [cryptography 47](https://cryptography.io/en/47.0.0/hazmat/primitives/asymmetric/).
+  The liboqs selectors use the same catalog as C. The pqcrypto module
+  identifies the set at key generation, signature, verification, encryption
+  or decryption calls.
+- [liboqs-node 0.1.0](https://www.npmjs.com/package/liboqs-node/v/0.1.0),
+  [Noble post-quantum](https://github.com/paulmillr/noble-post-quantum/tree/main/src),
+  [Node.js 24 WebCrypto](https://nodejs.org/docs/latest-v24.x/api/webcrypto.html)
+  and [jose 6](https://github.com/panva/jose/tree/v6.1.0).
+  The three named TLS hybrid pairs from RFC 10024 report the pair and
+  its two constituents. Other compositions are outside those mappings.
+- [Ruby OpenSSL PKey](https://ruby-doc.org/3.4.1/exts/openssl/OpenSSL/PKey.html)
+  uses explicit names at key generation. [PHP 8 FFI](https://www.php.net/manual/en/ffi.cdef.php)
+  supports direct chained calls naming a libcrypto library and an OpenSSL
+  3.5 EVP selector. The compiled-code notice remains. Arbitrary FFI handles,
+  dynamic library paths and numeric options are outside this case.
+- [RustCrypto SLH-DSA 0.1](https://docs.rs/slh-dsa/0.1.0/slh_dsa/),
+  [pqcrypto 0.18](https://docs.rs/pqcrypto/0.18.1/pqcrypto/) and
+  [oqs 0.11](https://docs.rs/oqs/0.11.0/oqs/) expose named types and
+  variants. The Rust sample exercises source paths. It makes no claim
+  about stripped binaries or runtime choices.

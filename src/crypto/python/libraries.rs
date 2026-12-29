@@ -18,6 +18,7 @@ pub(super) struct Arg(pub usize, pub &'static str);
 pub(super) enum Means {
     /// Asks for no algorithm.
     Quiet,
+    Oqs(&'static str),
     Is(&'static str),
     /// Stands for all of these at once.
     All(&'static [&'static str]),
@@ -59,6 +60,9 @@ use Means::*;
 /// `@` stands for `cryptography.hazmat.primitives.`, and `$` for the two names
 /// that PyCryptodome has.
 const ROWS: &[(&str, Means)] = &[
+    ("oqs.KeyEncapsulation", Oqs("OQS_KEM")),
+    ("oqs.Signature", Oqs("OQS_SIG")),
+    ("oqs.StatefulSignature", Oqs("OQS_SIG_STFL")),
     // Python's own.
     ("hashlib.new", Hash(Arg(0, "name"), None)),
     ("hashlib.file_digest", Hash(Arg(1, "digest"), None)),
@@ -584,6 +588,7 @@ const ROWS: &[(&str, Means)] = &[
 const OTHERS: &[&str] = &[
     "_blake2",
     "_hashlib",
+    "pqcrypto",
     "_md5",
     "_sha1",
     "_sha2",
@@ -603,7 +608,6 @@ const OTHERS: &[&str] = &[
     "josepy",
     "kyber_py",
     "libnacl",
-    "oqs",
     "pgpy",
     "py_ecc",
     "pyscrypt",
@@ -628,6 +632,94 @@ static TABLE: LazyLock<HashMap<String, Means>> = LazyLock::new(|| {
             }
         } else {
             table.insert((*path).to_owned(), *means);
+        }
+    }
+    // pqcrypto 0.3.x and legacy names from 0.1.x. The module alone
+    // isn't a use. Its methods identify which algorithm was selected.
+    for (module, name) in [
+        ("pqcrypto.kem.mceliece348864", "Classic-McEliece-348864"),
+        ("pqcrypto.kem.mceliece348864f", "Classic-McEliece-348864f"),
+        ("pqcrypto.kem.mceliece460896", "Classic-McEliece-460896"),
+        ("pqcrypto.kem.mceliece460896f", "Classic-McEliece-460896f"),
+        ("pqcrypto.kem.mceliece6688128", "Classic-McEliece-6688128"),
+        ("pqcrypto.kem.mceliece6688128f", "Classic-McEliece-6688128f"),
+        ("pqcrypto.kem.mceliece6960119", "Classic-McEliece-6960119"),
+        ("pqcrypto.kem.mceliece6960119f", "Classic-McEliece-6960119f"),
+        ("pqcrypto.kem.mceliece8192128", "Classic-McEliece-8192128"),
+        ("pqcrypto.kem.mceliece8192128f", "Classic-McEliece-8192128f"),
+        ("pqcrypto.kem.hqc_128", "HQC-128"),
+        ("pqcrypto.kem.hqc_192", "HQC-192"),
+        ("pqcrypto.kem.hqc_256", "HQC-256"),
+        ("pqcrypto.kem.kyber512", "Kyber512"),
+        ("pqcrypto.kem.kyber768", "Kyber768"),
+        ("pqcrypto.kem.kyber1024", "Kyber1024"),
+        ("pqcrypto.kem.ml_kem_512", "ML-KEM-512"),
+        ("pqcrypto.kem.ml_kem_768", "ML-KEM-768"),
+        ("pqcrypto.kem.ml_kem_1024", "ML-KEM-1024"),
+        ("pqcrypto.sign.dilithium2", "Dilithium2"),
+        ("pqcrypto.sign.dilithium3", "Dilithium3"),
+        ("pqcrypto.sign.dilithium5", "Dilithium5"),
+        ("pqcrypto.sign.ml_dsa_44", "ML-DSA-44"),
+        ("pqcrypto.sign.ml_dsa_65", "ML-DSA-65"),
+        ("pqcrypto.sign.ml_dsa_87", "ML-DSA-87"),
+        ("pqcrypto.sign.falcon_512", "Falcon-512"),
+        ("pqcrypto.sign.falcon_1024", "Falcon-1024"),
+        (
+            "pqcrypto.sign.sphincs_sha2_128f_simple",
+            "SPHINCS+-SHA2-128f-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_sha2_128s_simple",
+            "SPHINCS+-SHA2-128s-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_sha2_192f_simple",
+            "SPHINCS+-SHA2-192f-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_sha2_192s_simple",
+            "SPHINCS+-SHA2-192s-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_sha2_256f_simple",
+            "SPHINCS+-SHA2-256f-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_sha2_256s_simple",
+            "SPHINCS+-SHA2-256s-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_shake_128f_simple",
+            "SPHINCS+-SHAKE-128f-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_shake_128s_simple",
+            "SPHINCS+-SHAKE-128s-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_shake_192f_simple",
+            "SPHINCS+-SHAKE-192f-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_shake_192s_simple",
+            "SPHINCS+-SHAKE-192s-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_shake_256f_simple",
+            "SPHINCS+-SHAKE-256f-simple",
+        ),
+        (
+            "pqcrypto.sign.sphincs_shake_256s_simple",
+            "SPHINCS+-SHAKE-256s-simple",
+        ),
+    ] {
+        let calls = if module.starts_with("pqcrypto.kem.") {
+            ["generate_keypair", "encrypt", "decrypt"]
+        } else {
+            ["generate_keypair", "sign", "verify"]
+        };
+        for call in calls {
+            table.insert(format!("{module}.{call}"), Is(name));
         }
     }
     table

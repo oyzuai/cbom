@@ -207,6 +207,12 @@ the lists under the table say what is known to go wrong.
 | C and C++ | Program without cryptography | In part, and it says so | – | – | – | – | – | – | – | – | – |
 | C and C++ | Program with the lines of its source | In part, and it says so | 1 of 1 | 1 of 1 | – | – | – | – | – | – | – |
 | C and C++ | Source of the same program | Yes | 1 of 1 | 2 of 2 | – | – | – | – | – | – | – |
+| Newer algorithms in Python | oqs, pqcrypto and cryptography | Yes | – | – | 2 of 2 | 2 of 2 | – | – | – | – | – |
+| Newer algorithms in JavaScript | liboqs-node and WebCrypto | Yes | – | – | 2 of 2 | 1 of 1 | – | – | – | – | – |
+| Newer algorithms in TypeScript | Noble hybrid and SLH-DSA, jose | Yes | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
+| Newer algorithms in Ruby | OpenSSL key names | Yes | – | – | 1 of 1 | 1 of 1 | – | – | – | – | – |
+| Newer algorithms in PHP | OpenSSL via direct FFI calls | In part, and it says so | – | – | 1 of 1 | – | – | – | – | – | – |
+| Newer algorithms in Rust | RustCrypto, pqcrypto and oqs paths | Yes | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | Newer algorithms in C and C++ | Linux imports of liboqs, wolfSSL and OpenSSL | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | Newer algorithms in C and C++ | Direct calls with library headers | In part, and it says so | – | – | 2 of 2 | 3 of 3 | – | – | – | – | – |
 | System cryptography libraries | Library for Linux with LibTomCrypt | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
@@ -493,7 +499,14 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | --- | --- | --- | --- |
 | C and C++ explicit parameters and hybrid groups | Imports and direct calls, no runtime choices | **Started** | **Started** |
 | Post-quantum and stateful algorithms in Java and Kotlin | Classes and jars | Not yet | **Started** |
-| Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust | See Languages | Not yet | Not yet |
+| Newer algorithms in Python | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in JavaScript | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in TypeScript | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in Ruby | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in PHP | Direct calls with named parameters | **Started** | **Started** |
+| Newer algorithms in Rust | Source paths | Not yet | **Started** |
+| Post-quantum, stateful and hybrid calls in Go | See Languages | Not yet | Not yet |
+| Post-quantum, stateful and hybrid calls in C# | See Languages | Not yet | Not yet |
 
 ### Packages and apps
 

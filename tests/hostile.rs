@@ -15054,3 +15054,33 @@ fn inventory_tables_treat_paths_as_text() {
         assert!(!md.contains(word), "{md}");
     }
 }
+
+#[test]
+fn newer_parameters_need_a_known_set() {
+    for (file, code) in [
+        ("unknown.py", "import oqs\noqs.Signature('ML-DSA-999')"),
+        (
+            "unknown.js",
+            "const { Signature }=require('liboqs-node'); new Signature('ML-DSA-999');",
+        ),
+        (
+            "unknown.rb",
+            "require 'openssl'\nOpenSSL::PKey.generate_key('SLH-DSA-SHA2-999s')",
+        ),
+        (
+            "unknown.rs",
+            "fn f() { oqs::sig::Sig::new(oqs::sig::Algorithm::MlDsa999); }",
+        ),
+    ] {
+        let a = scan(file, code.as_bytes(), Limits::default());
+        assert_eq!(state(&a), "partial", "{file} {a}");
+        assert!(
+            !finds(&a, "ML-DSA-999") && !finds(&a, "SLH-DSA-SHA2-999s"),
+            "{a}"
+        );
+    }
+    let a=scan("project.php",b"<?php FFI::cdef('void *EVP_SIGNATURE_fetch();', 'libproject.so')->EVP_SIGNATURE_fetch(null, 'ML-DSA-87', null);",Limits::default());
+    assert!(!finds(&a, "ML-DSA-87"), "{a}");
+    let a=scan("incompatible.php",b"<?php FFI::cdef('void *EVP_KEM_fetch();', 'libcrypto.so.3')->EVP_KEM_fetch(null, 'ML-DSA-87', null);",Limits::default());
+    assert!(!finds(&a, "ML-DSA-87"), "{a}");
+}

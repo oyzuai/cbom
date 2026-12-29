@@ -28,6 +28,16 @@ use super::{
 };
 use crate::{contains, mark, shortened, turned};
 use calls::{Argument, Arguments, Code};
+pub(super) fn oqs_parameter(family: &str, text: &str) -> Option<Algorithm> {
+    if text.starts_with("OQS_") {
+        return None;
+    }
+    names::parameters::chosen(family, text, None)
+        .into_iter()
+        .next()
+        .map(|(a, _)| a)
+}
+
 pub(super) use names::{function, By, Meaning, LATER};
 use names::{implementation, runs_on, spelled, windows, Known};
 use object::{

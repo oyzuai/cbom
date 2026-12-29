@@ -1325,6 +1325,28 @@ impl Asker<'_, '_> {
                     self.missed(CHOSEN);
                 }
             }
+            Means::Oqs(family) => {
+                let Some(terms) = self.arg(call, Arg(0, "alg_name")) else {
+                    self.missed(CHOSEN);
+                    return;
+                };
+                if terms.is_empty() {
+                    self.missed(CHOSEN);
+                }
+                for &term in terms.iter() {
+                    let known = match term {
+                        Term::Text(text) => crate::crypto::native::oqs_parameter(
+                            family,
+                            self.program.names.text(text),
+                        ),
+                        _ => None,
+                    };
+                    match known {
+                        Some(algorithm) => self.found(algorithm, None, path, own),
+                        None => self.missed(CHOSEN),
+                    }
+                }
+            }
             Means::Jose(arg, default) => self.jose(path, call, arg, default),
             Means::Header => self.header(path, call),
             Means::Schemes(arg) => self.schemes(path, call, arg),

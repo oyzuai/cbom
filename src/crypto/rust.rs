@@ -1083,7 +1083,7 @@ fn says_more(one: &Algorithm, other: &Algorithm) -> bool {
                         && one.parameter == other.parameter
                 }
                 "HMAC" => one.name.starts_with("HMAC-"),
-                "ML-DSA" | "ML-KEM" => one.name.starts_with(other.name),
+                "ML-DSA" | "ML-KEM" | "SLH-DSA" => one.name.starts_with(other.name),
                 "Poly1305" => one.name.ends_with("-Poly1305"),
                 "RSA" => !known && one.name.starts_with("RSA"),
                 "BLAKE2" => one.family == Some("BLAKE2"),
