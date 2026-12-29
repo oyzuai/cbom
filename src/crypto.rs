@@ -956,6 +956,7 @@ enum Kind {
     /// Dart that is only compiled in part.
     Dart,
     Beam,
+    BeamSource,
     Go,
     GoSource,
     Java,
@@ -1661,6 +1662,7 @@ impl Cryptography {
             }
             Kind::Dart => dart::unfinished(self, file)?,
             Kind::Beam => beam::read(self, file)?,
+            Kind::BeamSource => beam::source::read(self, file)?,
             Kind::Unknown => material::binary(self, file)?,
             Kind::Other(what) => return Err(what.into()),
             Kind::Launcher { packed: true } => {}
@@ -2130,7 +2132,7 @@ fn kind(file: &File) -> Kind {
         return Kind::Beam;
     }
     if matches!(extension, "ex" | "exs" | "erl" | "hrl") {
-        return Kind::Other("Elixir or Erlang source code is not read yet");
+        return Kind::BeamSource;
     }
     if matches!(extension, "app" | "rel")
         && beam::release_manifest(extension, bytes)

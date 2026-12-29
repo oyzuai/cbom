@@ -457,6 +457,7 @@ pub(super) struct Site<'a, 'f, 'i> {
     pub file: &'f File<'f>,
     pub caller: &'i str,
     pub line: Line<'a>,
+    pub source: bool,
 }
 
 impl Site<'_, '_, '_> {
@@ -477,7 +478,11 @@ impl Site<'_, '_, '_> {
             )
             .ok_or(SPENT)?;
         Ok(Occurrence {
-            evidence: Evidence::OwnCall,
+            evidence: if self.source {
+                Evidence::Source
+            } else {
+                Evidence::OwnCall
+            },
             location: self.file.path.to_owned(),
             line: self.line.number,
             symbol: format!(
@@ -486,7 +491,7 @@ impl Site<'_, '_, '_> {
                 name(target.function),
                 target.arity
             ),
-            caller: Some(name(self.caller)),
+            caller: (!self.caller.is_empty()).then(|| name(self.caller)),
             source: self.line.source.map(name),
         })
     }

@@ -33,6 +33,7 @@
     "name": "beam",
     "runs": 2000,
     "reads": ["crypto/beam"],
+    "source": ["a.ex","a.exs","a.erl","a.hrl"],
     "names": ["a.beam", "a.ez", "a.tar", "a.app", "a.rel", "a.boot", "a"],
     "seeds": ["tests/corpus/built/*.beam", "tests/corpus/built/cbom_planted.ez",
       "tests/corpus/built/cbom_planted-hex.tar"],
