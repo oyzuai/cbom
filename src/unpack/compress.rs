@@ -11,6 +11,7 @@ pub enum Kind {
     Gzip,
     Zstandard,
     Xz,
+    Lzip,
     Lzma,
     Bzip2,
     Lz4,
@@ -29,6 +30,7 @@ const PART: usize = 64;
 pub fn kind(head: &[u8]) -> Option<Kind> {
     Some(match head {
         [0x1f, 0x8b, ..] => Kind::Gzip,
+        [b'L', b'Z', b'I', b'P', ..] => Kind::Lzip,
         [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Kind::Xz,
         // The size of a block, and the mark of the first one or of the end.
         [b'B', b'Z', b'h', b'1'..=b'9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, ..]
@@ -79,6 +81,12 @@ pub fn needs(kind: Kind, head: &[u8]) -> u64 {
             Kind::Pbzx => 2 * MAX_CHUNK + CHUNK_DICTIONARY,
             Kind::Lzma => head.get(1..5).map_or(u64::MAX >> 1, |size| {
                 u32::from_le_bytes([size[0], size[1], size[2], size[3]]).into()
+            }),
+            // The low five bits give a power of two. The high three say how
+            // many sixteenths of it to leave out. The decoder checks the range.
+            Kind::Lzip => head.get(5).map_or(0, |size| {
+                let base = 1_u64 << (size & 31);
+                base - (base >> 4) * u64::from(size >> 5)
             }),
             Kind::Xz => xz_dictionary(head).unwrap_or(64 << 20),
         }
@@ -271,6 +279,42 @@ impl<R: Read> Stream<R> for lzma_rust2::LzmaReader<Input<R>> {
         let (mut input, unread) = self.into_parts();
         input.give_back(unread);
         input
+    }
+}
+
+/// One member at a time, so the next dictionary is checked before it is allocated.
+struct Lzip<R> {
+    input: Input<R>,
+    decoder: lzma_rust2::LzipStream,
+}
+
+impl<R: Read> Read for Lzip<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        use lzma_rust2::Action;
+        while !self.decoder.is_finished() && !into.is_empty() {
+            let bytes = self.input.fill_buf()?;
+            let action = if bytes.is_empty() {
+                Action::Finish
+            } else {
+                Action::Run
+            };
+            let part = self.decoder.process(bytes, into, action)?;
+            self.input.consume(part.bytes_consumed);
+            if part.bytes_produced > 0 {
+                return Ok(part.bytes_produced);
+            }
+            if part.bytes_consumed == 0 && !self.decoder.is_finished() {
+                return Err(damaged());
+            }
+        }
+        Ok(0)
+    }
+}
+
+impl<R: Read> Stream<R> for Lzip<R> {
+    fn rest(mut self: Box<Self>) -> Input<R> {
+        self.input.give_back(self.decoder.unused_input().to_vec());
+        self.input
     }
 }
 
@@ -653,6 +697,10 @@ impl<'a, R: Read + 'a> Streams<'a, R> {
                 let decoder = ruzstd::decoding::StreamingDecoder::new(input);
                 Box::new(decoder.map_err(|_| damaged())?)
             }
+            Kind::Lzip => Box::new(Lzip {
+                input,
+                decoder: lzma_rust2::LzipStream::new_mem_limit(false, kib),
+            }),
             Kind::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, false, kib)),
             Kind::Lzma => {
                 let reader = lzma_rust2::LzmaReader::new_mem_limit(input, kib, None);

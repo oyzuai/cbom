@@ -675,8 +675,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   own (#60).
 - Archives are opened down to 8 levels, and a program with an archive behind it counts
   as two of them (#79). What is further down is named as not read.
-- Not opened, and named as not read: files packed with lzip (#33), a large 7z inside
-  of another archive, as in Chrome's installer for Windows (#103), and what comes
+- Not opened, and named as not read: a large 7z inside another archive, as in
+  Chrome's installer for Windows (#103), and what comes
   behind a damaged folder of a 7z (#90).
 - Dart programs for macOS that an older Dart made are read without the library behind
   them (#94).

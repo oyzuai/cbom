@@ -6,7 +6,7 @@ mod made;
 #[allow(dead_code)]
 mod packs;
 
-use lzma_rust2::{LzmaOptions, LzmaWriter, XzOptions, XzWriter};
+use lzma_rust2::{LzipOptions, LzipWriter, LzmaOptions, LzmaWriter, XzOptions, XzWriter};
 use made::{entry, frame, gzip, md5, END};
 use oyzu_cbom::{
     crypto::Cryptography,
@@ -18,6 +18,12 @@ use packs::{
 use std::io::{Cursor, Read, Write};
 
 type Pack = fn(&[u8]) -> Vec<u8>;
+
+fn lzip(bytes: &[u8]) -> Vec<u8> {
+    let mut out = LzipWriter::new(Vec::new(), LzipOptions::with_preset(1));
+    out.write_all(bytes).unwrap();
+    out.finish().unwrap()
+}
 
 fn xz(bytes: &[u8]) -> Vec<u8> {
     let mut out = XzWriter::new(Vec::new(), XzOptions::with_preset(1)).unwrap();
@@ -190,7 +196,8 @@ fn whatever_it_is_compressed_with_it_is_read_to_its_end() {
         entry("c.txt", b'0', b"hello"),
         tar(&[("A.class", &md5()[..])]),
     );
-    let packs: [Pack; 7] = [
+    let packs: [Pack; 8] = [
+        lzip,
         xz,
         bzip2,
         lzma,
@@ -395,12 +402,7 @@ fn an_empty_block_does_not_end_a_file() {
 
 #[test]
 fn what_cannot_be_unpacked_is_named() {
-    for start in [
-        &b"\x1f\x9d\x90"[..],
-        b"LZIP\x01",
-        b"\x89LZO\0\r\n\x1a\n",
-        b"ADBd",
-    ] {
+    for start in [&b"\x1f\x9d\x90"[..], b"\x89LZO\0\r\n\x1a\n", b"ADBd"] {
         let bytes = [start, &[7; 600]].concat();
         is_reported("a", &bytes, "is not read yet");
     }
@@ -413,6 +415,11 @@ fn what_cannot_be_unpacked_is_named() {
     sum.update(&large[12..20]);
     large[20..24].copy_from_slice(&sum.sum().to_le_bytes());
     is_reported("a.xz", &large, "more memory");
+    let mut large = lzip(b"hello");
+    large[5] = 29;
+    is_reported("a.lz", &large, "more memory");
+    is_reported("a.lz", &[lzip(b"hello"), large].concat(), "more memory");
+    is_reported("a.lz", b"LZIP\x01", "damaged");
 }
 
 /// A link is only as good as what it leads to.
@@ -711,6 +718,11 @@ fn small_files_cannot_ask_for_much() {
     is_cheap("empty.xz", &xz(b"").repeat(50_000));
 }
 
+#[test]
+fn many_empty_lzip_members_end_somewhere() {
+    is_cheap("empty.lz", &lzip(b"").repeat(50_000));
+}
+
 /// Two names that aren't text can look the same.
 #[test]
 fn links_to_what_is_no_text_lead_out() {
@@ -783,6 +795,7 @@ fn small_packages_cannot_ask_for_much() {
     for (name, pack) in [
         ("gz", made::gzip as Pack),
         ("xz", xz),
+        ("lz", lzip),
         ("lzma", lzma),
         ("lz4", |_| lz4(&[])),
     ] {

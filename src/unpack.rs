@@ -181,11 +181,10 @@ pub fn damaged() -> io::Error {
 pub fn unknown(head: &[u8]) -> Option<&'static str> {
     const PACKED: &str = "is compressed in a way that is not read yet";
     const KNOWN: [(&[u8], &str); 14] = [
-        // compress, pack, lzop, lzip and lrzip.
+        // compress, pack, lzop and lrzip.
         (b"\x1f\x9d", PACKED),
         (b"\x1f\x1e", PACKED),
         (b"\x89LZO\0\r\n\x1a\n", PACKED),
-        (b"LZIP", PACKED),
         (b"LRZI", PACKED),
         // LZFSE, and archives of Apple with it.
         (b"bvx2", PACKED),
