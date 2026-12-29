@@ -559,35 +559,14 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
     if file.name().ends_with(".csproj") && into.keep(folder.len()) {
         into.dotnet.projects.insert(folder.to_owned());
     }
-    for (at, start) in text.match_indices("<Using ") {
-        let rest = &text[at + start.len()..];
-        let rest = rest.split('>').next().unwrap_or_default();
-        if rest.len() > 1 << 10 || !into.keep(folder.len() + 64) {
-            continue;
+    if text
+        .as_bytes()
+        .windows(6)
+        .any(|part| part.eq_ignore_ascii_case(b"<Using"))
+    {
+        if let Err(reason) = project_usings(into, file, folder, text) {
+            into.missed(file.path, reason);
         }
-        let value = |name: &str| {
-            let at = rest.find(&format!("{name}=\""))? + name.len() + 2;
-            rest[at..].split('"').next()
-        };
-        let Some(path) = value("Include") else {
-            continue;
-        };
-        let words = &mut into.dotnet.words;
-        let written = Written {
-            path: path
-                .split('.')
-                .map(|part| words.number(part.trim()))
-                .collect(),
-            ..Written::default()
-        };
-        let using = match value("Alias") {
-            Some(alias) => Using::Alias(words.number(alias), written),
-            None if value("Static").is_some_and(|is| is.eq_ignore_ascii_case("true")) => {
-                Using::Static(written)
-            }
-            None => Using::Space(written),
-        };
-        into.dotnet.globals.push((folder.to_owned(), using));
     }
     // What it only refers to is said by the code that uses it.
     const REFERS: &[&str] = &[
@@ -601,6 +580,134 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
             let refers = REFERS.iter().any(|start| line.starts_with(start));
             refers && line.matches('<').count() == 1 || settings::word(line.as_bytes()).is_none()
         })
+}
+
+fn project_usings(
+    into: &mut Cryptography,
+    file: &File,
+    folder: &str,
+    text: &str,
+) -> Result<(), &'static str> {
+    use settings::xml::{Event, Xml};
+
+    struct Item {
+        path: String,
+        alias: String,
+        static_value: String,
+        conditional: bool,
+    }
+
+    const UNREAD: &str = "has C# project imports that could not be read";
+    file.budget
+        .spend(text.len().saturating_mul(2))
+        .ok_or(SPENT)?;
+    let mut elements = Vec::new();
+    let mut item: Option<(usize, Item)> = None;
+    for event in Xml::new(text) {
+        file.budget.spend(16).ok_or(SPENT)?;
+        match event.map_err(|_| UNREAD)? {
+            Event::Open {
+                name, attributes, ..
+            } => {
+                if elements.len() >= 64 {
+                    return Err(SPENT);
+                }
+                let value = |key: &str| {
+                    attributes
+                        .iter()
+                        .find(|attr| attr.name.eq_ignore_ascii_case(key))
+                };
+                let conditional = value("Condition").is_some()
+                    || name.eq_ignore_ascii_case("Choose")
+                    || elements.last().is_some_and(|&(_, conditional)| conditional);
+                elements.push((name, conditional));
+                if name.eq_ignore_ascii_case("Using") {
+                    if item.is_some() {
+                        return Err(UNREAD);
+                    }
+                    if let Some(include) = value("Include") {
+                        let metadata =
+                            |key| value(key).map_or_else(String::new, |attr| attr.value.clone());
+                        item = Some((
+                            elements.len(),
+                            Item {
+                                path: include.value.clone(),
+                                alias: metadata("Alias"),
+                                static_value: metadata("Static"),
+                                conditional,
+                            },
+                        ));
+                    }
+                } else if let Some((depth, import)) = &mut item {
+                    if elements.len() == *depth + 1
+                        && (name.eq_ignore_ascii_case("Alias")
+                            || name.eq_ignore_ascii_case("Static"))
+                    {
+                        import.conditional |= conditional;
+                    }
+                }
+            }
+            Event::Text(text, _) => {
+                if let Some((depth, import)) = &mut item {
+                    if let Some(&(tag, _)) = elements
+                        .get(*depth)
+                        .filter(|_| elements.len() == *depth + 1)
+                    {
+                        if tag.eq_ignore_ascii_case("Alias") {
+                            import.alias = text.trim().to_owned();
+                        } else if tag.eq_ignore_ascii_case("Static") {
+                            import.static_value = text.trim().to_owned();
+                        }
+                    }
+                }
+            }
+            Event::Close => {
+                if item
+                    .as_ref()
+                    .is_some_and(|(depth, _)| *depth == elements.len())
+                {
+                    let (_, import) = item.take().expect("the import is closing");
+                    let path = import.path.trim();
+                    if import.conditional {
+                        if libraries::known(path)
+                            || libraries::unlisted(path)
+                            || path.split('.').any(Words::tells)
+                        {
+                            into.missed(
+                                file.path,
+                                "has C# project imports whose conditions are not evaluated",
+                            );
+                        }
+                    } else if path.len() + import.alias.len() + import.static_value.len() > 1 << 10
+                    {
+                        return Err(UNREAD);
+                    } else {
+                        if !into.keep(folder.len() + 64) {
+                            return Err(MORE_PLACES);
+                        }
+                        let words = &mut into.dotnet.words;
+                        let written = Written {
+                            path: path
+                                .split('.')
+                                .map(|part| words.number(part.trim()))
+                                .collect(),
+                            ..Written::default()
+                        };
+                        let using = if !import.alias.is_empty() {
+                            Using::Alias(words.number(import.alias.trim()), written)
+                        } else if import.static_value.trim().eq_ignore_ascii_case("true") {
+                            Using::Static(written)
+                        } else {
+                            Using::Space(written)
+                        };
+                        into.dotnet.globals.push((folder.to_owned(), using));
+                    }
+                }
+                elements.pop();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A namespace or type, by its number.
