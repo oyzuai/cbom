@@ -14,6 +14,18 @@ class Interfaces(unittest.TestCase):
         self.assertEqual(api.native(["crypto_scalarmult_ed25519", "crypto_box_seedbytes"]),
                          {"crypto_scalarmult_ed25519": "unknown", "crypto_box_seedbytes": "nothing"})
 
+    def test_unread_native_cases_stay_unknown(self):
+        rows = api.native(["SSL_CTX_set_cipher_list", "SSL_set_ciphersuites", "SSL_new"])
+        self.assertEqual(rows, {"SSL_CTX_set_cipher_list": "unknown",
+                                "SSL_set_ciphersuites": "unknown", "SSL_new": "known"})
+
+    def test_declaration_limits(self):
+        for sample in ({"a": None}, {"a": " "}, {"bad\nname": "SHA-256"}):
+            with self.assertRaises(ValueError):
+                api.measured(sample, [])
+        with self.assertRaises(ValueError):
+            api.counts("| x | X | 1 | 1 | 1 | 0 | 0 | 100.00% |\n| broken |")
+
     def test_exact_comparison(self):
         old = {"a": (10001, 20003)}
         api.guard(old, old)
