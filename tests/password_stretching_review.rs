@@ -42,6 +42,35 @@ fn reasons(answer: &Value) -> String {
 }
 
 #[test]
+fn overflowing_spring_work_is_left_open_in_java_and_kotlin() {
+    let import = "import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder";
+    for (expression, expected) in [
+        ("0x7fffffff + 1", json!("chosen when it runs")),
+        ("1_000_000_000 * 3", json!("chosen when it runs")),
+        ("100_000 + 2", json!(100002)),
+        ("50_001 * 2", json!(100002)),
+    ] {
+        let java = format!(
+            "{import}; class Encoders {{ Object make() {{ return new Pbkdf2PasswordEncoder(\"x\", 16, {expression}, 256); }} }}"
+        );
+        let kotlin =
+            format!("{import}\nfun make() = Pbkdf2PasswordEncoder(\"x\", 16, {expression}, 256)\n");
+        for (file, source) in [("Encoders.java", java), ("Encoders.kt", kotlin)] {
+            let answer = scan(file, source.as_bytes(), true);
+            let iterations: Vec<_> = work(&answer, "PBKDF2", "iterations")
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect();
+            assert_eq!(
+                iterations,
+                [expected.clone()],
+                "{file}: {expression}: {answer}"
+            );
+        }
+    }
+}
+
+#[test]
 fn spring_legacy_overloads_and_mutable_prfs_are_read_in_source_and_classes() {
     let java = br"
 import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder;
