@@ -857,8 +857,7 @@ impl Reader<'_, '_> {
         if !value.contains("://") {
             return;
         }
-        // Kafka has several.
-        let mut addresses = value.split(',');
+        let mut addresses = addresses(value);
         if addresses
             .by_ref()
             .take(MAX_ADDRESSES)
@@ -1692,7 +1691,16 @@ const SECURE: &[&str] = &[
 ];
 
 fn has_tls_address(value: &str) -> bool {
-    is_secure_address(value) || value.contains("://") && tls_parameters(value).next().is_some()
+    value.contains("://")
+        && (addresses(value).any(is_secure_address) || tls_parameters(value).next().is_some())
+}
+
+fn addresses(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .trim_start()
+        .strip_prefix("failover:(")
+        .unwrap_or(value)
+        .split(',')
 }
 
 fn is_secure_address(value: &str) -> bool {
