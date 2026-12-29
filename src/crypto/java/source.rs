@@ -4682,15 +4682,19 @@ impl<'a> Follower<'a> {
                     match receiver {
                         Node::Call(made) => {
                             let creation = &unit.calls[made as usize];
-                            if creation.made.is_none()
-                                && !matches!(
-                                    self.target(program, &self.known[file], file, made),
-                                    Target::Outside(owner)
-                                        if password::encoder(program.name(owner)) == Some(password::Encoder::Pbkdf2)
-                                            && password::pbkdf2_preset(program.name(self.own_name(program, file, made, owner))).is_some()
-                                )
-                            {
-                                return None;
+                            if creation.made.is_none() {
+                                let Target::Outside(owner) =
+                                    self.target(program, &self.known[file], file, made)
+                                else {
+                                    return None;
+                                };
+                                let name = self.own_name(program, file, made, owner);
+                                if password::encoder(program.name(owner))
+                                    != Some(password::Encoder::Pbkdf2)
+                                    || password::pbkdf2_preset(program.name(name)).is_none()
+                                {
+                                    return None;
+                                }
                             }
                             setters.calls.insert(made);
                         }
