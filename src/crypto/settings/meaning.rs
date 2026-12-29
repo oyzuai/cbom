@@ -695,6 +695,7 @@ impl Reader<'_, '_> {
         }
         let one = One {
             low: &low,
+            path: &path(setting.shown),
             value,
             tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
             is_any: mode != SettingMode::Known,
@@ -720,6 +721,7 @@ impl Reader<'_, '_> {
                 || one.is_version()
                 || chooses(setting.name)
                 || names_any(setting.name)
+                || is_secure_address(value)
                 || word_or_group(value.as_bytes()).is_some()
             {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
@@ -737,7 +739,7 @@ impl Reader<'_, '_> {
         } else {
             let value = self.options(setting, value);
             self.address(setting, &value);
-            if java::setting(self, setting, &path(setting.shown), &value) {
+            if java::setting(self, setting, one.path, &value) {
                 return;
             }
             value
@@ -845,15 +847,14 @@ impl Reader<'_, '_> {
             return;
         }
         // Kafka has several.
-        let is_secure = |one: &str| {
-            let scheme = one.trim_start().split_once("://");
-            let scheme = scheme.map(|(scheme, _)| scheme.to_ascii_lowercase());
-            scheme.is_some_and(|scheme| SECURE.contains(&&*scheme))
-        };
         let mut addresses = value.split(',');
-        if addresses.by_ref().take(MAX_ADDRESSES).any(is_secure) {
+        if addresses
+            .by_ref()
+            .take(MAX_ADDRESSES)
+            .any(is_secure_address)
+        {
             self.tls(shown, line);
-        } else if addresses.any(is_secure) {
+        } else if addresses.any(is_secure_address) {
             self.missed(shown, line, TOO_MUCH);
         }
         if value.starts_with("http") {
@@ -1353,6 +1354,7 @@ impl Reader<'_, '_> {
 struct One<'a, 's> {
     /// The setting's name in small letters and digits alone.
     low: &'a str,
+    path: &'a str,
     value: &'a str,
     tls: bool,
     /// The program that reads it isn't known.
@@ -1394,7 +1396,8 @@ impl One<'_, '_> {
                 "tlsgroups",
                 "sslgroups",
                 "tlsnamedgroups",
-            ]) || self.tls && (low.ends_with("curves") || low == "groups")
+            ]) || self.path.ends_with("tlsnamedgroups")
+                || self.tls && (low.ends_with("curves") || low == "groups")
             {
                 TlsList::Groups
             } else if ends(&["signaturealgorithms", "sigalgs"]) {
@@ -1661,6 +1664,18 @@ const MAX_ADDRESSES: usize = 100;
 const SECURE: &[&str] = &[
     "amqps", "imaps", "ldaps", "mqtts", "pop3s", "rediss", "sasl_ssl", "smtps", "ssl", "tls",
 ];
+
+fn is_secure_address(value: &str) -> bool {
+    let value = value.trim_start().as_bytes();
+    SECURE.iter().any(|scheme| {
+        value
+            .split_at_checked(scheme.len())
+            .is_some_and(|(prefix, rest)| {
+                prefix.eq_ignore_ascii_case(scheme.as_bytes()) && rest.starts_with(b"://")
+            })
+    })
+}
+
 /// What addresses of databases say of TLS.
 const PARAMETERS: &[&str] = &[
     "enabledtlsprotocols",
