@@ -2304,6 +2304,10 @@ the lists under the table say what is known to go wrong.
          \x20 switches alone cannot identify which algorithm an application will choose.\n\
          - A name that others give to a public method of a Java or Python library is not\n\
          \x20 known, and only the names that are given inside the artifact are listed.\n\
+         - Scala 2.13 and 3 source and sbt scripts follow direct Java factories,\n\
+         \x20 named constructors, simple val bindings and one known substitution.\n\
+         \x20 Unresolved interpolations, macros, implicit calls and structural dispatch\n\
+         \x20 can leave choices open. No build definition is executed.\n\
          - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,\n\
          \x20 named constructors and selected string, URL and TLS operations. Dynamic\n\
          \x20 calls, slashy strings and unresolved interpolations can leave a choice open.\n\

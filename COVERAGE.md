@@ -465,7 +465,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Go | Programs, source ZIPs, TLS defaults from build information | **Started** | **Started** |
 | Java | Classes, jar, war, ear, source ZIPs | **Started** | **Started** |
 | Kotlin | The same as Java's | **Started** | **Started** |
-| Scala | Jars with JVM classes | **Started** | Not yet |
+| Scala | Jars with JVM classes | **Started** | **Started** |
 | Groovy | Jars with JVM classes, including the two call-site formats | **Started** | **Started** |
 | Clojure | Jars with ahead-of-time JVM classes | **Started** | Not yet |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
@@ -731,6 +731,10 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   switches alone cannot identify which algorithm an application will choose.
 - A name that others give to a public method of a Java or Python library is not
   known, and only the names that are given inside the artifact are listed.
+- Scala 2.13 and 3 source and sbt scripts follow direct Java factories,
+  named constructors, simple val bindings and one known substitution.
+  Unresolved interpolations, macros, implicit calls and structural dispatch
+  can leave choices open. No build definition is executed.
 - Groovy source, build.gradle and Jenkinsfile follow direct Java factories,
   named constructors and selected string, URL and TLS operations. Dynamic
   calls, slashy strings and unresolved interpolations can leave a choice open.

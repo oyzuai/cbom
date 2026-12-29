@@ -136,6 +136,17 @@ parameters, fields and what methods give back work alike in both.
 
 Kotlin has its own parser that gives the same `Unit` and shares the rest.
 
+## How Scala source is read
+
+The checkout reader follows direct Java calls in Scala 2.13 and 3 source
+(`.scala` and `.sc`) and in `.sbt` build definitions. It recognizes explicit
+imports, renames, wildcard imports and qualified class names. One recent
+literal `val` can supply a name or a single substitution such as `s"SHA-$bits"`.
+New braces and later method definitions clear that binding. It does not run
+sbt, expand macros or infer implicit conversions. Unresolved factory choices
+leave a partial result. A class file's `SourceFile` basename can join an object
+such as `S$` back to `sget.scala`.
+
 ## How Groovy source is read
 
 The checkout reader recognizes `.groovy`, `.gvy`, `.gy`, `.gsh`, `.gradle` and

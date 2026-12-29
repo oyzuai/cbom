@@ -20,6 +20,8 @@ mod program;
 #[cfg(test)]
 mod reachability_trial;
 pub(super) mod runtime;
+pub(super) mod scala;
+mod script;
 mod source;
 
 pub(super) use source::read as source;

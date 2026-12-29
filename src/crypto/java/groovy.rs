@@ -17,101 +17,7 @@ pub(in crate::crypto) fn matches(name: &str) -> bool {
             .any(|end| name.ends_with(end))
 }
 
-#[derive(Clone, Copy)]
-struct Token<'a> {
-    text: &'a str,
-    line: u32,
-}
-
-fn tokens<'a>(source: &'a str, file: &File) -> Result<Vec<Token<'a>>, &'static str> {
-    if source.len() > 4 << 20 {
-        return Err(LIMIT);
-    }
-    file.budget.spend(source.len()).ok_or(SPENT)?;
-    let mut rest = source;
-    let mut line = 1;
-    let mut out = Vec::new();
-    let mut stack = Vec::new();
-    while !rest.is_empty() {
-        let start = rest;
-        let first = rest.as_bytes()[0];
-        let mut keep = true;
-        let len = match first {
-            b if b.is_ascii_whitespace() => {
-                keep = false;
-                1
-            }
-            b'/' if rest.starts_with("//") => {
-                keep = false;
-                rest.find('\n').unwrap_or(rest.len())
-            }
-            b'#' if rest.starts_with("#!") => {
-                keep = false;
-                rest.find('\n').unwrap_or(rest.len())
-            }
-            b'/' if rest.starts_with("/*") => {
-                keep = false;
-                rest[2..].find("*/").ok_or(OPEN)? + 4
-            }
-            // Slashy strings can contain whole programs. Do not scan their contents as code.
-            b'/' => return Err(OPEN),
-            b'\'' | b'"' => {
-                let width = if rest.as_bytes().starts_with(&[first; 3]) {
-                    3
-                } else {
-                    1
-                };
-                let mut i = width;
-                loop {
-                    let next = *rest.as_bytes().get(i).ok_or(OPEN)?;
-                    if rest.as_bytes()[i..].starts_with(&rest.as_bytes()[..width]) {
-                        break i + width;
-                    }
-                    if width == 1 && next == b'\n' {
-                        return Err(OPEN);
-                    }
-                    i += if next == b'\\' { 2 } else { 1 };
-                }
-            }
-            b'(' | b'[' | b'{' => {
-                if stack.len() >= 96 {
-                    return Err(LIMIT);
-                }
-                stack.push(first);
-                1
-            }
-            b')' | b']' | b'}' => {
-                if !matches!(
-                    (stack.pop(), first),
-                    (Some(b'('), b')') | (Some(b'['), b']') | (Some(b'{'), b'}')
-                ) {
-                    return Err(OPEN);
-                }
-                1
-            }
-            b if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$') => rest
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
-                .count(),
-            _ => rest.chars().next().unwrap().len_utf8(),
-        };
-        let text = &start[..len];
-        rest = &rest[len..];
-        if keep {
-            if out.len() >= 131072 {
-                return Err(LIMIT);
-            }
-            file.budget.spend(96).ok_or(SPENT)?;
-            out.push(Token { text, line });
-        }
-        line += text.bytes().filter(|b| *b == b'\n').count() as u32;
-    }
-    if !stack.is_empty() {
-        return Err(OPEN);
-    }
-    Ok(out)
-}
-
+use super::script::{tokens, Token};
 fn quoted(token: &str) -> Option<&str> {
     let quote = token.chars().next()?;
     if !matches!(quote, '\'' | '"') || token.len() > 512 || token.contains('\\') {
@@ -140,7 +46,7 @@ fn literal(token: &str, last: Option<(&str, &str)>) -> Option<String> {
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let code = std::str::from_utf8(file.bytes).map_err(|_| OPEN)?;
-    let all = tokens(code, file)?;
+    let all = tokens(code, file, OPEN, LIMIT, false)?;
     let at = |i| all.get(i).map_or("", |t: &Token| t.text);
     let mut imports = BTreeMap::<&str, String>::new();
     let mut stars = Vec::<String>::new();
