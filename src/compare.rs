@@ -419,6 +419,11 @@ impl<'a> Scan<'a> {
                 let matched = root.and_then(|(id, caller)| {
                     let root = scan.roots.get(&id)?;
                     let caller = short(caller)?;
+                    let caller = if context.starts_with("config from column ") {
+                        without_column(caller)
+                    } else {
+                        caller
+                    };
                     let path = short(path).filter(|path| inside(path, root.raw))?;
                     let symbol = short(symbol)?;
                     let nested = path.rsplit_once("!/").map_or(root.raw, |(outer, _)| outer);
@@ -520,6 +525,18 @@ fn legacy_caller(context: &str) -> Option<&str> {
         .min()
         .unwrap_or(caller.len());
     Some(&caller[..end])
+}
+
+fn without_column(caller: &str) -> &str {
+    let Some(position) = caller.strip_prefix("column ") else {
+        return caller;
+    };
+    let (column, outer) = position.split_once(" in ").unwrap_or((position, ""));
+    if !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_digit()) {
+        outer
+    } else {
+        caller
+    }
 }
 
 fn unmatched(algorithm: &str, location: Option<&str>, reason: &str) -> Value {
@@ -647,6 +664,7 @@ impl Report {
         let headings = [
             ("new", "New finding"),
             ("new-place", "New place of a known finding"),
+            ("library-version", "Library version changed"),
             ("gone", "Gone"),
             ("not-read", "Not read this time"),
             ("read-in-part", "Can't tell: read in part both times"),
@@ -745,6 +763,66 @@ impl Report {
     }
 }
 
+/// Pair versions only for a unique registry package at the same project path.
+/// Lockfile lines can move without changing which version is named.
+fn locked_versions(
+    old: &Value,
+    new: &Value,
+    paired_name: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    if !is_native(old) || !is_native(new) {
+        return Ok(Vec::new());
+    }
+    let budget = Budget::of(WORK);
+    type Versions = BTreeMap<(String, String), BTreeSet<String>>;
+    let collect = |bill: &Value| -> Result<Versions, String> {
+        let pair = paired_name.zip(sole_root(bill).map(|(name, _)| name));
+        let mut all = BTreeMap::new();
+        for part in parts(bill).filter(|part| part["type"] == "library") {
+            let Some(path) = properties(part, "version-from").next().and_then(short) else {
+                continue;
+            };
+            if properties(part, "lock-status").next().is_none() {
+                continue;
+            }
+            let Some((package, version)) = part["purl"]
+                .as_str()
+                .and_then(short)
+                .and_then(|s| s.rsplit_once('@'))
+            else {
+                continue;
+            };
+            pay(&budget, path.len() + package.len() + version.len() + 64)?;
+            let path = match pair {
+                Some((name, root)) if inside(path, root) => {
+                    pay(&budget, name.len())?;
+                    format!("{}{}", name, &path[root.len()..])
+                }
+                _ => path.to_owned(),
+            };
+            all.entry((package.to_owned(), path))
+                .or_insert_with(BTreeSet::new)
+                .insert(version.to_owned());
+        }
+        Ok(all)
+    };
+    let mut changes = Vec::new();
+    let after = collect(new)?;
+    for ((package, path), old) in collect(old)? {
+        let Some(new) = after.get(&(package.clone(), path.clone())) else {
+            continue;
+        };
+        if old == *new || old.len() != 1 || new.len() != 1 {
+            continue;
+        }
+        let before = printable(old.first().unwrap());
+        let after = printable(new.first().unwrap());
+        changes.push(json!({"kind":"library","state":"library-version","algorithm":printable(&package),
+        "location":printable(&path),"before":before,"after":after,"symbol":format!("{before} -> {after}")}));
+    }
+    Ok(changes)
+}
+
 pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
     let pair = sole_root(old)
         .zip(sole_root(new))
@@ -758,11 +836,12 @@ pub fn compare(old: &Value, new: &Value) -> Result<Report, String> {
         })
         .map(|(old, new)| [old, new].map(|one| printable(&name(one))));
     let pair = pair.map(|(old, _)| old);
+    let library_changes = locked_versions(old, new, pair)?;
     let (mut old, mut new) = (Scan::of(old, pair)?, Scan::of(new, pair)?);
     let mut report = Report {
         warnings: Vec::new(),
         names,
-        changes: Vec::new(),
+        changes: library_changes,
         current: BTreeMap::new(),
     };
     if !old.native || !new.native {

@@ -54,6 +54,9 @@ with an archive behind its end or among its resources, so a program is shown as 
 file, and what is attached to it is opened. Texts and scripts from the tables of an
 installer are files too: `a.msi!/(scripts)/MakeKey.vbs`. Tables can name the same
 long text many times, so each use of it is paid for and counted as memory.
+The reader checks string references, column definitions and the ranges of
+known integer fields. A table with unfamiliar numbers or inconsistent fields
+is also read as a file under `(tables)/`.
 
 Disk images for a Mac are told by their last bytes, so one that is inside another
 archive is only opened once all of it is there. It holds pieces that are compressed
@@ -63,10 +66,28 @@ list of files in XML with an archive in it. LZFSE and LZVN, which Apple uses for
 of these, have a decoder of our own (`src/unpack/lzfse.rs`). Volumes that are sealed
 or behind a password, and the older files in snapshots, are named as not read. What a
 disk says of its own parts is compared with those parts, and shown as a file if it says
-something else. Nothing can tell whether the numbers of the changes in APFS are right, so
-they are shown once it takes more than 32 bytes to write them down, which is less than
-a private key in a file. A link to `/Applications` is left out below, because a disk
+something else. A link to `/Applications` is left out below, because a disk
 image has one to drop the app on.
+
+**Disk metadata.** Coverage follows files and their extended attributes. A
+timestamp, a volume identifier, fixed Finder information in a catalog record,
+and a checksum in a disk image describe something else. Their values alone do
+not count as files or cause an unread report. Even ordinary dates in a single
+image can occupy hundreds of distinct bytes. There is no size threshold across
+these fields and no test for whether a date looks ordinary. A covered result
+does not certify these values or cover unallocated file system blocks. This
+exception applies only to the defined fields. It does not extend to extra
+bytes in a record or to a field that contradicts the structure it describes
+where the reader checks that structure.
+
+APFS transaction numbers have a separate rule. Consecutive copies of a number
+usually describe one change to many blocks. For each container we count runs
+of equal numbers in read order. Each run costs the bit width of the largest
+number plus the bit width of the total count of numbers. The allowance is
+256 bits across the whole artifact, including other images inside it. At
+exactly 256 bits nothing extra is shown. The container that takes the total
+over 256 bits and subsequent containers also supply their transaction numbers
+as a file named `(changes)`. The reader checks that file like any other.
 
 **Links** (`src/links.rs`) are followed inside the artifact once everything is open. A
 link to something that is in it says nothing new. One that leads out of it is reported,
@@ -214,6 +235,12 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  The Caddyfile reader walks logical lines and directive blocks with a bounded
+  stack. It reads explicit site and HTTP transport TLS settings, certificate
+  key types, HTTPS upstreams and password hash schemes in the supported scopes
+  listed in [settings.md](settings.md#caddyfile). Coverage reasons record
+  unsupported block layouts, unresolved imports and named route invocations,
+  dynamic directives or TLS choices, and the TLS options it leaves open.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.

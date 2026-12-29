@@ -28,13 +28,15 @@ fn finds_in_itself_what_it_uses_and_nothing_else() {
         .filter(|one| one["type"] == "cryptographic-asset")
         .filter_map(|one| one["name"].as_str())
         .collect();
-    // Without optimization, what opens zip files still has the code for a password.
-    let used = |name: &&str| ["SHA-1", "SHA-256", "SHA-512", "ZipCrypto"].contains(name);
-    // An installer for a Mac says in one of these what is in it.
-    for name in ["SHA-1", "SHA-256", "SHA-512"] {
+    let required = [
+        "EC-P-256", "EC-P-384", "EC-P-521", "SHA-1", "SHA-256", "SHA-512",
+    ];
+    for name in required {
         assert!(found.contains(&name), "{found:?} {said}");
     }
-    assert!(found.iter().all(used), "{found:?} {said}");
+    // Without optimization, what opens zip files still has the code for a password.
+    let used = |name: &&str| required.contains(name) || *name == "ZipCrypto";
+    assert!(found.iter().all(used), "{found:?} {said}\n{all:?}");
 }
 
 /// The Windows runtime looks up functions by name. Other strings in the executable

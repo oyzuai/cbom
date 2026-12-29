@@ -4,8 +4,7 @@
 fn compare_rejects_oversized_and_deep_documents() {
     use std::process::Command;
 
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    std::fs::create_dir_all(folder).unwrap();
+    let folder = folder("compare-limits");
     let path = folder.join("compare-input-limits.cdx.json");
     let input = std::fs::File::create(&path).unwrap();
     input.set_len(1 << 30).unwrap();
@@ -23,7 +22,7 @@ fn compare_rejects_oversized_and_deep_documents() {
     assert!(compare().contains("byte limit"));
     std::fs::write(&path, "[".repeat(100_000)).unwrap();
     assert!(compare().contains("recursion limit"));
-    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 mod limit;
@@ -31,7 +30,7 @@ mod made;
 
 #[test]
 fn check_rejects_large_deep_and_high_work_inputs() {
-    let dir = folder(&format!("rule-limits-{}", std::process::id()));
+    let dir = folder("rule-limits");
     let input = dir.join("bill.json");
     let rules = dir.join("rules.jsonl");
     let check = || {
@@ -93,7 +92,7 @@ fn check_rejects_large_deep_and_high_work_inputs() {
 
 #[test]
 fn check_cleans_place_names_and_preserves_missing_coverage() {
-    let dir = folder(&format!("rule-text-{}", std::process::id()));
+    let dir = folder("rule-text");
     let file = dir.join("bill.json");
     fs::write(&file, json!({
         "bomFormat":"CycloneDX",
@@ -167,6 +166,279 @@ fn linux_kernel_algorithm_names_have_a_limit() {
 
 fn unread(answer: &Value) -> String {
     answer["detectors"][0]["parts"].to_string()
+}
+
+#[test]
+fn mozilla_cose_manifest_is_signing_metadata() {
+    let metadata = b"Manifest-Version: 1.0\n\nName: rules.json\nDigest-Algorithms: SHA1 SHA256\nSHA1-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nSHA256-Digest: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\n";
+    let metadata = std::str::from_utf8(metadata).unwrap();
+    for row in [
+        "Name: rules.json",
+        "Name: rules\n .json",
+        "Name: ru\n les.\n json",
+    ] {
+        let manifest = metadata.replace("Name: rules.json", row);
+        let signed_layout = zip(&[
+            ("META-INF/cose.manifest", manifest.as_bytes()),
+            ("rules.json", b"{}"),
+        ]);
+        let answer = scan("extension.xpi", &signed_layout, Limits::default());
+        assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    }
+
+    let settings = zip(&[("META-INF/tls-settings.txt", b"cipher = AES-256-GCM\n")]);
+    let answer = scan("extension.xpi", &settings, Limits::default());
+    assert!(unread(&answer).contains("tls-settings.txt"));
+    assert!(unread(&answer).contains("names cryptography"));
+}
+
+#[test]
+fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
+    for (file, text, group, algorithm) in [
+        (
+            "nginx.conf",
+            "server { ssl_ecdh_curve X25519MLKEM768; }\n",
+            "X25519MLKEM768",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "httpd.conf",
+            "SSLOpenSSLConfCmd Groups SecP256r1MLKEM768\n",
+            "SecP256r1MLKEM768",
+            "secp256r1 + ML-KEM-768",
+        ),
+        (
+            "haproxy.cfg",
+            "global\n ssl-default-bind-curves SecP384r1MLKEM1024\nfrontend example\n bind :443 ssl\n",
+            "SecP384r1MLKEM1024",
+            "secp384r1 + ML-KEM-1024",
+        ),
+        (
+            "openssl.cnf",
+            "Groups = ffdhe2048\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+        (
+            "stunnel.conf",
+            "[service]\naccept = 443\nconnect = 80\ncurves = ffdhe3072\n",
+            "ffdhe3072",
+            "DH-ffdhe3072",
+        ),
+        (
+            "envoy.yaml",
+            "tls_params:\n  ecdh_curves: [P-384]\n",
+            "P-384",
+            "ECDH-P-384",
+        ),
+        (
+            "postfix/main.cf",
+            "tls_ffdhe_auto_groups = ffdhe6144,\n    ffdhe8192\n",
+            "ffdhe8192",
+            "DH-ffdhe8192",
+        ),
+        (
+            "Caddyfile",
+            "example.test {\n tls {\n  curves x25519mlkem768\n }\n}\n",
+            "X25519MLKEM768",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "jvm.options",
+            "17-:-Djdk.tls.namedGroups=X25519MLKEM768\n-Djdk.tls.client.protocols=TLSv1.3\n",
+            "X25519MLKEM768",
+            "X25519 + ML-KEM-768",
+        ),
+        (
+            "app.vmoptions",
+            "-Djdk.tls.namedGroups=ffdhe2048\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+        (
+            ".env",
+            "JAVA_TOOL_OPTIONS=-Djdk.tls.namedGroups=ffdhe2048\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+        (
+            "start.sh",
+            "java -Djdk.tls.namedGroups=ffdhe2048 -jar app.jar\n",
+            "ffdhe2048",
+            "DH-ffdhe2048",
+        ),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        let findings = answer["findings"]["cryptography"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{file}: {answer}"));
+        let tls = findings
+            .iter()
+            .find(|finding| finding["name"] == "TLS")
+            .unwrap_or_else(|| panic!("{file}: {answer}"));
+        assert_eq!(tls["groups_from"], "config", "{file}: {answer}");
+        assert_eq!(tls["groups_usage"], "allowed", "{file}: {answer}");
+        let expected = if file == "postfix/main.cf" {
+            json!(["ffdhe6144", group])
+        } else {
+            json!([group])
+        };
+        assert_eq!(tls["groups"], expected, "{file}: {answer}");
+        let agreement = findings
+            .iter()
+            .find(|finding| finding["name"] == algorithm)
+            .unwrap_or_else(|| panic!("{file}: {answer}"));
+        let places = tls["occurrences"].as_array().unwrap();
+        assert!(
+            agreement["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|place| { place["evidence"] == "config" && places.contains(place) }),
+            "{file}: {answer}"
+        );
+        let bill = cyclonedx::bill(&[Artifact {
+            name: file,
+            sha256: None,
+            is_source: false,
+            answer: &answer,
+        }]);
+        let component = bill["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "TLS")
+            .unwrap();
+        let allowed: BTreeSet<_> = component["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|property| property["name"] == "oyzu-cbom:group-allowed")
+            .map(|property| property["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            allowed,
+            expected
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|group| group.as_str().unwrap())
+                .collect(),
+            "{file}: {bill}"
+        );
+        if file == "jvm.options" {
+            assert_eq!(tls["versions"], json!(["1.3"]));
+        }
+    }
+}
+
+#[test]
+fn a_caddyfile_tells_the_key_of_its_certificates_and_checks_that_are_off() {
+    let known = [
+        ("ed25519", "Ed25519"),
+        ("p256", "EC-P-256"),
+        ("\"p384\"", "EC-P-384"),
+        ("rsa2048", "RSA-2048"),
+        ("rsa4096", "RSA-4096"),
+    ];
+    for (kind, name) in known {
+        for text in [
+            format!("{{\n key_type {kind}\n}}\na.test {{\n respond hi\n}}\n"),
+            format!("a.test {{\n tls {{\n  key_type {kind}\n }}\n}}\n"),
+        ] {
+            let answer = scan("Caddyfile", text.as_bytes(), Limits::default());
+            assert_eq!(state(&answer), "covered", "{text}: {}", unread(&answer));
+            let findings = answer["findings"]["cryptography"].as_array().unwrap();
+            assert!(
+                findings.iter().any(|finding| finding["name"] == name),
+                "{text}: {answer}"
+            );
+        }
+    }
+    for kind in ["{$KEY_TYPE}", "future9", ""] {
+        let text = format!("{{\n key_type {kind}\n}}\n");
+        let answer = scan("Caddyfile", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains("key_type"), "{text}: {answer}");
+    }
+
+    let text = b"a.test {\n reverse_proxy https://b.test {\n  transport http {\n   tls_insecure_skip_verify\n   tls_curves secp384r1\n  }\n }\n}\n";
+    let answer = scan("Caddyfile", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{}", unread(&answer));
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    assert!(answer.to_string().contains("\"certificate_check\":\"off\""));
+    assert!(findings
+        .iter()
+        .any(|finding| finding["groups"] == json!(["P-384"])));
+}
+
+#[test]
+fn caddy_validates_tls_arguments_in_context() {
+    for curves in ["29", "null", "\"x25519 secp256r1\"", "x25519,"] {
+        let text = format!("a.test {{\n tls {{\n  curves {curves}\n }}\n}}\n");
+        let answer = scan("Caddyfile", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains("Caddyfile:3 (curves)"), "{answer}");
+        for finding in answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            assert!(finding["groups"].is_null(), "{answer}");
+            assert_ne!(finding["name"], "X25519", "{answer}");
+        }
+    }
+    let answer = scan("Caddyfile", b"a.test\n tls\n", Limits::default());
+    assert!(unread(&answer).contains("Caddyfile:2 (tls)"), "{answer}");
+    assert!(
+        answer["findings"]["cryptography"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{answer}"
+    );
+
+    let text = b"a.test {\n reverse_proxy b.test {\n  transport http {\n   tls\n  }\n }\n}\n";
+    let answer = scan("Caddyfile", text, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert_eq!(
+        answer["findings"]["cryptography"][0]["name"], "TLS",
+        "{answer}"
+    );
+}
+
+#[test]
+fn unknown_tls_groups_are_reported_and_long_lists_are_bounded() {
+    for count in [501, 4000] {
+        let groups = "ffdhe2048:".repeat(count);
+        let text = format!("curves = X25519MLKEM768:?future-group\nconfig = Groups:{groups}\n");
+        let answer = scan("stunnel.conf", text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains("not known"));
+        assert!(unread(&answer).contains("more settings than are read"));
+        assert!(!unread(&answer).contains("future-group"));
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        let tls = findings
+            .iter()
+            .find(|finding| finding["name"] == "TLS")
+            .unwrap();
+        assert_eq!(tls["groups"], json!(["X25519MLKEM768"]), "{answer}");
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding["name"] != "DH-ffdhe2048"),
+            "{answer}"
+        );
+    }
+
+    let text = b"[service]\naccept = 443\n# curves = ffdhe8192\ncurves = ffdhe2048:-ffdhe2048:ffdhe3072\nciphersuites = TLS_AES_128_GCM_SHA256\n";
+    let answer = scan("stunnel.conf", text, Limits::default());
+    let findings = answer["findings"]["cryptography"].as_array().unwrap();
+    let tls = findings
+        .iter()
+        .find(|finding| finding["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["groups"], json!(["ffdhe3072"]));
+    assert_eq!(tls["suites"], json!(["TLS_AES_128_GCM_SHA256"]));
+    assert!(!findings
+        .iter()
+        .any(|finding| finding["name"] == "DH-ffdhe2048" || finding["name"] == "DH-ffdhe8192"));
 }
 
 fn setting_result(file: &str, text: &str, expected: &[&str], reasons: &[String]) -> Value {
@@ -246,6 +518,18 @@ fn a_one_turns_a_setting_on() {
         unread(&answer).contains("use_md5_authentication"),
         "{answer}"
     );
+}
+
+#[test]
+fn vpn_choices_are_bounded() {
+    let text = format!(
+        "data-ciphers {}AES-128-GCM\n",
+        "AES-256-GCM:".repeat(80_000)
+    );
+    let answer = scan("a.ovpn", text.as_bytes(), Limits::default());
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(finds(&answer, "AES-GCM-256"), "{answer}");
+    assert!(!finds(&answer, "AES-GCM-128"), "{answer}");
 }
 
 #[test]
@@ -507,8 +791,8 @@ fn toml_lists_need_a_setting_that_selects_algorithms() {
         ("ordinary = [\"HMAC-SHA256\"]\n", &["HMAC-SHA-256"][..], ""),
         (
             "[tls]\ncurvePreferences = [\"X25519\", \"CurveP256\"]\n",
-            &[],
-            "curvePreferences",
+            &["ECDH-P-256", "X25519"],
+            "",
         ),
         (
             "[server]\nkex = [\"X25519\"]\nsuites = [\"AES-256-GCM\"]\n",
@@ -563,6 +847,7 @@ fn toml_lists_need_a_setting_that_selects_algorithms() {
             "AES-GCM-128",
             "AES-GCM-256",
             "ECDH",
+            "ECDH-P-256",
             "RSA",
             "SHA-256",
             "SHA-384",
@@ -570,6 +855,7 @@ fn toml_lists_need_a_setting_that_selects_algorithms() {
             "Argon2",
             "ML-KEM-768",
             "ECDSA-P-256",
+            "X25519",
         ],
         &[],
     );
@@ -1279,6 +1565,7 @@ fn a_file_has_its_digest_unless_it_holds_a_secret_key() {
         let said = String::from_utf8(ran.stdout).unwrap();
         assert_eq!(said.contains(&digest(&bytes)), is_given, "{name}: {said}");
     }
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -2993,17 +3280,12 @@ fn a_small_python_program_cannot_take_forever() {
             ),
         ),
     ];
-    // Each needs most of a second or two, so they share the processors.
-    std::thread::scope(|scope| {
-        for some in programs.chunks(5) {
-            scope.spawn(move || {
-                for (what, program) in some {
-                    let said = is_cheap("a.py", program.as_bytes());
-                    assert!(said.contains("a.py"), "{what}: {said}");
-                }
-            });
-        }
-    });
+    // The test runner already shares the processors among tests. Spawning
+    // more workers here charges their waiting time to each scan's limit.
+    for (what, program) in programs {
+        let said = is_cheap("a.py", program.as_bytes());
+        assert!(said.contains("a.py"), "{what}: {said}");
+    }
 }
 
 #[test]
@@ -3023,6 +3305,18 @@ fn python_files_that_take_everything_from_each_other_end_somewhere() {
         .collect();
     let said = is_cheap("stars.zip", &zip(&files));
     assert!(said.contains("not read"), "{said}");
+}
+
+#[test]
+fn python_wrapper_arguments_stop_at_unknown_values() {
+    let mut program = String::from("import hashlib\nfrom dataclasses import dataclass\n@dataclass\nclass Box:\n kind: str\ndef recur(x):\n if flag: return recur(x)\n return hashlib.new(x.kind)\nrecur(Box('sha256'))\n");
+    for n in 0..512 {
+        program += &format!("recur(Box('private-marker-{n}'))\n");
+    }
+    let answer = scan("wrappers.py", program.as_bytes(), Limits::default());
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert_ne!(state(&answer), "covered", "{answer}");
+    assert!(!answer.to_string().contains("private-marker"));
 }
 
 #[test]
@@ -3375,6 +3669,89 @@ fn what_a_tar_says_of_the_next_entry_holds_until_then() {
         let bytes = [entry("x", b'x', &size), other, file.clone(), END.to_vec()].concat();
         is_found("size.tar", &bytes);
     }
+}
+
+#[test]
+fn a_tar_shows_extended_attributes_of_files_and_folders() {
+    let certificate = String::from_utf8(identity_fixture("a.crt")).unwrap();
+    let encoded: String = certificate
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    for header in [
+        line("SCHILY.xattr.user.cert", &certificate),
+        line(
+            "LIBARCHIVE.xattr.user%2Ecert",
+            encoded.trim_end_matches('='),
+        ),
+    ] {
+        let path = line("path", "in/a");
+        let bytes = tar(&[
+            ("x", b'x', &header),
+            ("x", b'x', &path),
+            ("file", b'0', b""),
+        ]);
+        let answer = scan("a.tar", &bytes, Limits::default());
+        let findings = answer["findings"].to_string();
+        assert!(findings.contains(r#""kind":"certificate""#), "{answer}");
+        assert!(findings.contains("in/a (attribute user.cert)"), "{answer}");
+    }
+    // Percent decoding precedes display escaping. A literal escape sequence
+    // and the corresponding invisible code point are still distinct names.
+    let header = [
+        line("LIBARCHIVE.xattr.user%2E%E2%80%AE", "a=bad"),
+        line("LIBARCHIVE.xattr.user%2E%5Cu{202e}", "a=bad"),
+    ]
+    .concat();
+    let bytes = tar(&[("x", b'x', &header), ("file", b'0', b"")]);
+    let mut detector = Cryptography::new([]).tracking_paths();
+    let mut answer = walk::bytes(&bytes, "a.tar", &mut [&mut detector], Limits::default());
+    answer["unread_paths"] = detector.unread_paths();
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "a.tar",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let encoded = String::from_utf8(cyclonedx::encode(&bill).unwrap()).unwrap();
+    assert!(!encoded.contains('\u{202e}'));
+    let decoded: Value = serde_json::from_str(&encoded).unwrap();
+    let paths = decoded["components"][0]["properties"].as_array().unwrap();
+    for key in ["user.\u{202e}", r"user.\u{202e}"] {
+        let path = format!("a.tar!/file (attribute {key})");
+        assert!(
+            paths
+                .iter()
+                .any(|v| v["name"] == "oyzu-cbom:unread-path" && v["value"] == path),
+            "{encoded}"
+        );
+    }
+    let header = [
+        line("SCHILY.xattr.security.ima", "\x03\0\n="),
+        line("LIBARCHIVE.xattr.security.evm", "BQ=="),
+        line("LIBARCHIVE.xattr.user.bad", "a=bad"),
+    ]
+    .concat();
+    let bytes = tar(&[
+        ("x", b'x', &header),
+        ("dir/", b'5', b""),
+        ("A.class", b'0', &md5()),
+    ]);
+    is_found("a.tar", &bytes);
+    // The two signatures share a reason and are reported together.
+    is_reported(
+        "a.tar",
+        &bytes,
+        "2 times, such as in a.tar!/dir (attribute security.evm): is a signature",
+    );
+    is_reported("a.tar", &bytes, "dir (attribute user.bad):");
+    let global = line("LIBARCHIVE.xattr.security.ima", "Aw");
+    let bytes = tar(&[("global", b'g', &global), ("file", b'0', b"")]);
+    is_reported(
+        "a.tar",
+        &bytes,
+        "(global) (attribute security.ima): is a signature",
+    );
 }
 
 #[test]
@@ -3786,7 +4163,8 @@ fn a_licence_is_told_by_what_it_says() {
 
 /// An empty folder of its own for one test.
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hostile-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     folder
@@ -3914,7 +4292,7 @@ fn is_cheap_as(name: &str, bytes: &[u8], is_source: bool) -> String {
     // Tests run beside each other, in one process or in many, and may use the same name.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
-    let folder = folder(&format!("cheap-{}-{next}", std::process::id()));
+    let folder = folder(&format!("cheap-{next}"));
     let (path, out) = (folder.join(name), folder.join("out.json"));
     fs::write(&path, bytes).unwrap();
     let mut command = if cfg!(target_os = "linux") {
@@ -4435,6 +4813,33 @@ fn calls_in_a_rust_program_belong_to_its_functions() {
 }
 
 #[test]
+fn rust_workspace_members_can_share_a_name_with_a_dependency() {
+    let code = [0xe8, 3, 0, 0, 0, 0xc3, 0x90, 0x90, 0xc3];
+    let symbols = [(0, "_RNvC6digest4seal"), (8, "_RNvMC4sha2NtB2_6Sha2563new")];
+    for (source, own) in [
+        ("digest/src/lib.rs", true),
+        ("crates/digest/src/seal.rs", true),
+        (r"crates\digest\src\lib.rs", true),
+        ("vendor/digest/src/lib.rs", false),
+        ("project/third_party/crates/digest/src/lib.rs", false),
+        ("/home/user/project/digest/src/lib.rs", false),
+        (
+            "digest/src/lib.rs\0registry/digest-0.10.7/src/lib.rs",
+            false,
+        ),
+    ] {
+        let mut program = made::rust(&code, &symbols);
+        program.push(0);
+        program.extend(source.as_bytes());
+        let answer = scan("app", &program, Limits::default());
+        let findings = answer["findings"]["cryptography"].to_string();
+        assert!(findings.contains("SHA-256"), "{source}: {answer}");
+        assert_eq!(findings.contains("own-call"), own, "{source}: {answer}");
+        assert_eq!(findings.contains("digest::seal"), own, "{source}: {answer}");
+    }
+}
+
+#[test]
 fn many_functions_with_long_names_end_somewhere() {
     const COUNT: usize = 200_000;
     let name = long_name();
@@ -4801,7 +5206,9 @@ fn two_sources(name: &str, own: &str, other: &str) -> Value {
     }
     let mut detector = Cryptography::of_source([]);
     let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
-    walk::artifact(&root, "a", detectors, Limits::default())
+    let answer = walk::artifact(&root, "a", detectors, Limits::default());
+    fs::remove_dir_all(root).unwrap();
+    answer
 }
 
 #[test]
@@ -8042,7 +8449,7 @@ fn terminal_names_distinguish_literal_text_from_controls() {
 
 #[test]
 fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
-    let folder = folder(&format!("text-names-{}", std::process::id()));
+    let folder = folder("text-names");
     let file = folder.join("many.zip");
     let names: Vec<_> = (0..2_000).map(|n| format!("part-{n:04}.pyx")).collect();
     let long = format!("odd\x1b\n\u{202e}{}.pyx", "界".repeat(500));
@@ -8092,6 +8499,50 @@ fn a_text_report_keeps_hostile_archive_names_short_and_on_one_line() {
     assert!(coverage.contains("chars omitted"), "{said}");
     assert!(said.lines().all(|line| line.len() <= 80), "{said}");
     assert!(!said.contains(['\x1b', '\u{202e}']), "{said:?}");
+}
+
+#[test]
+fn a_bill_shows_invisible_letters_and_keeps_paths_distinct() {
+    let hidden = "odd.zip!/é\u{202e}\u{e0041}\u{7f}.pyx";
+    let literal = r"odd.zip!/é\u{202e}\u{e0041}\u{7f}.pyx";
+    let mut answer = scan("odd.zip", &zip(&[("A.class", &md5())]), Limits::default());
+    answer["unread_paths"] = json!([hidden, literal]);
+    answer["detectors"][0]["parts"] = json!([hidden, literal]);
+    let place = &mut answer["findings"]["cryptography"][0]["occurrences"][0];
+    place["symbol"] = json!("call\u{2066}");
+    place["caller"] = json!("owner\u{200b}");
+    let bill = cyclonedx::bill(&[Artifact {
+        name: "odd.zip",
+        sha256: None,
+        is_source: false,
+        answer: &answer,
+    }]);
+    let json = String::from_utf8(cyclonedx::encode(&bill).unwrap()).unwrap();
+    assert!(!json.contains(['\u{202e}', '\u{e0041}', '\u{7f}', '\u{2066}', '\u{200b}']));
+    assert!(json.contains(r"é\u202e\udb40\udc41\u007f"), "{json}");
+    let decoded: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, bill);
+    let components = decoded["components"].as_array().unwrap();
+    let properties = components[0]["properties"].as_array().unwrap();
+    let values = |name: &str| {
+        properties
+            .iter()
+            .filter(|item| item["name"] == name)
+            .map(|item| item["value"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("oyzu-cbom:unread-path"), [hidden, literal]);
+    assert_eq!(
+        values("oyzu-cbom:not-read"),
+        [literal, r"odd.zip!/é\\u{202e}\\u{e0041}\\u{7f}.pyx"]
+    );
+    let place = &components[1]["evidence"]["occurrences"][0];
+    assert_eq!(place["symbol"], "call\u{2066}");
+    assert!(json.contains(r"call\u2066"));
+    assert!(place["additionalContext"]
+        .as_str()
+        .unwrap()
+        .contains(r"owner\u{200b}"));
 }
 
 #[test]
@@ -8206,6 +8657,7 @@ fn source_is_read_without_an_artifact() {
     );
     let (code, said) = run(&[]);
     assert_eq!(code, Some(2), "{said}");
+    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -8338,37 +8790,48 @@ fn an_app_without_the_list_of_what_its_names_were_says_so() {
 
 #[test]
 fn many_of_the_same_in_an_android_file_end_somewhere() {
+    repeated_android(false);
+}
+
+#[test]
+#[ignore = "full-size Android fixtures"]
+fn repeated_android_at_full_size() {
+    repeated_android(true);
+}
+
+fn repeated_android(full: bool) {
+    let count = |small, large| if full { large } else { small };
     let nothing = |count: usize| [vec![0; count], vec![0x0e]].concat();
     let cases = [
         (
             "code",
             Dex {
-                methods: 400_000,
-                code: nothing(1_000_000),
+                methods: count(16_000, 400_000),
+                code: nothing(count(65_536, 1_000_000)),
                 ..Dex::default()
             },
         ),
         (
             "classes",
             Dex {
-                classes: 100_000,
-                methods: 100_000,
+                classes: count(10_000, 100_000),
+                methods: count(10_000, 100_000),
                 ..Dex::default()
             },
         ),
         (
             "lines",
             Dex {
-                methods: 400_000,
-                lines: [vec![1, 0], vec![10; 4_000_000], vec![0]].concat(),
+                methods: count(16_000, 400_000),
+                lines: [vec![1, 0], vec![10; count(300_000, 4_000_000)], vec![0]].concat(),
                 ..Dex::default()
             },
         ),
         (
             "handlers",
             Dex {
-                methods: 100_000,
-                code: nothing(1_000_000),
+                methods: count(10_000, 100_000),
+                code: nothing(count(65_536, 1_000_000)),
                 handled: (0..60_000).map(|at| (at, 1)).collect(),
                 handlers: [
                     // The number of handlers, less than nothing for one more.
@@ -8385,7 +8848,7 @@ fn many_of_the_same_in_an_android_file_end_somewhere() {
                 methods: 1_000,
                 registers: u16::MAX,
                 // Go on, or go to the next one.
-                code: [[0x38, 2].repeat(100_000), vec![0x0e]].concat(),
+                code: [[0x38, 2].repeat(count(10_000, 100_000)), vec![0x0e]].concat(),
                 ..Dex::default()
             },
         ),
@@ -8419,7 +8882,7 @@ fn long_names_in_an_android_file_end_somewhere() {
     let long = [b"L", &*vec![b'n'; 4_000_000], b";"].concat();
     let types = Dex {
         texts: vec![&long],
-        kinds: vec![vec![2; 60_000]; 60_000],
+        kinds: vec![&[2; 60_000]; 60_000],
         ..Dex::default()
     };
     // Each instruction takes the same text.
@@ -8432,7 +8895,7 @@ fn long_names_in_an_android_file_end_somewhere() {
     // Few of these are needed, since each takes room for the long one.
     let back = Dex {
         texts: vec![&long],
-        kinds: vec![Vec::new(); 3300],
+        kinds: vec![&[]; 3300],
         back: 2,
         ..Dex::default()
     };
@@ -10363,6 +10826,27 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
 }
 
 #[test]
+fn a_return_can_reveal_a_function_whose_braces_are_elsewhere() {
+    for name in ["a.c", "a.cpp"] {
+        for call in ["MD5_Init(b * c)", "MD5_Init(CTX p)"] {
+            let source = format!(
+                "#define CTX (MD5_CTX *)\nint f(int n) OPEN int a = n; a * {call}; return a; CLOSE"
+            );
+            let answer = scan(name, source.as_bytes(), Limits::default());
+            assert_eq!(state(&answer), "partial", "{source}: {answer}");
+            assert!(
+                unread(&answer).contains("return outside visible braces"),
+                "{answer}"
+            );
+        }
+    }
+    let header = "#define DONE return 0\nint MD5_Init(MD5_CTX *c);";
+    let answer = scan("a.h", header.as_bytes(), Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    assert!(!finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
 fn source_that_compilers_read_in_two_ways_says_so() {
     let raw = "auto s = R\"x(a)x\\\n\"); g(0); )x\"; int f() { g(EVP_md5()); } // \"";
     let answer = scan("a.cpp", raw.as_bytes(), Limits::default());
@@ -11072,6 +11556,25 @@ fn libraries_are_listed_where_the_one_who_loads_them_looks() {
     );
 }
 
+#[test]
+fn distinct_native_names_that_share_their_bytes_are_bounded() {
+    // Suffixes of the same half-megabyte name, each one a different symbol.
+    let mut names = vec![b'a'; 1 << 19];
+    names[0] = 0;
+    names.push(0);
+    let mut rows = vec![0; 24];
+    for at in 1..=300_u32 {
+        rows.extend(at.to_le_bytes());
+        rows.extend([0x12, 0, 0, 0]);
+        rows.extend([0; 16]);
+    }
+    let parts = [(3, 0, &names[..], 0, 0), (11, 2, &rows[..], 1, 24)];
+    let mut program = library(62, &parts);
+    // Enough work is allowed to read all the names.
+    program.resize(6 << 20, 0);
+    is_reported("tool", &program, "has more names than can be kept");
+}
+
 /// Names that end late, or are not text, or don't end.
 #[test]
 fn many_symbols_with_one_long_name_end_somewhere() {
@@ -11176,13 +11679,14 @@ fn the_list_of_a_program_is_paid_for_once() {
 
 #[test]
 fn a_program_that_looks_like_notes_for_a_debugger_is_read() {
-    looks_like_notes(built("c-linux-names.zst"));
-    // Rust in it changes nothing about that.
-    let rust = b"/library/core/src/\0".to_vec();
-    looks_like_notes([built("c-linux-names.zst"), rust].concat());
+    looks_like_notes(b"");
+    // A Rust path behind the program doesn't change which code is read.
+    looks_like_notes(b"/library/core/src/\0");
 }
 
-fn looks_like_notes(whole: Vec<u8>) {
+fn looks_like_notes(trailer: &[u8]) {
+    let mut whole = built("c-linux-names.zst");
+    whole.extend(trailer);
     let mut bytes = made::renamed(whole, ".gnu.version_r", ".debug_info\0\0\0");
     without_sections(&mut bytes);
     let [_, segments] = linux(&bytes);
@@ -11218,7 +11722,16 @@ fn looks_like_notes(whole: Vec<u8>) {
         kind == 2 || kind == 3 || kind == 1 && flags & 2 != 0
     });
     let answer = scan("tool.debug", &bytes, Limits::default());
-    assert_eq!(state(&answer), "covered", "{answer}");
+    if trailer.is_empty() {
+        assert_eq!(state(&answer), "covered", "{answer}");
+    } else {
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(
+            unread(&answer).contains("unknown attachment behind the program"),
+            "{answer}"
+        );
+        assert!(!finds(&answer, "MD5"), "{answer}");
+    }
 }
 
 /// The program for Windows with this behind it, and the list of libraries that it
@@ -11501,32 +12014,55 @@ fn a_program_whose_scripts_are_not_taken_out_says_so() {
 
 #[test]
 fn lists_of_packed_files_that_ask_for_much_end_soon() {
+    packed_lists(false);
+}
+
+#[test]
+#[ignore = "full-size packed file lists"]
+fn packed_lists_at_full_size() {
+    packed_lists(true);
+}
+
+fn packed_lists(full: bool) {
+    let count = |small, large| if full { large } else { small };
+    let markers = count(1 << 14, 1 << 20);
     // Many files in the same place, and one name for all of them.
-    let zeros = vec![b' '; 4 << 20];
+    let zeros = vec![b' '; count(64 << 10, 4 << 20)];
     let entries = |count: usize, about: &str| {
         let entries = (0..count).map(|at| format!(r#""{at}.txt":{about}"#));
         entries.collect::<Vec<_>>().join(",")
     };
-    let same = entries(100_000, r#"{"size":4194304,"offset":"0"}"#);
-    let long = "a".repeat(8 << 20);
-    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(1 << 20), "{");
+    let same = entries(
+        count(10_000, 100_000),
+        &format!(r#"{{"size":{},"offset":"0"}}"#, zeros.len()),
+    );
+    let long = "a".repeat(count(64 << 10, 8 << 20));
+    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(markers), "{");
     let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
-    let files = vec![file; 200_000].join(",");
+    let files = vec![file; count(20_000, 200_000)].join(",");
     let name = format!("/$bunfs/root/{}.js", "a".repeat(4000));
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
     let list = [0, u32::try_from(name.len()).unwrap(), 0, 0, 0].map(u32::to_le_bytes);
-    let data = [name.as_bytes(), &list.as_flattened().repeat(1_000_000)].concat();
+    let data = [
+        name.as_bytes(),
+        &list.as_flattened().repeat(count(10_000, 1_000_000)),
+    ]
+    .concat();
     shared.truncate(20);
     shared.extend(&data);
     shared.extend((data.len() as u64).to_le_bytes());
-    for number in [name.len(), 20_000_000, 0, 0, 0, 0] {
+    for number in [name.len(), data.len() - name.len(), 0, 0, 0, 0] {
         shared.extend(u32::try_from(number).unwrap().to_le_bytes());
     }
     shared.extend(b"\n---- Bun! ----\n");
     let names = node(0, b"", "a", b"a()", b"");
-    let code = "a();".repeat(1 << 20);
-    let same_code = r#"{"File":{"n":"a.js","o":[0,4194304]}}"#;
+    let code = if full {
+        "a();".repeat(markers)
+    } else {
+        format!("a();{}", " ".repeat(zeros.len() - 4))
+    };
+    let same_code = format!(r#"{{"File":{{"n":"a.js","o":[0,{}]}}}}"#, code.len());
     // Bytes that need to be turned into text first, again and again.
     let wide = |letters: u8| {
         let name = "/$bunfs/a.js";
@@ -11535,11 +12071,12 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         let list = program.len() - 48 - 52;
         let one = program[list..list + 52].to_vec();
         let end = program.split_off(list + 52);
-        program.extend(one.repeat(99_999));
-        let size = (name.len() + text.len() + 5_200_000) as u64;
+        program.extend(one.repeat(count(999, 99_999)));
+        let length = program.len() - list;
+        let size = (name.len() + text.len() + length) as u64;
         program.extend(size.to_le_bytes());
         program.extend_from_slice(&end[8..12]);
-        program.extend(5_200_000_u32.to_le_bytes());
+        program.extend(u32::try_from(length).unwrap().to_le_bytes());
         program.extend_from_slice(&end[16..]);
         program
     };
@@ -11550,16 +12087,20 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
     let answer = scan("app", &shared, Limits::default());
     assert!(unread(&answer).contains("same bytes"), "{answer}");
     // Values that are small as text and large once they are read.
-    let small = vec![r#"{"":0}"#; 2_000_000].join(",");
+    let small = vec![r#"{"":0}"#; count(250_000, 2_000_000)].join(",");
     let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
     let empty = [&empty[8..], &empty[..8]].concat();
-    let many = [&3_000_000_u64.to_le_bytes()[..], &empty.repeat(3_000_000)].concat();
+    let copies = count(375_000, 3_000_000);
+    let many = [&(copies as u64).to_le_bytes()[..], &empty.repeat(copies)].concat();
     for program in [
         asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
         deno(&NO_MODULES, &format!("[{small}]"), b""),
         deno(
             &NO_MODULES,
-            &format!("[{}]", vec![same_code; 100_000].join(",")),
+            &format!(
+                "[{}]",
+                vec![same_code.as_str(); count(10_000, 100_000)].join(",")
+            ),
             code.as_bytes(),
         ),
         bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
@@ -11568,13 +12109,16 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
         asar(
             &format!(
                 r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
-                entries(200_000, "{}")
+                entries(count(20_000, 200_000), "{}")
             ),
             b"",
         ),
         asar(&deep, b""),
         asar(
-            &format!(r#"{{"files":{{{}}}}}"#, entries(1_500_000, "{}")),
+            &format!(
+                r#"{{"files":{{{}}}}}"#,
+                entries(count(200_000, 1_500_000), "{}")
+            ),
             b"",
         ),
         deno(
@@ -11583,13 +12127,13 @@ fn lists_of_packed_files_that_ask_for_much_end_soon() {
             b"",
         ),
         shared,
-        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(1 << 20)].concat(),
+        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(markers)].concat(),
         [
             &b"\x7fELF"[..],
-            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(1 << 20),
+            &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(markers),
         ]
         .concat(),
-        [&names[..], &names[55..].repeat(1 << 20)].concat(),
+        [&names[..], &names[55..].repeat(markers)].concat(),
     ] {
         is_cheap("app", &program);
     }
@@ -12148,6 +12692,109 @@ fn source_that_is_all_numbers_is_cheap() {
 }
 
 #[test]
+fn dotnet_generic_arguments_are_types_not_marker_bytes() {
+    let caller = Assembly {
+        uses: ("System.Security.Cryptography", "MD5CryptoServiceProvider"),
+        code: &[0x28, 1, 0, 0, 0x2b, 0x2a],
+        ..Assembly::default()
+    };
+    let check = |types: &[u8]| {
+        scan(
+            "caller.dll",
+            &caller.with_method_types(types),
+            Limits::default(),
+        )
+    };
+    let real = check(&[1, 0x12, 5]);
+    assert!(finds(&real, "MD5"), "{real}");
+    // Count 17 followed by an unsigned byte, and a generic parameter whose
+    // ordinal is 18 followed by an unsigned byte. Neither is a TypeRef.
+    for types in [[&[0x11][..], &[5; 17]].concat(), vec![2, 0x13, 0x12, 5]] {
+        let clean = check(&types);
+        assert!(!finds(&clean, "MD5"), "{clean}");
+    }
+    for types in [
+        &[2, 0x12, 5][..],
+        &[2, 0xff, 0x12, 5],
+        &[2, 0x1d, 0xff, 0x12, 5],
+    ] {
+        let damaged = check(types);
+        assert_eq!(state(&damaged), "partial", "{damaged}");
+        assert!(!finds(&damaged, "MD5"), "{damaged}");
+    }
+}
+
+#[test]
+fn dotnet_reflected_types_require_a_lookup() {
+    let literal = "System.Security.Cryptography.MD5CryptoServiceProvider";
+    for (flags, signature, found) in [
+        (&[][..], &[0, 1, 0x1c, 0x0e][..], true),
+        (&[0x17], &[0, 2, 0x1c, 0x0e, 2], true),
+        (&[0x17, 0x16], &[0, 3, 0x1c, 0x0e, 2, 2], true),
+        // A stale literal or a mismatched signature does not identify a type.
+        (&[0x26, 0x14], &[0, 1, 0x1c, 0x0e], false),
+        (&[0x17], &[0, 1, 0x1c, 0x0e], false),
+        (&[0x17], &[0, 2, 0x1c, 0x0e, 8], false),
+    ] {
+        let code = [
+            &[0x72, 1, 0, 0, 0x70][..],
+            flags,
+            &[0x28, 1, 0, 0, 0x0a, 0x2a],
+        ]
+        .concat();
+        let image = Assembly {
+            uses: ("System", "Type"),
+            member: "GetType",
+            signature,
+            literal: Some(literal),
+            code: &code,
+            ..Assembly::default()
+        };
+        let answer = scan("reflection.dll", &image.build(), Limits::default());
+        assert_eq!(finds(&answer, "MD5"), found, "{answer}");
+    }
+    // A branch can also leave a different string before the boolean flag.
+    let branch = Assembly {
+        uses: ("System", "Type"),
+        member: "GetType",
+        signature: &[0, 2, 0x1c, 0x0e, 2],
+        literal: Some(literal),
+        code: &[
+            0x16, 0x2c, 3, 0x14, 0x2b, 5, 0x72, 1, 0, 0, 0x70, 0x17, 0x28, 1, 0, 0, 0x0a, 0x2a,
+        ],
+        ..Assembly::default()
+    };
+    let answer = scan("branch.dll", &branch.build(), Limits::default());
+    assert!(!finds(&answer, "MD5"), "{answer}");
+
+    for (expression, found) in [
+        (format!(r#"Type.GetType("{literal}")"#), true),
+        (format!(r#"Type.GetType("{literal}", true, false)"#), true),
+        (
+            format!(r#"System.Type.GetType("{literal}, System.Core")"#),
+            true,
+        ),
+        (format!(r#""{literal}""#), false),
+        (format!("typeof({literal})"), true),
+    ] {
+        let source = format!("using System; class C {{ object F() => {expression}; }}");
+        let answer = csharp_source(&source);
+        assert_eq!(finds(&answer, "MD5"), found, "{answer}");
+    }
+}
+
+#[test]
+fn dotnet_type_tokens_refer_to_the_framework_type() {
+    let image = Assembly {
+        uses: ("System.Security.Cryptography", "MD5CryptoServiceProvider"),
+        code: &[0xd0, 1, 0, 0, 1, 0x26, 0x2a],
+        ..Assembly::default()
+    };
+    let answer = scan("caller.dll", &image.build(), Limits::default());
+    assert!(finds(&answer, "MD5"), "{answer}");
+}
+
+#[test]
 fn csharp_library_calls_resolve_their_owners() {
     let mut detector = Cryptography::of_source([]);
     let name = "dotnet-library-calls.zip";
@@ -12621,6 +13268,14 @@ fn a_dart_program_without_its_names_says_so() {
     program[56] = 1;
     let loaded = [1 | 4 << 32, 0, 0, 0, size, size, 1].map(u64::to_le_bytes);
     program[64..120].copy_from_slice(&loaded.concat());
+    let mut broken = program.clone();
+    broken[96..104].copy_from_slice(&(size + 1).to_le_bytes());
+    let answer = scan("libapp.so", &broken, Limits::default());
+    assert!(
+        unread(&answer).contains("Dart segment that could not be read"),
+        "{answer}"
+    );
+    assert!(!unread(&answer).contains(hidden), "{answer}");
     let behind = format!("{DART}package:pointycastle/digests/md5.dart\0");
     let program = [&program[..], behind.as_bytes()].concat();
     let answer = scan("libapp.so", &program, Limits::default());
@@ -12668,6 +13323,32 @@ fn a_mode_without_its_one_cipher_is_said_in_dart() {
     assert!(!unread(&answer).contains(said), "{answer}");
     assert!(
         finds(&answer, "AES-ECB") && finds(&answer, "AES-CTR"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn dart_pointycastle_modes_and_random_generators() {
+    for file in ["block_ctr_random", "auto_seed_block_ctr_random"] {
+        let answer = told_of_dart(&format!(
+            "package:pointycastle/random/{file}.dart\0package:pointycastle/block/aes.dart\0"
+        ));
+        assert!(
+            finds(&answer, "AES-CTR") && finds(&answer, "DRBG"),
+            "{answer}"
+        );
+    }
+    let answer = told_of_dart("package:pointycastle/block/desede_engine.dart\0package:pointycastle/block/modes/cbc.dart\0");
+    assert!(finds(&answer, "3DES-CBC"), "{answer}");
+    assert!(!finds(&answer, "AES-CBC"), "{answer}");
+    let repeated = concat!(
+        "package:pointycastle/block/desede_engine.dart\0",
+        "package:pointycastle/random/block_ctr_random.dart\0",
+        "package:pointycastle/random/auto_seed_block_ctr_random.dart\0"
+    );
+    let answer = told_of_dart(repeated);
+    assert!(
+        finds(&answer, "3DES-CTR") && finds(&answer, "DRBG"),
         "{answer}"
     );
 }
@@ -12740,6 +13421,13 @@ fn a_dart_program_in_a_section_of_the_one_that_runs_it_is_opened() {
         answer.to_string().contains("tool!/(Dart program)"),
         "{answer}"
     );
+    assert!(finds(&answer, "RC4"), "{answer}");
+    // Older macOS runners used a trailer instead of a section.
+    let mut old = program(0);
+    old[104..120].fill(0);
+    old.extend(184_u64.to_le_bytes());
+    old.extend(0xf6f6_dcdc_u64.to_le_bytes());
+    let answer = scan("tool", &old, Limits::default());
     assert!(finds(&answer, "RC4"), "{answer}");
     let answer = scan("tool", &program(1 << 30), Limits::default());
     let said = "Dart program behind it that could not be read";
@@ -13476,6 +14164,7 @@ fn libraries_beside_own_code_are_never_passed_over() {
             false => Cryptography::new([]),
         };
         let answer = walk::artifact(&root, "app", &mut [&mut detector], Limits::default());
+        fs::remove_dir_all(root).unwrap();
         if state(&answer) == "covered" && answer["findings"]["cryptography"] == json!([]) {
             silent.push(name);
         }
@@ -13840,6 +14529,31 @@ fn web_pages_report_what_other_files_and_controls_bring() {
 }
 
 #[test]
+fn lockfile_records_have_a_limit_and_secrets_stay_out() {
+    let many = format!("packages:\n{}", "  unrelated@1.0: {}\n".repeat(500_001));
+    for (file, text) in [
+        ("app/pnpm-lock.yaml", many.as_str()),
+        ("app/poetry.lock", many.as_str()),
+        ("app/yarn.lock", "crypto-js@^4:\n"),
+        ("app/pnpm-lock.yaml", "packages:\n  crypto-js:\n"),
+        (
+            "app/package-lock.json",
+            r#"{"packages":{"node_modules/crypto-js":{"version":"https://SECRET@host"}}, "bad":"#,
+        ),
+    ] {
+        let mut detector = Cryptography::of_source([]);
+        let answer = walk::bytes(
+            text.as_bytes(),
+            file,
+            &mut [&mut detector],
+            Limits::default(),
+        );
+        assert!(answer.to_string().contains("lock file"), "{answer}");
+        assert!(!answer.to_string().contains("SECRET"));
+    }
+}
+
+#[test]
 fn basic_texts_end_at_every_quote_the_compiler_knows() {
     let source = "Imports System.Security.Cryptography\nModule M\nSub F(d As Byte())\nDim a = \"x\u{ff02} : MD5.HashData(d) : Dim b = \u{ff02}y\"\nDim c = 1 \u{ff07} \"\nSHA1.HashData(d)\nEnd Sub\nEnd Module";
     let mut detector = Cryptography::of_source([]);
@@ -13852,4 +14566,593 @@ fn basic_texts_end_at_every_quote_the_compiler_knows() {
     for name in ["MD5", "SHA-1"] {
         assert!(finds(&answer, name), "{name}: {answer}");
     }
+}
+
+#[test]
+fn cipher_lists_of_other_shapes_keep_their_names() {
+    for (file, text) in [
+        (
+            "a.yaml",
+            "cipher_suites:\n- name: AES128-SHA\n- name: DES-CBC3-SHA\n",
+        ),
+        (
+            "a.yaml",
+            "cipher_suites:\n  new: [AES128-SHA]\n  old: DES-CBC3-SHA\n",
+        ),
+        (
+            "a.yaml",
+            "cipher_suites: {new: [AES128-SHA], old: DES-CBC3-SHA}\n",
+        ),
+        (
+            "a.yaml",
+            "tls_params:\n  cipher_suites:\n  - - AES128-SHA\n    - DES-CBC3-SHA\n",
+        ),
+        (
+            "a.json",
+            r#"{"cipherSuites":[{"name":"AES128-SHA"},{"name":"DES-CBC3-SHA"}]}"#,
+        ),
+        (
+            "a.yaml",
+            "cipher_suites:\n- !other AES128-SHA\n- DES-CBC3-SHA\n",
+        ),
+    ] {
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        for name in ["AES-CBC-128", "3DES-CBC"] {
+            assert!(finds(&answer, name), "{name} in {text}: {answer}");
+        }
+        assert!(!unread(&answer).contains("TLS list"), "{text}: {answer}");
+    }
+}
+
+#[test]
+fn caddy_reports_groups_from_active_settings() {
+    let text = b"(unused) {
+ tls {
+  curves secp384r1
+ }
+}
+a.test {
+ import missing
+ reverse_proxy https://b.test {
+  transport http {
+   tls_curves x25519
+   tls_curves secp256r1
+  }
+ }
+}
+";
+    let answer = scan("Caddyfile", text, Limits::default());
+    assert!(finds(&answer, "ECDH-P-256"), "{answer}");
+    for name in ["X25519", "ECDH-P-384"] {
+        assert!(!finds(&answer, name), "{answer}");
+    }
+    assert!(unread(&answer).contains("Caddyfile:7 (import)"), "{answer}");
+}
+
+#[test]
+fn caddy_continuations_work_with_both_line_endings() {
+    for continued in ["curves \\\n  x25519", "curves x25519\\\n  secp256r1"] {
+        let lf = format!("a.test {{\n tls {{\n  {continued}\n }}\n}}\n");
+        let first = scan("Caddyfile", lf.as_bytes(), Limits::default());
+        let crlf = lf.replace('\n', "\r\n");
+        let second = scan("Caddyfile", crlf.as_bytes(), Limits::default());
+        assert!(finds(&first, "X25519"), "{first}");
+        assert_eq!(first["findings"], second["findings"], "{second}");
+        assert_eq!(unread(&first), unread(&second), "{second}");
+    }
+}
+
+#[test]
+fn openssl_checks_the_shape_of_group_lists() {
+    for value in [
+        "+X25519",
+        "X25519::P-256",
+        "X25519/",
+        "X25519,P-256",
+        "**X25519",
+    ] {
+        for (file, directive) in [
+            ("openssl.cnf", format!("Groups = {value}")),
+            (
+                "nginx.conf",
+                format!("server {{ ssl_conf_command Groups {value}; }}"),
+            ),
+            ("httpd.conf", format!("SSLOpenSSLConfCmd Groups {value}")),
+            ("stunnel.conf", format!("config = Groups:{value}")),
+        ] {
+            let answer = scan(file, directive.as_bytes(), Limits::default());
+            assert!(!finds(&answer, "X25519"), "{file}: {answer}");
+            assert!(!unread(&answer).is_empty(), "{file}: {answer}");
+        }
+    }
+    let answer = scan(
+        "openssl.cnf",
+        b"Groups = X25519:?-X25519 / *P-256",
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "X25519"), "{answer}");
+    assert!(finds(&answer, "ECDH-P-256"), "{answer}");
+}
+
+#[test]
+fn envoy_list_checks_stay_in_their_tls_object() {
+    let text = br#"
+settings: {tls_params: {cipher_suites: DES-CBC3-SHA}}
+typed_config:
+  common_tls_context:
+    tls_params:
+      cipher_suites: AES256-SHA
+      ecdh_curves: [X25519, 23]
+  "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+---
+tls_params:
+  cipher_suites: AES128-SHA
+"#;
+    let answer = scan("settings.yaml", text, Limits::default());
+    for name in ["3DES-CBC", "AES-CBC-128", "X25519"] {
+        assert!(finds(&answer, name), "{name}: {answer}");
+    }
+    for name in ["AES-CBC-256", "ECDH-P-256"] {
+        assert!(!finds(&answer, name), "{name}: {answer}");
+    }
+    let reasons = unread(&answer);
+    assert!(
+        reasons.contains("settings.yaml:6") && reasons.contains("settings.yaml:7"),
+        "{answer}"
+    );
+    assert!(
+        !reasons.contains("settings.yaml:2") && !reasons.contains("settings.yaml:11"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn envoy_notes_only_the_unread_part_of_a_cipher_list() {
+    let answer = scan(
+        "envoy.yaml",
+        b"tls_params:\n  cipher_suites: [AES128-SHA, {name: DES-CBC3-SHA}]\n",
+        Limits::default(),
+    );
+    assert!(finds(&answer, "AES-CBC-128"), "{answer}");
+    assert!(!finds(&answer, "3DES-CBC"), "{answer}");
+    assert!(unread(&answer).contains("envoy.yaml:2"), "{answer}");
+}
+
+#[test]
+fn native_system_header_context() {
+    let source: &[u8] =
+        b"#include \"nested/api.h\"\nvoid f(void) { use(&aes_desc); sha256_init(&s); }";
+    let api: &[u8] = b"#include \"../types.h\"\n";
+    let types: &[u8] = b"#include \"nested/api.h\"\n#include <libtomcrypt/tomcrypt_cipher.h>\n";
+    let files = [
+        ("src/work.c", b'0', source),
+        ("src/nested/api.h", b'0', api),
+        ("src/types.h", b'0', types),
+    ];
+    let a = scan("checkout.tar", &tar(&files), Limits::default());
+    let mut backwards = files;
+    backwards.reverse();
+    let b = scan("checkout.tar", &tar(&backwards), Limits::default());
+    assert_eq!(
+        a["findings"]["cryptography"], b["findings"]["cryptography"],
+        "{a}\n{b}"
+    );
+    assert!(finds(&a, "AES") && finds(&a, "SHA-256"), "{a}");
+    let extra: &[u8] = b"#include \"../../other.h\"\nvoid f(void) { sha256_init(&s); }";
+    let a = scan(
+        "checkout.tar",
+        &tar(&[("src/work.c", b'0', extra), ("other.h", b'0', types)]),
+        Limits::default(),
+    );
+    assert!(!finds(&a, "SHA-256"), "{a}");
+    assert_eq!(state(&a), "partial", "{a}");
+}
+
+#[test]
+fn native_system_header_spellings() {
+    for directive in [
+        "#include \"libtomcrypt/src/headers/tomcrypt.h\"",
+        "#include <libtomcrypt/tomcrypt.h>",
+        "#include \"../tomcrypt.h\"",
+        "#include <tomcrypt_cipher.h>",
+        "#import \"tomcrypt.h\"",
+        "#include_next <tomcrypt.h>",
+        "#define H <tomcrypt.h>\n#include H",
+    ] {
+        let text = format!("{directive}\nvoid f(void) {{ sha256_init(&s); }}");
+        let answer = scan("dir/work.c", text.as_bytes(), Limits::default());
+        assert!(finds(&answer, "SHA-256"), "{directive}: {answer}");
+    }
+    for directive in [
+        "#include \"pkcs11/pkcs11.h\"",
+        "#include <p11-kit/pkcs11.h>",
+    ] {
+        let text = format!("{directive}\nvoid f(void) {{ C_DigestInit(session, &mechanism); }}");
+        assert_eq!(
+            state(&scan("work.c", text.as_bytes(), Limits::default())),
+            "partial"
+        );
+    }
+}
+
+#[test]
+fn native_system_descriptors_and_families() {
+    let text = b"#include <tomcrypt.h>\nstruct option row[] = { { &aes_desc, 32, 16 } };\n\
+        void f(void) { use(&md5_desc); md5_desc.process(&state, in, len); }";
+    let answer = scan("a.c", text, Limits::default());
+    assert!(finds(&answer, "AES") && finds(&answer, "MD5"), "{answer}");
+    let text = b"#include <tomcrypt.h>\nvoid f(void) { int aes_desc = 0; use(&aes_desc); }";
+    assert!(!finds(&scan("b.c", text, Limits::default()), "AES"));
+    for call in [
+        "blake2b_256_init",
+        "chacha20poly1305_init",
+        "sosemanuk_setup",
+        "katja_make_key",
+    ] {
+        let text = format!("#include <tomcrypt.h>\nvoid f(void) {{ {call}(); }}");
+        let answer = scan("a.c", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+    }
+    let text = b"#include <tomcrypt.h>\nvoid f(void) { zeromem(ptr, len); adler32_init(&s); }";
+    assert_eq!(
+        state(&scan("checksum.c", text, Limits::default())),
+        "covered"
+    );
+}
+
+#[test]
+fn native_system_import_classification() {
+    let mut bytes = built("system-tomcrypt.so.zst");
+    let from = b"register_hash\0";
+    let to = b"blake2b_init\0\0";
+    let mut changed = false;
+    for at in 0..bytes.len().saturating_sub(from.len()) {
+        if &bytes[at..at + from.len()] == from {
+            bytes[at..at + to.len()].copy_from_slice(to);
+            changed = true;
+        }
+    }
+    assert!(changed);
+    let answer = scan("fixture.so", &bytes, Limits::default());
+    assert!(unread(&answer).contains("blake2b_init"), "{answer}");
+}
+
+#[test]
+fn native_system_nss_signatures_and_key_sizes() {
+    let answer = scan(
+        "nss.c",
+        b"#include <cryptohi.h>\nvoid f(void) { \
+            SEC_SignData(out, in, len, key, SEC_OID_PKCS1_SHA256_WITH_RSA_ENCRYPTION); \
+            SECKEY_CreateRSAPrivateKey(3072, &pub, arg); }",
+        Limits::default(),
+    );
+    assert!(finds(&answer, "RSASSA-PKCS1"), "{answer}");
+    assert!(finds(&answer, "SHA-256"), "{answer}");
+    assert!(finds(&answer, "RSA-3072"), "{answer}");
+}
+
+#[test]
+fn native_system_header_search_is_bounded() {
+    let mut files = vec![(
+        "start.c".to_owned(),
+        "#include \"h0.h\"\nvoid f(void) { sha256_init(&s); }".to_owned(),
+    )];
+    for at in 0..24 {
+        files.push((format!("h{at}.h"), format!("#include \"h{}.h\"\n", at + 1)));
+    }
+    files.push(("h24.h".to_owned(), "#include <tomcrypt.h>\n".to_owned()));
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), b'0', text.as_bytes()))
+        .collect();
+    let answer = scan("headers.tar", &tar(&entries), Limits::default());
+    assert!(!finds(&answer, "SHA-256"), "{answer}");
+    assert!(unread(&answer).contains("include chain"), "{answer}");
+}
+
+#[test]
+fn native_system_provider_diagnostics() {
+    for call in [
+        "DTLS_ImportFD",
+        "SSL_BadCertHook",
+        "SSL_AuthCertificateHook",
+        "SSL_VersionRangeSet",
+        "ssh_channel_new",
+        "ssh_userauth_password",
+        "ssh_pki_generate",
+        "gss_init_sec_context",
+    ] {
+        let source = format!("void f(void) {{ {call}(); }}");
+        let answer = scan("provider.c", source.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{call}: {answer}");
+    }
+    let source = b"void f(void) { ssh_key_import(); }";
+    let answer = scan("provider.c", source, Limits::default());
+    assert_eq!(state(&answer), "covered", "{answer}");
+    let source = b"#include <libssh/libssh.h>\nvoid f(void) { ssh_key_import(); }";
+    let answer = scan("provider.c", source, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
+#[test]
+fn native_system_alternate_spellings() {
+    for (source, algorithm) in [
+        (
+            "void f(void) { crypt_gensalt(\"$2b$\", 0, 0, 0); }",
+            "bcrypt",
+        ),
+        ("void f(void) { xcrypt(p, \"$6$s$\"); }", "sha512crypt"),
+        (
+            "#include <crypt.h>\nvoid f(void) { setkey(k); encrypt(b, 0); }",
+            "DES",
+        ),
+        (
+            "#define NS CryptoPP\nvoid f() { NS::SHA256 hash; }",
+            "SHA-256",
+        ),
+    ] {
+        let answer = scan("provider.cpp", source.as_bytes(), Limits::default());
+        assert!(finds(&answer, algorithm), "{source}: {answer}");
+    }
+    let answer = scan(
+        "provider.cpp",
+        b"namespace CryptoPP { void f() { SHA256 hash; } }",
+        Limits::default(),
+    );
+    assert_eq!(state(&answer), "partial", "{answer}");
+}
+
+#[test]
+fn native_system_header_names_and_function_lists() {
+    for (header, expression, symbol) in [
+        (
+            "tomcrypt.h",
+            "blake2bmac_init(&s, 32, k, 16)",
+            "blake2bmac_init",
+        ),
+        (
+            "tomcrypt.h",
+            "blake2smac_memory(k,16,a,b,o,&l)",
+            "blake2smac_memory",
+        ),
+        (
+            "tomcrypt.h",
+            "chacha20_prng_read(o,9,&s)",
+            "chacha20_prng_read",
+        ),
+        ("tomcrypt.h", "chc_init(&s)", "chc_init"),
+        (
+            "nss/pk11sdr.h",
+            "PK11SDR_Encrypt(a,b,c,d)",
+            "PK11SDR_Encrypt",
+        ),
+        (
+            "nss/ssl.h",
+            "SSL_ConfigSecureServer(fd,c,k,ssl_kea_rsa)",
+            "SSL_ConfigSecureServer",
+        ),
+        (
+            "nss/ssl.h",
+            "SSL_OptionSet(fd,SSL_ENABLE_SSL3,1)",
+            "SSL_OptionSet",
+        ),
+        (
+            "nss/cms.h",
+            "NSS_CMSEncoder_Start(a,b,c,d,e,g,h,i,j,k,l)",
+            "NSS_CMSEncoder_Start",
+        ),
+        ("pkcs11.h", "f->C_DigestInit(s, &m)", "C_DigestInit"),
+        ("pkcs11.h", "(*f->C_DigestInit)(s, &m)", "C_DigestInit"),
+        (
+            "pkcs11.h",
+            "f->C_VerifyUpdate(s, data, len)",
+            "C_VerifyUpdate",
+        ),
+    ] {
+        let text = format!("#include <{header}>\nvoid f(void) {{ {expression}; }}");
+        let answer = scan("a.c", text.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains(symbol), "{answer}");
+    }
+}
+
+#[test]
+fn native_system_pkcs7_identifiers_and_project_functions() {
+    let text = b"#include <nss/secpkcs7.h>\nvoid f(void) { \
+        SEC_PKCS7CreateEnvelopedData(a,b,c,SEC_OID_DES_EDE3_CBC,168,d,e); \
+        SEC_PKCS7CreateSignedData(a,b,c,SEC_OID_SHA1,d,e,g); }";
+    let answer = scan("a.c", text, Limits::default());
+    assert!(
+        finds(&answer, "3DES-CBC") && finds(&answer, "SHA-1"),
+        "{answer}"
+    );
+
+    let source: &[u8] = b"#include <tomcrypt.h>\n#include \"local.h\"\n\
+        void f(void) { rng_seed(1); blake2bmac_init(&s, 32, k, 16); }";
+    let header: &[u8] = b"void rng_seed(int);";
+    for files in [
+        [("a.c", b'0', source), ("local.h", b'0', header)],
+        [("local.h", b'0', header), ("a.c", b'0', source)],
+    ] {
+        let answer = scan("project.tar", &tar(&files), Limits::default());
+        assert_eq!(state(&answer), "partial", "{answer}");
+        assert!(unread(&answer).contains("blake2bmac_init"), "{answer}");
+        assert!(!unread(&answer).contains("rng_seed"), "{answer}");
+    }
+}
+
+#[test]
+fn wifi_settings_bound_repeated_values() {
+    let text = format!("rsn_pairwise={}\n", "CCMP ".repeat(80_000));
+    let answer = scan("hostapd.conf", text.as_bytes(), Limits::default());
+    assert_eq!(answer["detectors"][0]["state"], "partial", "{answer}");
+    assert!(finds(&answer, "AES-CCM-128"), "{answer}");
+}
+
+#[test]
+fn native_parameter_calls() {
+    let source = include_bytes!("corpus/built/native-parameters.cpp");
+    for answer in [
+        scan("demo.cpp", source, Limits::default()),
+        scan(
+            "demo.so",
+            &built("native-parameters.so.zst"),
+            Limits::default(),
+        ),
+    ] {
+        for name in [
+            "ML-KEM-768",
+            "ML-DSA-65",
+            "ML-KEM-512",
+            "SLH-DSA-SHA2-128s",
+            "X25519 + ML-KEM-768",
+        ] {
+            assert!(finds(&answer, name), "{name}: {answer}");
+        }
+    }
+}
+
+#[test]
+fn native_parameter_context() {
+    let source = b"#include <oqs/oqs.h>\n#include <wolfssl/wolfcrypt/lms.h>\n\
+        void demo(void) { OQS_SIG_new(OQS_SIG_alg_ml_dsa_44);\
+        OQS_SIG_STFL_new(OQS_SIG_STFL_alg_lms_sha256_h5_w1);\
+        wc_LmsKey_SetLmsParm(k, WC_LMS_PARM_L2_H10_W8);\
+        if (x == OQS_KEM_alg_ml_kem_1024) return;\
+        OQS_SIG_new(x == OQS_SIG_alg_ml_dsa_87); }";
+    let a = scan("demo.c", source, Limits::default());
+    for name in ["ML-DSA-44", "LMS_SHA256_H5_W1", "L2_H10_W8"] {
+        assert!(finds(&a, name), "{name}: {a}");
+    }
+    assert!(!finds(&a, "ML-KEM-1024") && !finds(&a, "ML-DSA-87"), "{a}");
+    let a = scan(
+        "local.c",
+        b"void demo(void) { OQS_SIG_ml_dsa_44_new(); wc_MlKemKey_Init(k, 1, 0, 0); }",
+        Limits::default(),
+    );
+    assert!(!finds(&a, "ML-DSA") && !finds(&a, "ML-KEM"), "{a}");
+}
+
+#[test]
+fn package_checksum_entries_have_a_limit() {
+    let mut data = b"#mtree\n".to_vec();
+    data.extend(b"./a type=file\n".repeat(1_000_000));
+    let answer = scan(".MTREE", &data, Limits::default());
+    assert!(
+        unread(&answer).contains("too many package checksum entries"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn html_keeps_markup_in_archive_names_as_text() {
+    let folder = folder("html-names");
+    let file = folder.join("report.zip");
+    let name = "a&'\"><script>alert(1)</script>.sh";
+    fs::write(
+        &file,
+        zip(&[(name, b"#!/bin/sh\nsha256sum test\n"), ("<img>.pyx", b"x")]),
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+        .args(["scan", "--format", "html"])
+        .arg(file)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    assert!(result.status.success());
+    let report = String::from_utf8(result.stdout).unwrap();
+    assert!(!report.contains("<script>alert"));
+    assert!(report.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(report.contains("&amp;&#39;&quot;&gt;"));
+    assert!(report.contains("&lt;img&gt;.pyx"));
+    let (_, data) = report.split_once("type=\"application/json\">").unwrap();
+    let data = data.split_once("</script>").unwrap().0;
+    assert!(!data.contains('<'));
+    serde_json::from_str::<Value>(data).unwrap();
+}
+
+#[test]
+fn inventory_tables_treat_paths_as_text() {
+    let folder = folder("safe-tables");
+    let file = folder.join("report.zip");
+    let name = "=1+2,\"|\u{60}[link](https://a)@someone<b>.sh";
+    fs::write(
+        &file,
+        zip(&[
+            (name, b"#!/bin/sh\nsha256sum input\n"),
+            ("unknown.pyx", b"x"),
+        ]),
+    )
+    .unwrap();
+    let scan = |format: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+            .args(["scan", "--format", format])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let csv = scan("csv");
+    let md = scan("markdown");
+    fs::remove_dir_all(folder).unwrap();
+    assert!(csv.contains("=1+2,\"\"") && csv.contains("unread"), "{csv}");
+    assert!(md.contains("SHA-256") && md.contains("unread"), "{md}");
+    for word in ["@someone", "<b>", "[link]", "https://", "\u{60}"] {
+        assert!(!md.contains(word), "{md}");
+    }
+}
+
+#[test]
+fn newer_parameters_need_a_known_set() {
+    for (file, code) in [
+        ("unknown.py", "import oqs\noqs.Signature('ML-DSA-999')"),
+        (
+            "unknown.js",
+            "const { Signature }=require('liboqs-node'); new Signature('ML-DSA-999');",
+        ),
+        (
+            "unknown.rb",
+            "require 'openssl'\nOpenSSL::PKey.generate_key('SLH-DSA-SHA2-999s')",
+        ),
+        (
+            "unknown.rs",
+            "fn f() { oqs::sig::Sig::new(oqs::sig::Algorithm::MlDsa999); }",
+        ),
+    ] {
+        let a = scan(file, code.as_bytes(), Limits::default());
+        assert_eq!(state(&a), "partial", "{file} {a}");
+        assert!(
+            !finds(&a, "ML-DSA-999") && !finds(&a, "SLH-DSA-SHA2-999s"),
+            "{a}"
+        );
+    }
+    let a=scan("project.php",b"<?php FFI::cdef('void *EVP_SIGNATURE_fetch();', 'libproject.so')->EVP_SIGNATURE_fetch(null, 'ML-DSA-87', null);",Limits::default());
+    assert!(!finds(&a, "ML-DSA-87"), "{a}");
+    let a=scan("incompatible.php",b"<?php FFI::cdef('void *EVP_KEM_fetch();', 'libcrypto.so.3')->EVP_KEM_fetch(null, 'ML-DSA-87', null);",Limits::default());
+    assert!(!finds(&a, "ML-DSA-87"), "{a}");
+}
+
+#[test]
+fn native_client_options_need_clear_evidence() {
+    let answer = scan(
+        "example.cpp",
+        br#"void demo() { grpc::SslCredentials(x); cpr::Get(cpr::Url{"https://example.org"}); }"#,
+        Limits::default(),
+    );
+    assert!(!finds(&answer, "TLS"), "{answer}");
+    let confusing = b"#include <libwebsockets.h>\nvoid f(){ lws_client_connect_info info; info.ssl_connection=LCCSCF_USE_SSL & 0; lws_client_connect_via_info(&info); }";
+    let answer = scan("example.cpp", confusing, Limits::default());
+    assert!(
+        !finds(&answer, "TLS") && unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
+    let declarations = "QWebSocket socket;".repeat(200);
+    let code = format!("#include <QWebSocket>\nvoid f() {{ {declarations} socket.open(url); }}");
+    let answer = scan("example.cpp", code.as_bytes(), Limits::default());
+    assert!(
+        unread(&answer).contains("connects to an address"),
+        "{answer}"
+    );
 }

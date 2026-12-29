@@ -19,6 +19,7 @@ pub mod compare;
 mod contents;
 pub mod crypto;
 pub mod cyclonedx;
+pub mod html;
 mod image;
 pub mod join;
 mod links;
@@ -26,13 +27,18 @@ mod packed;
 mod phar;
 pub mod rules;
 pub mod sarif;
+pub mod table;
 pub mod text;
 mod unpack;
 pub mod walk;
 mod wire;
 
 use serde_json::Value;
-use std::{borrow::Cow, cell::Cell, path::Path};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+};
 
 /// What this tool calls itself in everything it writes.
 pub const TOOL: &str = env!("CARGO_PKG_NAME");
@@ -40,6 +46,8 @@ pub const TOOL: &str = env!("CARGO_PKG_NAME");
 /// Together with each detector's version and context it decides whether an
 /// earlier answer still holds.
 pub const WALKER: &str = env!("READER");
+
+const UNKNOWN: &str = "its format is not known";
 
 /// One file of an artifact, with its whole contents.
 pub struct File<'a> {
@@ -59,6 +67,8 @@ pub struct File<'a> {
 pub struct Budget {
     file: Cell<u64>,
     scan: Remaining,
+    pub(crate) xpi_manifest: RefCell<Option<String>>,
+    pub(crate) disk_file: RefCell<Option<PathBuf>>,
     aot_file: Cell<u64>,
     aot: Option<Remaining>,
 }
@@ -204,6 +214,8 @@ impl Budget {
         Self {
             file: Cell::new(0),
             scan: Remaining::new(scan, None),
+            xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
             aot_file: Cell::new(0),
             aot: None,
         }
@@ -226,6 +238,8 @@ impl Budget {
         Self {
             file: Cell::new(0),
             scan: self.scan.fork(),
+            xpi_manifest: RefCell::default(),
+            disk_file: RefCell::default(),
             aot_file: Cell::new(0),
             aot: self.aot.as_ref().map(Remaining::fork),
         }
@@ -375,6 +389,9 @@ pub trait Detector {
     fn file(&mut self, _file: &File) -> Look {
         Err("nothing here can read it".into())
     }
+    /// A digest named by package or file-system metadata. The walk reports
+    /// the field and its algorithm, never the stored digest.
+    fn checksum(&mut self, _path: &str, _algorithm: &str, _purpose: &str) {}
     /// The walk couldn't open this one.
     fn unread(&mut self, path: &str, reason: &str);
     /// The walk couldn't open this one and has a fixed reason.

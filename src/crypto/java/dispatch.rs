@@ -1368,6 +1368,12 @@ impl<'a> Method<'a, '_> {
         } else {
             kind.push_str(back);
         }
+        let (parameters, _) = types(&kind)?;
+        let count = parameters.len();
+        // A receiver, when present, precedes the declared arguments.
+        if count != kinds.len() || !(count..=count + 1).contains(&arguments.len()) {
+            return None;
+        }
         Some(Outcome::Call(Resolved {
             owner,
             name: name(target),

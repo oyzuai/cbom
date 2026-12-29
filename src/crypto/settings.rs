@@ -7,6 +7,7 @@
 mod apache;
 mod batch;
 mod bicep;
+mod caddy;
 mod chef;
 mod docker;
 mod dotnet;
@@ -27,10 +28,13 @@ mod sql;
 mod suites;
 mod template;
 mod terraform;
+mod tls_groups;
 mod tomcat;
 mod toml;
 mod tree;
+mod vpn;
 mod web;
+mod wifi;
 mod wildfly;
 pub(super) mod xml;
 mod yaml;
@@ -38,6 +42,7 @@ mod yaml;
 use super::{algorithms::size, material, Cryptography, File};
 use crate::Budget;
 use aho_corasick::AhoCorasick;
+pub(super) use caddy::CertificateFiles;
 pub(super) use meaning::{is_crypto, OPEN, OPEN_NAMED};
 use meaning::{Reader, BROKEN, NOT_READ, OTHER_SETTINGS, TOO_MUCH, UNKNOWN};
 use std::{borrow::Cow, sync::LazyLock};
@@ -52,6 +57,13 @@ pub(super) enum Format {
     Nginx,
     Apache,
     Haproxy,
+    Wifi,
+    Wlan,
+    Stunnel,
+    Postfix,
+    OpenVpn,
+    Kerberos,
+    Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Plain,
@@ -74,6 +86,7 @@ pub(super) enum Format {
     Vault,
     /// `name=value` in lines, as Java has them.
     Properties,
+    JvmOptions,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
     /// XML of other servers for Java.
@@ -171,6 +184,40 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
+    }
+    if matches!(name, "wpa_supplicant.conf" | "hostapd.conf")
+        || name.ends_with(".nmconnection")
+        || name.ends_with(".psk")
+        || name.ends_with(".8021x")
+    {
+        return Some(Format::Wifi);
+    }
+    if name.ends_with(".xml") && wifi::profile(bytes) {
+        return Some(Format::Wlan);
+    }
+    if name.starts_with("stunnel") && name.ends_with(".conf") {
+        return Some(Format::Stunnel);
+    }
+    if matches!(name, "krb5.conf" | "kdc.conf") {
+        return Some(Format::Kerberos);
+    }
+    if name.ends_with(".ovpn")
+        || name.ends_with(".conf")
+            && (path.split('/').any(|part| part == "openvpn") || name.starts_with("openvpn"))
+    {
+        return Some(Format::OpenVpn);
+    }
+    if name == "main.cf" {
+        return Some(Format::Postfix);
+    }
+    if name == "caddyfile" || name.ends_with(".caddyfile") {
+        return Some(Format::Caddy);
+    }
+    if name == "jvm.options"
+        || name.ends_with(".vmoptions")
+        || path.contains("jvm.options.d/") && name.ends_with(".options")
+    {
+        return Some(Format::JvmOptions);
     }
     if name == "pipfile" {
         return Some(Format::Toml);
@@ -318,7 +365,9 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
             Format::Batch | Format::Powershell | Format::Registry
         )
     };
-    is_marked && format(path, b"").is_some_and(is_known)
+    is_marked
+        && (format(path, b"").is_some_and(is_known)
+            || path.to_ascii_lowercase().ends_with(".xml") && wifi::profile(bytes))
 }
 
 /// A file in a language that is known.
@@ -359,6 +408,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         depth: 0,
         installed: false,
         said: 0,
+        reason_limit: None,
     };
     match filled(&mut reader, &text, format) {
         Some(text) => of(&mut reader, &text, format),
@@ -455,6 +505,7 @@ pub(super) fn started(
         depth: 0,
         installed: place.installed,
         said: 0,
+        reason_limit: None,
     };
     for (name, value) in place.settings {
         let work = 16 * (name.len() + value.len());
@@ -509,6 +560,7 @@ pub(super) fn command(
         depth: 1,
         installed: false,
         said: 0,
+        reason_limit: None,
     };
     if file.budget.spend(text.len()).is_none() {
         return reader.missed("", 1, TOO_MUCH);
@@ -532,6 +584,13 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Nginx => nginx::read(reader, &text),
         Format::Apache => apache::read(reader, &text),
         Format::Haproxy => haproxy::read(reader, &text),
+        Format::Wifi => wifi::read(reader, &text),
+        Format::Wlan => wifi::windows(reader, &text),
+        Format::Stunnel => lines::stunnel(reader, &text),
+        Format::Postfix => lines::postfix(reader, &text),
+        Format::OpenVpn => vpn::openvpn(reader, &text),
+        Format::Kerberos => vpn::kerberos(reader, &text),
+        Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
         Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
         Format::Toml => toml::read(reader, &text),
@@ -547,6 +606,7 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             reader.missed("", 1, HIDDEN);
         }
         Format::Properties => java::properties(reader, &text),
+        Format::JvmOptions => java::vm_options(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),
@@ -600,6 +660,7 @@ fn embedded(
         depth: reader.depth + 1,
         installed: reader.installed,
         said: 0,
+        reason_limit: None,
     };
     let known = known.or_else(|| format(name, text.as_bytes()));
     let fits =
@@ -893,6 +954,9 @@ pub(super) fn is_text(bytes: &[u8]) -> bool {
 pub(super) const UNREAD_TEXT: &str = NOT_READ;
 
 pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks) {
+    if is_wireguard(file.bytes) {
+        return known(into, file, Format::Plain, marks);
+    }
     let mut named = None;
     // The body of a key can spell a word by chance.
     let mut inside = false;
@@ -916,7 +980,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, marks: &material::Marks
             });
         }
     }
-    if named.is_some() || is_wireguard(file.bytes) {
+    if named.is_some() {
         into.missed(file.path, NOT_READ);
     }
 }

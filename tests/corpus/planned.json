@@ -42,8 +42,16 @@
     {"name": "libxcrypt, libssh, libssh2, s2n, Kerberos", "forms": "Native imports, C and C++ source", "artifact": null, "source": true}
   ],
   "Newer cryptography": [
+    {"name": "C and C++ explicit parameters and hybrid groups", "forms": "Imports and direct calls, no runtime choices", "artifact": "Newer algorithms in C and C++", "source": "Newer algorithms in C and C++"},
     {"name": "Post-quantum and stateful algorithms in Java and Kotlin", "forms": "Classes and jars", "artifact": null, "source": "Newer algorithms in Java and Kotlin"},
-    {"name": "Post-quantum, stateful and hybrid calls in JavaScript, TypeScript, Python, Ruby, PHP, Go, C# and Rust", "forms": "See Languages", "artifact": null, "source": true}
+    {"name": "Newer algorithms in Python", "forms": "Direct calls with named parameters", "artifact": "Newer algorithms in Python", "source": "Newer algorithms in Python"},
+    {"name": "Newer algorithms in JavaScript", "forms": "Direct calls with named parameters", "artifact": "Newer algorithms in JavaScript", "source": "Newer algorithms in JavaScript"},
+    {"name": "Newer algorithms in TypeScript", "forms": "Direct calls with named parameters", "artifact": "Newer algorithms in TypeScript", "source": "Newer algorithms in TypeScript"},
+    {"name": "Newer algorithms in Ruby", "forms": "Direct calls with named parameters", "artifact": "Newer algorithms in Ruby", "source": "Newer algorithms in Ruby"},
+    {"name": "Newer algorithms in PHP", "forms": "Direct calls with named parameters", "artifact": "Newer algorithms in PHP", "source": "Newer algorithms in PHP"},
+    {"name": "Newer algorithms in Rust", "forms": "Source paths", "artifact": null, "source": "Newer algorithms in Rust"},
+    {"name": "Post-quantum, stateful and hybrid calls in Go", "forms": "See Languages", "artifact": null, "source": true},
+    {"name": "Post-quantum, stateful and hybrid calls in C#", "forms": "See Languages", "artifact": null, "source": true}
   ],
   "Packages and apps": [
     {"name": "Scan comparison fixtures", "forms": "ZIP, Debian, wheels and container images with shell scripts", "artifact": "Shell archives", "source": false},
@@ -75,6 +83,7 @@
     {"name": "Dockerfiles", "forms": "-", "artifact": null, "source": "Dockerfiles"},
     {"name": "Build and CI files", "forms": "-", "artifact": null, "source": true},
     {"name": "Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH", "forms": "Files", "artifact": "Server settings", "source": "Server settings"},
+    {"name": "stunnel settings", "forms": "Files", "artifact": "stunnel settings", "source": "stunnel settings"},
     {"name": "Plain settings of other programs", "forms": "Assignments and sections", "artifact": "Plain settings", "source": "Plain settings"},
     {"name": "TOML settings of other programs", "forms": "Tables and arrays", "artifact": "TOML settings", "source": "TOML settings"},
     {"name": "Settings of the classic .NET Framework", "forms": "web.config, app.config, machine.config", "artifact": ".NET Framework settings", "source": ".NET Framework settings"},

@@ -3,6 +3,7 @@
 
 use super::super::algorithms::{curve, hash, hmac, named, size, Algorithm};
 use super::{apple, swift, system};
+pub(super) mod parameters;
 
 /// An algorithm, and what is done with it where that is known.
 pub(in crate::crypto) type Known = (Algorithm, Option<&'static str>);
@@ -29,6 +30,7 @@ pub(in crate::crypto) enum Meaning {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(in crate::crypto) enum By {
     Name,
+    Parameter(&'static str),
     /// The same, and the next argument is the curve or the size.
     NameAndMore,
     /// In letters of two bytes, as Windows has them.
@@ -56,6 +58,7 @@ impl By {
         matches!(
             self,
             Self::Nss(_)
+                | Self::Parameter(_)
                 | Self::BotanName
                 | Self::BotanCppName
                 | Self::CryptSetting
@@ -68,6 +71,7 @@ impl By {
 
 pub(in crate::crypto) const LATER: &str =
     "chooses an algorithm when it runs, or takes the one of a key, so not every one is told";
+pub(super) const GROUPS: &str = "only some explicit TLS group names are read";
 const SUITES: &str = "names the cipher suites or groups of TLS, which are not read yet";
 
 /// One row: how names begin, the algorithms, and what the functions do.
@@ -186,7 +190,6 @@ const STARTS: &[Row] = &[
     ("SHA512_256", &["SHA-512/256"], None),
     ("WHIRLPOOL", &["Whirlpool"], None),
     ("X25519", &["X25519"], None),
-    ("X25519_keypair", &["X25519"], Some("keygen")),
     // libsodium. The plain names stand for what it takes by itself.
     ("crypto_aead_aes256gcm", &["AES-GCM-256"], None),
     ("crypto_aead_chacha20poly1305", &["ChaCha20-Poly1305"], None),
@@ -470,14 +473,6 @@ const STARTS: &[Row] = &[
         &["ECDSA-secp256k1"],
         Some("verify"),
     ),
-    // liboqs.
-    ("OQS_KEM_ml_kem_1024", &["ML-KEM-1024"], None),
-    ("OQS_KEM_ml_kem_512", &["ML-KEM-512"], None),
-    ("OQS_KEM_ml_kem_768", &["ML-KEM-768"], None),
-    ("OQS_KEM_ntruprime_sntrup761", &["sntrup761"], None),
-    ("OQS_SIG_ml_dsa_44", &["ML-DSA-44"], None),
-    ("OQS_SIG_ml_dsa_65", &["ML-DSA-65"], None),
-    ("OQS_SIG_ml_dsa_87", &["ML-DSA-87"], None),
 ];
 
 /// Keys by the numbers OpenSSL has for them.
@@ -650,6 +645,9 @@ const WINDOWS: &[(i64, &str)] = &[
 /// What a function of a C library means, by its name. `None` for one that says
 /// nothing, such as one that frees memory.
 pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
+    if name.starts_with("OQS_") {
+        return parameters::oqs_call(name);
+    }
     system::function(name).or_else(|| exact(name)).or_else(|| {
         // The modes of OpenSSL, such as `CRYPTO_gcm128_encrypt`, take any cipher.
         if name.starts_with("CRYPTO_") && name.contains("128_") {
@@ -663,6 +661,16 @@ pub(in crate::crypto) fn function(name: &str) -> Option<Meaning> {
 fn exact(name: &str) -> Option<Meaning> {
     use By::{Bits, Curve, InMode, Name, NameAndMore, Number, WideName, WithOptions};
     use Meaning::{Chooses, Control, Later, Tls, Unread};
+    if name.starts_with("X25519_") {
+        static KEYPAIR: [u8; 14] = crate::turned(b"X25519_keypair");
+        static PUBLIC: [u8; 26] = crate::turned(b"X25519_public_from_private");
+        if name.as_bytes() == crate::mark(&KEYPAIR) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, Some("keygen"))]));
+        }
+        if name.as_bytes() == crate::mark(&PUBLIC) {
+            return Some(Meaning::Uses(vec![(named("X25519")?, None)]));
+        }
+    }
     if let Some(rest) = name.strip_prefix("EVP_") {
         if rest.starts_with(|first: char| first.is_ascii_lowercase()) {
             let all = spelled(rest.strip_prefix("aead_").unwrap_or(rest));
@@ -796,7 +804,7 @@ fn exact(name: &str) -> Option<Meaning> {
         | "NCryptEncrypt" | "NCryptDecrypt" | "NCryptVerifySignature" | "SecKeyCreateSignature"
         | "SecKeyVerifySignature" | "SecKeyCreateEncryptedData" | "SecKeyCreateDecryptedData"
         | "SecKeyCreateRandomKey" | "SecKeyGeneratePair" | "SecKeyRawSign" | "SecKeyRawVerify"
-        | "SecKeyCopyKeyExchangeResult" | "OQS_KEM_new" | "OQS_SIG_new" => Later,
+        | "SecKeyCopyKeyExchangeResult" => Later,
         "SHA1" | "SHA224" | "SHA256" | "SHA384" | "SHA512" | "MD2" | "MD4" | "MD5" => {
             Meaning::Uses(vec![(hash(name)?, None)])
         }
@@ -912,6 +920,12 @@ pub(super) fn spelled(text: &str) -> Vec<Known> {
     };
     if text.len() < 3 || text.len() > 48 || !text.is_ascii() {
         return Vec::new();
+    }
+    if text
+        .get(..8)
+        .is_some_and(|start| start.eq_ignore_ascii_case("SLH-DSA-"))
+    {
+        return known(super::super::algorithms::newer_name(text));
     }
     let text = text.to_ascii_lowercase().replace('_', "-");
     let text = text.strip_prefix("id-").unwrap_or(&text);

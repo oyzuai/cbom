@@ -676,9 +676,9 @@ pub(super) fn group(name: &str) -> Option<&'static str> {
         "SECP256R1MLKEM768" | "P256MLKEM768" => "SecP256r1MLKEM768",
         "SECP384R1MLKEM1024" | "P384MLKEM1024" => "SecP384r1MLKEM1024",
         "X25519KYBER768DRAFT00" | "X25519KYBER768" => "X25519Kyber768Draft00",
-        "BRAINPOOLP256R1TLS13" => "brainpoolP256r1",
-        "BRAINPOOLP384R1TLS13" => "brainpoolP384r1",
-        "BRAINPOOLP512R1TLS13" => "brainpoolP512r1",
+        "BRAINPOOLP256R1TLS13" => "brainpoolP256r1tls13",
+        "BRAINPOOLP384R1TLS13" => "brainpoolP384r1tls13",
+        "BRAINPOOLP512R1TLS13" => "brainpoolP512r1tls13",
         // Those that TLS had before version 1.3.
         "SECT163K1" | "K163" => "sect163k1",
         "SECT163R1" => "sect163r1",

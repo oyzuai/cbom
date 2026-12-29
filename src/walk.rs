@@ -41,7 +41,8 @@ use std::{
 /// How much of one artifact is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
-    /// The largest single file. Archives other than tars count as one.
+    /// The largest file held whole. A nested 7z in its own 7z folder
+    /// can be unpacked again instead of being held whole.
     pub file: u64,
     /// Everything read. A file in an archive counts again for each archive it
     /// is in, since it is read out of each. A small artifact may take less, see
@@ -51,7 +52,8 @@ pub struct Limits {
     pub held: u64,
     pub files: usize,
     /// Archives in archives, such as a class in a jar in a jar in an image
-    /// layer. A compressed file counts as an archive.
+    /// layer. A compressed file counts as an archive. A self-extracting
+    /// program and its archive count together as one.
     pub depth: usize,
     /// How much may be done with what was read, counted as [`Budget`] says.
     pub work: u64,
@@ -155,6 +157,35 @@ pub fn artifact_kept(
     .unwrap_or_else(|| (artifact(path, name, &mut [detector], limits), 0))
 }
 
+/// Scan a single file held open by the caller through any retry and digest.
+pub fn opened(
+    file: &std::fs::File,
+    path: &Path,
+    name: &str,
+    detector: &mut Cryptography,
+    limits: Limits,
+    is_source: bool,
+    cache: Option<&LayerCache>,
+) -> (Value, usize) {
+    let read = |walk: &mut Walk| {
+        let mut input = file;
+        input.rewind()?;
+        walk.read_file(file, path, name, true)
+    };
+    if !is_source {
+        if let Some(answer) = run_mode(
+            name,
+            Readers::Layered(detector),
+            limits,
+            cache.map(|cache| cache.0.clone()),
+            read,
+        ) {
+            return answer;
+        }
+    }
+    (run(name, &mut [detector], limits, read), 0)
+}
+
 /// The same for an artifact in memory.
 pub fn bytes(
     bytes: &[u8],
@@ -254,6 +285,7 @@ fn run_mode(
         retry: &retry,
         held: Held::new(pool, 0),
         doubts: 0,
+        remnants: None,
         files: 0,
         budget: Rc::new(if parallel {
             Budget::parallel(initial, retry.clone())
@@ -293,6 +325,8 @@ struct Walk<'a, 'b> {
     held: Held,
     /// The bits of what nothing can check, in all of it.
     doubts: u64,
+    /// At this depth only, the bytes came from gaps between tree entries.
+    remnants: Option<usize>,
     files: usize,
     budget: Rc<Budget>,
     /// Of the artifact, as far as it was opened.
@@ -380,15 +414,84 @@ impl<'w, 'a, 'b> Files<'w, 'a, 'b> {
     fn new(walk: &'w mut Walk<'a, 'b>, path: &'w str, depth: usize) -> Self {
         Self { walk, path, depth }
     }
+
+    fn read_disk(&mut self, name: &str, disk: &dyn Disk, depth: usize, fallback: usize) {
+        let path = match name {
+            "" => self.path.to_owned(),
+            _ => within(self.path, name),
+        };
+        self.walk.guarded(&path, DAMAGED, |walk| {
+            walk.budget.unpack(DISK).ok_or_else(over)?;
+            match walk.image(&path, disk, depth)? {
+                true => Ok(()),
+                false => {
+                    // Keep scanning the bytes as a file, but a string or a
+                    // second program alone does not explain the attachment.
+                    if fallback > depth && !name.is_empty() {
+                        walk.unread(&path, "has an unknown attachment behind the program");
+                    }
+                    walk.stream(&path, &mut Pieces::whole(disk), fallback)
+                }
+            }
+        });
+    }
 }
 
 impl unpack::Out for Files<'_, '_, '_> {
+    fn checksum(&mut self, name: &str, algorithm: &'static str, purpose: &'static str) {
+        let work = PACKED + self.path.len() + name.len();
+        if self.walk.budget.unpack(work).is_none() {
+            return self.missed(name, SPENT);
+        }
+        let path = within(self.path, name);
+        self.walk.detectors.each(|detector| {
+            if catch_unwind(AssertUnwindSafe(|| {
+                detector.checksum(&path, algorithm, purpose)
+            }))
+            .is_err()
+            {
+                detector.unread_fixed(&path, BROKE);
+            }
+        });
+    }
+
     fn file(&mut self, name: &str, content: &mut dyn Read) {
         let work = PACKED + self.path.len() + name.len();
         match self.walk.budget.unpack(work) {
             Some(()) => self.walk.inner(self.path, name, None, content, self.depth),
             None => self.missed(name, SPENT),
         }
+    }
+
+    fn whole_limit(&self) -> u64 {
+        self.walk.room()
+    }
+
+    fn replay_seven(&mut self, name: &str, disk: &dyn Disk) -> bool {
+        let depth = self.depth + 1;
+        let path = within(self.path, name);
+        self.walk.enter(self.path, name);
+        let bytes = disk.size().saturating_mul(unpack::sevenz::PASSES);
+        if depth > self.walk.limits.depth
+            || self.walk.files_left() == 0
+            || self.walk.left.take(bytes).is_none()
+        {
+            self.walk.unread(&path, PAST_LIMIT);
+            return false;
+        }
+        self.walk.count_file();
+        self.walk.guarded(&path, DAMAGED, |walk| {
+            walk.budget.unpack(DISK).ok_or_else(over)?;
+            unpack::sevenz::read(disk, &mut Files::new(walk, &path, depth))
+        });
+        true
+    }
+
+    fn remnants(&mut self, name: &str, content: &mut dyn Read) {
+        // A file inside the unused space still gets its own reason.
+        let before = self.walk.remnants.replace(self.depth + 1);
+        self.file(name, content);
+        self.walk.remnants = before;
     }
 
     fn missed(&mut self, name: &str, reason: &'static str) {
@@ -418,18 +521,16 @@ impl unpack::Out for Files<'_, '_, '_> {
     }
 
     fn disk(&mut self, name: &str, disk: &dyn Disk) {
-        let path = match name {
-            "" => self.path.to_owned(),
-            _ => within(self.path, name),
-        };
-        let depth = self.depth + 1;
-        self.walk.guarded(&path, DAMAGED, |walk| {
-            walk.budget.unpack(DISK).ok_or_else(over)?;
-            match walk.image(&path, disk, depth)? {
-                true => Ok(()),
-                false => walk.stream(&path, &mut Pieces::whole(disk), depth),
-            }
-        });
+        self.read_disk(name, disk, self.depth + 1, self.depth + 1);
+    }
+
+    fn attached(&mut self, name: &str, bytes: &[u8]) {
+        // Only a recognized archive shares the program's depth. In particular
+        // another program in the trailing bytes must still cost a level.
+        let head = &bytes[..bytes.len().min(archive::BLOCK)];
+        let archive = is_stream(head) || head.starts_with(b"PK\x03\x04");
+        let fallback = self.depth + usize::from(!archive);
+        self.read_disk(name, &bytes, self.depth, fallback);
     }
 
     fn meter(&self) -> Meter {
@@ -623,10 +724,10 @@ impl Walk<'_, '_> {
     /// to is either a file of the artifact too or not part of it.
     fn top(&mut self, path: &Path, name: &str, root: &Path) -> io::Result<()> {
         let mut pending = Vec::new();
-        self.top_entry(path, name, root, &mut pending)?;
+        self.top_entry(path, name, root, true, &mut pending)?;
         while let Some((path, name)) = pending.pop() {
             self.guarded(&name, "could not be read", |walk| {
-                walk.top_entry(&path, &name, root, &mut pending)
+                walk.top_entry(&path, &name, root, false, &mut pending)
             });
         }
         Ok(())
@@ -637,6 +738,7 @@ impl Walk<'_, '_> {
         path: &Path,
         name: &str,
         root: &Path,
+        single: bool,
         pending: &mut Vec<(PathBuf, String)>,
     ) -> io::Result<()> {
         let kind = std::fs::symlink_metadata(path)?.file_type();
@@ -657,41 +759,7 @@ impl Walk<'_, '_> {
                 pending.push((entry.path(), inner));
             }
         } else if kind.is_file() {
-            let mut file = open(path)?;
-            let before = state(&file.metadata()?)?;
-            self.allow(file.metadata()?.len());
-            self.guarded(name, DAMAGED, |walk| {
-                let mut head = Vec::new();
-                (&mut file).take(HEAD).read_to_end(&mut head)?;
-                let inside = walk.contents.inside;
-                // The image of a disk can be larger than memory.
-                let disk = OnDisk::new(file.try_clone()?)?;
-                let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
-                if is_image && walk.image(name, &disk, 0)? {
-                    let mut digest = None;
-                    if root.is_file() || walk.contents.inside > inside {
-                        file.seek(io::SeekFrom::Start(0))?;
-                        digest = Hashed::new(&mut file).finish();
-                    }
-                    // Both have to be about the same bytes.
-                    if state(&file.metadata()?)? != before {
-                        walk.unread(name, CHANGED);
-                    } else if let Some(digest) = digest {
-                        walk.contents.add(name, Content::new(digest, false));
-                    }
-                    return Ok(());
-                }
-                file.seek(io::SeekFrom::Start(0))?;
-                if let Some(detector) = walk.layer_detector(name) {
-                    let layer = walk.layer_job().read(name, &mut file, 0, detector);
-                    if walk.absorb_layer(layer).is_none() {
-                        walk.stop();
-                    }
-                    Ok(())
-                } else {
-                    walk.stream(name, &mut file, 0)
-                }
-            });
+            self.read_file(&open(path)?, path, name, single)?;
         } else if kind.is_symlink() {
             if !path.canonicalize().is_ok_and(|to| to.starts_with(root)) {
                 self.unread(name, "is a link to something that is not in the artifact");
@@ -699,6 +767,51 @@ impl Walk<'_, '_> {
         } else {
             self.unread(name, "is not a file or folder");
         }
+        Ok(())
+    }
+
+    fn read_file(
+        &mut self,
+        mut file: &std::fs::File,
+        path: &Path,
+        name: &str,
+        single: bool,
+    ) -> io::Result<()> {
+        let metadata = file.metadata()?;
+        let before = state(&metadata)?;
+        self.allow(metadata.len());
+        self.guarded(name, DAMAGED, |walk| {
+            let mut head = Vec::new();
+            (&mut file).take(HEAD).read_to_end(&mut head)?;
+            let inside = walk.contents.inside;
+            // The image of a disk can be larger than memory.
+            let disk = OnDisk::new(file.try_clone()?)?;
+            let is_image = !is_stream(&head) || dmg::is_dmg(&disk);
+            if is_image && walk.image(name, &disk, 0)? {
+                let mut digest = None;
+                if single || walk.contents.inside > inside {
+                    file.seek(io::SeekFrom::Start(0))?;
+                    digest = Hashed::new(&mut file).finish();
+                }
+                // Both have to be about the same bytes.
+                if state(&file.metadata()?)? != before {
+                    walk.unread(name, CHANGED);
+                } else if let Some(digest) = digest {
+                    walk.contents.add(name, Content::new(digest, false));
+                }
+                return Ok(());
+            }
+            file.seek(io::SeekFrom::Start(0))?;
+            if let Some(detector) = walk.layer_detector(name) {
+                let layer = walk.layer_job().read(name, &mut file, 0, detector);
+                if walk.absorb_layer(layer).is_none() {
+                    walk.stop();
+                }
+                Ok(())
+            } else {
+                walk.stream_from(name, &mut file, 0, Some(path))
+            }
+        });
         Ok(())
     }
 
@@ -718,6 +831,16 @@ impl Walk<'_, '_> {
 
     /// Read a file, and keep its digest if there are others in it.
     fn stream(&mut self, path: &str, input: &mut dyn Read, depth: usize) -> io::Result<()> {
+        self.stream_from(path, input, depth, None)
+    }
+
+    fn stream_from(
+        &mut self,
+        path: &str,
+        input: &mut dyn Read,
+        depth: usize,
+        disk_file: Option<&Path>,
+    ) -> io::Result<()> {
         if self.files_left() == 0 || depth > self.limits.depth {
             self.unread(path, PAST_LIMIT);
             return Ok(());
@@ -737,7 +860,7 @@ impl Walk<'_, '_> {
         if !is_stream(&head) {
             hashed.stop();
         }
-        let read = self.open(path, &head, &mut hashed, depth);
+        let read = self.open(path, &head, &mut hashed, depth, disk_file);
         // What stands behind the end of an archive belongs to its digest too.
         let is_container = compress::kind(&head).is_none()
             || self.contents.digests(path).is_some()
@@ -759,6 +882,7 @@ impl Walk<'_, '_> {
         head: &[u8],
         mut whole: impl Read,
         depth: usize,
+        disk_file: Option<&Path>,
     ) -> io::Result<()> {
         if dmg::may_begin(head) {
             let most = self.room();
@@ -783,15 +907,21 @@ impl Walk<'_, '_> {
                 .is_some_and(|end| archive::is_last(&bytes, *end))
             {
                 self.count_file();
-                self.whole(path, &bytes, depth);
+                self.whole(path, &bytes, depth, disk_file);
                 Ok(())
             } else {
-                self.sequence(path, head, Cursor::new(&bytes).chain(whole), depth)
+                self.sequence(
+                    path,
+                    head,
+                    Cursor::new(&bytes).chain(whole),
+                    depth,
+                    disk_file,
+                )
             };
             self.held.release(bytes.len() as u64);
             return read;
         }
-        self.sequence(path, head, whole, depth)
+        self.sequence(path, head, whole, depth, disk_file)
     }
 
     /// How much more can be read at once.
@@ -807,6 +937,7 @@ impl Walk<'_, '_> {
         head: &[u8],
         mut whole: impl Read,
         depth: usize,
+        disk_file: Option<&Path>,
     ) -> io::Result<()> {
         if let Some(kind) = compress::kind(head) {
             let memory = self.limits.held.saturating_sub(self.held.get());
@@ -879,7 +1010,7 @@ impl Walk<'_, '_> {
         self.images.file(path, &bytes);
         let before = self.contents.inside;
         if !self.image(path, &&bytes[..], depth)? {
-            self.whole(path, &bytes, depth);
+            self.whole(path, &bytes, depth, disk_file);
         }
         let is_program = contents::is_program(&bytes);
         if is_program || self.contents.inside > before {
@@ -892,13 +1023,13 @@ impl Walk<'_, '_> {
         Ok(())
     }
 
-    fn whole(&mut self, path: &str, bytes: &[u8], depth: usize) {
+    fn whole(&mut self, path: &str, bytes: &[u8], depth: usize, disk_file: Option<&Path>) {
         let starts = [&b"PK\x03\x04"[..], b"PK\x05\x06"];
         if let Some((_, zip)) = archive::crx(bytes) {
             if starts.iter().any(|start| zip.starts_with(start)) {
                 let header = within(path, "(signature)");
-                self.show(&header, &bytes[..bytes.len() - zip.len()]);
-                self.whole(path, zip, depth);
+                self.show(&header, &bytes[..bytes.len() - zip.len()], false, None);
+                self.whole(path, zip, depth, None);
                 return;
             }
             self.unread(path, "has a CRX payload that could not be opened as a ZIP");
@@ -912,7 +1043,7 @@ impl Walk<'_, '_> {
                 0 => {}
                 _ if bytes.starts_with(b"PK\x03\x04") => self.unread(path, UNLISTED),
                 _ if depth >= self.limits.depth => self.unread(path, PAST_LIMIT),
-                start => self.whole(path, &bytes[..start], depth + 1),
+                start => self.whole(path, &bytes[..start], depth + 1, None),
             }
             return;
         }
@@ -960,12 +1091,17 @@ impl Walk<'_, '_> {
         }
         // An AppImage has its files behind the program that starts it.
         let end = program::with_image(bytes).unwrap_or(bytes.len());
-        self.show(path, &bytes[..end]);
+        let disk_file = disk_file.filter(|_| end == bytes.len() && !has_files);
+        self.show(path, &bytes[..end], self.remnants == Some(depth), disk_file);
         if end < bytes.len() {
             let mut files = Files::new(self, path, depth);
-            unpack::Out::disk(&mut files, "", &&bytes[end..]);
+            unpack::Out::attached(&mut files, "", &bytes[end..]);
         }
-        program::attached(bytes, has_files, &mut Files::new(self, path, depth));
+        program::attached(
+            bytes,
+            has_files || end < bytes.len(),
+            &mut Files::new(self, path, depth),
+        );
     }
 
     /// Returns whether more files may follow.
@@ -987,8 +1123,9 @@ impl Walk<'_, '_> {
     }
 
     /// A file for the detectors. None of them has read it unless it says so.
-    fn show(&mut self, path: &str, bytes: &[u8]) {
+    fn show(&mut self, path: &str, bytes: &[u8], remnants: bool, disk_file: Option<&Path>) {
         let budget = &self.budget;
+        budget.disk_file.replace(disk_file.map(Path::to_owned));
         self.detectors.each(|detector| {
             budget.begin(bytes.len());
             let file = File {
@@ -1000,9 +1137,15 @@ impl Walk<'_, '_> {
             let look = look.unwrap_or_else(|_| Err(BROKE.into()));
             let spent = budget.is_spent().then(|| SPENT.into());
             if let Some(reason) = spent.or(look.err()) {
+                let reason = if remnants && reason == crate::UNKNOWN {
+                    "may contain what is left of entries that were moved or deleted".into()
+                } else {
+                    reason
+                };
                 unread_at(path, reason)(detector);
             }
         });
+        budget.disk_file.take();
     }
 
     /// Returns where the first file in it starts.
@@ -1029,6 +1172,10 @@ impl Walk<'_, '_> {
         // Where each file is, and the list, and what ends it.
         let mut known = vec![(start, start.saturating_add(length))];
         known.extend(end.map(|end| (end, archive::behind(bytes, end))));
+        let is_xpi = path
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|end| end.eq_ignore_ascii_case(b".xpi"));
         for index in 0..archive.len() {
             let name = match archive.name_for_index(index) {
                 Some(Ok(name)) => name.into_owned(),
@@ -1048,6 +1195,13 @@ impl Walk<'_, '_> {
                         continue;
                     }
                     if !entry.is_symlink() {
+                        if is_xpi && name.eq_ignore_ascii_case("META-INF/cose.manifest") {
+                            let previous =
+                                self.budget.xpi_manifest.replace(Some(within(path, &name)));
+                            self.inner(path, &name, None, &mut entry, depth);
+                            self.budget.xpi_manifest.replace(previous);
+                            continue;
+                        }
                         self.inner(path, &name, None, &mut entry, depth);
                         continue;
                     }
@@ -1072,7 +1226,12 @@ impl Walk<'_, '_> {
         }
         if let Some(signature) = archive::signature(bytes, list) {
             known.push((signature.start, signature.end));
-            self.show(&format!("{path}!/(signature)"), &bytes[signature]);
+            self.show(
+                &format!("{path}!/(signature)"),
+                &bytes[signature],
+                false,
+                None,
+            );
         }
         if archive::has_more(bytes, start, known) {
             self.unread(path, MORE);
@@ -1101,6 +1260,14 @@ impl Walk<'_, '_> {
             }
             match entry {
                 Entry::File(_, _) => unreachable!(),
+                Entry::Attribute(key, Some(value)) => {
+                    let mut files = Files::new(self, archive, depth);
+                    unpack::show_attribute(name, key, value, &mut files);
+                }
+                Entry::Attribute(key, None) => {
+                    let path = unpack::attribute_name(name, key);
+                    self.inner(archive, &path, Some(DAMAGED), &mut io::empty(), depth);
+                }
                 Entry::Missed(reason) => {
                     self.inner(archive, name, Some(reason), &mut io::empty(), depth);
                 }
@@ -1416,6 +1583,7 @@ impl LayerJob {
             retry: &retry,
             held,
             doubts: 0,
+            remnants: None,
             files: 0,
             budget: Rc::new(budget),
             size: 0,
@@ -1455,7 +1623,7 @@ impl LayerJob {
 }
 
 /// Windows keeps no time that nobody can set back, but it can keep others from writing.
-fn open(path: &Path) -> io::Result<std::fs::File> {
+pub fn open(path: &Path) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     #[cfg(windows)]
     {

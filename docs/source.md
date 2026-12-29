@@ -381,3 +381,27 @@ Objective-C source is read. Nor is Swift that a script writes while the app is b
 
 What is found in Dart can't be placed in the built app, because Dart's compiler keeps no
 names of callers. Such source `ships` as `unknown`, also when the app has the algorithm.
+
+## Versions named by lock files
+
+The CycloneDX library records the lock file and line in its evidence. A
+`named-only` record identifies a dependency without inferring any algorithms.
+For an attributed call, the same component records the call location and
+`named-and-used`. The diff pairs unique versions of the same package in the
+same lock file. It leaves multiple simultaneous versions unpaired.
+
+The readers follow these package manager records.
+
+* npm CLI 10 package-lock formats 1–3, Yarn Classic 1 and Berry 4 version
+  entries, and the packages section of pnpm lock formats 6 and 9
+* Cargo Book registry entries in Cargo.lock versions 3 and 4, and Go 1.23
+  Modules Reference go.sum entries that match a go.mod requirement
+* Poetry lock 2.0 and 2.1 and uv lock 1 package tables, Pipenv Pipfile-spec 6
+  version fields and pip 24 requirements with PEP 440 equality pins
+* Bundler 2 GEM specs, Composer 2 packages and packages-dev, and NuGet 6
+  packages.lock.json resolved dependencies per target framework
+* Gradle 8 dependency locking coordinates, Maven 4.0.0 POM dependencies and
+  Elixir Mix 1.17 Hex tuples
+
+The readers inspect local records without invoking package managers or
+resolving version ranges. They do not check whether a package was installed.
