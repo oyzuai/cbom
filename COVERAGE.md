@@ -572,7 +572,10 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 - C and C++ source covers direct libcurl, cpr, Qt, cpp-httplib, POCO,
   Boost SSL, cpprestsdk, libwebsockets, Mongoose and gRPC calls and explicit
-  TLS settings in libpq, MySQL and hiredis. Indirect includes, wrappers and
+  TLS settings in libpq, MySQL and hiredis. This includes QSslSocket pointers
+  assigned with `new` and used in the same function, and POCO HTTPS sessions
+  constructed with `std::make_unique` or `std::make_shared`.
+  Indirect includes, wrappers and
   settings passed across files can still be missed (#40). Rust clients include
   `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
   connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.

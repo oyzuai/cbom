@@ -94,6 +94,27 @@ impl Reader<'_, '_> {
             "Client" if h.httplib && constructor && scope() == "httplib" => {
                 return self.cpp_address(target, 0, occurrence())
             }
+            "make_unique" | "make_shared"
+                if h.poco && scope() == "std" && kind(at + 1) == Some(&Sign(b'<')) =>
+            {
+                let class = if kind(at + 2) == Some(&Word("Poco"))
+                    && kind(at + 3) == Some(&Sign(b':'))
+                    && kind(at + 4) == Some(&Sign(b':'))
+                    && kind(at + 5) == Some(&Word("Net"))
+                    && kind(at + 6) == Some(&Sign(b':'))
+                    && kind(at + 7) == Some(&Sign(b':'))
+                {
+                    at + 8
+                } else {
+                    at + 2
+                };
+                if kind(class) != Some(&Word("HTTPSClientSession"))
+                    || kind(class + 1) != Some(&Sign(b'>'))
+                    || kind(class + 2) != Some(&Sign(b'('))
+                {
+                    return Some(());
+                }
+            }
             "HTTPSClientSession" if h.poco && constructor && matches!(scope(), "Net" | "") => {}
             "context" if h.boost && constructor && scope() == "ssl" => {}
             "http_client" if h.rest && constructor && matches!(scope(), "client" | "") => {
