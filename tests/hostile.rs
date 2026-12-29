@@ -282,6 +282,30 @@ fn linux_kernel_module_requires_supported_architecture() {
 }
 
 #[test]
+fn split_immediates_need_the_whole_set_in_code() {
+    for bytes in [
+        include_bytes!("made/immediates/ARM.o").as_slice(),
+        include_bytes!("made/immediates/Mips.o").as_slice(),
+        include_bytes!("made/immediates/PowerPC.o").as_slice(),
+        include_bytes!("made/immediates/RISCV.o").as_slice(),
+    ] {
+        let answer = scan("sample.o", bytes, Limits::default());
+        assert_eq!(names(&answer), ["SHA-256"], "{answer}");
+        assert_eq!(state(&answer), "partial");
+        let limited = scan(
+            "sample.o",
+            bytes,
+            Limits {
+                work: 1,
+                ..Limits::default()
+            },
+        );
+        assert_ne!(state(&limited), "covered");
+        assert!(!unread(&limited).is_empty());
+    }
+}
+
+#[test]
 fn linux_kernel_module_invalid_argument_relocation() {
     let mut object = include_bytes!("corpus/built/kernel-module.ko").to_vec();
     // ELF64 RELA addend for the first literal. Its section has no such byte.
