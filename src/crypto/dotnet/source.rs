@@ -79,6 +79,8 @@ pub(in crate::crypto) struct Files {
     sources: Vec<Source>,
     /// Project folders and the Web SDK imports they supply.
     projects: BTreeMap<String, u8>,
+    /// The Web SDK imports left by a folder's Directory.Build.targets.
+    directory_targets: BTreeMap<String, u8>,
     /// What holds for all files below a folder.
     globals: Vec<(String, Using)>,
     basic_names: basic::Names,
@@ -90,6 +92,7 @@ impl Files {
         self.words.is_pristine()
             && self.sources.is_empty()
             && self.projects.is_empty()
+            && self.directory_targets.is_empty()
             && self.globals.is_empty()
             && self.basic_names.is_pristine()
             && self.basic_projects.is_empty()
@@ -100,6 +103,7 @@ impl Files {
             words,
             sources,
             projects,
+            directory_targets,
             globals,
             basic_names,
             basic_projects,
@@ -113,11 +117,16 @@ impl Files {
         {
             return None;
         }
-        for (folder, web) in projects {
-            self.projects
-                .entry(folder)
-                .and_modify(|same| *same &= web)
-                .or_insert(web);
+        for (folders, entries) in [
+            (&mut self.projects, projects),
+            (&mut self.directory_targets, directory_targets),
+        ] {
+            for (folder, imports) in entries {
+                folders
+                    .entry(folder)
+                    .and_modify(|same| *same &= imports)
+                    .or_insert(imports);
+            }
         }
         Some(())
     }
@@ -487,18 +496,26 @@ fn read_basic_project(
 /// A project says which files belong together, and can have usings for all.
 /// Whether nothing else in it has to do with cryptography.
 pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
-    let Ok(text) = std::str::from_utf8(file.bytes) else {
+    let text = std::str::from_utf8(file.bytes).ok();
+    let folder = folder(file.path);
+    let is_project = file.name().ends_with(".csproj");
+    if (is_project || file.name() == "Directory.Build.targets") && into.keep(folder.len()) {
+        let imports = text
+            .and_then(|text| settings::web_implicit_usings(text, file.budget, is_project))
+            .unwrap_or_default();
+        let folders = if is_project {
+            &mut into.dotnet.projects
+        } else {
+            &mut into.dotnet.directory_targets
+        };
+        folders
+            .entry(folder.to_owned())
+            .and_modify(|same| *same &= imports)
+            .or_insert(imports);
+    }
+    let Some(text) = text else {
         return false;
     };
-    let folder = folder(file.path);
-    if file.name().ends_with(".csproj") && into.keep(folder.len()) {
-        let web = settings::web_implicit_usings(text, file.budget).unwrap_or_default();
-        into.dotnet
-            .projects
-            .entry(folder.to_owned())
-            .and_modify(|same| *same &= web)
-            .or_insert(web);
-    }
     for (at, start) in text.match_indices("<Using ") {
         let rest = &text[at + start.len()..];
         let rest = rest.split('>').next().unwrap_or_default();
@@ -806,6 +823,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     follower.addresses.get_mut().notes.is_on = is_started;
     follower.declare(
         &all.projects,
+        &all.directory_targets,
         &all.globals,
         &web_usings,
         &all.basic_projects,
@@ -935,6 +953,7 @@ impl<'a> Follower<'a> {
     fn declare(
         &mut self,
         projects: &BTreeMap<String, u8>,
+        directory_targets: &BTreeMap<String, u8>,
         globals: &'a [(String, Using)],
         web_usings: &'a [Using],
         basic_projects: &'a BTreeMap<String, BasicProject>,
@@ -996,7 +1015,16 @@ impl<'a> Follower<'a> {
                 }
                 at = folder(at);
             }
-            if let Some(imports) = projects.get(&project(&source.path)) {
+            let project_folder = project(&source.path);
+            if let Some(&imports) = projects.get(&project_folder) {
+                let mut folders = std::iter::successors(Some(project_folder.as_str()), |path| {
+                    (!path.is_empty()).then(|| folder(path))
+                });
+                let imports = imports
+                    & folders
+                        .find_map(|path| directory_targets.get(path))
+                        .copied()
+                        .unwrap_or(u8::MAX);
                 usings.extend(
                     web_usings.iter().enumerate().filter_map(|(index, import)| {
                         (imports & (1 << index) != 0).then_some(import)
@@ -1807,7 +1835,7 @@ struct Given {
     /// Those that are lists, of which all is given: `[..words]`.
     spread: Vec<usize>,
     /// Some say which argument they are, and can come in another order.
-    is_named: bool,
+    named_count: usize,
     iterations: Option<usize>,
     work_factor: Option<usize>,
 }
@@ -3488,7 +3516,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     _ => {}
                 }
                 self.at += 2;
-                given.is_named = true;
+                given.named_count += 1;
             }
             let of = wanted(given.values.len());
             if self.is(RANGE) {
@@ -4314,7 +4342,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         let open = From::open();
         for index in 0..takes.len() {
             let place = Taker::Taken(at, index);
-            if given.is_named {
+            if given.named_count != 0 {
                 self.all.budget.spend(all.len())?;
                 all.iter().for_each(|value| self.puts(place, &value.from));
             } else {
@@ -4498,8 +4526,29 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             .take(if name == ".ctor" { 1 } else { MAX_LINE });
         self.all.budget.spend(16);
         let ty = &API.types[of];
-        if self.reader.is_some() && super::bcrypt_type(ty.space, ty.name) {
-            self.all.has_bcrypt.set(true);
+        if self.reader.is_some() {
+            if super::bcrypt_type(ty.space, ty.name) {
+                self.all.has_bcrypt.set(true);
+            }
+            if (&*ty.path, name) == ("System.Type", "GetType") {
+                if let Some(first) = given.values.first() {
+                    let text = first
+                        .text
+                        .filter(|&word| word != LONG)
+                        .map(|word| self.all.words.text(word));
+                    if text.is_some_and(|text| {
+                        let type_name = text.split(',').next().unwrap_or_default().trim();
+                        let Some((space, name)) = type_name.rsplit_once('.') else {
+                            return false;
+                        };
+                        super::bcrypt_type(space, name)
+                    }) {
+                        self.bcrypt_reference();
+                    } else if text.is_none() || given.named_count != 0 {
+                        self.all.open_bcrypt.set(true);
+                    }
+                }
+            }
         }
         let count = given.values.len();
         let mut any: Option<(usize, &Overload)> = None;
@@ -4574,28 +4623,30 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             let text = given.values.iter().rev().find_map(|value| value.text);
             let text = text.map(|text| self.all.words.shared(text));
             let bits = last.map_or(0, |last| last.bits);
-            let bcrypt = super::bcrypt_password(&member);
-            let named = if bcrypt {
-                given.work_factor
+            let work = if super::bcrypt_password(&member) {
+                let signatures = of.members.get(name).map_or(&[][..], Vec::as_slice);
+                let work = bcrypt_work(given, signatures);
+                if work.is_none() {
+                    self.all.open_bcrypt.set(true);
+                    reader.unsure(&member, "has an unresolved overload");
+                }
+                Some(("cost", work.unwrap_or(WorkValue::AtRuntime)))
             } else {
-                given.iterations
+                let iterations = given.iterations.or_else(|| {
+                    (given.named_count == 0).then_some(if name == "set_IterationCount" {
+                        0
+                    } else if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
+                        2
+                    } else {
+                        3
+                    })
+                });
+                let iterations = iterations
+                    .and_then(|at| given.values.get(at))
+                    .filter(|value| !value.is_choice)
+                    .and_then(|value| value.number);
+                password_work(&member, iterations, None)
             };
-            let iterations = named.or_else(|| {
-                (!given.is_named).then_some(if bcrypt {
-                    1
-                } else if name == "set_IterationCount" {
-                    0
-                } else if name == ".ctor" || overload.takes.get(2) == Some(&"int") {
-                    2
-                } else {
-                    3
-                })
-            });
-            let iterations = iterations
-                .and_then(|at| given.values.get(at))
-                .filter(|value| !value.is_choice)
-                .and_then(|value| value.number);
-            let work = password_work(&member, iterations, None);
             reader.member(&member, number, bits, text.as_deref(), work);
         }
         given_back(overload.gives)
@@ -4655,6 +4706,47 @@ fn either(one: Value, other: Value) -> Value {
         from,
         ..Value::of(of)
     }
+}
+
+fn bcrypt_work(given: &Given, signatures: &[Overload]) -> Option<WorkValue> {
+    if !given.spread.is_empty() || given.named_count != usize::from(given.work_factor.is_some()) {
+        return None;
+    }
+    let mut candidates = signatures.iter().filter_map(|signature| {
+        let takes = &signature.takes;
+        if takes.len() != given.values.len() {
+            return None;
+        }
+        let factor = takes.iter().position(|&kind| kind == "int");
+        let named = match given.work_factor {
+            Some(actual) => Some((actual, factor?)),
+            None => None,
+        };
+        let fits = given.values.iter().enumerate().all(|(index, value)| {
+            let parameter = match named {
+                Some((actual, parameter)) if index == actual => parameter,
+                Some((actual, parameter)) => {
+                    let position = index - usize::from(index > actual);
+                    position + usize::from(position >= parameter)
+                }
+                None => index,
+            };
+            fit(takes[parameter], value) >= 0
+        });
+        fits.then_some(given.work_factor.or(factor))
+    });
+    let factor = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    if given.values.len() == 1 {
+        return Some(WorkValue::Default);
+    }
+    let value = factor
+        .and_then(|at| given.values.get(at))
+        .filter(|value| !value.is_choice)
+        .and_then(|value| value.number);
+    Some(WorkValue::number(value))
 }
 
 /// How well a value suits what a method takes.

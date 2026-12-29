@@ -18,11 +18,18 @@ BCrypt.Net.BCrypt
  HashPassword(string,string)string
  EnhancedHashPassword(string)string
  EnhancedHashPassword(string,int)string
+ EnhancedHashPassword(string,int,BCrypt.Net.HashType)string
+ EnhancedHashPassword(string,BCrypt.Net.HashType,int)string
  HashString(string)string
  HashString(string,int)string
  ValidateAndReplacePassword(?,?,?)string
  EnhancedVerify(string,string)bool
  Verify(string,string)bool
+BCrypt.Net.HashType
+ None=-1
+ SHA256=0
+ SHA384=1
+ SHA512=2
 BCryptNet.BCrypt
  HashPassword(string)string
  HashPassword(string,int)string
@@ -34,6 +41,14 @@ BCryptNet.BCrypt
  ValidateAndReplacePassword(?,?,?)string
  EnhancedVerify(string,string)bool
  Verify(string,string)bool
+System.Type
+ GetType()System.Type
+ GetType(string)System.Type
+ GetType(string,bool)System.Type
+ GetType(string,bool,bool)System.Type
+ GetType(string,?,?)System.Type
+ GetType(string,?,?,bool)System.Type
+ GetType(string,?,?,bool,bool)System.Type
 Microsoft.AspNetCore.Builder.WebApplication
  CreateBuilder()Microsoft.AspNetCore.Builder.WebApplicationBuilder
  CreateBuilder(string[])Microsoft.AspNetCore.Builder.WebApplicationBuilder
@@ -138,7 +153,9 @@ pub(super) static API: LazyLock<Api> = LazyLock::new(|| {
             api.by_path.insert(whole(path), api.types.len());
             // Source says `PasswordHasher<User>` for "PasswordHasher`1".
             let written = name.split('`').next().unwrap_or(name);
-            api.telling.insert(written);
+            if path != "System.Type" {
+                api.telling.insert(written);
+            }
             api.types.push(Type {
                 path: whole(path),
                 space: space(path, &api.by_path),

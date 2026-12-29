@@ -7,15 +7,19 @@ pub(in crate::crypto) const DEPENDENCY_INJECTION: &str = "Microsoft.Extensions.D
 pub(in crate::crypto) const WEB_USINGS: [&str; 2] =
     ["Microsoft.AspNetCore.Builder", DEPENDENCY_INJECTION];
 
-/// A bit for each Web SDK import that the project supplies.
-pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget) -> Option<u8> {
+/// A bit for each Web SDK import that remains available.
+pub(in crate::crypto) fn web_implicit_usings(
+    text: &str,
+    budget: &crate::Budget,
+    project: bool,
+) -> Option<u8> {
     budget.spend(1 + text.len() / 4)?;
     let mut imports = (1 << WEB_USINGS.len()) - 1;
     let mut depth = 0;
     let mut web = false;
     let mut group = false;
     let mut property = false;
-    let mut enabled = false;
+    let mut enabled = !project;
     for event in Xml::new(text) {
         budget.spend(1)?;
         match event.ok()? {
@@ -25,15 +29,17 @@ pub(in crate::crypto) fn web_implicit_usings(text: &str, budget: &crate::Budget)
                 depth += 1;
                 match (depth, name) {
                     (1, "Project") => {
-                        web = attributes.iter().any(|attribute| {
-                            attribute.name == "Sdk"
-                                && attribute.value.split('/').next()
-                                    == Some("Microsoft.NET.Sdk.Web")
-                        });
+                        web = !project
+                            || attributes.iter().any(|attribute| {
+                                attribute.name == "Sdk"
+                                    && attribute.value.split('/').next()
+                                        == Some("Microsoft.NET.Sdk.Web")
+                            });
                     }
+                    (1, _) => return None,
                     (2, "PropertyGroup") => group = attributes.is_empty(),
                     (_, name) if name.eq_ignore_ascii_case("ImplicitUsings") => {
-                        if depth != 3 || !group || !attributes.is_empty() {
+                        if !project || depth != 3 || !group || !attributes.is_empty() {
                             return None;
                         }
                         property = true;
