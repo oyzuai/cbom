@@ -147,7 +147,7 @@ fn authentication(reader: &mut Reader, name: &str, value: &str, line: u32) {
         const SHA2: &[&str] = &["SHA-256", "SHA-384", "SHA-512"];
         let (algorithm, digests): (&str, &[&str]) = match method {
             "rsa" | "rsasig" | "xauthrsasig" => ("RSA", &[]),
-            "ecdsa" | "ecdsasig" => ("ECDSA", &[]),
+            "ecdsa" | "ecdsasig" if peer => ("ECDSA", &[]),
             "ecdsa-sha2" if !peer => ("ECDSA", SHA2),
             "ecdsa-sha2_256" => ("ECDSA", &["SHA-256"]),
             "ecdsa-sha2_384" => ("ECDSA", &["SHA-384"]),
@@ -229,13 +229,15 @@ fn auth_constraint(method: &str) -> Option<(Algorithm, Option<&str>)> {
     let [algorithm] = algorithms.as_slice() else {
         return None;
     };
-    Some((
+    let algorithm = if kind == "rsa" && digests.is_some() {
+        named("RSASSA-PKCS1")?.with(algorithm.parameter)
+    } else {
         Algorithm {
             primitive: Some("signature"),
             ..*algorithm
-        },
-        digests,
-    ))
+        }
+    };
+    Some((algorithm, digests))
 }
 
 fn key(reader: &mut Reader, field: Field, name: &str, value: &str, line: u32) {
