@@ -5,7 +5,7 @@ use super::{
     meaning::{is_open, low, names_any, Reader, CHOSEN, OTHER_SETTINGS, TOO_MUCH, UNKNOWN},
     names,
 };
-use crate::crypto::{checks::Checks, Evidence};
+use crate::crypto::{checks::Checks, Evidence, TlsVersions};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Choice<'t> = (&'t str, &'t str, u32);
@@ -83,7 +83,7 @@ impl Service<'_> {
             }
         }
         for (&setting, &(name, value, line)) in &self.choices {
-            if !seen.insert(line) {
+            if seen.contains(&line) {
                 continue;
             }
             match setting {
@@ -107,10 +107,14 @@ impl Service<'_> {
                 }
                 "ciphers"
                     if self.openssl.contains_key("cipherstring")
-                        || self.openssl.contains_key("ciphers") => {}
-                "ciphersuites" if self.openssl.contains_key("ciphersuites") => {}
+                        || self.openssl.contains_key("ciphers") =>
+                {
+                    continue
+                }
+                "ciphersuites" if self.openssl.contains_key("ciphersuites") => continue,
                 _ => tls_setting(reader, setting, name, value, line),
             }
+            seen.insert(line);
         }
         for (&command, &(_, value, line)) in &self.openssl {
             if !matches!(command, "minprotocol" | "maxprotocol") && seen.insert(line) {
@@ -135,17 +139,27 @@ impl Service<'_> {
                 }
             }
         }
-        for (bound, choice) in [("lower", min), ("upper", max)] {
-            if let Some((name, value, line)) = choice {
-                if let Some(version) = version(value) {
-                    reader.missed(
-                        name,
-                        line,
-                        format!("sets a {bound} TLS version bound of {version}"),
-                    );
-                } else if !value.eq_ignore_ascii_case("all") {
-                    reader.missed(name, line, option_reason(value));
-                }
+        for (minimum, choice) in [(true, min), (false, max)] {
+            let Some((name, value, line)) = choice else {
+                continue;
+            };
+            if let Some(version) = version(value) {
+                reader
+                    .tls_versions(name, line, TlsVersions::bound(version, minimum))
+                    .versions
+                    .insert(version);
+            } else if value.eq_ignore_ascii_case("all") {
+                reader.tls(name, line);
+            } else {
+                reader.missed(name, line, option_reason(value));
+                continue;
+            }
+            if minimum || min != max {
+                reader.missed(
+                    name,
+                    line,
+                    "uses stunnel protocol versions that depend on the runtime",
+                );
             }
         }
     }
@@ -311,6 +325,11 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     reader.missed(name, line, UNKNOWN);
                 }
             }
+            "cafile" => reader.missed_at("CAfile", line, UNKNOWN),
+            "capath" => reader.missed_at("CApath", line, UNKNOWN),
+            "cert" => reader.missed_at("cert", line, UNKNOWN),
+            "key" => reader.missed_at("key", line, UNKNOWN),
+            "requirecert" => reader.missed_at("requireCert", line, UNKNOWN),
             "pskidentity" => reader.missed_at("PSKidentity", line, UNKNOWN),
             "crlfile" => reader.missed_at("CRLfile", line, UNKNOWN),
             "crlpath" => reader.missed_at("CRLpath", line, UNKNOWN),

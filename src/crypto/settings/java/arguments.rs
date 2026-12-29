@@ -176,12 +176,9 @@ pub(in crate::crypto::settings) fn read(reader: &mut Reader, text: &str) {
         if !range.is_empty() && unqualified.get(&name).is_some_and(|&later| later > order) {
             continue;
         }
-        if low(&name) == "jdktlsnamedgroups" {
-            reader.into.java_options_set_groups = true;
-            if value.trim().is_empty() {
-                reader.missed(&name, line, LEFT);
-                continue;
-            }
+        if low(&name) == "jdktlsnamedgroups" && value.trim().is_empty() {
+            reader.missed(&name, line, LEFT);
+            continue;
         }
         property(reader, &name, &value, line);
     }

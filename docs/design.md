@@ -1122,10 +1122,9 @@ that it cannot tell which one runs the classes. A class that calls
 property takes precedence. The reader also recognizes that property in
 `jvm.options`, `*.vmoptions`, and Java launcher argument files. The reader
 accepts Java version prefixes in VM options and quoted or continued arguments
-in launcher files
-up to the class, JAR or module entry point. Java launch settings include coverage reasons for arguments whose meaning
-is unresolved. The launcher does not
-recursively expand argument files.
+in launcher files up to the class, JAR or module entry point. Java launch
+settings include coverage reasons for unresolved arguments. The launcher does
+not recursively expand argument files.
 
 For rustls, a crate path in the program gives the crate version, and linked
 crate evidence can identify ring or AWS-LC. The reader follows an implicit

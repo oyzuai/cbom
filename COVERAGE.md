@@ -226,7 +226,7 @@ the lists under the table say what is known to go wrong.
 | TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Postfix settings | main.cf and master.cf | Yes | – | 1 of 1 | – | – | – | 2 of 2 | – | – | – |
-| stunnel settings | Groups and cipher suites | Yes | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
+| stunnel settings | Groups and cipher suites | In part, and it says so | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
 | stunnel settings | Process settings | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |

@@ -772,7 +772,7 @@ fn read_file(reader: &mut Reader, text: &str) {
                     block.opaque_transport = args.first().is_none_or(|word| word.text != "http");
                     block.proxy = None;
                 }
-                (Scope::Proxy, "import" | "dynamic") => block.opaque_transport = true,
+                (Scope::Proxy, "import") => block.opaque_transport = true,
                 (Scope::Proxy, name) if variable(name) => block.opaque_transport = true,
                 _ => {}
             }
@@ -1064,7 +1064,10 @@ fn directive(
             reader.tls("pki ca (certificate authority)", line);
             Scope::Ca
         }
-        (Scope::Ca, "root" | "intermediate") if opens && args.is_empty() => Scope::CaKeyPair,
+        (Scope::Ca, "root" | "intermediate") if opens && args.is_empty() => {
+            reader.missed_at(name, line, UNRESOLVED);
+            Scope::CaKeyPair
+        }
         (
             Scope::Ca,
             "name"

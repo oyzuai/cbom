@@ -6449,7 +6449,8 @@
       "planted": [
         "stunnel"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["uses stunnel protocol versions that depend on the runtime"]
     },
     {
       "artifact": "stunnel-clean.conf",
