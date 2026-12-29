@@ -989,7 +989,11 @@ impl<'a> Scopes<'a> {
         }
     }
 
-    pub(super) fn possible_values(&self, local: Local, at: usize) -> impl Iterator<Item = Span> {
+    pub(super) fn possible_values(
+        &self,
+        local: Local,
+        at: usize,
+    ) -> impl Iterator<Item = Span> + '_ {
         let writes = self
             .rebindings
             .get(&local.declaration)
