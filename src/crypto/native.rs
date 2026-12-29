@@ -756,7 +756,7 @@ fn found(
         .flat_map(|(_, calls)| calls.iter().map(|call| call.at))
         .collect();
     let lines = lines::of(object, &at, file.budget);
-    let include_wide = contents == Contents::Missing;
+    let include_wide = contents != Contents::None;
     let mut chooses = false;
     let mut group_control = Some(false);
     for (index, (name, meaning, evidence)) in called.iter().enumerate() {

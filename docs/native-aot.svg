@@ -16,7 +16,7 @@
     <text x="46" y="133" font-weight="bold">GraalVM Native Image</text>
     <text x="46" y="155">Runtime properties, heap and SBOM</text>
     <text x="454" y="93" font-weight="bold">Native reader</text>
-    <text x="454" y="116">Ordinary findings + linked evidence</text>
+    <text x="454" y="116">Ordinary findings + runtime evidence</text>
     <text x="365" y="202" text-anchor="middle" font-weight="bold">Application calls are reported as unread</text>
   </g>
 </svg>

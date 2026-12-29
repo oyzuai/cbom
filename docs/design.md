@@ -682,7 +682,7 @@ loads it reads. Where a program still has what a debugger needs,
 **.NET and Java compiled ahead.** A Native AOT or GraalVM Native Image program
 is a native executable. The assembly and class readers cannot follow its
 application calls. The reader keeps every ordinary finding and adds what the
-compiled runtime shows as `linked` evidence. It reports that it cannot follow
+compiled runtime shows. It reports that it cannot follow
 application calls. Linux and Windows programs can supply evidence from both runtimes.
 Mach-O programs of either kind get the general native-code note.
 
@@ -695,7 +695,7 @@ refer to the named evidence in the table, rather than to application calls.
 | [bflat 8.0.2](https://github.com/bflattened/bflat/releases/tag/v8.0.2) | Stripped ELF, with `__managedcode`, a 34-entry Native AOT header and `CryptoNative_EvpSha256` in reflection metadata | PE with `.managed`, a 34-entry Native AOT header and eight named imports from `bcrypt.dll` |
 | [Coursier 2.1.27](https://github.com/coursier/coursier/releases/tag/v2.1.27) | ELF with `.svm_heap` and the `__svm_code_section` symbol | PE with the eight-byte section name `.svm_hea`. Both builds retain Substrate VM properties and `sun.security.provider.SHA2$SHA256`. Neither exposes `sbom`. |
 
-![Runtime records, imports and retained names show linked cryptography, with an explicit gap for application calls](native-aot.svg)
+![Runtime records, imports and retained names supply evidence, with an explicit gap for application calls](native-aot.svg)
 
 - .NET Native AOT is identified by its runtime module header and section table.
   Known OpenSSL shims say which algorithm they provide in their function symbols
@@ -715,9 +715,9 @@ refer to the named evidence in the table, rather than to application calls.
   the reader can tie them to a provider call.
 - GraalVM can be recognised by Substrate VM properties in the loaded image or
   by its heap section name. Provider class names in loaded segments can
-  distinguish variants such as SHA-224 and SHA-256. The names
-  say what the heap retains, and the usual native reader still looks for fixed
-  algorithm tables. A [GraalVM SBOM](https://github.com/oracle/graal/blob/master/docs/security/SBOM.md)
+  distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.
+  The usual native reader still looks for fixed algorithm tables.
+  A [GraalVM SBOM](https://github.com/oracle/graal/blob/master/docs/security/SBOM.md)
   can be a gzip member in a named section or at `sbom`, with its size at
   `sbom_length`. A component's group or Maven package URL can name a
   cryptography package, including in nested components. The entry leaves the

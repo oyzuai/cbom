@@ -337,13 +337,14 @@ pub(super) fn read(
     }
     file.budget
         .begin_aot(file.bytes.len().saturating_mul(8).saturating_add(8 << 20));
-    let mut found = BTreeSet::new();
+    let mut linked = BTreeSet::new();
+    let mut candidates = BTreeSet::new();
     if let Some(dotnet) = runtimes.dotnet {
         into.missed(
             file.path,
             "has .NET Native AOT code, whose application calls are not read",
         );
-        if let Err(why) = read_dotnet(dotnet, into, file, object, names, &mut found) {
+        if let Err(why) = read_dotnet(dotnet, into, file, object, names, &mut linked) {
             into.missed(file.path, why);
         }
     }
@@ -352,24 +353,29 @@ pub(super) fn read(
             file.path,
             "has GraalVM Native Image code, whose application calls are not read",
         );
-        if let Err(why) = heap(file, &runtimes.loaded, &mut found) {
+        if let Err(why) = heap(file, &runtimes.loaded, &mut candidates) {
             into.missed(file.path, why);
         } else if let Err(why) = names.sbom.read(into, file, object, &runtimes.embedded) {
             into.missed(file.path, why);
         }
     }
-    for (algorithm, symbol) in found {
-        into.found_aot(
-            algorithm,
-            Occurrence {
-                evidence: Evidence::Linked,
-                location: file.path.to_owned(),
-                line: None,
-                symbol,
-                caller: None,
-                source: None,
-            },
-        );
+    for (evidence, findings) in [
+        (Evidence::Linked, linked),
+        (Evidence::LibraryName, candidates),
+    ] {
+        for (algorithm, symbol) in findings {
+            into.found_aot(
+                algorithm,
+                Occurrence {
+                    evidence,
+                    location: file.path.to_owned(),
+                    line: None,
+                    symbol,
+                    caller: None,
+                    source: None,
+                },
+            );
+        }
     }
     Ok(())
 }

@@ -16,6 +16,9 @@
     "aot-dotnet-runtime": [
       {"name": "SHA-1", "kind": "digest", "evidence": "linked"}
     ],
+    "aot-library-name": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "library-name"}
+    ],
     "dnssec": [
       {"name": "RSASSA-PKCS1-1024", "kind": "signature", "evidence": "config"},
       {"name": "RSASSA-PKCS1", "kind": "signature", "evidence": "config"},
@@ -7436,7 +7439,7 @@
       "artifact": "aot-layout-graal-linux",
       "stack": "Compiled ahead",
       "shape": "GraalVM ELF layout model with no sections",
-      "planted": ["aot-layout"],
+      "planted": ["aot-library-name"],
       "coverage": "partial",
       "unread": ["GraalVM Native Image", "has code of its own"]
     },
@@ -7444,7 +7447,7 @@
       "artifact": "aot-layout-graal-windows.exe",
       "stack": "Compiled ahead",
       "shape": "GraalVM PE layout model with a heap section",
-      "planted": ["aot-layout"],
+      "planted": ["aot-library-name"],
       "coverage": "partial",
       "unread": ["GraalVM Native Image", "names a cryptography package in its GraalVM SBOM"]
     },
@@ -7487,7 +7490,7 @@
       "artifact": "graal-aot-linux-x64-planted.zst",
       "stack": "Compiled ahead",
       "shape": "GraalVM 25.0.1 Native Image with SBOM, Linux x86-64",
-      "planted": ["aot-layout"],
+      "planted": ["aot-library-name"],
       "coverage": "partial",
       "unread": ["GraalVM Native Image", "has code of its own", "can load cryptography when it runs"]
     },
