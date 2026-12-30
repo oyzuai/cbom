@@ -107,6 +107,51 @@ fn validate_cyclonedx_offline() {
 }
 
 #[test]
+fn java_nested_class_and_method_share_the_same_caller_spelling() {
+    let demo = Demo::new("nested-caller");
+    let source = demo.0.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("Outer.java"),
+        r#"package example;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+class Outer {
+    static class Inner extends SHA256Digest {
+        Object digest() throws Exception {
+            return java.security.MessageDigest.getInstance("MD5");
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    for (format, caller) in [
+        ("text", "(example.Outer$Inner)"),
+        ("csv", r#""example.Outer$Inner""#),
+        ("markdown", "| example.Outer&#36;Inner |"),
+        ("html", "<small>example.Outer$Inner</small>"),
+        ("json", r#""example.Outer$Inner""#),
+        ("cyclonedx", r#"from example.Outer$Inner""#),
+        ("sarif", "from example.Outer$Inner)"),
+    ] {
+        let output = stdout(
+            demo.scan(&["--source", "src", "--format", format])
+                .output()
+                .unwrap(),
+        );
+        assert!(output.contains(caller), "{format}: {output}");
+        // Text shows the line instead of the caller when one is available.
+        if format != "text" {
+            let method = if format == "markdown" {
+                "example.Outer&#36;Inner.digest"
+            } else {
+                "example.Outer$Inner.digest"
+            };
+            assert!(output.contains(method), "{format}: {output}");
+        }
+    }
+}
+
+#[test]
 fn explicit_text_matches_the_documented_example() {
     let demo = Demo::new("text");
     let run = || {
