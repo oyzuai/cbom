@@ -974,7 +974,8 @@ impl<'a> Follower<'a> {
                     location: self.all.files[file].path.clone(),
                     line: None,
                     symbol: crate::crypto::name(&path.replace(['/', '$'], ".")),
-                    caller: Some(crate::crypto::name(&caller.replace(['/', '$'], "."))),
+                    // Keep the same JVM class spelling as method callers.
+                    caller: Some(crate::crypto::name(&caller.replace('/', "."))),
                     source: None,
                 };
                 for (algorithm, function) in declared
