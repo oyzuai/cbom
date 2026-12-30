@@ -2410,8 +2410,9 @@ the lists under the table say what is known to go wrong.
          \x20 metadata are limited to 1 MiB. SQLCipher settings come from explicit SQL pragmas,\n\
          \x20 never from guessing which database a file might be.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
-         - A 7z too large to hold in memory can be read in up to three passes when it\n\
-         \x20 occupies a 7z folder by itself. Other large nested archives may be skipped.\n",
+         - The first oversized nested 7z in each solid 7z folder can be read in up to\n\
+         \x20 three passes, counting earlier files again on each rewind. Other oversized\n\
+         \x20 nested archives may be skipped.\n",
     );
     out
 }

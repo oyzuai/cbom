@@ -85,7 +85,7 @@ pub trait Out {
     /// The largest file that can be read whole.
     fn whole_limit(&self) -> u64;
     /// A nested 7z that must be unpacked again to seek backwards.
-    fn replay_seven(&mut self, name: &str, disk: &dyn Disk) -> bool;
+    fn replay_seven(&mut self, name: &str, disk: &dyn Disk, prefix: u64) -> bool;
     fn meter(&self) -> Meter;
     /// Something other than handing out a file was done, this many times.
     fn pay(&mut self, work: usize) -> io::Result<()>;
