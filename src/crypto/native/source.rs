@@ -2425,7 +2425,7 @@ impl<'a> Reader<'a, '_> {
         self.is_single(self.written(open, wanted)?, 0)
     }
 
-    /// wolfSSL 5.8.2 lms.h names the same sets through an enum and a
+    /// The LMS header names the same sets through an enum and a
     /// three-integer selector. Only literal triples from the existing catalog
     /// are identified. Dynamic choices keep the ordinary runtime notice.
     fn lms_parameters(&self, open: usize) -> Option<Meaning> {
