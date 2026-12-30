@@ -2166,7 +2166,8 @@ the lists under the table say what is known to go wrong.
          \x20 told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with\n\
          \x20 `none` or `optional_no_ca`, is written (#46).\n\
          - In C and C++ source, a call can still look like a declaration when a macro\n\
-         \x20 supplies the braces and there is no visible return statement.\n\
+         \x20 supplies the braces. A visible return or a simple local initializer after\n\
+         \x20 an uppercase opening macro can reveal the ambiguity (#83).\n\
          \n\
          ## Known limits\n\
          \n\

@@ -834,6 +834,8 @@ impl<'a> Reader<'a, '_> {
         let mut sides: Vec<Sides> = Vec::new();
         let mut matches = true;
         let mut outside_return = false;
+        let mut hidden_body = false;
+        let mut ambiguous_body = false;
         let mut head = 0;
         // Whether there was a `=` since then.
         let mut is_value = false;
@@ -1012,6 +1014,29 @@ impl<'a> Reader<'a, '_> {
                         b'(' => brackets += 1,
                         _ => brackets = brackets.saturating_sub(1),
                     }
+                    // A no-return function can start with an initialized local
+                    // after an opening macro: f(int n) BEGIN int x = n;
+                    // Require a type and name before the parameter list, so
+                    // ALIGN(16) API int global = 0; stays an ordinary declaration.
+                    if around.is_none()
+                        && brackets == 0
+                        && !is_value
+                        && at > head
+                        && matches!(
+                            &self.all[head..at],
+                            [Token { kind: Word(_), .. }, Token { kind: Word(_), .. }, ..]
+                        )
+                    {
+                        if let [Token {
+                            kind: Word(marker), ..
+                        }, Token { kind: Word(ty), .. }, Token { kind: Word(_), .. }, Token {
+                            kind: Sign(b'='), ..
+                        }, ..] = &self.all[at + 1..]
+                        {
+                            hidden_body =
+                                marker.len() <= 64 && is_in_capitals(marker) && is_type(ty);
+                        }
+                    }
                     is_code &= brackets > 0;
                 }
                 Sign(b';') => {
@@ -1041,8 +1066,24 @@ impl<'a> Reader<'a, '_> {
                         || is_value
                         || is_code
                         || !self.is_declaration(head, at, innermost);
+                    if hidden_body
+                        && at == head
+                        && word.len() <= 64
+                        && is_in_capitals(word)
+                        && !matches!(
+                            self.all.get(at + 1).map(|t| &t.kind),
+                            Some(Sign(b'*' | b'('))
+                        )
+                    {
+                        hidden_body = false;
+                    }
                     if !runs {
-                        self.is_unclear |= function(word).is_some() || is_macro_of_openssl(word);
+                        let unclear = function(word).is_some() || is_macro_of_openssl(word);
+                        ambiguous_body |= hidden_body
+                            && unclear
+                            && around.is_none()
+                            && self.all.get(at + 1).is_some_and(|t| t.kind == Sign(b'('));
+                        self.is_unclear |= unclear;
                     }
                     self.word(at, caller.as_deref(), runs)?;
                 }
@@ -1055,6 +1096,8 @@ impl<'a> Reader<'a, '_> {
             self.reasons.insert(BRACES);
         } else if self.is_unclear && outside_return {
             self.reasons.insert(BODY);
+        } else if ambiguous_body {
+            self.reasons.insert("has a possible local initializer outside visible braces, so a declaration may be a call");
         }
         Some(())
     }
