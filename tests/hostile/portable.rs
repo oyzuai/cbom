@@ -29,7 +29,7 @@ fn portable_pdb_locates_calls_in_three_compiler_outputs() {
             .unwrap()
             + 1;
         let wanted = format!("Hash.{ext}:{line}");
-        if lang != "FS" {
+        {
             let mut detector = Cryptography::of_source([]);
             let answer = walk::bytes(
                 source.as_bytes(),
