@@ -234,6 +234,15 @@
       "\"cells\":[", "\"cell_type\":\"code\"", "\"source\":["]
   },
   {
+    "name": "julia",
+    "runs": 5000,
+    "reads": ["crypto/julia"],
+    "names": [],
+    "source": ["input.jl"],
+    "seeds": ["tests/corpus/built/digests.jl"],
+    "words": ["using SHA", "import SHA:", "SHA.sha256(", "sha3_512(", "#=", "=#", "function ", "end"]
+  },
+  {
     "name": "scripts",
     "runs": 12000,
     "reads": ["crypto/scripts"],
