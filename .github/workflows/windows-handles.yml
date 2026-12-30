@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/windows-handles.yml
+      - src/main.rs
       - src/walk.rs
       - src/unpack/iso.rs
       - tests/images.rs
