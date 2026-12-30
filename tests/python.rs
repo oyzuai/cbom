@@ -97,9 +97,33 @@ hashlib.new(**dict(name='md5'), **dict(usedforsecurity=False))
 }
 
 #[test]
+fn hashlib_preserves_known_dict_results_of_other_calls() {
+    let answer = scan(
+        "digest.py",
+        b"import hashlib
+def d(): return {'name': 'sha256'}
+def dict(**kwargs): return {}
+hashlib.new(**d())
+hashlib.md5(**dict(usedforsecurity=False))
+",
+    );
+    assert_eq!(
+        used(&answer),
+        BTreeSet::from(["MD5", "SHA-256"]),
+        "{answer}"
+    );
+    assert!(
+        !findings(&answer)
+            .iter()
+            .any(|f| f.to_string().contains("usedforsecurity")),
+        "{answer}"
+    );
+}
+
+#[test]
 fn hashlib_unknown_keyword_mappings_do_not_declare_intent() {
     for source in [
-        "def dict(**kwargs): return {}\nhashlib.md5(**dict(usedforsecurity=False))",
+        "def dict(**kwargs): return runtime\nhashlib.md5(**dict(usedforsecurity=False))",
         "hashlib.md5(**dict(runtime, usedforsecurity=False))",
         "hashlib.md5(**options)",
         "hashlib.md5(**dict(**options))",
