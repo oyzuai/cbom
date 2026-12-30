@@ -722,9 +722,8 @@ fn upstream_pq_rustls_uses_the_lock_and_scopes_provider_defaults() {
             true,
         );
         let library = libraries(&output)
-            .find(|item| item["name"] == "rustls")
+            .find(|item| item["name"] == "rustls" && item["version"] == version)
             .unwrap();
-        assert_eq!(library["version"], version);
         let property = library["properties"]
             .as_array()
             .unwrap()
