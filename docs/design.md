@@ -36,6 +36,22 @@ in CRX headers. It also reads signer algorithms and certificates in Firefox's
 PKCS #7 signatures use the same certificate and key reader as other signed files.
 These findings describe the signing metadata carried with the package.
 
+For Windows programs and MSI packages, the inventory keeps the Authenticode
+file digest distinct from each signer's declared digest and signature algorithm.
+A nested signature (Microsoft OID `1.3.6.1.4.1.311.2.4.1`) can use a different
+digest. The reader follows legacy [countersignatures](https://www.rfc-editor.org/rfc/rfc5652#section-11.4)
+and [RFC 3161 timestamps](https://www.rfc-editor.org/rfc/rfc3161#section-2.4.2),
+including the timestamp message imprint. It shares a limit of 32 nested values
+and four levels across a signed message. Unknown attributes or incomplete
+metadata leave an unread reason. The scanner does not verify signatures,
+certificate trust or claimed signing times.
+
+With OpenSSL, osslsigncode and the built CLI on PATH, run
+`python3 ci/test_authenticode.py` for the PE and MSI compatibility matrix.
+The test creates a temporary key and certificate and signs copies of the corpus
+fixtures with SHA-1, SHA-256 and both. It does not run the signed programs
+or contact a timestamp service.
+
 Disks, file systems and Flatpak apps are read here and there instead of from one end
 to the other, so they can be larger than memory. Each is a `Disk` that gives the
 bytes at a place: a file on the disk of this machine, one in memory, a part of

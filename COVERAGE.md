@@ -855,6 +855,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   the primary header only, up to 1 MiB with up to 64 KiB of JSON. Office and KeePass
   metadata are limited to 1 MiB. SQLCipher settings come from explicit SQL pragmas,
   never from guessing which database a file might be.
+- Authenticode inventory covers file digests, signers, nested signatures,
+  countersigners and RFC 3161 message imprints and signers. It follows up to
+  four levels and 32 nested values. Neither trust nor signing times are verified.
 - Archives are opened down to 8 levels. What is further down is named as not read.
 - Oversized nested 7z archives share two rewinds per solid folder. Two files
   can each rewind once or one can rewind twice. Earlier files count again on
