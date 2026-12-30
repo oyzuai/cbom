@@ -21,7 +21,7 @@ pub(super) struct Headers {
 }
 
 impl Headers {
-    pub(super) fn include(&mut self, path: &str) {
+    pub(super) fn include(&mut self, path: &str) -> bool {
         match path {
             "cpr/cpr.h" | "cpr/api.h" => self.cpr = true,
             "QtNetwork" | "QtNetwork/QtNetwork" => {
@@ -49,8 +49,9 @@ impl Headers {
             "libpq-fe.h" | "postgresql/libpq-fe.h" => self.pq = true,
             "mysql.h" | "mysql/mysql.h" | "mariadb/mysql.h" => self.mysql = true,
             "hiredis/hiredis_ssl.h" | "hiredis_ssl.h" => self.redis = true,
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     pub(super) fn receiver(&self, word: &str) -> bool {
@@ -61,6 +62,86 @@ impl Headers {
             "websocket_client" => self.rest,
             _ => false,
         }
+    }
+}
+
+pub(super) enum Alias<'a> {
+    Header(String),
+    Forward(&'a str),
+}
+
+impl<'a> Reader<'a, '_> {
+    // Remember only literal header names and exact one-argument forwards.
+    // A different definition shadows the old one, even when unsupported.
+    pub(super) fn client_macro(
+        &mut self,
+        definition: &'a [super::Token<'a>],
+        unconditional: bool,
+    ) -> Option<bool> {
+        let Some((first, body)) = definition.split_first() else {
+            return Some(false);
+        };
+        let Word(name) = first.kind else {
+            return Some(false);
+        };
+        self.client_macros.remove(name);
+        if !unconditional || body.len() > 20 || name.len() > 128 {
+            return Some(false);
+        }
+        self.file.budget.spend(body.len() * 8)?;
+        let parts: Vec<_> = body.iter().map(|t| &t.kind).collect();
+        let alias = match parts.as_slice() {
+            [Text(path)] if path.len() <= 96 => Alias::Header(path.clone()),
+            [Sign(b'<'), .., Sign(b'>')] => {
+                let Some(path) = super::headers::angle_path(&body[1..body.len() - 1]) else {
+                    return Some(false);
+                };
+                Alias::Header(path)
+            }
+            [Sign(b'('), Word(arg), Sign(b')'), Word("cpr"), Sign(b':'), Sign(b':'), Word(verb), Sign(b'('), Word("cpr"), Sign(b':'), Sign(b':'), Word("Url"), Sign(open), Word(url), Sign(close), Sign(b')')]
+                if self.clients.cpr
+                    && !matches!(*arg, "cpr" | "Url")
+                    && arg != verb
+                    && arg == url
+                    && matches!((open, close), (b'(', b')') | (b'{', b'}'))
+                    && matches!(
+                        *verb,
+                        "Get" | "Post" | "Put" | "Patch" | "Delete" | "Head" | "Options"
+                    ) =>
+            {
+                Alias::Forward(verb)
+            }
+            [Sign(b'('), Word(arg), Sign(b')'), Word(call), Sign(b'('), Word(manager), Sign(b','), Word(url), Sign(b','), Word(callback), Sign(b','), Word("NULL") | Number(0), Sign(b')')]
+                if self.clients.mongoose
+                    && arg != call
+                    && *arg != "NULL"
+                    && arg == url
+                    && manager != arg
+                    && callback != arg
+                    && matches!(*call, "mg_http_connect" | "mg_ws_connect") =>
+            {
+                Alias::Forward(call)
+            }
+            _ => return Some(false),
+        };
+        if let Alias::Header(path) = &alias {
+            if !Headers::default().include(path) {
+                return Some(false);
+            }
+        }
+        if self.client_macros.len() >= 32 {
+            self.reasons
+                .insert("has more client macros than are followed");
+            return Some(false);
+        }
+        let forwarded = matches!(alias, Alias::Forward(_));
+        // Only a parenthesis touching the name defines a function-like macro.
+        let end = name.as_ptr().addr() - self.source.as_ptr().addr() + name.len();
+        if forwarded && self.source.as_bytes().get(end) != Some(&b'(') {
+            return Some(false);
+        }
+        self.client_macros.insert(name, alias);
+        Some(forwarded)
     }
 }
 

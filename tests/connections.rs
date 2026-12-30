@@ -66,9 +66,15 @@ fn native_client_macros_need_a_visible_header_and_call() {
                 (&call, TLS),
                 ("void f(){ FETCH(\"http://example.org\"); }", NOTHING),
                 ("void f(){ FETCH(dynamic); }", OPEN),
+                (r#"void f(){ FETCH("https://example.org", other); }"#, OPEN),
                 (&format!("#undef FETCH\n{call}"), NOTHING),
                 (&format!("#define FETCH(url) other(url)\n{call}"), NOTHING),
             ],
+        );
+        check(
+            name,
+            &prelude.replace("FETCH(url)", "FETCH (url)"),
+            &[(&call, OPEN)],
         );
         let result = walk::bytes(
             format!("{prelude}{call}").as_bytes(),
