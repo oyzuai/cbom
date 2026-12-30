@@ -44,6 +44,24 @@ HTML, CSV and Markdown retain the assembly location alongside the source file
 and line. The source name omits directory components. Hidden sequence points
 keep the method location. The older Windows PDB format is reported as unread.
 
+## Paths into archives
+
+Below the artifact root, a recorded path uses `!/` to enter an archive. For example,
+`app/code.zip!/task.py` names an entry in `code.zip`. The same file name
+under a literal directory called `code.zip!` appears as
+`app/code.zip!~/task.py`. A directory ending in `!` followed by any number
+of tildes gains one tilde before the slash. This also applies to directory
+names inside archives. The artifact root, file names and
+ordinary directory names are unchanged.
+
+This spelling distinguishes inventory locations. To recover a literal
+directory name in that form, remove one trailing tilde. Reports made before
+this distinction can show fewer places or different paths for such inputs.
+SARIF uses the same inventory spelling relative to the working directory
+when possible, with URI escaping. For the affected directory names, the
+result is a logical location and may not open a file directly. Terminal
+summaries can shorten long locations.
+
 ## Spreadsheets and Markdown
 
 ```sh

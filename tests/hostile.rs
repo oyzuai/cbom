@@ -4202,6 +4202,51 @@ fn python_files_in_deep_folders_are_cheap() {
 }
 
 #[test]
+fn a_literal_directory_does_not_become_an_archive_boundary() {
+    let folder = folder("archive-boundary");
+    let code = &b"import hashlib\nhashlib.sha256(b'x')\n"[..];
+    let packed = zip(&[("task.py", code)]);
+    fs::write(folder.join("code.zip"), &packed).unwrap();
+    for name in ["code.zip!", "code.zip!~", "ordinary!name"] {
+        fs::create_dir(folder.join(name)).unwrap();
+        fs::write(folder.join(name).join("task.py"), code).unwrap();
+    }
+    let outer = zip(&[
+        ("code.zip", &packed),
+        ("code.zip!/task.py", code),
+        ("code.zip!~/task.py", code),
+    ]);
+    fs::write(folder.join("outer.zip"), outer).unwrap();
+    let answer = walk::artifact(
+        &folder,
+        "app!",
+        &mut [&mut Cryptography::of_source([])],
+        Limits::default(),
+    );
+    fs::remove_dir_all(folder).unwrap();
+    let finding = &answer["findings"]["cryptography"][0];
+    assert_eq!(finding["name"], "SHA-256", "{answer}");
+    let paths: BTreeSet<_> = finding["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["location"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        BTreeSet::from([
+            "app!/code.zip!/task.py",
+            "app!/code.zip!~/task.py",
+            "app!/code.zip!~~/task.py",
+            "app!/ordinary!name/task.py",
+            "app!/outer.zip!/code.zip!/task.py",
+            "app!/outer.zip!/code.zip!~/task.py",
+            "app!/outer.zip!/code.zip!~~/task.py",
+        ])
+    );
+}
+
+#[test]
 fn damaged_archives() {
     survives("planted.war", 2000);
     survives("spring-boot.jar", 2000);
