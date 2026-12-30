@@ -67,6 +67,56 @@ hashlib.md5(usedforsecurity=False).digest()
     assert_eq!(marked, [3, 7, 8, 10, 14], "{answer}");
 }
 
+#[test]
+fn hashlib_accepts_direct_builtin_dict_keywords() {
+    let answer = scan(
+        "digest.py",
+        b"import hashlib
+hashlib.md5(**dict(usedforsecurity=False))
+hashlib.new(**dict(name='md5', usedforsecurity=False))
+hashlib.new('md5', **dict(usedforsecurity=True))
+hashlib.md5(**dict(usedforsecurity=flag))
+hashlib.md5(**dict())
+hashlib.new(**dict(name='md5'), **dict(usedforsecurity=False))
+",
+    );
+    let md5 = findings(&answer)
+        .iter()
+        .find(|f| f["name"] == "MD5")
+        .unwrap();
+    let calls = md5["occurrences"].as_array().unwrap();
+    let mut marked: Vec<_> = calls
+        .iter()
+        .filter(|p| p["usedforsecurity"] == false)
+        .map(|p| p["line"].as_u64().unwrap())
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(marked, [2, 3, 7], "{answer}");
+    assert_eq!(calls.len(), 6, "{answer}");
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+}
+
+#[test]
+fn hashlib_unknown_keyword_mappings_do_not_declare_intent() {
+    for source in [
+        "def dict(**kwargs): return {}\nhashlib.md5(**dict(usedforsecurity=False))",
+        "hashlib.md5(**dict(runtime, usedforsecurity=False))",
+        "hashlib.md5(**options)",
+        "hashlib.md5(**dict(**options))",
+    ] {
+        let code = format!("import hashlib\n{source}");
+        let answer = scan("digest.py", code.as_bytes());
+        assert!(used(&answer).contains("MD5"), "{answer}");
+        assert!(
+            !findings(&answer)
+                .iter()
+                .any(|f| f.to_string().contains("usedforsecurity")),
+            "{answer}"
+        );
+        assert!(unread(&answer).contains("hashlib keyword"), "{answer}");
+    }
+}
+
 /// Everything that is said to be used.
 fn used(answer: &Value) -> BTreeSet<&str> {
     let all = findings(answer).iter().filter(|finding| {
