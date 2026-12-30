@@ -1,5 +1,6 @@
 {
   "planted": {
+    "fsharp": [{"name": "SHA-256", "kind": "digest", "evidence": "source"}],
     "zig": [
       {"name": "AES-GCM-256", "kind": "cipher", "evidence": "linked"},
       {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
@@ -3875,6 +3876,15 @@
     ]
   },
   "cases": [
+    {
+      "artifact": "Hash.fs",
+      "stack": "F#",
+      "shape": "Source of the portable PDB hash fixture",
+      "planted": ["fsharp"],
+      "coverage": "partial",
+      "unread": ["only direct F# calls"],
+      "source": true
+    },
     {
       "artifact": "choices.zig",
       "stack": "Zig",

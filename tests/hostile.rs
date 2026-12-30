@@ -7414,6 +7414,17 @@ let d = SHA1.HashData(b)
         "{answer}"
     );
     assert!(!finds(&read("let a = SHA256.HashData(b)"), "SHA-256"));
+    for code in [
+        "let SHA256 = other\nSHA256.HashData(b)",
+        "let call SHA256 = SHA256.HashData(b)",
+        "open Other\nSHA256.HashData(b)",
+        "(* \"*)\" SHA256.HashData(b) *)",
+    ] {
+        assert!(!finds(
+            &read(&format!("open System.Security.Cryptography\n{code}")),
+            "SHA-256"
+        ));
+    }
     let answer = read(&"(* ".repeat(1024));
     assert!(unread(&answer).contains("F#"), "{answer}");
 }
@@ -7426,7 +7437,6 @@ fn csharp_source(text: &str) -> Value {
 }
 
 #[test]
-/// The answer for one C# file in a checkout.
 fn csharp_source_is_read_as_csharp_reads_it() {
     let using = "using System; using System.Collections.Generic;
         using System.Security.Cryptography; using System.Security.Cryptography.X509Certificates;";
@@ -7507,7 +7517,6 @@ fn csharp_source_is_read_as_csharp_reads_it() {
 }
 
 #[test]
-/// The answer for one C# file in a checkout.
 fn csharp_source_says_what_it_does_not_follow() {
     let using = "using System.Security.Cryptography;";
     for text in [
@@ -7945,7 +7954,6 @@ fn projects_say_what_they_set_and_not_what_they_refer_to() {
 }
 
 #[test]
-/// The answer for one C# file in a checkout.
 fn csharp_source_is_read_in_other_encodings() {
     let text = "// é\nusing System.Security.Cryptography; class A { object a = MD5.Create(); }";
     let read = |bytes: &[u8]| {

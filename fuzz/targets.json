@@ -194,7 +194,7 @@
     "runs": 5000,
     "reads": ["crypto/dotnet", "crypto/library_meanings"],
     "names": ["A.dll", "a.exe", "A.pdb", "A.snupkg", "app.config", "A.deps.json", "A.runtimeconfig.json"],
-    "source": ["A.cs", "A.csproj", "A.vb"],
+    "source": ["A.cs", "A.csproj", "A.vb", "Hash.fs", "Hash.fsx"],
     "seeds": ["tests/corpus/built/*.dll", "tests/corpus/built/*.exe",
       "tests/corpus/built/*.nupkg", "tests/corpus/built/*.config"],
     "starts": ["MZ"],
@@ -386,7 +386,7 @@
       "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys", "a.gpg", "a.asc", "pubring.kbx", "a.sig", "a.age", "unknown.bin",
       "a.pub", "a.ppk"],
     "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.zig", "main.go", "go.mod",
-      "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "A.scala", "build.sbt", "a.clj", "a.cljc", "deps.edn", "project.clj", "pom.xml", "A.cs", "A.csproj", "A.vb", "src/a.rs"],
+      "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "A.scala", "build.sbt", "a.clj", "a.cljc", "deps.edn", "project.clj", "pom.xml", "A.cs", "A.csproj", "A.vb", "Hash.fs", "Hash.fsx", "src/a.rs"],
     "seeds": ["tests/corpus/built/*"],
     "words": []
   }

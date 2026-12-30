@@ -38,6 +38,10 @@ fn portable_pdb_locates_calls_in_three_compiler_outputs() {
                 Limits::default(),
             );
             assert_eq!(
+                answer["findings"]["cryptography"][0]["name"], "SHA-256",
+                "{answer}"
+            );
+            assert_eq!(
                 answer["findings"]["cryptography"][0]["occurrences"][0]["line"], line,
                 "{answer}"
             );

@@ -992,6 +992,7 @@ enum Kind {
     Map,
     RustSource,
     ZigSource,
+    FsharpSource,
     /// A `Cargo.toml`.
     RustManifest,
     /// It only starts a .NET program: the one packed into it, or beside it.
@@ -1579,8 +1580,8 @@ impl Cryptography {
             kind @ (Kind::Unknown | Kind::Text | Kind::Other(_)) if self.is_source => {
                 match dotnet::DotnetSource::of(file.name()) {
                     Some(source) => Kind::DotnetSource(source),
-                    None if file.name().ends_with(".fs") => {
-                        Kind::Other("F# source is not read yet")
+                    None if file.name().ends_with(".fs") || file.name().ends_with(".fsx") => {
+                        Kind::FsharpSource
                     }
                     None => kind,
                 }
@@ -1688,6 +1689,7 @@ impl Cryptography {
             }
             Kind::Script => node::read(self, file)?,
             Kind::RustSource => rust::read_source(self, file)?,
+            Kind::FsharpSource => dotnet::fsharp::read(self, file)?,
             Kind::ZigSource => zig::read(self, file)?,
             Kind::RustManifest => {
                 rust::manifest(self, file)?;
