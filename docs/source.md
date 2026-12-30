@@ -11,6 +11,16 @@ knows, `--build`, isn't there yet.
 oyzu-cbom scan --source ./checkout app.jar
 ```
 
+## Solidity contracts
+
+The source reader matches direct calls to the [Solidity 0.8.30 global digest functions](https://docs.soliditylang.org/en/v0.8.30/units-and-global-variables.html#mathematical-and-cryptographic-functions)
+in `.sol` files. It records each call line and never evaluates the arguments.
+It does not check argument types or counts. A possible local declaration hides that
+name throughout the file, including earlier uses. Imports and inheritance leave
+the report partial. The reader still lists unqualified built-in spellings in those
+files because it cannot check definitions from other contracts. It skips inline
+assembly and does not follow aliases or match contract bytecode.
+
 ## The four answers
 
 Each place that uses something gets one. In CycloneDX, the property `oyzu-cbom:ships`

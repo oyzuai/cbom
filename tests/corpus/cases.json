@@ -1,6 +1,11 @@
 {
   "planted": {
     "fsharp": [{"name": "SHA-256", "kind": "digest", "evidence": "source"}],
+    "solidity": [
+      {"name": "Keccak-256", "kind": "digest", "evidence": "source"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "source"},
+      {"name": "RIPEMD-160", "kind": "digest", "evidence": "source"}
+    ],
     "zig": [
       {"name": "AES-GCM-256", "kind": "cipher", "evidence": "linked"},
       {"name": "SHA-256", "kind": "digest", "evidence": "linked"},
@@ -3883,6 +3888,14 @@
       "planted": ["fsharp"],
       "coverage": "partial",
       "unread": ["only direct F# calls"],
+      "source": true
+    },
+    {
+      "artifact": "Digests.sol",
+      "stack": "Solidity",
+      "shape": "Contract with built-in digests",
+      "planted": ["solidity"],
+      "coverage": "covered",
       "source": true
     },
     {

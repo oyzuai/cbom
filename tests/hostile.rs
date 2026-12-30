@@ -16189,6 +16189,76 @@ fn native_client_options_need_clear_evidence() {
 }
 
 #[test]
+fn solidity_digest_calls_are_distinct_from_names() {
+    let code = br#"contract C {
+    // sha256(ignored)
+    string constant label = "PRIVATE_MARKER keccak256(ignored)";
+    function f(bytes memory x) public pure returns(bytes32) {
+        return keccak256 /* gap */ (abi.encode(sha256(x), ripemd160(x)));
+    }
+}"#;
+    let answer = scan("sample.sol", code, Limits::default());
+    for name in ["Keccak-256", "SHA-256", "RIPEMD-160"] {
+        assert!(finds(&answer, name), "{answer}");
+    }
+    assert!(!answer.to_string().contains("PRIVATE_MARKER"));
+    for item in answer["findings"]["cryptography"].as_array().unwrap() {
+        let places = item["occurrences"].as_array().unwrap();
+        assert_eq!(places.len(), 1);
+        assert_eq!(places[0]["line"], 5);
+    }
+    for body in [
+        "// sha256(a)\n/* keccak256(a) */",
+        "x.sha256(a);",
+        "string memory x='sha256(a)';",
+        "x.$sha256(a);",
+    ] {
+        let answer = scan("negative.sol", body.as_bytes(), Limits::default());
+        assert!(
+            !finds(&answer, "SHA-256") && !finds(&answer, "Keccak-256"),
+            "{answer}"
+        );
+    }
+    for code in [
+        "contract C { function f() public { sha256(data); } function sha256(bytes memory x) internal {} }",
+        "function f(function(bytes memory) internal sha256) { sha256(data); }",
+        "import {other as sha256} from 'PRIVATE_MARKER'; function f(){ sha256(data); }",
+        "assembly { let x := keccak256(0,32) }",
+        "/* sha256(data)",
+        "contract C { function f() public { sha256(",
+    ] {
+        let answer=scan("unclear.sol",code.as_bytes(),Limits::default());
+        assert_eq!(state(&answer),"not-covered","{code}: {answer}");
+        assert!(unread(&answer).contains("Solidity"),"{answer}");
+        assert!(!finds(&answer,"SHA-256") && !finds(&answer,"Keccak-256") && !answer.to_string().contains("PRIVATE_MARKER"),"{answer}");
+    }
+}
+
+#[test]
+fn solidity_grouped_digest_keeps_both_lines() {
+    let code = b"import 'Other.sol';\ncontract C is Other {\nfunction compare(bytes memory a, bytes memory b) public pure returns (bool) {\nreturn keccak256(a) ==\nkeccak256(b); } }";
+    let answer = scan("compare.sol", code, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "Keccak-256");
+    let places = found[0]["occurrences"].as_array().unwrap();
+    assert_eq!(places.len(), 2);
+    assert_eq!(places[0]["line"], 4);
+    assert_eq!(places[1]["line"], 5);
+}
+
+#[test]
+fn solidity_repetition_stops_at_its_limit() {
+    let answer = scan(
+        "limit.sol",
+        "x;".repeat(260_000).as_bytes(),
+        Limits::default(),
+    );
+    assert!(unread(&answer).contains("more Solidity"), "{answer}");
+}
+
+#[test]
 fn zig_aliases_need_real_imports_and_known_members() {
     let source = br#"
 const std = @import("std");

@@ -44,6 +44,7 @@ mod release;
 mod rust;
 mod scripts;
 mod settings;
+mod solidity;
 mod zig;
 
 use crate::{bundle, shortened, walk::LEADS_OUT, Detector, File, Look, Outcome, State, SPENT};
@@ -991,6 +992,7 @@ enum Kind {
     /// Where each place of a bundle came from.
     Map,
     RustSource,
+    SoliditySource,
     ZigSource,
     FsharpSource,
     /// A `Cargo.toml`.
@@ -1690,6 +1692,7 @@ impl Cryptography {
             Kind::Script => node::read(self, file)?,
             Kind::RustSource => rust::read_source(self, file)?,
             Kind::FsharpSource => dotnet::fsharp::read(self, file)?,
+            Kind::SoliditySource => solidity::read(self, file)?,
             Kind::ZigSource => zig::read(self, file)?,
             Kind::RustManifest => {
                 rust::manifest(self, file)?;
@@ -2212,6 +2215,9 @@ fn kind(file: &File) -> Kind {
     }
     if bytes.is_empty() && extension != "py" {
         return Kind::Inert;
+    }
+    if extension == "sol" {
+        return Kind::SoliditySource;
     }
     if extension == "zig" {
         return Kind::ZigSource;
