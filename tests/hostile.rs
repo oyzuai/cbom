@@ -4219,7 +4219,7 @@ fn a_literal_directory_does_not_become_an_archive_boundary() {
     fs::write(folder.join("outer.zip"), outer).unwrap();
     let answer = walk::artifact(
         &folder,
-        "app",
+        "app!",
         &mut [&mut Cryptography::of_source([])],
         Limits::default(),
     );
@@ -4235,13 +4235,13 @@ fn a_literal_directory_does_not_become_an_archive_boundary() {
     assert_eq!(
         paths,
         BTreeSet::from([
-            "app/code.zip!/task.py",
-            "app/code.zip!~/task.py",
-            "app/code.zip!~~/task.py",
-            "app/ordinary!name/task.py",
-            "app/outer.zip!/code.zip!/task.py",
-            "app/outer.zip!/code.zip!~/task.py",
-            "app/outer.zip!/code.zip!~~/task.py",
+            "app!/code.zip!/task.py",
+            "app!/code.zip!~/task.py",
+            "app!/code.zip!~~/task.py",
+            "app!/ordinary!name/task.py",
+            "app!/outer.zip!/code.zip!/task.py",
+            "app!/outer.zip!/code.zip!~/task.py",
+            "app!/outer.zip!/code.zip!~~/task.py",
         ])
     );
 }

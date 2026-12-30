@@ -385,8 +385,25 @@ const DISK: usize = 16 << 10;
 /// How much of a file tells what it is, if that is read as it comes.
 const HEAD: u64 = archive::BLOCK as u64;
 
+/// Below the artifact root only an archive boundary can spell "!/". A directory that already
+/// ends in "!~" also gains a tilde, and so on, to keep names distinct.
+fn directory_separator(name: &str) -> &'static str {
+    if name.trim_end_matches('~').ends_with('!') {
+        "~/"
+    } else {
+        "/"
+    }
+}
+
 fn within(archive: &str, name: &str) -> String {
-    let path = format!("{archive}!/{}", name.trim_end_matches('/'));
+    let mut path = format!("{archive}!/");
+    let mut rest = name.trim_end_matches('/');
+    while let Some((dir, child)) = rest.split_once('/') {
+        path.push_str(dir);
+        path.push_str(directory_separator(dir));
+        rest = child;
+    }
+    path.push_str(rest);
     shortened(&path, MAX_PATH).into_owned()
 }
 
@@ -762,7 +779,14 @@ impl Walk<'_, '_> {
                 left.cmp(right)
                     .then_with(|| a.file_name().cmp(&b.file_name()))
             });
-            let slash = if name.ends_with('/') { "" } else { "/" };
+            let slash = if name.ends_with('/') {
+                ""
+            } else if single {
+                // The artifact root is already known. SARIF replaces this prefix.
+                "/"
+            } else {
+                directory_separator(name)
+            };
             for (entry_name, entry) in entries.into_iter().rev() {
                 let inner = format!("{name}{slash}{entry_name}");
                 pending.push((entry.path(), inner));
