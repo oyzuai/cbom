@@ -16228,9 +16228,24 @@ fn solidity_digest_calls_are_distinct_from_names() {
         "contract C { function f() public { sha256(",
     ] {
         let answer=scan("unclear.sol",code.as_bytes(),Limits::default());
-        assert_eq!(state(&answer),"partial","{code}: {answer}");
+        assert_eq!(state(&answer),"not-covered","{code}: {answer}");
+        assert!(unread(&answer).contains("Solidity"),"{answer}");
         assert!(!finds(&answer,"SHA-256") && !finds(&answer,"Keccak-256") && !answer.to_string().contains("PRIVATE_MARKER"),"{answer}");
     }
+}
+
+#[test]
+fn solidity_grouped_digest_keeps_both_lines() {
+    let code = b"import 'Other.sol';\ncontract C is Other {\nfunction compare(bytes memory a, bytes memory b) public pure returns (bool) {\nreturn keccak256(a) ==\nkeccak256(b); } }";
+    let answer = scan("compare.sol", code, Limits::default());
+    assert_eq!(state(&answer), "partial", "{answer}");
+    let found = answer["findings"]["cryptography"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{answer}");
+    assert_eq!(found[0]["name"], "Keccak-256");
+    let places = found[0]["occurrences"].as_array().unwrap();
+    assert_eq!(places.len(), 2);
+    assert_eq!(places[0]["line"], 4);
+    assert_eq!(places[1]["line"], 5);
 }
 
 #[test]

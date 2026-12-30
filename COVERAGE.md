@@ -12,6 +12,7 @@ the lists under the table say what is known to go wrong.
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | F# | Source of the portable PDB hash fixture | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
+| Solidity | Contract with built-in digests | Yes | – | 3 of 3 | – | – | – | – | – | – | – |
 | Zig | Source with standard library aliases | Yes | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Zig | Zig 0.17.1 Linux executable with function names | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – |
 | DNSSEC | Zone | Yes | – | 4 of 4 | 4 of 4 | – | – | 1 of 1 | – | – | – |
@@ -493,7 +494,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Lua | Rocks, OpenResty apps | **Started** | **Started** |
 | R, Julia | Packages | Not yet | Not yet |
 | WebAssembly | Modules, components, modules packed into JavaScript | **Started** | – |
-| Solidity | Contracts | Not yet | Not yet |
+| Solidity | Contracts | Not yet | **Started** |
 | COBOL | Programs | Not yet | Not yet |
 | Shell | – | – | **Started** |
 | PowerShell, batch files | Scripts, registry exports | **Started** | **Started** |
@@ -633,6 +634,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - F# .fs and .fsx source reports direct .NET HashData and Create calls
   on one line with a full namespace or a top-level open. Aliases, wrappers,
   conditional code and inferred types remain unresolved.
+- Solidity source lists direct keccak256, sha256 and ripemd160 calls. A possible
+  shadow hides that name for the file. Imports, inheritance, assembly and
+  indirect calls are not resolved. Contract bytecode is not read as source.
 - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and
   literal addresses of std.http.Client are read. Computed selectors and calls through
   wrappers may be missed. Optimized builds can lose their function names.

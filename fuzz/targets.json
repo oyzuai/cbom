@@ -130,10 +130,10 @@
   {
     "name": "native",
     "runs": 5000,
-    "reads": ["crypto/native", "crypto/marks", "crypto/dart", "crypto/plist", "crypto/zig"],
+    "reads": ["crypto/native", "crypto/marks", "crypto/dart", "crypto/plist", "crypto/solidity", "crypto/zig"],
     "names": ["program", "program.exe", "library.so", "library.dll", "library.dylib",
       "code.wasm", "kernel_blob.bin", "Info.plist", "ssh", "libssl.so.3"],
-    "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.zig"],
+    "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.sol", "code.zig"],
     "seeds": ["tests/corpus/built/c-*.zst", "tests/corpus/built/*.wasm",
       "tests/corpus/built/dotnet-single-file.zst", "tests/corpus/built/node-*",
       "tests/corpus/built/*.zip", "tests/corpus/built/*.ipa", "tests/corpus/built/libown.a"],
@@ -385,7 +385,7 @@
       "a.txt", "envoy.yaml", ".htaccess", "crypto-policies/java.config", "a.sigstore.json", "a.bundle", "a.pem", "a.crt",
       "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys", "a.gpg", "a.asc", "pubring.kbx", "a.sig", "a.age", "unknown.bin",
       "a.pub", "a.ppk"],
-    "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.zig", "main.go", "go.mod",
+    "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.sol", "code.zig", "main.go", "go.mod",
       "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "A.scala", "build.sbt", "a.clj", "a.cljc", "deps.edn", "project.clj", "pom.xml", "A.cs", "A.csproj", "A.vb", "Hash.fs", "Hash.fsx", "src/a.rs"],
     "seeds": ["tests/corpus/built/*"],
     "words": []

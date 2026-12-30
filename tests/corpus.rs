@@ -2205,6 +2205,9 @@ the lists under the table say what is known to go wrong.
          - F# .fs and .fsx source reports direct .NET HashData and Create calls\n\
          \x20 on one line with a full namespace or a top-level open. Aliases, wrappers,\n\
          \x20 conditional code and inferred types remain unresolved.\n\
+         - Solidity source lists direct keccak256, sha256 and ripemd160 calls. A possible\n\
+         \x20 shadow hides that name for the file. Imports, inheritance, assembly and\n\
+         \x20 indirect calls are not resolved. Contract bytecode is not read as source.\n\
          - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and\n\
          \x20 literal addresses of std.http.Client are read. Computed selectors and calls through\n\
          \x20 wrappers may be missed. Optimized builds can lose their function names.\n\
