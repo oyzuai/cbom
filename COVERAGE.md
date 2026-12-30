@@ -856,6 +856,6 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   metadata are limited to 1 MiB. SQLCipher settings come from explicit SQL pragmas,
   never from guessing which database a file might be.
 - Archives are opened down to 8 levels. What is further down is named as not read.
-- The first oversized nested 7z in each solid 7z folder can be read in up to
-  three passes, counting earlier files again on each rewind. Other oversized
-  nested archives may be skipped.
+- Oversized nested 7z archives share two rewinds per solid folder. Two files
+  can each rewind once or one can rewind twice. Earlier files count again on
+  each rewind. Further oversized archives may be skipped.

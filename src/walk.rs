@@ -41,7 +41,7 @@ use std::{
 /// How much of one artifact is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
-    /// The largest file held whole. One nested 7z per solid 7z folder
+    /// The largest file held whole. Nested 7z files sharing two rewinds per solid folder
     /// can be unpacked again instead of being held whole.
     pub file: u64,
     /// Everything read. A file in an archive counts again for each archive it
@@ -471,16 +471,15 @@ impl unpack::Out for Files<'_, '_, '_> {
         self.walk.room()
     }
 
-    fn replay_seven(&mut self, name: &str, disk: &dyn Disk, prefix: u64) -> bool {
+    fn replay_seven(&mut self, name: &str, disk: &dyn Disk, prefix: u64, rewinds: u64) -> bool {
         let depth = self.depth + 1;
         let path = within(self.path, name);
         self.walk.enter(self.path, name);
         // The first pass already visited the prefix as individual files.
-        let passes = unpack::sevenz::PASSES;
         let bytes = disk
             .size()
-            .saturating_mul(passes)
-            .saturating_add(prefix.saturating_mul(passes - 1));
+            .saturating_mul(1 + rewinds)
+            .saturating_add(prefix.saturating_mul(rewinds));
         if depth > self.walk.limits.depth
             || self.walk.files_left() == 0
             || self.walk.left.take(bytes).is_none()

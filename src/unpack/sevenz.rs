@@ -485,9 +485,9 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                 Err(reason) => out.missed("(file without a name)", reason),
             }
         }
-        // Rewind only for the first oversized 7z in each solid stream.
+        // Share two rewinds between oversized archives in each solid stream.
         // Restarting separately for every sibling could cost quadratic work.
-        let mut replayed = false;
+        let mut remaining = REWINDS;
         let mut offset = 0u64;
         for size in files {
             let prefix = offset;
@@ -506,18 +506,17 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
             let mut file = Exactly(stream, *size);
             let read = if is_link {
                 super::link(&name, &mut file, out)
-            } else if !replayed && *size >= START && *size > out.whole_limit() {
+            } else if remaining > 0 && *size >= START && *size > out.whole_limit() {
                 let mut head = [0; START as usize];
                 if let Err(error) = file.read_exact(&mut head) {
                     Err(error)
                 } else if head.starts_with(MARK) {
-                    replayed = true;
                     let replay = Replay {
                         prefix,
                         head,
                         size: *size,
                         file: RefCell::new(&mut file),
-                        passes: Cell::new(1),
+                        rewinds: Cell::new(Some(remaining)),
                         make: Make {
                             disk,
                             folder: &streams.folders[index],
@@ -525,12 +524,24 @@ pub fn read(disk: &dyn Disk, out: &mut dyn Out) -> io::Result<()> {
                             meter: meter.clone(),
                         },
                     };
-                    if !out.replay_seven(&name, &replay, prefix) {
+                    if !out.replay_seven(&name, &replay, prefix, remaining) {
                         // There is no budget to reach the following siblings.
                         // Still consume their names before the next folder.
                         content = Err("is after a file past the read limit");
                         continue;
                     }
+                    // Even a malformed header that never seeks consumes a slot.
+                    // Never start more than two replay readers per folder.
+                    remaining = match replay.rewinds.get() {
+                        Some(left) => left.min(remaining - 1),
+                        None => {
+                            out.missed(
+                                &name,
+                                "needs more rewinds than are allowed in a solid 7z folder",
+                            );
+                            0
+                        }
+                    };
                     Ok(())
                 } else {
                     out.file(&name, &mut head.as_slice().chain(&mut file));
@@ -637,9 +648,9 @@ fn opened<'a>(
     make.step(folder.last()?)
 }
 
-/// One pass to reach the directory, one for a packed directory, and one
-/// for the files. Reserve all three before following any of its offsets.
-pub const PASSES: u64 = 3;
+/// After the forward pass, two ordinary archives can each seek back once,
+/// or one archive can seek twice for its packed directory and files.
+const REWINDS: u64 = 2;
 
 /// Rewind from the start of the solid folder, discarding earlier siblings
 /// without keeping a second dictionary or exposing them to the inner reader.
@@ -648,7 +659,8 @@ struct Replay<'a, 'b, 'c> {
     head: [u8; START as usize],
     size: u64,
     file: RefCell<&'c mut Exactly<&'b mut Content<'a>>>,
-    passes: Cell<u64>,
+    // None records an attempted seek beyond the folder budget.
+    rewinds: Cell<Option<u64>>,
     make: Make<'a, 'c>,
 }
 
@@ -667,10 +679,9 @@ impl Disk for Replay<'_, '_, '_> {
         }
         let mut file = self.file.borrow_mut();
         if at < self.size - file.1 {
-            if self.passes.get() >= PASSES {
-                return Err(damaged());
-            }
-            self.passes.set(self.passes.get() + 1);
+            let left = self.rewinds.get().and_then(|n| n.checked_sub(1));
+            self.rewinds.set(left);
+            left.ok_or_else(damaged)?;
             let last = self.make.folder.last()?;
             *file.0 = Box::new(Plain(io::empty()));
             let mut stream = self.make.step(last)?.map_err(|_| damaged())?;
