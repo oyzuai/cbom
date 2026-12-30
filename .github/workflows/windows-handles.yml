@@ -1,0 +1,37 @@
+# File sharing and last-write timestamps need a native Windows filesystem.
+name: Windows file handles
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-handles.yml
+      - src/walk.rs
+      - src/unpack/iso.rs
+      - tests/images.rs
+      - tests/corpus/built/planted.iso
+
+permissions: {}
+
+concurrency:
+  group: windows-handles-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  handles:
+    if: github.event.repository.private != true
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check single-file and folder image handles
+        shell: pwsh
+        run: |
+          $result = cargo test --locked --test images -- --exact a_single_file_stays_read_only_until_its_digest_is_made an_image_that_changes_has_no_digest
+          $result
+          if ($LASTEXITCODE -ne 0 -or !($result -match '^test result: ok\. 2 passed;')) {
+            throw 'Both Windows handle tests must run and pass'
+          }
