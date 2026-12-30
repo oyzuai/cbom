@@ -11725,6 +11725,8 @@ fn a_local_initializer_can_reveal_missing_function_braces() {
         }
     }
     for header in [
+        "ALIGN(16) API int global = 0; T * MD5_Init(T *c);",
+        "void f(int n) OPEN int a = n; CLOSE int MD5_Init(MD5_CTX *c);",
         "void f(int n) API; int a = 0; int MD5_Init(MD5_CTX *c);",
         "void f(int n) OPEN int a = n; do_work(a); CLOSE",
         "void f(int n) { int a = n; } int MD5_Init(MD5_CTX *c);",

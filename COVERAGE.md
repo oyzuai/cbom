@@ -592,7 +592,8 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   told to. That is only listed where `proxy_ssl_verify off`, or `SSLProxyVerify` with
   `none` or `optional_no_ca`, is written (#46).
 - In C and C++ source, a call can still look like a declaration when a macro
-  supplies the braces and there is no visible return statement.
+  supplies the braces. A visible return or a simple local initializer after
+  an uppercase opening macro can reveal the ambiguity (#83).
 
 ## Known limits
 
