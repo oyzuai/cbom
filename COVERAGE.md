@@ -697,6 +697,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
   not read.
+- C and C++ calls to `wc_LmsKey_SetParameters` with three literal choices
+  are matched to 35 wolfSSL names. Other triples and compiled calls to
+  this selector retain a runtime-choice notice.
 - An algorithm that a program has its own code for, instead of asking a known
   library for it, is recognised only in native code, by the names of its
   functions or by its fixed tables. RC4 and X25519 have none.

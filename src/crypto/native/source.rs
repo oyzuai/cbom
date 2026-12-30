@@ -437,6 +437,7 @@ fn number(text: &[u8]) -> Option<u64> {
     let text = text.trim_end_matches(['u', 'l']);
     match text.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None if text.starts_with('0') => u64::from_str_radix(text, 8).ok(),
         None => text.parse().ok(),
     }
 }
@@ -1750,7 +1751,11 @@ impl<'a> Reader<'a, '_> {
         let known = if word.starts_with("OQS_") {
             (direct && self.oqs).then(|| function(word)).flatten()
         } else if direct && self.wolf && word.starts_with("wc_") {
-            super::names::parameters::wolf_call(word).or_else(|| function(word))
+            if word == "wc_LmsKey_SetParameters" {
+                Some(self.lms_parameters(at + 1)?)
+            } else {
+                super::names::parameters::wolf_call(word).or_else(|| function(word))
+            }
         } else if direct
             && self.openssl
             && matches!(word, "SSL_CTX_set1_groups_list" | "SSL_set1_groups_list")
@@ -2457,6 +2462,36 @@ impl<'a> Reader<'a, '_> {
     /// all that this file gives for it. `!1`, `1 - 1` and `(long)x` aren't.
     fn is_one(&self, open: usize, wanted: usize) -> Option<bool> {
         self.is_single(self.written(open, wanted)?, 0)
+    }
+
+    /// The LMS header names the same sets through an enum and a
+    /// three-integer selector. Only literal triples from the existing catalog
+    /// are identified. Dynamic choices keep the ordinary runtime notice.
+    fn lms_parameters(&self, open: usize) -> Option<Meaning> {
+        let key = self.written(open, 0)?;
+        self.file.budget.spend(128)?;
+        let start = open + 1 + key.len();
+        if key.is_empty() || self.all.get(start + 6).map(|t| &t.kind) != Some(&Sign(b')')) {
+            return Some(Meaning::Later);
+        }
+        let mut values = [0; 3];
+        for (value, pair) in values
+            .iter_mut()
+            .zip(self.all[start..start + 6].as_chunks::<2>().0)
+        {
+            let (Sign(b','), Number(n)) = (&pair[0].kind, &pair[1].kind) else {
+                return Some(Meaning::Later);
+            };
+            *value = *n;
+        }
+        let [levels, height, width] = values;
+        let name = format!("WC_LMS_PARM_L{levels}_H{height}_W{width}");
+        let all = super::names::parameters::chosen("LMS", &name, None);
+        Some(if all.is_empty() {
+            Meaning::Later
+        } else {
+            Meaning::Uses(all)
+        })
     }
 
     /// An argument as it is written, or nothing if a statement ends in it.

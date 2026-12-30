@@ -10,7 +10,7 @@ identified the algorithm, so a runtime-choice note alone does not count.
 | liboqs KEM, SIG, SIG_STFL constants | 0 | 29 + 68 + 70 | 0 |
 | liboqs constructors taking a name | 0 | 4 | 0 |
 | liboqs functions naming a parameter set | 38 | 515 | 0 |
-| wolfSSL parameter selectors | 0 | 4 | 1 multi-argument LMS selector gets a runtime-choice note |
+| wolfSSL parameter selectors | 0 | 5 in source, 4 in objects | Multi-argument LMS calls in objects retain a runtime-choice note |
 | wolfSSL numeric selectors | 0 | 3 ML-KEM + 3 ML-DSA + 35 LMS | Draft ML-DSA values and older Kyber flags are different algorithms |
 | OpenSSL EVP name selectors in scope | 5 | 0 | Other EVP operations do not take these algorithm names |
 | OpenSSL algorithm names | 6 | 12 SLH-DSA | Provider aliases outside the standard names |
@@ -29,7 +29,10 @@ identified the algorithm, so a runtime-choice note alone does not count.
   defines the selectors in `mlkem.h`, `dilithium.h`, `lms.h` and `xmss.h`.
   Read `wc_MlKemKey_Init`, `wc_MlDsaKey_SetParams` (built as
   `wc_dilithium_set_level`), `wc_LmsKey_SetLmsParm` and
-  `wc_XmssKey_SetParamStr`. Of 71 names using these four Key prefixes, 14
+  `wc_XmssKey_SetParamStr`. In C and C++ source the literal levels, height
+  and Winternitz values of `wc_LmsKey_SetParameters` must identify one of
+  the same 35 `WC_LMS_PARM_L*` names. Computed or unlisted triples remain
+  unresolved. Of 71 names using these four Key prefixes, 14
   additional operations identify only the family. The other 52 concern
   lifecycle, lengths, callbacks, storage or representation and do not
   select a set. XMSS text names use the shared catalog.
