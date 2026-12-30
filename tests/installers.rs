@@ -1219,6 +1219,26 @@ fn windows_signatures_list_certificates_and_algorithms() {
         ("a.exe", &exe as &dyn Fn(&[u8]) -> Vec<u8>),
         ("a.msi", &msi),
     ] {
+        let times = scan(name, &make(&made::signed_data::times()));
+        for label in [
+            "PKCS #7 countersigner",
+            "RFC 3161 timestamp signer",
+            "RFC 3161 message imprint",
+        ] {
+            assert!(
+                times["findings"].to_string().contains(label),
+                "{name}: {times}"
+            );
+        }
+        let malformed = made::signed_data::signed(
+            &made::signed_data::attribute(b"\x2b\x06\x01\x04\x01\x82\x37\x02\x04\x01", &[0x30, 0]),
+            false,
+        );
+        is_reported(
+            name,
+            &make(&malformed),
+            "nested signature that could not be read",
+        );
         let answer = scan(name, &make(&authenticode(64)));
         let findings = answer["findings"].to_string();
         for expected in [
