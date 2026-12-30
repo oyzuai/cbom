@@ -11710,6 +11710,33 @@ fn no_way_to_write_a_function_hides_what_it_calls() {
 }
 
 #[test]
+fn a_local_initializer_can_reveal_missing_function_braces() {
+    for name in ["a.c", "a.cpp"] {
+        for call in ["MD5_Init(b * c)", "MD5_Init(CTX p)"] {
+            let source =
+                format!("#define CTX (MD5_CTX *)\nvoid f(int n) OPEN int a = n; a * {call}; CLOSE");
+            let answer = scan(name, source.as_bytes(), Limits::default());
+            assert_eq!(state(&answer), "partial", "{source}: {answer}");
+            assert!(
+                unread(&answer).contains("initializer outside visible braces"),
+                "{answer}"
+            );
+            assert!(!finds(&answer, "MD5"), "{answer}");
+        }
+    }
+    for header in [
+        "void f(int n) API; int a = 0; int MD5_Init(MD5_CTX *c);",
+        "void f(int n) OPEN int a = n; do_work(a); CLOSE",
+        "void f(int n) { int a = n; } int MD5_Init(MD5_CTX *c);",
+        "int MD5_Init(MD5_CTX *c); void f(int n) OPEN int a = n; CLOSE",
+    ] {
+        let answer = scan("a.h", header.as_bytes(), Limits::default());
+        assert_eq!(state(&answer), "covered", "{header}: {answer}");
+        assert!(!finds(&answer, "MD5"), "{answer}");
+    }
+}
+
+#[test]
 fn a_return_can_reveal_a_function_whose_braces_are_elsewhere() {
     for name in ["a.c", "a.cpp"] {
         for call in ["MD5_Init(b * c)", "MD5_Init(CTX p)"] {
