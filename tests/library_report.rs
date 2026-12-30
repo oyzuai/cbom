@@ -708,3 +708,40 @@ fn direct_pip_pins_accept_spacing_and_hash_options() {
             .is_none());
     }
 }
+
+#[test]
+fn upstream_pq_rustls_uses_the_lock_and_scopes_provider_defaults() {
+    let manifest =
+        b"[package]\nname = 'app'\nversion = '0.1.0'\n[dependencies]\nrustls = '0.23.22'\n";
+    let bare = report(&[("Cargo.toml", manifest)], true);
+    assert!(!bare.to_string().contains("oyzu-cbom:upstream-pq"));
+    for version in ["0.23.26", "0.23.27", "0.23.49", "0.23.50", "0.23.49-custom"] {
+        let lock = format!("version = 4\n[[package]]\nname = \"rustls\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n");
+        let output = report(
+            &[("Cargo.toml", manifest), ("Cargo.lock", lock.as_bytes())],
+            true,
+        );
+        let library = libraries(&output)
+            .find(|item| item["name"] == "rustls" && item["version"] == version)
+            .unwrap();
+        let property = library["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "oyzu-cbom:upstream-pq");
+        if matches!(version, "0.23.50" | "0.23.49-custom") {
+            assert!(property.is_none());
+            continue;
+        }
+        let detail: Value =
+            serde_json::from_str(property.unwrap()["value"].as_str().unwrap()).unwrap();
+        assert_eq!(detail["defaults"]["X25519MLKEM768"], "0.23.22");
+        let scope = detail["scope"].as_str().unwrap();
+        assert!(scope.contains("aws-lc-rs provider with upstream Cargo defaults only"));
+        assert!(scope.contains("last in 0.23.22–0.23.26 and first in 0.23.27–0.23.49"));
+        let sources = detail["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 3);
+        assert!(sources[1].as_str().unwrap().ends_with("/aws_lc_rs/mod.rs"));
+        assert!(sources[2].as_str().unwrap().ends_with("/Cargo.toml"));
+    }
+}

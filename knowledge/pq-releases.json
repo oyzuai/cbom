@@ -233,7 +233,34 @@
   },
   "rustls": {
     "checked": [
-      "0.23.22"
+      "0.23.22",
+      "0.23.23",
+      "0.23.24",
+      "0.23.25",
+      "0.23.26",
+      "0.23.27",
+      "0.23.28",
+      "0.23.29",
+      "0.23.30",
+      "0.23.31",
+      "0.23.32",
+      "0.23.33",
+      "0.23.34",
+      "0.23.35",
+      "0.23.36",
+      "0.23.37",
+      "0.23.38",
+      "0.23.39",
+      "0.23.40",
+      "0.23.41",
+      "0.23.42",
+      "0.23.43",
+      "0.23.44",
+      "0.23.45",
+      "0.23.46",
+      "0.23.47",
+      "0.23.48",
+      "0.23.49"
     ],
     "first": {
       "X25519MLKEM768": "0.23.22"
@@ -241,10 +268,124 @@
     "defaults": {
       "X25519MLKEM768": "0.23.22"
     },
-    "scope": "aws-lc-rs provider only. Enabled at low priority.",
+    "scope": "aws-lc-rs provider with upstream Cargo defaults only. X25519MLKEM768 is last in 0.23.22–0.23.26 and first in 0.23.27–0.23.49.",
     "sources": [
       "https://github.com/rustls/rustls/releases/tag/v%2F0.23.22"
-    ]
+    ],
+    "releaseSources": {
+      "0.23.22": [
+        "https://github.com/rustls/rustls/blob/784b87330788becaad1d932d0c592a4051e9ea0b/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/784b87330788becaad1d932d0c592a4051e9ea0b/rustls/Cargo.toml"
+      ],
+      "0.23.23": [
+        "https://github.com/rustls/rustls/blob/774214751ba5e8e62a49f80fbaf13630441eddd1/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/774214751ba5e8e62a49f80fbaf13630441eddd1/rustls/Cargo.toml"
+      ],
+      "0.23.24": [
+        "https://github.com/rustls/rustls/blob/3ab8a8ef9359cba2e711c4b07dfe8444e5f66f29/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/3ab8a8ef9359cba2e711c4b07dfe8444e5f66f29/rustls/Cargo.toml"
+      ],
+      "0.23.25": [
+        "https://github.com/rustls/rustls/blob/1e2b4f3c946ad159ee9774a14dec23c544603a49/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/1e2b4f3c946ad159ee9774a14dec23c544603a49/rustls/Cargo.toml"
+      ],
+      "0.23.26": [
+        "https://github.com/rustls/rustls/blob/88dccec476595321af9a32708ffbf63200701a98/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/88dccec476595321af9a32708ffbf63200701a98/rustls/Cargo.toml"
+      ],
+      "0.23.27": [
+        "https://github.com/rustls/rustls/blob/260190933b0ac2408dc6b5939dd6273fe110de83/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/260190933b0ac2408dc6b5939dd6273fe110de83/rustls/Cargo.toml"
+      ],
+      "0.23.28": [
+        "https://github.com/rustls/rustls/blob/12fe0c123fa7dd0d2ed46cc815d3629d9f07c335/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/12fe0c123fa7dd0d2ed46cc815d3629d9f07c335/rustls/Cargo.toml"
+      ],
+      "0.23.29": [
+        "https://github.com/rustls/rustls/blob/4e0b5fed1731d70447baecb14e87412dc5286078/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/4e0b5fed1731d70447baecb14e87412dc5286078/rustls/Cargo.toml"
+      ],
+      "0.23.30": [
+        "https://github.com/rustls/rustls/blob/0ccbc63df37c846691d87670c412decb3c4f23a1/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/0ccbc63df37c846691d87670c412decb3c4f23a1/rustls/Cargo.toml"
+      ],
+      "0.23.31": [
+        "https://github.com/rustls/rustls/blob/647ece13463bbb6eaf756146596fe182644424b1/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/647ece13463bbb6eaf756146596fe182644424b1/rustls/Cargo.toml"
+      ],
+      "0.23.32": [
+        "https://github.com/rustls/rustls/blob/6a188a70a0e1bf4547884a9cdd7710936d653a22/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/6a188a70a0e1bf4547884a9cdd7710936d653a22/rustls/Cargo.toml"
+      ],
+      "0.23.33": [
+        "https://github.com/rustls/rustls/blob/b4597ca1f6d386eee64e99b528dd58c8b4e073b5/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b4597ca1f6d386eee64e99b528dd58c8b4e073b5/rustls/Cargo.toml"
+      ],
+      "0.23.34": [
+        "https://github.com/rustls/rustls/blob/4cee226dbeb3fafeedda9041a2673d139319b51f/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/4cee226dbeb3fafeedda9041a2673d139319b51f/rustls/Cargo.toml"
+      ],
+      "0.23.35": [
+        "https://github.com/rustls/rustls/blob/7768cd2b44049e040685d48318d13bfa7f7d32a8/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/7768cd2b44049e040685d48318d13bfa7f7d32a8/rustls/Cargo.toml"
+      ],
+      "0.23.36": [
+        "https://github.com/rustls/rustls/blob/b47bf5466a282cd63db8fc73a533ea05c1a90d5e/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b47bf5466a282cd63db8fc73a533ea05c1a90d5e/rustls/Cargo.toml"
+      ],
+      "0.23.37": [
+        "https://github.com/rustls/rustls/blob/4b455b819962978b4b6e009def15107ac5f4c5e8/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/4b455b819962978b4b6e009def15107ac5f4c5e8/rustls/Cargo.toml"
+      ],
+      "0.23.38": [
+        "https://github.com/rustls/rustls/blob/6b116bc5e8556fd65286a1b4220f57dd9fbb5e54/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/6b116bc5e8556fd65286a1b4220f57dd9fbb5e54/rustls/Cargo.toml"
+      ],
+      "0.23.39": [
+        "https://github.com/rustls/rustls/blob/05416057db6a08b70581c179f9fb32144e288b30/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/05416057db6a08b70581c179f9fb32144e288b30/rustls/Cargo.toml"
+      ],
+      "0.23.40": [
+        "https://github.com/rustls/rustls/blob/b44c09fbca5172b3f5e5ed6ba2ffe6fcd934e07a/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b44c09fbca5172b3f5e5ed6ba2ffe6fcd934e07a/rustls/Cargo.toml"
+      ],
+      "0.23.41": [
+        "https://github.com/rustls/rustls/blob/642a10300a1e703279bdc70e73f7e6db8d99ccbf/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/642a10300a1e703279bdc70e73f7e6db8d99ccbf/rustls/Cargo.toml"
+      ],
+      "0.23.42": [
+        "https://github.com/rustls/rustls/blob/411fb0278820bbf81ac825b24823f31bed55190e/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/411fb0278820bbf81ac825b24823f31bed55190e/rustls/Cargo.toml"
+      ],
+      "0.23.43": [
+        "https://github.com/rustls/rustls/blob/fcf61cdbba30913cfd5b40aefa83989c6233812d/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/fcf61cdbba30913cfd5b40aefa83989c6233812d/rustls/Cargo.toml"
+      ],
+      "0.23.44": [
+        "https://github.com/rustls/rustls/blob/64ad386785c718c74262b79e6893813db381adfe/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/64ad386785c718c74262b79e6893813db381adfe/rustls/Cargo.toml"
+      ],
+      "0.23.45": [
+        "https://github.com/rustls/rustls/blob/2976d90fd1c2db6b518700dd101b714069cfcb17/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/2976d90fd1c2db6b518700dd101b714069cfcb17/rustls/Cargo.toml"
+      ],
+      "0.23.46": [
+        "https://github.com/rustls/rustls/blob/f04804fa13341a9b1dc02b5d1dd8a746f2c4b7fb/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/f04804fa13341a9b1dc02b5d1dd8a746f2c4b7fb/rustls/Cargo.toml"
+      ],
+      "0.23.47": [
+        "https://github.com/rustls/rustls/blob/76ecf30768bd596064caa9277664ac7f2682d2a0/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/76ecf30768bd596064caa9277664ac7f2682d2a0/rustls/Cargo.toml"
+      ],
+      "0.23.48": [
+        "https://github.com/rustls/rustls/blob/caa8b108a545eebbb9e7425a501660f464389a82/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/caa8b108a545eebbb9e7425a501660f464389a82/rustls/Cargo.toml"
+      ],
+      "0.23.49": [
+        "https://github.com/rustls/rustls/blob/b2228364e2f5165f81be82d9d1e8f871a22cf190/rustls/src/crypto/aws_lc_rs/mod.rs",
+        "https://github.com/rustls/rustls/blob/b2228364e2f5165f81be82d9d1e8f871a22cf190/rustls/Cargo.toml"
+      ]
+    }
   },
   "GnuTLS": {
     "checked": [
