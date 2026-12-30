@@ -30,6 +30,7 @@ find "$out" -mindepth 1 -maxdepth 1 \
   ! -name dotnet-aot-linux-x64-planted.zst \
   ! -name graal-aot-linux-x64-planted.zst \
   -exec rm -rf -- {} +
+cp "$here/src/julia/digests.jl" "$out/"
 python3 -I "$here/aot-layouts.py"
 python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }

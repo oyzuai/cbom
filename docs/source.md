@@ -399,3 +399,24 @@ The readers follow these package manager records.
 
 The readers inspect local records without invoking package managers or
 resolving version ranges. They do not check whether a package was installed.
+
+## How Julia source is read
+
+A source scan of a UTF-8 `.jl` file recognizes `SHA.sha256(data)` after
+`using SHA` or `import SHA`. To match a bare call such as `sha256(data)`,
+the function must be named explicitly in `using SHA: sha256` or
+`import SHA: sha256`. An import alone gives no evidence of a digest.
+
+The names come from [Julia 1.11.7's SHA library](https://github.com/JuliaLang/julia/blob/v1.11.7/stdlib/SHA.version)
+and its [export list](https://github.com/JuliaCrypto/SHA.jl/blob/aaf2df61ff8c3898196587a375d3cf213bd40b41/src/SHA.jl#L35-L44).
+They include sha1, sha224 through sha512, the corresponding sha2 names
+and sha3_224, sha3_256, sha3_384 and sha3_512.
+
+Coverage stays partial. The reader follows an optional module header, SHA
+imports and direct calls on a single line, optionally assigned to a plain
+name. It also recognizes a single-expression function with one simple
+parameter and an optional return. The argument must be a simple name or a
+plain string without escapes or interpolation. A competing binding, unrelated
+import or unsupported statement stops the scan, so later calls can be missed.
+It does not resolve package identity, aliases, contexts, macros or includes.
+The scanner never runs Julia.

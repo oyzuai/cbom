@@ -35,6 +35,7 @@ mod licence;
 mod marks;
 mod material;
 pub(crate) use material::base64;
+mod julia;
 mod linux_kernel;
 mod native;
 mod node;
@@ -984,6 +985,7 @@ enum Kind {
     Page,
     /// What npm knows of a package.
     Package,
+    Julia,
     Python,
     PythonCompiled,
     Notebook,
@@ -1560,6 +1562,11 @@ impl Cryptography {
         native::openssl::package(self, file)?;
         java::runtime::options(self, file)?;
         let kind = match kind(file) {
+            Kind::Other(_) | Kind::Text | Kind::Unknown
+                if self.is_source && file.name().ends_with(".jl") =>
+            {
+                Kind::Julia
+            }
             Kind::Other(_) if self.is_source && file.name().ends_with(".go") => Kind::GoSource,
             Kind::Other(_) | Kind::Text | Kind::Unknown
                 if java::clojure::matches(file.name())
@@ -1707,6 +1714,7 @@ impl Cryptography {
                     settings::known(self, file, format, &marks);
                 }
             }
+            Kind::Julia => julia::read(self, file)?,
             Kind::Python => python::read(self, file)?,
             Kind::PythonCompiled => python::compiled(self, file)?,
             Kind::Notebook => python::notebook(self, file)?,

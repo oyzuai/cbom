@@ -328,6 +328,7 @@ the lists under the table say what is known to go wrong.
 | Compiled ahead | Clean .NET 10.0.1 Native AOT app with SHA-1 constants in the runtime, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | GraalVM 25.0.1 Native Image with SBOM, Linux x86-64 | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Generators used for secrets | Source ZIP | Yes | – | – | – | – | – | – | – | – | 5 of 5 |
+| Julia | Qualified and explicitly imported SHA functions | In part, and it says so | – | 3 of 3 | – | – | – | – | – | – | – |
 | Generators used for secrets | Clean source ZIP | Yes | – | – | – | – | – | – | – | – | – |
 
 ## Not found
@@ -492,7 +493,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
 | Lua | Rocks, OpenResty apps | **Started** | **Started** |
-| R, Julia | Packages | Not yet | Not yet |
+| Julia | Packages | Not yet | **Started** |
+| R | Packages | Not yet | Not yet |
 | WebAssembly | Modules, components, modules packed into JavaScript | **Started** | – |
 | Solidity | Contracts | Not yet | **Started** |
 | COBOL | Programs | Not yet | Not yet |
@@ -694,6 +696,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Connections go by lists of libraries and programs. One that isn't in them is
   only reported if it is given an address with `https:` in a usual way. What
   package managers and other programs connect to by themselves is not told.
+- Julia source reports direct one-shot SHA calls after a module or explicit
+  function import. Unknown syntax stops the scan. Macros, aliases, contexts
+  and calls across files remain unresolved.
 - Python 3.9+ [hashlib](https://docs.python.org/3.9/library/hashlib.html) constructors
   and `hashlib.new` keep the author’s literal `usedforsecurity=False` declaration
   at each call, including a known `**` dictionary. Variables used as flags,

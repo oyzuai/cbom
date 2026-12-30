@@ -123,6 +123,11 @@
       {"name": "Argon2", "kind": "password", "evidence": "source"},
       {"name": "bcrypt", "kind": "password", "evidence": "source"}
     ],
+    "julia": [
+      {"name": "SHA-1", "kind": "digest"},
+      {"name": "SHA-256", "kind": "digest"},
+      {"name": "SHA3-512", "kind": "digest"}
+    ],
     "stretch-c-source": [
       {"name": "PBKDF2", "kind": "password", "evidence": "source"},
       {"name": "SHA-256", "kind": "digest", "evidence": "source"}
@@ -7842,6 +7847,15 @@
       "unread": ["GraalVM Native Image", "has code of its own", "can load cryptography when it runs"]
     },
     {"artifact": "secret-generators-planted.zip", "stack": "Generators used for secrets", "shape": "Source ZIP", "planted": ["secret-generator-mt@example.py", "secret-generator-math@example.js", "secret-generator-math@example.ts", "secret-generator-mt@example.php", "secret-generator-mt@example.rb"], "coverage": "covered"},
+    {
+      "artifact": "digests.jl",
+      "stack": "Julia",
+      "shape": "Qualified and explicitly imported SHA functions",
+      "planted": ["julia"],
+      "coverage": "partial",
+      "unread": ["only direct Julia SHA calls"],
+      "source": true
+    },
     {"artifact": "secret-generators-clean.zip", "stack": "Generators used for secrets", "shape": "Clean source ZIP", "planted": [], "coverage": "covered"}
   ],
   "joined": [
