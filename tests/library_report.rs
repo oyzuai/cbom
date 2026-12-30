@@ -160,7 +160,15 @@ fn a_declaration_without_a_call_keeps_the_requirement_without_an_algorithm() {
 
 #[test]
 fn upstream_pq_needs_a_reviewed_project_version() {
-    for version in ["1.79", "1.79-SNAPSHOT", "1.79.9999", "1.78"] {
+    for version in [
+        "1.79",
+        "1.80",
+        "1.87",
+        "1.87-SNAPSHOT",
+        "1.88",
+        "1.79.9999",
+        "1.78",
+    ] {
         let manifest = format!("<project><dependencies><dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>{version}</version></dependency></dependencies></project>");
         let output = report(&[("pom.xml", manifest.as_bytes())], true);
         let library = libraries(&output).next().unwrap();
@@ -169,10 +177,17 @@ fn upstream_pq_needs_a_reviewed_project_version() {
             .unwrap()
             .iter()
             .find(|item| item["name"] == "oyzu-cbom:upstream-pq");
-        if version == "1.79" {
+        if matches!(version, "1.79" | "1.80" | "1.87") {
             let detail: Value =
                 serde_json::from_str(property.unwrap()["value"].as_str().unwrap()).unwrap();
             assert_eq!(detail["first"]["ML-KEM"], "1.79");
+            if version != "1.79" {
+                assert_eq!(detail["sources"].as_array().unwrap().len(), 2);
+                assert!(detail["sources"][1]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("BouncyCastleProvider.java"));
+            }
             assert!(detail["defaults"].as_object().unwrap().is_empty());
             assert!(detail["sources"][0].as_str().unwrap().contains("bcgit"));
         } else {
@@ -539,6 +554,12 @@ fn a_locked_version_changes_without_an_algorithm_and_a_call_has_both_locations()
 fn upstream_pq_reviewed_native_banner_does_not_assert_use() {
     for (filename, project, version, expected) in [
         ("libcrypto.so.3", "OpenSSL", "3.5.0", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.1", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.10", true),
+        ("libcrypto.so.3", "OpenSSL", "3.6.0", true),
+        ("libcrypto.so.3", "OpenSSL", "3.6.5", true),
+        ("libcrypto.so.3", "OpenSSL", "3.5.11", false),
+        ("libcrypto.so.3", "OpenSSL", "3.6.5-custom", false),
         ("libcrypto.so", "AWS-LC", "1.35.0", true),
         ("libcrypto.so.3", "OpenSSL", "3.5.0-custom", false),
         ("libcrypto.so", "AWS-LC", "1.35.1", false),
@@ -576,6 +597,25 @@ fn upstream_pq_reviewed_native_banner_does_not_assert_use() {
         assert!(annotated.next().is_none());
         if let Some(lib) = library {
             assert_eq!(lib["name"], project);
+            if project == "OpenSSL" && version != "3.5.0" {
+                let property = lib["properties"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["name"] == "oyzu-cbom:upstream-pq")
+                    .unwrap();
+                let detail: Value =
+                    serde_json::from_str(property["value"].as_str().unwrap()).unwrap();
+                assert_eq!(detail["defaults"]["X25519MLKEM768"], "3.5.0");
+                assert_eq!(detail["sources"].as_array().unwrap().len(), 4);
+                for file in ["defltprov.c", "capabilities.c", "t1_lib.c"] {
+                    assert!(detail["sources"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s.as_str().unwrap().ends_with(file)));
+                }
+            }
             assert_eq!(lib["version"], version);
             assert!(
                 dependency(&doc, &lib["bom-ref"])["provides"].is_null(),

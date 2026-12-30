@@ -1,7 +1,23 @@
 {
   "OpenSSL": {
     "checked": [
-      "3.5.0"
+      "3.5.0",
+      "3.5.1",
+      "3.5.2",
+      "3.5.3",
+      "3.5.4",
+      "3.5.5",
+      "3.5.6",
+      "3.5.7",
+      "3.5.8",
+      "3.5.9",
+      "3.5.10",
+      "3.6.0",
+      "3.6.1",
+      "3.6.2",
+      "3.6.3",
+      "3.6.4",
+      "3.6.5"
     ],
     "first": {
       "ML-KEM": "3.5.0",
@@ -15,7 +31,89 @@
     "scope": "TLS key shares and provider algorithms.",
     "sources": [
       "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.0/NEWS.md"
-    ]
+    ],
+    "releaseSources": {
+      "3.5.1": [
+        "https://github.com/openssl/openssl/blob/aea7aaf2abb04789f5868cbabec406ea43aa84bf/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/aea7aaf2abb04789f5868cbabec406ea43aa84bf/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/aea7aaf2abb04789f5868cbabec406ea43aa84bf/providers/common/capabilities.c"
+      ],
+      "3.5.2": [
+        "https://github.com/openssl/openssl/blob/0893a62353583343eb712adef6debdfbe597c227/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/0893a62353583343eb712adef6debdfbe597c227/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/0893a62353583343eb712adef6debdfbe597c227/providers/common/capabilities.c"
+      ],
+      "3.5.3": [
+        "https://github.com/openssl/openssl/blob/c4da9ac23de497ce039a102e6715381047899447/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c4da9ac23de497ce039a102e6715381047899447/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c4da9ac23de497ce039a102e6715381047899447/providers/common/capabilities.c"
+      ],
+      "3.5.4": [
+        "https://github.com/openssl/openssl/blob/c1eeb9406b6142148f267594197d853403d10208/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c1eeb9406b6142148f267594197d853403d10208/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c1eeb9406b6142148f267594197d853403d10208/providers/common/capabilities.c"
+      ],
+      "3.5.5": [
+        "https://github.com/openssl/openssl/blob/67b5686b4419b4cb8caa502711c41815f5279751/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/67b5686b4419b4cb8caa502711c41815f5279751/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/67b5686b4419b4cb8caa502711c41815f5279751/providers/common/capabilities.c"
+      ],
+      "3.5.6": [
+        "https://github.com/openssl/openssl/blob/286ddeaac037533bbdce65b3c689e3f7ffebf0f6/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/286ddeaac037533bbdce65b3c689e3f7ffebf0f6/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/286ddeaac037533bbdce65b3c689e3f7ffebf0f6/providers/common/capabilities.c"
+      ],
+      "3.5.7": [
+        "https://github.com/openssl/openssl/blob/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e/providers/common/capabilities.c"
+      ],
+      "3.5.8": [
+        "https://github.com/openssl/openssl/blob/f4dc4d58b48d346a8270183f89acf826d459b0ca/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/f4dc4d58b48d346a8270183f89acf826d459b0ca/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/f4dc4d58b48d346a8270183f89acf826d459b0ca/providers/common/capabilities.c"
+      ],
+      "3.5.9": [
+        "https://github.com/openssl/openssl/blob/45e844fa2a14ec92d146bd8f5778ac130b6625fb/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/45e844fa2a14ec92d146bd8f5778ac130b6625fb/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/45e844fa2a14ec92d146bd8f5778ac130b6625fb/providers/common/capabilities.c"
+      ],
+      "3.5.10": [
+        "https://github.com/openssl/openssl/blob/938b2b47eb2a7c2d12fd0f23aa14b560249883ca/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/938b2b47eb2a7c2d12fd0f23aa14b560249883ca/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/938b2b47eb2a7c2d12fd0f23aa14b560249883ca/providers/common/capabilities.c"
+      ],
+      "3.6.0": [
+        "https://github.com/openssl/openssl/blob/7b371d80d959ec9ab4139d09d78e83c090de9779/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/7b371d80d959ec9ab4139d09d78e83c090de9779/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/7b371d80d959ec9ab4139d09d78e83c090de9779/providers/common/capabilities.c"
+      ],
+      "3.6.1": [
+        "https://github.com/openssl/openssl/blob/c9a9e5b10105ad850b6e4d1122c645c67767c341/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c9a9e5b10105ad850b6e4d1122c645c67767c341/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c9a9e5b10105ad850b6e4d1122c645c67767c341/providers/common/capabilities.c"
+      ],
+      "3.6.2": [
+        "https://github.com/openssl/openssl/blob/fe686e15d84334b284f883118ed92f64b409b3aa/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/fe686e15d84334b284f883118ed92f64b409b3aa/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/fe686e15d84334b284f883118ed92f64b409b3aa/providers/common/capabilities.c"
+      ],
+      "3.6.3": [
+        "https://github.com/openssl/openssl/blob/aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/aae016bfd52fcad2bc9657c2c782cfdf73b1ed5f/providers/common/capabilities.c"
+      ],
+      "3.6.4": [
+        "https://github.com/openssl/openssl/blob/d3c1b1169b3569ff3069e5b399f47b2b28e03d79/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/d3c1b1169b3569ff3069e5b399f47b2b28e03d79/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/d3c1b1169b3569ff3069e5b399f47b2b28e03d79/providers/common/capabilities.c"
+      ],
+      "3.6.5": [
+        "https://github.com/openssl/openssl/blob/c8bd5a57108599ac650bbae77fcabe3109dab2e8/providers/defltprov.c",
+        "https://github.com/openssl/openssl/blob/c8bd5a57108599ac650bbae77fcabe3109dab2e8/ssl/t1_lib.c",
+        "https://github.com/openssl/openssl/blob/c8bd5a57108599ac650bbae77fcabe3109dab2e8/providers/common/capabilities.c"
+      ]
+    }
   },
   "BoringSSL": {
     "checked": [],
@@ -86,7 +184,15 @@
   },
   "Bouncy Castle": {
     "checked": [
-      "1.79"
+      "1.79",
+      "1.80",
+      "1.81",
+      "1.82",
+      "1.83",
+      "1.84",
+      "1.85",
+      "1.86",
+      "1.87"
     ],
     "first": {
       "ML-KEM": "1.79",
@@ -97,7 +203,33 @@
     "scope": "Java BC provider and lightweight API, excluding draft algorithms.",
     "sources": [
       "https://raw.githubusercontent.com/bcgit/bc-java/main/docs/releasenotes.md"
-    ]
+    ],
+    "releaseSources": {
+      "1.80": [
+        "https://github.com/bcgit/bc-java/blob/5ce0d4d4536bcb622c1077a6b9157b02ad8adcc5/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.81": [
+        "https://github.com/bcgit/bc-java/blob/228211ecb973fe87fdd0fc4ab16ba0446ec1a29c/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.82": [
+        "https://github.com/bcgit/bc-java/blob/de42702b6cda2631e8e3ff94f8458198860b328e/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.83": [
+        "https://github.com/bcgit/bc-java/blob/d4cc9614fc849e840ffdc7941f4a2941131d0c9c/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.84": [
+        "https://github.com/bcgit/bc-java/blob/d716d7716a452bad283323aefd88ff21eba8deef/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.85": [
+        "https://github.com/bcgit/bc-java/blob/57fbd3c501f7a369f64eda311d6a709fc0bcae84/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.86": [
+        "https://github.com/bcgit/bc-java/blob/eacda831fbe15b272933e40841d8b0827b556fae/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ],
+      "1.87": [
+        "https://github.com/bcgit/bc-java/blob/dd1e61c26066d0793d3f348bf6b4d9b73b701e77/prov/src/main/java/org/bouncycastle/jce/provider/BouncyCastleProvider.java"
+      ]
+    }
   },
   "rustls": {
     "checked": [
