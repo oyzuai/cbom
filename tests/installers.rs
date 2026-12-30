@@ -675,6 +675,100 @@ fn a_nested_seven_larger_than_memory_is_replayed() {
 }
 
 #[test]
+fn nested_sevens_share_two_rewinds_across_a_solid_folder() {
+    use oyzu_cbom::{
+        crypto::Cryptography,
+        walk::{self, Limits},
+    };
+    // Each plain directory requires only one rewind to reach its files.
+    let size = 64 << 10;
+    let data = [vec![0; size].as_slice(), CERTIFICATE].concat();
+    let length = long(data.len() as u64);
+    let list = [
+        &[1, 4, 6, 0, 1, 9][..],
+        &length,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &length,
+        &[0, 8, 13, 2, 9],
+        &long(size as u64),
+        &[0, 0, 5, 2, 0, 0],
+    ]
+    .concat();
+    let inner = seven(&data, &list);
+    let read = |second: &[u8], total| {
+        let content = [inner.as_slice(), second, &inner, CERTIFICATE].concat();
+        let packed = deflated(&content);
+        let list = [
+            &[1, 4, 6, 0, 1, 9][..],
+            &long(packed.len() as u64),
+            &[0, 7, 11, 1, 0, 1, 3, 4, 1, 8, 12],
+            &long(content.len() as u64),
+            &[0, 8, 13, 4, 9],
+            &long(inner.len() as u64),
+            &long(second.len() as u64),
+            &long(inner.len() as u64),
+            &[0, 0, 5, 4, 0, 0],
+        ]
+        .concat();
+        let archive = seven(&packed, &list);
+
+        walk::bytes(
+            &archive,
+            "solid.7z",
+            &mut [&mut Cryptography::new([])],
+            Limits {
+                file: size as u64,
+                total,
+                ..Limits::default()
+            },
+        )
+    };
+    let answer = read(&inner, 2 << 20);
+    let findings = answer["findings"].to_string();
+    for index in [1, 2] {
+        assert!(
+            findings.contains(&format!("solid.7z!/(file {index})!/(file 2)")),
+            "{answer}"
+        );
+    }
+    assert!(findings.contains("solid.7z!/(file 4)"), "{answer}");
+    assert!(
+        unread(&answer).contains("(file 3): is too large"),
+        "{answer}"
+    );
+    let limited = read(&inner, 6 * size as u64);
+    assert!(
+        unread(&limited).contains("(file 2): is past the limit"),
+        "{limited}"
+    );
+    // If the second directory itself needs unpacking, a third rewind is
+    // refused without losing the position of the last ordinary sibling.
+    let n = long(list.len() as u64);
+    let packed_list = [
+        &[23, 6][..],
+        &length,
+        &[1, 9],
+        &n,
+        &[0, 7, 11, 1, 0, 1, 1, 0, 12],
+        &n,
+        &[0, 0],
+    ]
+    .concat();
+    let second = seven(&[data, list].concat(), &packed_list);
+    let exhausted = read(&second, 2 << 20);
+    assert!(
+        unread(&exhausted).contains("needs more rewinds"),
+        "{exhausted}"
+    );
+    assert!(
+        exhausted["findings"]
+            .to_string()
+            .contains("solid.7z!/(file 4)"),
+        "{exhausted}"
+    );
+}
+
+#[test]
 fn a_damaged_folder_does_not_hide_the_next_one() {
     let size = long(CERTIFICATE.len() as u64);
     let all = [b"x", CERTIFICATE].concat();
