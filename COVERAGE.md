@@ -11,6 +11,7 @@ the lists under the table say what is known to go wrong.
 
 | Stack | Artifact | Read | Encryption | Hashes and MACs | Signatures and their keys | Key exchange | Password and key derivation | TLS and SSH | Certificates | Private and secret keys | Generators used for secrets |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| F# | Source of the portable PDB hash fixture | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Zig | Source with standard library aliases | Yes | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Zig | Zig 0.17.1 Linux executable with function names | In part, and it says so | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | – | – | – | – |
 | DNSSEC | Zone | Yes | – | 4 of 4 | 4 of 4 | – | – | 1 of 1 | – | – | – |
@@ -470,7 +471,7 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Clojure | Jars with ahead-of-time JVM classes or Clojure source | **Started** | **Started** |
 | C# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Third-party .NET cryptography calls | Assembly references | **Started** | **Started** |
-| F# | Assemblies, NuGet packages, single-file programs | **Started** | Not yet |
+| F# | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Visual Basic | Assemblies, NuGet packages, single-file programs | **Started** | **Started** |
 | Classic .NET Framework, C# | Assemblies, programs | **Started** | **Started** |
 | Classic .NET Framework, Visual Basic | Assemblies, programs | **Started** | **Started** |
@@ -629,6 +630,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
 - Elixir and Erlang source uses the BEAM call tables for literal calls and TLS
   options. Simple aliases, imports, pipes, module attributes and Erlang defines
   are followed. Generated code, computed arguments and other macros can be missed.
+- F# .fs and .fsx source reports direct .NET HashData and Create calls
+  on one line with a full namespace or a top-level open. Aliases, wrappers,
+  conditional code and inferred types remain unresolved.
 - Zig 0.17.1 direct std.crypto names, local const aliases, selected imported C calls and
   literal addresses of std.http.Client are read. Computed selectors and calls through
   wrappers may be missed. Optimized builds can lose their function names.

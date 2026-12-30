@@ -35,6 +35,8 @@ python3 "$here/chrome-p256.py"
 pack() { node "$here/zstd.js" < "$1" > "$out/$2.zst"; }
 python3 -I "$here/extensions.py"
 
+cp "$here/../made/pdb/Hash.fs" "$out/"
+
 # Zig 0.17.1. Keep ordinary function symbols, without embedded debug paths.
 cp "$here/src/zig/choices.zig" "$out/"
 zig build-exe "$out/choices.zig" -O Debug -fno-strip -femit-bin="$work/zig-full"

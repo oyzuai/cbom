@@ -29,13 +29,17 @@ fn portable_pdb_locates_calls_in_three_compiler_outputs() {
             .unwrap()
             + 1;
         let wanted = format!("Hash.{ext}:{line}");
-        if lang != "FS" {
+        {
             let mut detector = Cryptography::of_source([]);
             let answer = walk::bytes(
                 source.as_bytes(),
                 &format!("Hash.{ext}"),
                 &mut [&mut detector],
                 Limits::default(),
+            );
+            assert_eq!(
+                answer["findings"]["cryptography"][0]["name"], "SHA-256",
+                "{answer}"
             );
             assert_eq!(
                 answer["findings"]["cryptography"][0]["occurrences"][0]["line"], line,

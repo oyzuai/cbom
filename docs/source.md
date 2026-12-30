@@ -298,7 +298,19 @@ page path and original line. A generated page whose source name cannot be
 matched to the assembly uses the join's ordinary `unknown` result.
 
 These readers use the same .NET types, member resolver and `knowledge/dotnet.json`
-as C# and the assembly reader. F# source is reported as unread.
+as C# and the assembly reader.
+
+## How F# source is read
+
+In UTF-8 `.fs` and `.fsx` files, a direct call such as `SHA256.HashData(input)`
+after a top-level `open System.Security.Cryptography` keeps its source line.
+The reader also accepts fully qualified names. It checks `HashData` and `Create`
+against the .NET catalog and requires the opening parenthesis on the same line.
+
+Coverage stays partial. The reader does not resolve aliases, overloads, wrappers,
+inferred types or conditional compilation. A competing import or a possible
+shadowing binding can stop short-name recognition. Unsupported syntax such as
+interpolated strings can stop the scan of the file.
 
 ## How Kotlin source is read
 

@@ -8,6 +8,7 @@ mod checks;
 mod commands;
 mod declare;
 mod derives;
+pub(super) mod fsharp;
 mod libraries;
 mod numbers;
 mod pages;

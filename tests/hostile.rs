@@ -7384,7 +7384,52 @@ fn java_names_that_lead_everywhere_end_somewhere() {
     }
 }
 
-/// The answer for one file of Go in a checkout.
+#[test]
+fn fsharp_source_keeps_scope_and_literal_boundaries() {
+    let read = |code: &str| {
+        let mut detector = Cryptography::of_source([]);
+        walk::bytes(
+            code.as_bytes(),
+            "sample.fsx",
+            &mut [&mut detector],
+            Limits::default(),
+        )
+    };
+    let answer = read(
+        r#"open System.Security.Cryptography
+(* MD5.HashData(b) (* nested *) *)
+let literal = """MD5.HashData(b)"""
+let a = SHA512.HashData(b)
+let b = Aes.Create()
+let c = System.Security.Cryptography.SHA256.HashData(b)
+module SHA1 = Other
+let d = SHA1.HashData(b)
+"#,
+    );
+    for name in ["SHA-512", "AES", "SHA-256"] {
+        assert!(finds(&answer, name), "{answer}");
+    }
+    assert!(
+        !finds(&answer, "MD5") && !finds(&answer, "SHA-1"),
+        "{answer}"
+    );
+    assert!(!finds(&read("let a = SHA256.HashData(b)"), "SHA-256"));
+    for code in [
+        "let SHA256 = other\nSHA256.HashData(b)",
+        "let call SHA256 = SHA256.HashData(b)",
+        "open Other\nSHA256.HashData(b)",
+        "(* \"*)\" SHA256.HashData(b) *)",
+    ] {
+        assert!(!finds(
+            &read(&format!("open System.Security.Cryptography\n{code}")),
+            "SHA-256"
+        ));
+    }
+    let answer = read(&"(* ".repeat(1024));
+    assert!(unread(&answer).contains("F#"), "{answer}");
+}
+
+/// The answer for one C# file in a checkout.
 fn csharp_source(text: &str) -> Value {
     let mut detector = Cryptography::of_source([]);
     let detectors: &mut [&mut dyn Detector] = &mut [&mut detector];
