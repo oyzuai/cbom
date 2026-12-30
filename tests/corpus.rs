@@ -2149,7 +2149,9 @@ the lists under the table say what is known to go wrong.
          \x20 TLS settings in libpq, MySQL and hiredis. This includes QSslSocket pointers\n\
          \x20 assigned with `new` and used in the same function, and POCO HTTPS sessions\n\
          \x20 constructed with `std::make_unique` or `std::make_shared`.\n\
-         \x20 Indirect includes, wrappers and\n\
+         \x20 A literal header macro and simple one-URL cpr or Mongoose forwarding macros\n\
+         \x20 are followed in the same file, up to 32 unconditional definitions at once.\n\
+         \x20 Other indirect includes, wrappers and\n\
          \x20 settings passed across files can still be missed (#40). Rust clients include\n\
          \x20 `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS\n\
          \x20 connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.\n\

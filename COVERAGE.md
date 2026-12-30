@@ -575,7 +575,9 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
   TLS settings in libpq, MySQL and hiredis. This includes QSslSocket pointers
   assigned with `new` and used in the same function, and POCO HTTPS sessions
   constructed with `std::make_unique` or `std::make_shared`.
-  Indirect includes, wrappers and
+  A literal header macro and simple one-URL cpr or Mongoose forwarding macros
+  are followed in the same file, up to 32 unconditional definitions at once.
+  Other indirect includes, wrappers and
   settings passed across files can still be missed (#40). Rust clients include
   `reqwest`, `ureq`, `isahc`, `surf`, `attohttpc`, `minreq`, `awc`, Hyper HTTPS
   connectors, Tonic, Tokio Tungstenite, SQLx, Lettre, Redis and rumqttc.

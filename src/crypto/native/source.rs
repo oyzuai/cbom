@@ -579,6 +579,7 @@ fn read_as(
         cpp_depth: 0,
         cpp_imports: Vec::new(),
         clients: clients::Headers::default(),
+        client_macros: HashMap::new(),
         client_receivers: Vec::new(),
         openssl: false,
         oqs: false,
@@ -806,6 +807,7 @@ struct Reader<'a, 'b> {
     local: HashSet<&'a str>,
     changed: HashSet<&'a str>,
     clients: clients::Headers,
+    client_macros: HashMap<&'a str, clients::Alias<'a>>,
     client_receivers: Vec<(usize, &'a str, &'a str)>,
     cpp_depth: usize,
     cpp_imports: Vec<(usize, &'a str, Option<&'a str>)>,
@@ -856,6 +858,16 @@ impl<'a> Reader<'a, '_> {
                                     .and_then(|end| headers::angle_path(&tokens[1..end])),
                                 _ => None,
                             };
+                            if let [Token {
+                                kind: Word(name), ..
+                            }, Token { kind: End, .. }, ..] = tokens
+                            {
+                                if let Some(clients::Alias::Header(path)) =
+                                    self.client_macros.get(name)
+                                {
+                                    self.clients.include(path);
+                                }
+                            }
                             if let Some(path) = header {
                                 self.clients.include(&path);
                                 self.oqs |= path.starts_with("oqs/") && path.ends_with(".h");
@@ -905,7 +917,10 @@ impl<'a> Reader<'a, '_> {
                         .map_or(self.all.len(), |end| start + end);
                     // What a macro does is done where it is used, which can be
                     // in any file.
-                    if is_macro {
+                    let forwarded = matches!(*word, "define" | "undef")
+                        && self
+                            .client_macro(&self.all[start..end], is_macro && sides.is_empty())?;
+                    if is_macro && !forwarded {
                         // One that has only one side of the braces changes where
                         // everything behind it is.
                         let count = |sign| {
@@ -1489,6 +1504,30 @@ impl<'a> Reader<'a, '_> {
         let member = previous(1) == Some(&Sign(b'.'))
             || previous(1) == Some(&Sign(b'>')) && previous(2) == Some(&Sign(b'-'));
         let plain = !member && !matches!(previous(1), Some(Sign(b':')));
+        if plain && is_call {
+            if let Some(&clients::Alias::Forward(operation)) = self.client_macros.get(word) {
+                let first = self.written(at + 1, 0)?;
+                if first.is_empty()
+                    || self.all.get(at + 2 + first.len()).map(|t| &t.kind) != Some(&Sign(b')'))
+                {
+                    self.reasons.insert(ADDRESS);
+                    return Some(());
+                }
+                let symbol = if operation.starts_with("mg_") {
+                    operation.to_owned()
+                } else {
+                    format!("cpr::{operation}")
+                };
+                let occurrence = place(
+                    self.file,
+                    Evidence::Source,
+                    self.all[at].line,
+                    &symbol,
+                    caller,
+                );
+                return self.cpp_address(at, 0, occurrence);
+            }
+        }
         let open = if is_call {
             Some(at + 1)
         } else if member

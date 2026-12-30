@@ -16025,6 +16025,22 @@ fn newer_parameters_need_a_known_set() {
 }
 
 #[test]
+fn native_client_macros_stop_at_the_limit() {
+    let mut code = String::from("#include <cpr/cpr.h>\n");
+    for n in 0..200 {
+        code.push_str(&format!(
+            "#define FETCH{n}(url) cpr::Get(cpr::Url{{url}})\n"
+        ));
+    }
+    code.push_str("void f(){FETCH0(\"https://example.org\");}");
+    let answer = scan("a.cpp", code.as_bytes(), Limits::default());
+    assert!(
+        finds(&answer, "TLS") && unread(&answer).contains("client macros"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn native_allocated_clients_share_the_receiver_limit() {
     let assignments = "sock = new QSslSocket(this);".repeat(200);
     let code = format!("#include <QSslSocket>\nvoid f() {{ {assignments} }}");
