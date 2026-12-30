@@ -38,6 +38,7 @@ python3 -I "$here/extensions.py"
 cp "$here/../made/pdb/Hash.fs" "$out/"
 
 # Zig 0.17.1. Keep ordinary function symbols, without embedded debug paths.
+cp "$here/src/solidity/Digests.sol" "$out/"
 cp "$here/src/zig/choices.zig" "$out/"
 zig build-exe "$out/choices.zig" -O Debug -fno-strip -femit-bin="$work/zig-full"
 strip --strip-debug "$work/zig-full" -o "$work/zig-choices"
