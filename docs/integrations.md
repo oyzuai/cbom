@@ -85,3 +85,10 @@ tagged with the hook definition and a separate project with a baseline.
 It also exercises the Linux job with a local archive and a simulated download.
 For a live pipeline check, use your own GitLab project's
 [CI Lint](https://docs.gitlab.com/ci/yaml/lint/).
+
+The [hook workflow](../.github/workflows/pre-commit.yml) runs just the tagged
+hook test on Linux, macOS and Windows when a pull request changes the hook,
+its test or the workflow. You can also start it manually. Each runner builds
+the CLI from the checkout and tags a temporary copy of the hook manifest.
+The test checks that a new SHA-256 finding appears and that the baseline
+stays unchanged. It does not publish a tag or submit anything to GitLab.
