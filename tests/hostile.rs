@@ -3804,6 +3804,51 @@ fn code_can_use_a_script_and_a_java_runtime_from_another_layer() {
 }
 
 #[test]
+fn julia_sha_needs_an_import_and_a_direct_call() {
+    let read = |text: &str| {
+        let mut detector = Cryptography::of_source([]);
+        walk::bytes(
+            text.as_bytes(),
+            "input.jl",
+            &mut [&mut detector],
+            Limits::default(),
+        )
+    };
+    for (header, call) in [
+        ("using SHA", "SHA.sha256"),
+        ("import SHA", "SHA.sha2_256"),
+        ("using SHA: sha256", "sha256"),
+        ("import SHA: sha2_256", "sha2_256"),
+    ] {
+        let answer = read(&format!("{header}\n# sha1(data)\n{call}(data)"));
+        let finding = &answer["findings"]["cryptography"][0];
+        assert_eq!(finding["name"], "SHA-256", "{answer}");
+        assert_eq!(finding["occurrences"][0]["line"], 3);
+        assert!(unread(&answer).contains("Julia"));
+    }
+    for source in [
+        "using SHA",
+        "SHA.sha256(data)",
+        "import SHA\nsha256(data)",
+        "using SHA: sha256\nother.sha256(data)",
+        "using SHA: sha256\nsha256 = other\nsha256(data)",
+        "using SHA: sha256\nsha256(x) = x",
+        "using SHA: sha256\nfunction f(sha256)\nsha256(data)\nend",
+        "using SHA\nSHA = other\nSHA.sha256(data)",
+        "using SHA\nfunction f(SHA)\nSHA.sha256(data)\nend",
+        "using SHA\n\"SHA.sha256(data)\" # SHA.sha256(data)",
+        "using SHA\n#= outer #= inner =#\nSHA.sha256(data)\n=#",
+        "using SHA\ns = \"\"\"\nSHA.sha256(data)\n\"\"\"",
+        "using SHA\nquote\nSHA.sha256(data)\nend",
+    ] {
+        let answer = read(source);
+        assert!(!finds(&answer, "SHA-256"), "{source}\n{answer}");
+    }
+    let answer = read(&"#=".repeat(65));
+    assert!(unread(&answer).contains("Julia"));
+}
+
+#[test]
 fn damaged_python() {
     survives("planted-1.0.0-py3-none-any.whl", 200);
     survives("notebook.ipynb", 200);
