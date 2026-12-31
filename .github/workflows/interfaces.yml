@@ -1,0 +1,26 @@
+name: Public interface coverage
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  shares:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check generated files and compare the target branch
+        run: |
+          # The event can predate the merge ref. Compare the target that
+          # GitHub actually merged, available at checkout depth two.
+          read -r base head extra <<< "$(git show -s --format=%P HEAD)"
+          if [[ -z "$base" || -z "$head" || -n "$extra" ]]; then
+            echo "Expected a two-parent pull request merge commit" >&2
+            exit 1
+          fi
+          git show "$base:watch/INTERFACES.md" > "$RUNNER_TEMP/previous.md"
+          python3 watch/test_interfaces.py
+          python3 watch/interfaces.py --check --base "$RUNNER_TEMP/previous.md"

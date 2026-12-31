@@ -1,10 +1,10 @@
 use oyzu_cbom::{
     compare,
-    crypto::Cryptography,
-    cyclonedx::{self, Artifact},
-    join, path_text, printable,
+    crypto::{Cryptography, Symbols},
+    cyclonedx::{self, encode as json_bytes, Artifact},
+    html, join, path_text, printable,
     rules::Rules,
-    sarif, terminal_name, text,
+    sarif, table, terminal_name, text,
     walk::{self, Limits},
     TOOL,
 };
@@ -12,12 +12,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal, Seek, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 struct Options {
+    validate: bool,
     diff: bool,
     check: bool,
     rules: Option<PathBuf>,
@@ -27,12 +28,16 @@ struct Options {
     kept: Option<PathBuf>,
     baseline: Option<PathBuf>,
     format: Option<Format>,
+    json_offset: Option<usize>,
+    version_16: Option<bool>,
     output: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     CycloneDx,
+    Html,
+    Csv,
     Sarif,
     Reports,
     Text,
@@ -44,14 +49,17 @@ fn usage() -> String {
     format!(
         "Finds the cryptography inside built software.
 
-Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--output FILE] [ARTIFACT...]
+Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--spec-version 1.6|1.7] [--output FILE] [ARTIFACT...]
+       {TOOL} merge FILE... [--output FILE]
        {TOOL} scan --rules RULES [--strict] [--format FORMAT] [ARTIFACT...]
        {TOOL} scan --format reports --output NEW_FOLDER [--rules RULES] [ARTIFACT...]
        {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
+       {TOOL} validate FILE [--format text|json]
        {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
 
-Scan writes cyclonedx, sarif or text. With --baseline it can also write json or
-markdown, and those and text then say what changed since OLD. Diff compares two
+Validate checks CycloneDX 1.6 or 1.7 JSON offline and exits 1 on errors.
+Scan writes cyclonedx, csv, html, markdown, sarif or text. With --baseline it can
+also write json. JSON, Markdown and text then show changes. Diff compares two
 CycloneDX files and writes text if no format is given.
 The reports format writes cbom.cdx.json and cbom.sarif in a new output folder.
 
@@ -66,6 +74,8 @@ Having read nothing is an answer too, so the program ends with 0 then as well.
 --rules takes broken-today or a rules file. Exit 3 means a rule was broken.
 --strict also exits 4 for unknown answers or parts that weren't read.
 With rules, --format json writes the rules report.
+For a plain scan, --format json writes at most 16 KiB. If next is a number,
+repeat the same scan with --json-offset NUMBER to read the next records.
 
 --kept FOLDER reuses results from image layers. Share the folder only with
 people and jobs whose results you trust. The scanner treats damaged entries as
@@ -77,8 +87,10 @@ in your own profile because ownership isn't checked. Clean up entries yourself."
 /// `None` asks for the usage.
 fn options() -> Result<Option<Options>, String> {
     let mut arguments = std::env::args_os().skip(1);
-    let (diff, check) = match arguments.next() {
-        Some(command) if command == "scan" => (false, false),
+    let command = arguments.next();
+    let validate = command.as_deref().is_some_and(|c| c == "validate");
+    let (diff, check) = match command {
+        Some(command) if command == "scan" || validate => (false, false),
         Some(command) if command == "diff" => (true, false),
         Some(command) if command == "check" => (false, true),
         Some(asks) if asks == "--help" || asks == "-h" => return Ok(None),
@@ -90,6 +102,7 @@ fn options() -> Result<Option<Options>, String> {
         None => return Err("say what to do".to_owned()),
     };
     let mut options = Options {
+        validate,
         diff,
         check,
         rules: None,
@@ -99,6 +112,8 @@ fn options() -> Result<Option<Options>, String> {
         kept: None,
         baseline: None,
         format: None,
+        json_offset: None,
+        version_16: None,
         output: None,
     };
     let mut only_paths = false;
@@ -107,10 +122,28 @@ fn options() -> Result<Option<Options>, String> {
             _ if only_paths => options.paths.push(argument.into()),
             Some("--") => only_paths = true,
             Some("--help" | "-h") => return Ok(None),
+            Some("--spec-version") if !diff && !check => {
+                options.version_16 =
+                    Some(match arguments.next().as_deref().and_then(|s| s.to_str()) {
+                        Some("1.6") => true,
+                        Some("1.7") => false,
+                        _ => return Err("--spec-version takes 1.6 or 1.7".to_owned()),
+                    });
+            }
+            Some("--json-offset") if !diff && !check && !validate => {
+                options.json_offset = Some(
+                    arguments
+                        .next()
+                        .and_then(|arg| arg.to_str()?.parse().ok())
+                        .ok_or("--json-offset takes a nonnegative integer")?,
+                );
+            }
             Some("--format") => {
                 let format = arguments.next();
                 options.format = Some(match format.as_deref().and_then(|format| format.to_str()) {
                     Some("cyclonedx") if !diff => Format::CycloneDx,
+                    Some("csv") if !diff && !check => Format::Csv,
+                    Some("html") if !diff && !check => Format::Html,
                     Some("sarif") => Format::Sarif,
                     Some("reports") if !diff && !check => Format::Reports,
                     Some("text") => Format::Text,
@@ -121,7 +154,7 @@ fn options() -> Result<Option<Options>, String> {
                     }
                     _ => {
                         return Err(
-                            "--format takes cyclonedx, sarif, or text, and json or markdown with --baseline"
+                            "--format takes cyclonedx, csv, html, markdown, sarif, text, reports or json"
                                 .to_owned(),
                         )
                     }
@@ -159,6 +192,21 @@ fn options() -> Result<Option<Options>, String> {
             _ => options.paths.push(argument.into()),
         }
     }
+    if validate {
+        if options.paths.len() != 1
+            || options.rules.is_some()
+            || options.strict
+            || options.source.is_some()
+            || options.kept.is_some()
+            || options.baseline.is_some()
+            || options.output.is_some()
+            || options.version_16.is_some()
+            || !matches!(options.format, None | Some(Format::Text | Format::Json))
+        {
+            return Err("validate takes one file and optionally --format text|json".to_string());
+        }
+        return Ok(Some(options));
+    }
     if check {
         if options.paths.len() != 1
             || options.rules.is_none()
@@ -178,6 +226,9 @@ fn options() -> Result<Option<Options>, String> {
         }
         return Ok(Some(options));
     }
+    if options.baseline.is_some() && matches!(options.format, Some(Format::Csv | Format::Html)) {
+        return Err("CSV and HTML need a scan without --baseline".into());
+    }
     if options.rules.is_some() && options.baseline.is_some() {
         return Err("--rules and --baseline select different reports".to_owned());
     }
@@ -192,12 +243,21 @@ fn options() -> Result<Option<Options>, String> {
     if diff && options.paths.len() != 2 {
         return Err("diff takes two CycloneDX files, OLD and NEW".to_owned());
     }
-    if !diff
-        && options.baseline.is_none()
-        && (options.format == Some(Format::Markdown)
-            || options.format == Some(Format::Json) && options.rules.is_none())
+    if options.json_offset.is_some()
+        && (options.format != Some(Format::Json)
+            || options.baseline.is_some()
+            || options.rules.is_some())
     {
-        return Err("json needs --rules or --baseline, and markdown needs --baseline".to_owned());
+        return Err(
+            "--json-offset requires scan --format json without --baseline or --rules".to_owned(),
+        );
+    }
+    if options.version_16.is_some() {
+        match options.format {
+            None => options.format = Some(Format::CycloneDx),
+            Some(Format::CycloneDx | Format::Reports) => {}
+            _ => return Err("--spec-version applies to cyclonedx and reports".to_owned()),
+        }
     }
     if options.paths.is_empty() && options.source.is_none() {
         return Err("name at least one artifact, or --source with a folder".to_owned());
@@ -205,7 +265,38 @@ fn options() -> Result<Option<Options>, String> {
     Ok(Some(options))
 }
 
+fn merge_files() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(2);
+    let mut paths = Vec::new();
+    let mut output = None;
+    while let Some(arg) = args.next() {
+        if arg == "--output" && output.is_none() {
+            output = Some(PathBuf::from(args.next().ok_or("--output needs a file")?));
+        } else if arg.to_string_lossy().starts_with('-') {
+            return Err("merge takes CycloneDX files and optionally --output FILE".into());
+        } else {
+            paths.push(PathBuf::from(arg));
+        }
+    }
+    let bytes = json_bytes(&oyzu_cbom::merge::files(&paths)?)?;
+    match output {
+        Some(file) => write_file(&file, &bytes),
+        None => io::stdout()
+            .write_all(&bytes)
+            .map_err(|error| error.to_string()),
+    }
+}
+
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "merge") {
+        return match merge_files() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{TOOL}: {}", printable(&error));
+                ExitCode::FAILURE
+            }
+        };
+    }
     match options() {
         Ok(None) => println!("{}", usage()),
         Ok(Some(options)) => match run(&options) {
@@ -233,6 +324,27 @@ struct Scanned {
 }
 
 fn run(options: &Options) -> Result<u8, String> {
+    if options.validate {
+        let result = oyzu_cbom::validate::check(&options.paths[0]);
+        let ok = result["valid"] == true;
+        if options.format == Some(Format::Json) {
+            println!("{result}");
+        } else if ok {
+            println!(
+                "Valid CycloneDX {} JSON",
+                result["specVersion"].as_str().unwrap_or_default()
+            );
+        } else if let Some(errors) = result["errors"].as_array() {
+            for error in errors {
+                println!(
+                    "{}: {}",
+                    terminal_name(error["path"].as_str().unwrap_or_default()),
+                    printable(error["message"].as_str().unwrap_or_default())
+                );
+            }
+        }
+        return Ok(u8::from(!ok));
+    }
     let read =
         |path: &Path| compare::read(path).map_err(|error| format!("{}: {error}", path.display()));
     if options.diff {
@@ -241,6 +353,7 @@ fn run(options: &Options) -> Result<u8, String> {
         let report = compare::compare(&old, &new)?;
         let bytes = match options.format.unwrap_or(Format::Text) {
             Format::Sarif => json_bytes(&sarif::diff(&report))?,
+            Format::Html | Format::Csv => unreachable!("only available for scan"),
             Format::CycloneDx | Format::Json | Format::Reports => json_bytes(&report.json())?,
             Format::Text => report.text(false).into_bytes(),
             Format::Markdown => report.text(true).into_bytes(),
@@ -349,15 +462,20 @@ fn run(options: &Options) -> Result<u8, String> {
             report.annotate(&mut bill);
         }
     }
+    if options.version_16 == Some(true) {
+        cyclonedx::to_1_6(&mut bill);
+    }
     let bytes = match (format, &report) {
         (Format::Text | Format::Markdown, Some(report)) => {
             report.text(format == Format::Markdown).into_bytes()
         }
         (Format::Json, Some(report)) => json_bytes(&report.json())?,
-        (Format::Json, None) => {
-            json_bytes(checked.as_ref().ok_or("json needs --rules or --baseline")?)?
-        }
-        (Format::Markdown, None) => return Err("markdown needs --baseline".to_owned()),
+        (Format::Json, None) => match &checked {
+            Some(result) => json_bytes(result)?,
+            None => inventory_page(&artifacts, options.json_offset.unwrap_or(0))?,
+        },
+        (Format::Markdown, None) => table::report(&artifacts, true)?.into_bytes(),
+        (Format::Csv, _) => table::report(&artifacts, false)?.into_bytes(),
         (Format::Text, None) => {
             // Windows consoles do not all interpret ANSI styling.
             let colour = terminal
@@ -397,6 +515,7 @@ fn run(options: &Options) -> Result<u8, String> {
             }
             bytes
         }
+        (Format::Html, _) => html::report(&artifacts)?.into_bytes(),
         (Format::CycloneDx, _) => json_bytes(&bill)?,
     };
     write(options, &bytes)?;
@@ -419,12 +538,6 @@ fn scan_bill(artifacts: &[Artifact], reused: usize) -> Value {
     bill
 }
 
-fn json_bytes(document: &impl serde::Serialize) -> Result<Vec<u8>, String> {
-    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
 fn write(options: &Options, bytes: &[u8]) -> Result<(), String> {
     match &options.output {
         Some(file) => write_file(file, bytes),
@@ -439,36 +552,82 @@ fn write_file(file: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
-    let mut scanned: Vec<Scanned> = Vec::new();
-    let cache = options.kept.as_deref().and_then(walk::LayerCache::open);
+    // Visit explicitly supplied symbol files once, before assemblies. Never
+    // discover paths in a debug record. Keep the caller's output order.
+    let mut symbols = Symbols::default();
     let paths = options.paths.iter().map(|path| (path, false));
     let source = options.source.iter().map(|path| (path, true));
-    for (path, is_source) in source.chain(paths) {
+    let mut inputs: Vec<_> = source
+        .chain(paths)
+        .enumerate()
+        .map(|(index, (path, source))| {
+            let sidecar = !source
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("pdb") || ext.eq_ignore_ascii_case("snupkg")
+                    });
+            (index, path, source, sidecar)
+        })
+        .collect();
+    inputs.sort_by_key(|entry| !entry.3);
+    // Cached layer findings cannot depend on a separately supplied symbol file.
+    let cache = if inputs.first().is_some_and(|entry| entry.3) {
+        None
+    } else {
+        options.kept.as_deref().and_then(walk::LayerCache::open)
+    };
+    let mut ordered = Vec::new();
+    for (index, path, is_source, sidecar) in inputs {
         let failed = |error: io::Error| format!("{}: {error}", path_text(path));
         // A link that is asked for by name means what it leads to.
         let path = path.canonicalize().map_err(failed)?;
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = path_text(Path::new(name));
         let state = |path: &Path| walk::state(&path.metadata()?);
-        let before = state(&path).map_err(failed)?;
+        let metadata = path.metadata().map_err(failed)?;
+        let before = walk::state(&metadata).map_err(failed)?;
+        let mut file = metadata
+            .is_file()
+            .then(|| walk::open(&path))
+            .transpose()
+            .map_err(failed)?;
         let mut detector = match is_source {
             true => Cryptography::of_source([]),
             false => Cryptography::new([]),
         };
+        if !sidecar && !is_source {
+            detector = detector.with_symbols(&symbols);
+        }
         let track = options.baseline.is_some()
             || options.rules.is_some()
             || matches!(format, Format::CycloneDx | Format::Reports);
         if track {
             detector = detector.tracking_paths();
         }
-        if options.source.is_some() {
+        if options.source.is_some()
+            || (format == Format::Json && !track)
+            || (options.baseline.is_none()
+                && matches!(format, Format::Csv | Format::Html | Format::Markdown))
+        {
             detector = detector.naming_all();
         }
         let is_text = format == Format::Text && options.baseline.is_none();
         if is_text && !track {
             detector = detector.shortening_coverage_paths();
         }
-        let (mut answer, reused) = if is_source {
+        let (mut answer, reused) = if let Some(input) = &file {
+            walk::opened(
+                input,
+                &path,
+                &name,
+                &mut detector,
+                Limits::default(),
+                is_source,
+                cache.as_ref(),
+            )
+        } else if is_source {
             (
                 walk::artifact(&path, &name, &mut [&mut detector], Limits::default()),
                 0,
@@ -485,8 +644,10 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         if track {
             answer["unread_paths"] = detector.unread_paths();
         }
-        if answer["artifact_sha256"].is_null() && !path.is_dir() && !holds_a_key(&answer) {
-            answer["artifact_sha256"] = json!(digest(&path).map_err(failed)?);
+        if let Some(input) = &mut file {
+            if answer["artifact_sha256"].is_null() && !holds_a_key(&answer) {
+                answer["artifact_sha256"] = json!(digest(input).map_err(failed)?);
+            }
         }
         // The digest has to be that of the bytes the answer is about.
         if state(&path).map_err(failed)? != before {
@@ -494,16 +655,30 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
         }
         if is_text {
             answer["detectors"][0]["notes"] = detector.coverage_notes().into();
-        } else if options.baseline.is_none() {
-            summary(&name, &answer);
         }
-        scanned.push(Scanned {
-            is_source,
-            path: from_here(&path),
-            name,
-            answer,
-            reused,
-        });
+        if sidecar && file.is_some() {
+            detector.collect_symbols(&mut symbols);
+        }
+        ordered.push((
+            index,
+            Scanned {
+                is_source,
+                path: from_here(&path),
+                name,
+                answer,
+                reused,
+            },
+        ));
+    }
+    ordered.sort_unstable_by_key(|(index, _)| *index);
+    let mut scanned: Vec<_> = ordered.into_iter().map(|(_, item)| item).collect();
+    if options.baseline.is_none()
+        && format != Format::Text
+        && (format != Format::Json || options.rules.is_some())
+    {
+        for item in &scanned {
+            summary(&item.name, &item.answer);
+        }
     }
     if let Some((source, built)) = scanned
         .split_first_mut()
@@ -557,12 +732,12 @@ fn holds_a_key(answer: &Value) -> bool {
             })
 }
 
-fn digest(path: &Path) -> io::Result<String> {
+fn digest(file: &mut File) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    let mut file = File::open(path)?;
+    file.rewind()?;
     let mut buffer = vec![0; 1 << 16];
     loop {
-        let count = io::Read::read(&mut file, &mut buffer)?;
+        let count = io::Read::read(file, &mut buffer)?;
         if count == 0 {
             break;
         }
@@ -570,6 +745,94 @@ fn digest(path: &Path) -> io::Result<String> {
     }
     let digest = hasher.finalize();
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// One coverage row per input, then unread reasons and individual places.
+/// Only materialize one bounded page, including JSON escaping and punctuation.
+fn inventory_page(artifacts: &[Artifact<'_>], offset: usize) -> Result<Vec<u8>, String> {
+    const LIMIT: usize = 16 * 1024;
+    fn short(s: &str) -> &str {
+        &s[..s.floor_char_boundary(384)]
+    }
+    let mut out = br#"{"records":["#.to_vec();
+    let mut index = 0;
+    let mut next = None;
+    'inputs: for artifact in artifacts {
+        let detector = &artifact.answer["detectors"][0];
+        let artifact_name = short(artifact.name);
+        let coverage = std::iter::once_with(
+            || json!({"coverage":detector["state"],"source":artifact.is_source}),
+        );
+        let reasons = detector["reason"]
+            .as_str()
+            .into_iter()
+            .map(|s| ("note", s))
+            .chain(
+                detector["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|s| ("unread", s)),
+            )
+            .map(|(kind, s)| json!({(kind):short(s),"shortened":short(s)!=s}));
+        let places = artifact.answer["findings"]["cryptography"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|finding| {
+                let name = finding["name"].as_str().unwrap_or_default();
+                finding["occurrences"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(move |place| {
+                        let location = place["location"].as_str().unwrap_or_default();
+                        let caller = place["caller"].as_str().unwrap_or_default();
+                        let source = place["source"].as_str().unwrap_or_default();
+                        let mut row = json!({
+                            "name": short(name),
+                            "location": short(location),
+                            "line": place["line"],
+                            "usedforsecurity": place["usedforsecurity"],
+                            "caller": short(caller),
+                            "evidence": place["evidence"],
+                            "shortened": ([name, location, caller, source].iter().any(|s| short(s) != *s))
+                        });
+                        if !source.is_empty() {
+                            row["source_location"] = json!(short(source));
+                        }
+                        row
+                    })
+            });
+        for mut row in coverage.chain(reasons).chain(places) {
+            if index < offset {
+                index += 1;
+                continue;
+            }
+            row["artifact"] = json!(artifact_name);
+            if artifact_name != artifact.name {
+                row["shortened"] = json!(true)
+            }
+            let bytes = json_bytes(&row)?;
+            // A row contains at most five shortened strings. Leave space for
+            // the closing bracket, next offset (at most 20 digits) and newline.
+            if out.len() + bytes.len() + 40 > LIMIT {
+                next = Some(index);
+                break 'inputs;
+            }
+            if index > offset {
+                out.push(b',')
+            }
+            out.extend_from_slice(&bytes);
+            index += 1;
+        }
+    }
+    if index < offset {
+        return Err("--json-offset exceeds the number of records".to_owned());
+    }
+    writeln!(out, "],\"next\":{}}}", json!(next)).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 fn summary(name: &str, answer: &Value) {
@@ -598,8 +861,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn inventory_pages_preserve_names_and_bound_source_locations() {
+        let path = r"C:\tmp\file";
+        let names = [r"\u001b", r"\u{1b}", "\x1b"];
+        let long = "\x01".repeat(385);
+        let places: Vec<_> = names
+            .iter()
+            .map(|name| {
+                json!({
+                    "location":path, "caller":name, "source":format!("{path}{name}:7")
+                })
+            })
+            .chain((0..10).map(|_| json!({"location":path,"source":long})))
+            .collect();
+        let answer = json!({"detectors":[{"state":"covered"}],
+            "findings":{"cryptography":[{"name":"SHA-256","occurrences":places}]}});
+        let input = [Artifact {
+            name: path,
+            answer: &answer,
+            is_source: false,
+            sha256: None,
+        }];
+        let mut rows = Vec::new();
+        loop {
+            let bytes = inventory_page(&input, rows.len()).unwrap();
+            assert!(bytes.len() <= 16384);
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            let records = page["records"].as_array().unwrap();
+            assert!(!records.is_empty());
+            rows.extend_from_slice(records);
+            if page["next"].is_null() {
+                break;
+            }
+            assert_eq!(page["next"], rows.len());
+        }
+        assert_eq!(rows.len(), 14);
+        for (row, name) in rows[1..4].iter().zip(names) {
+            assert_eq!(row["location"], path);
+            assert_eq!(row["caller"], name);
+            assert_eq!(row["source_location"], format!("{path}{name}:7"));
+            assert_eq!(row["shortened"], false);
+        }
+        for row in &rows[4..] {
+            assert_eq!(row["shortened"], true);
+            assert_eq!(row["source_location"], &long[..384]);
+        }
+    }
+
+    #[test]
     fn gate_formats_scan_the_same_inventory_as_the_export() {
         let options = Options {
+            validate: false,
             diff: false,
             check: false,
             rules: Some("broken-today".into()),
@@ -610,6 +922,8 @@ mod tests {
             kept: None,
             baseline: None,
             format: None,
+            json_offset: None,
+            version_16: None,
             output: None,
         };
         let bill = |format| {

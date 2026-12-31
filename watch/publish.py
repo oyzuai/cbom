@@ -23,6 +23,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import cloud_tls
 import watch
 
 REPOSITORY = "oyzuai/cbom"
@@ -83,7 +84,9 @@ def look(again):
     releases_by_library = {}
     for library, version in todo:
         releases_by_library.setdefault(library, []).append(version)
+    watch.pq_to_check(releases_by_library)
     watch.defaults_to_check(releases_by_library)
+    cloud_tls.check()
     names = " ".join(f"{library}={version}" for library, version in todo)
     print(f"New: {names or 'nothing'}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
