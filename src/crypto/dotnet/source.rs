@@ -7699,7 +7699,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     .map(|word| self.all.words.text(word));
                 let mut place = reader.place.clone();
                 place.symbol = format!("{}.{}", member.kind, member.name);
-                super::signature_hash(reader.into, place, digest);
+                super::signature_hash(reader.into, place, digest, &member);
             }
         }
         given_back(overload.gives)

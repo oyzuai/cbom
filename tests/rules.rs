@@ -65,6 +65,1370 @@ fn bill(asset: Value) -> Value {
         "components":[asset],"compositions":[{"aggregate":"complete"}]})
 }
 
+fn complete_bill(mut asset: Value) -> Value {
+    asset["bom-ref"] = json!("sample-algorithm");
+    let mut document = bill(asset);
+    document["metadata"]["tools"]["components"] = json!([{"name":"oyzu-cbom"}]);
+    document["metadata"]["component"] = json!({
+        "type":"file", "name":"sample", "bom-ref":"sample",
+        "properties":[{"name":"oyzu-cbom:coverage","value":"covered"}]
+    });
+    document["compositions"][0]["assemblies"] = json!(["sample"]);
+    document
+}
+
+fn dated_check(path: &std::path::Path, set: &std::ffi::OsStr, date: Option<&str>) -> Value {
+    let mut command = program();
+    command.arg("check").arg(path).arg("--rules").arg(set);
+    command.args(["--format", "json"]);
+    if let Some(date) = date {
+        command.args(["--as-of", date]);
+    }
+    let ran = command.output().unwrap();
+    let report: Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|_| panic!("{ran:?}"));
+    assert_eq!(
+        ran.status.code(),
+        report["status"].as_i64().map(|n| n as i32)
+    );
+    report
+}
+
+const NIST_ROWS: [(&str, &str, &str, u64); 6] = [
+    ("rsa-transition", "RSA-2048", "", 112),
+    ("ec-transition", "EC-P-256", "", 128),
+    ("ecdsa-transition", "ECDSA-P-256", "ECDSA", 128),
+    ("eddsa-transition", "Ed25519", "EdDSA", 128),
+    ("ffdh-transition", "DH-ffdhe2048", "FFDH", 112),
+    ("ecdh-transition", "X25519", "ECDH", 128),
+];
+
+#[test]
+fn nist_public_key_rows_follow_the_published_dates() {
+    let files = Files::new("nist-transition");
+    let set = "nist-ir-8547".as_ref();
+    for (id, name, family, level) in NIST_ROWS {
+        let mut properties = json!({"classicalSecurityLevel":level});
+        if !family.is_empty() {
+            properties["algorithmFamily"] = json!(family);
+        }
+        let mut missing = properties.clone();
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("classicalSecurityLevel");
+        let mut library = algorithm(name, properties.clone());
+        library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
+        let forbidden = files.write(
+            "observed.json",
+            complete_bill(algorithm(name, properties)).to_string(),
+        );
+        let no_parameters = if id == "ffdh-transition" { "DH" } else { name };
+        let unknown = files.write(
+            "unknown.json",
+            bill(algorithm(no_parameters, missing)).to_string(),
+        );
+        let library = files.write("library.json", bill(library).to_string());
+        let kept = files.write(
+            "different.json",
+            bill(algorithm(
+                "ML-KEM-768",
+                json!({"algorithmFamily":"ML-KEM","classicalSecurityLevel":192}),
+            ))
+            .to_string(),
+        );
+        for (day, deprecated, active) in [
+            ("2030-12-31", false, false),
+            ("2031-01-01", true, false),
+            ("2031-01-02", true, false),
+            ("2035-12-31", true, false),
+            ("2036-01-01", true, true),
+            ("2036-01-02", true, true),
+        ] {
+            let got = dated_check(&forbidden, set, Some(day));
+            let row = rule(&got, id);
+            assert_eq!(row["deprecated_from"], "2031-01-01");
+            assert_eq!(row["disallowed_from"], "2036-01-01");
+            assert_eq!(row["deprecated"], deprecated);
+            assert_eq!(row["active"], active);
+            assert_eq!(row["broken"], u8::from(active));
+            assert_eq!(row["kept"], 0);
+            assert_eq!(row["scheduled"], u8::from(!active));
+            assert_eq!(
+                row["scheduled_at"].as_array().unwrap().len(),
+                usize::from(!active)
+            );
+            assert_eq!(got["status"], if active { 3 } else { 0 });
+        }
+        let after = Some("2036-01-01");
+        assert_eq!(rule(&dated_check(&unknown, set, after), id)["unknown"], 1);
+        assert_eq!(rule(&dated_check(&library, set, after), id)["unknown"], 1);
+        assert_eq!(rule(&dated_check(&kept, set, after), id)["kept"], 1);
+        let baseline = dated_check(&forbidden, set, None);
+        let explicit = dated_check(&forbidden, set, Some("2026-12-28"));
+        assert_eq!(baseline["as_of"], "2026-12-28");
+        assert_eq!(baseline["as_of_source"], "baseline");
+        assert_eq!(explicit["as_of_source"], "option");
+        assert_eq!(baseline["rules"], explicit["rules"]);
+        let strict = program()
+            .arg("check")
+            .arg(&forbidden)
+            .args(["--rules", "nist-ir-8547", "--strict"])
+            .output()
+            .unwrap();
+        assert!(strict.status.success(), "{strict:?}");
+    }
+}
+
+fn nist_source(files: &Files, filenames: &[&std::path::Path], date: &str) -> Value {
+    let command = || {
+        let mut cmd = program();
+        cmd.arg("scan");
+        for path in filenames {
+            if path.extension().is_some_and(|ext| ext == "go") {
+                cmd.arg("--source");
+            }
+            cmd.arg(path);
+        }
+        cmd
+    };
+    let scan = command().output().unwrap();
+    assert!(scan.status.success(), "{scan:?}");
+    let saved = files.write("source.cdx.json", &scan.stdout);
+    let report = dated_check(&saved, "nist-ir-8547".as_ref(), Some(date));
+    let live = command()
+        .args([
+            "--rules",
+            "nist-ir-8547",
+            "--as-of",
+            date,
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&live.stdout).unwrap(),
+        report,
+        "{live:?}"
+    );
+    assert_eq!(
+        live.status.code(),
+        report["status"].as_i64().map(|n| n as i32)
+    );
+    report
+}
+
+#[test]
+fn nist_ssh_hybrid_and_standalone_at_the_same_place() {
+    let files = Files::new("nist-ssh");
+    let path = files.write(
+        "sshd_config",
+        "KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com\n",
+    );
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(report["status"], 0, "{report}");
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 0, "{report}");
+    fs::write(
+        &path,
+        "KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n",
+    )
+    .unwrap();
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(report["status"], 3, "{report}");
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 1, "{report}");
+}
+
+#[test]
+fn nist_ssh_knows_a_complete_exchange_list_at_its_scope() {
+    let files = Files::new("ssh-exchange-scope");
+    for (name, contents) in [
+        (
+            "sshd_config",
+            "Ciphers aes256-ctr\nKexAlgorithms mlkem768x25519-sha256\nMACs hmac-sha2-256\n",
+        ),
+        (
+            "connect.sh",
+            "#!/bin/sh\nssh -o KexAlgorithms=mlkem768x25519-sha256 -c aes256-ctr h\n",
+        ),
+    ] {
+        let path = files.write(name, contents);
+        let report = nist_source(&files, &[&path], "2036-01-01");
+        for id in ["ecdh-transition", "ffdh-transition"] {
+            assert_eq!(rule(&report, id)["unknown"], 0, "{report}");
+        }
+        let strict = program()
+            .arg("scan")
+            .arg(&path)
+            .args([
+                "--rules",
+                "nist-ir-8547",
+                "--as-of",
+                "2036-01-01",
+                "--strict",
+            ])
+            .output()
+            .unwrap();
+        assert!(strict.status.success(), "{strict:?}");
+    }
+}
+
+#[test]
+fn nist_ssh_classifies_cipher_only_and_named_exchanges() {
+    let files = Files::new("ssh-named-exchange");
+    for (name, text, broken, unknown) in [
+        ("sshd_config", "Ciphers aes256-gcm@openssh.com\n", 0, 1),
+        ("sshd_config", "KexAlgorithms curve25519-sha256\n", 1, 0),
+        (
+            "connect.sh",
+            "#!/bin/sh\nssh -oKexAlgorithms=curve25519-sha256 h\n",
+            1,
+            0,
+        ),
+    ] {
+        let path = files.write(name, text);
+        let report = nist_source(&files, &[&path], "2036-01-01");
+        let ecdh = rule(&report, "ecdh-transition");
+        assert_eq!(
+            (ecdh["broken"].as_u64(), ecdh["unknown"].as_u64()),
+            (Some(broken), Some(unknown)),
+            "{report}"
+        );
+        assert_eq!(
+            rule(&report, "ffdh-transition")["unknown"],
+            unknown,
+            "{report}"
+        );
+        for id in ["ecdsa-transition", "tdea-encryption"] {
+            let row = rule(&report, id);
+            assert_eq!(row["broken"], 0, "{report}");
+            assert_eq!(row["unknown"], 0, "{report}");
+        }
+    }
+}
+
+#[test]
+fn nist_ssh_leaves_unresolved_exchange_lists_open() {
+    let files = Files::new("ssh-exchange-open");
+    let path = files.write("ssh_config", "");
+    for exchange in [
+        "Host internal\n    KexAlgorithms mlkem768x25519-sha256",
+        "Match host internal\n    KexAlgorithms mlkem768x25519-sha256",
+        "KexAlgorithms +mlkem768x25519-sha256",
+        "KexAlgorithms ^mlkem768x25519-sha256",
+        "KexAlgorithms -curve25519-sha256",
+        "KexAlgorithms mlkem*",
+        "KexAlgorithms mlkem768x25519-sha256,unknown-group",
+    ] {
+        fs::write(&path, format!("Ciphers aes256-ctr\n{exchange}\n")).unwrap();
+        let report = nist_source(&files, &[&path], "2036-01-01");
+        for id in ["ecdh-transition", "ffdh-transition"] {
+            assert_eq!(rule(&report, id)["broken"], 0, "{report}");
+            assert!(
+                rule(&report, id)["unknown_at"]
+                    .to_string()
+                    .contains("ssh_config:1"),
+                "{report}"
+            );
+        }
+    }
+}
+
+#[test]
+fn nist_digest_direction_at_separate_go_and_openssl_calls() {
+    let files = Files::new("nist-direction");
+    let go = files.write(
+        "sign.go",
+        r#"package app
+import ("crypto"; "crypto/rand"; "crypto/rsa")
+func sign(k *rsa.PrivateKey, d []byte) ([]byte, error) {
+    return rsa.SignPKCS1v15(rand.Reader, k, crypto.SHA1, d)
+}
+func verify(k *rsa.PublicKey, d, s []byte) error {
+    return rsa.VerifyPKCS1v15(k, crypto.SHA1, d, s)
+}
+"#,
+    );
+    let c = files.write(
+        "sign.c",
+        r#"#include <openssl/evp.h>
+void test(EVP_MD_CTX *c) {
+    EVP_DigestSignInit(c, NULL, EVP_sha1(), NULL, EVP_RSA_gen(2048));
+    EVP_DigestVerifyInit(c, NULL, EVP_sha1(), NULL, EVP_RSA_gen(2048));
+}
+"#,
+    );
+    let report = nist_source(&files, &[&go, &c], "2026-12-28");
+    let sha1 = rule(&report, "sha1-generation");
+    assert_eq!(sha1["broken"], 2, "{sha1}");
+    let paths = sha1["broken_at"].to_string();
+    assert!(
+        paths.contains("sign.go:4") && paths.contains("sign.c:3"),
+        "{sha1}"
+    );
+    assert!(
+        !paths.contains("sign.go:7") && !paths.contains("sign.c:4"),
+        "{sha1}"
+    );
+}
+
+#[test]
+fn nist_numbered_dh_and_generic_ec_keys() {
+    let files = Files::new("nist-key-settings");
+    let dh = files.write(
+        "sshd_config",
+        "KexAlgorithms diffie-hellman-group14-sha256,diffie-hellman-group1-sha1\n",
+    );
+    let ec = files.write(
+        "keys.py",
+        r#"from cryptography.hazmat.primitives.asymmetric import ec
+ec.generate_private_key(ec.SECP256R1())
+"#,
+    );
+    let report = nist_source(&files, &[&dh], "2036-01-01");
+    let ffdh = rule(&report, "ffdh-transition");
+    assert_eq!(ffdh["broken"], 1, "{report}");
+    assert_eq!(ffdh["unknown"], 1, "{report}");
+    let report = nist_source(&files, &[&ec], "2036-01-01");
+    assert_eq!(rule(&report, "ec-transition")["broken"], 1, "{report}");
+    for id in ["ecdh-transition", "ecdsa-transition"] {
+        assert_eq!(rule(&report, id)["broken"], 0, "{report}");
+    }
+    for (name, id) in [
+        ("RSA-1024", "rsa-transition"),
+        ("DH-1024", "ffdh-transition"),
+        ("EC-P-192", "ec-transition"),
+    ] {
+        let saved = files.write(
+            "weak.json",
+            bill(algorithm(name, json!({"classicalSecurityLevel":80}))).to_string(),
+        );
+        assert_eq!(
+            rule(
+                &dated_check(&saved, "nist-ir-8547".as_ref(), Some("2036-01-01")),
+                id
+            )["unknown"],
+            1,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn nist_partial_assets_stay_open_and_known_other_families_are_kept() {
+    let files = Files::new("nist-incomplete");
+    let date = Some("2036-01-01");
+    let set = "nist-ir-8547".as_ref();
+    for properties in [
+        json!({}),
+        json!({"algorithmFamily":"ECDSA"}),
+        json!({"classicalSecurityLevel":128}),
+        json!({"cryptoFunctions":["sign"]}),
+        json!({"parameterSetIdentifier":"P-256"}),
+        json!({"primitive":"signature"}),
+    ] {
+        let mut asset = algorithm("Unmapped", properties);
+        asset.as_object_mut().unwrap().remove("name");
+        let saved = files.write("partial.json", bill(asset).to_string());
+        let report = dated_check(&saved, set, date);
+        for row in report["rules"].as_array().unwrap() {
+            assert_eq!(row["unknown"], 1, "{row}");
+        }
+    }
+    let saved = files.write(
+        "rsa.json",
+        bill(algorithm("RSA-2048", json!({"classicalSecurityLevel":112}))).to_string(),
+    );
+    let report = dated_check(&saved, set, date);
+    for id in ["ecdsa-transition", "ecdh-transition", "ffdh-transition"] {
+        assert_eq!(rule(&report, id)["kept"], 1, "{report}");
+    }
+}
+
+#[test]
+fn nist_date_and_scheduled_examples_are_in_all_reports() {
+    let files = Files::new("nist-report");
+    let der =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/made/rules/DigiCertGlobalRootCA.der");
+    let ran = program()
+        .arg("scan")
+        .arg(&der)
+        .args(["--rules", "nist-ir-8547", "--format", "sarif"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    let text = String::from_utf8(ran.stderr).unwrap();
+    assert!(text.starts_with("Checked as of 2026-12-28"), "{text}");
+    assert!(text.contains("scheduled at:"), "{text}");
+    let sarif: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let report = &sarif["properties"]["oyzu-cbom:rules"];
+    assert_eq!(report["as_of"], "2026-12-28");
+    assert_eq!(report["as_of_source"], "baseline");
+    assert_eq!(rule(report, "rsa-transition")["scheduled"], 1);
+    let saved = files.write(
+        "empty.json",
+        json!({"bomFormat":"CycloneDX","specVersion":"1.7","components":[]}).to_string(),
+    );
+    let today = dated_check(&saved, "nist-ir-8547".as_ref(), Some("today"));
+    assert_eq!(today["as_of_source"], "today");
+    let day: oyzu_cbom::rules::Date = today["as_of"].as_str().unwrap().parse().unwrap();
+    let dated = dated_check(&saved, "nist-ir-8547".as_ref(), Some(&day.to_string()));
+    assert_eq!(dated["rules"], today["rules"]);
+}
+
+#[test]
+fn nist_all_classical_tls_groups_and_a_mixed_list() {
+    let files = Files::new("nist-tls-groups");
+    let path = files.write("nginx.conf", "ssl_ecdh_curve X25519:prime256v1;\n");
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(
+        rule(&report, "tls-key-exchange-transition")["broken"],
+        1,
+        "{report}"
+    );
+    fs::write(&path, "ssl_ecdh_curve X25519:X25519MLKEM768;\n").unwrap();
+    let report = nist_source(&files, &[&path], "2036-01-01");
+    assert_eq!(
+        rule(&report, "tls-key-exchange-transition")["unknown"],
+        1,
+        "{report}"
+    );
+}
+
+#[test]
+fn nist_tls_uses_a_complete_nginx_list_beside_a_program() {
+    let files = Files::new("nginx-and-program");
+    let nginx = files.write("nginx.conf", "ssl_ecdh_curve X25519:prime256v1;\n");
+    let program = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built/clean.jar");
+    let report = nist_source(&files, &[&nginx, &program], "2036-01-01");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(files.0.join("source.cdx.json")).unwrap()).unwrap();
+    let tls = saved["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["name"] == "TLS")
+        .unwrap();
+    assert!(
+        tls["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|property| property["name"] == "oyzu-cbom:occurrence-use")
+            .filter_map(|property| serde_json::from_str::<Value>(property["value"].as_str()?).ok())
+            .any(|facts| {
+                let place = facts["occurrence"].as_u64().unwrap() as usize;
+                tls["evidence"]["occurrences"][place]["symbol"] == "ssl_ecdh_curve"
+                    && facts["uses"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|word| word == "tls-classical-groups")
+            }),
+        "{tls}"
+    );
+    let row = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(row["broken"], 1, "{report}");
+    assert_eq!(row["unknown"], 0, "{report}");
+    assert_eq!(report["status"], 3, "{report}");
+}
+
+#[test]
+fn nist_tls_requires_a_complete_offer_to_keep_a_setting() {
+    let files = Files::new("nginx-offer-coverage");
+    let nginx = files.write("nginx.conf", "");
+    let unrelated = files.write("another.conf", "ssl_ecdh_curve future-group;\n");
+    for groups in [
+        "X25519MLKEM768",
+        "X25519MLKEM768:future9",
+        "X25519MLKEM768:$x",
+        "X25519MLKEM768:auto",
+        "DEFAULT:X25519MLKEM768",
+    ] {
+        fs::write(&nginx, format!("ssl_ecdh_curve {groups};\n")).unwrap();
+        let report = nist_source(&files, &[&nginx], "2036-01-01");
+        let row = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(row["broken"], 0, "{report}");
+        assert_eq!(
+            row["unknown"],
+            u64::from(groups != "X25519MLKEM768"),
+            "{groups}: {report}"
+        );
+    }
+    for (groups, broken) in [("X25519MLKEM768", 0), ("X25519:prime256v1", 1)] {
+        fs::write(&nginx, format!("ssl_ecdh_curve {groups};\n")).unwrap();
+        let report = nist_source(&files, &[&nginx, &unrelated], "2036-01-01");
+        let row = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(row["broken"], broken, "{report}");
+        assert_eq!(row["unknown"], 1, "{report}");
+        assert!(
+            row["unknown_at"].to_string().contains("another.conf:1"),
+            "{report}"
+        );
+    }
+}
+
+fn offered_group_place(line: u64) -> Value {
+    json!({"location":"nginx.conf","line":line,"symbol":"ssl_ecdh_curve",
+        "additionalContext":"config from column 3"})
+}
+
+fn offered_x25519(lines: &[u64]) -> Value {
+    let mut component = algorithm(
+        "X25519",
+        json!({
+            "primitive":"key-agree","algorithmFamily":"ECDH","parameterSetIdentifier":"X25519",
+            "classicalSecurityLevel":128
+        }),
+    );
+    component["evidence"]["occurrences"] = json!(lines
+        .iter()
+        .copied()
+        .map(offered_group_place)
+        .collect::<Vec<_>>());
+    component
+}
+
+fn offered_modern(name: &str, line: u64) -> Value {
+    let properties = if name.starts_with("ML-KEM-") {
+        json!({"primitive":"kem","algorithmFamily":"ML-KEM","parameterSetIdentifier":"768"})
+    } else {
+        json!({"primitive":"key-agree"})
+    };
+    let mut component = algorithm(name, properties);
+    component["evidence"]["occurrences"] = json!([offered_group_place(line)]);
+    component
+}
+
+/// The protocol asset in #175 aggregates group names. Each group asset carries
+/// the place where that group was offered.
+fn offered_tls(lines: &[u64], groups: &[&str]) -> Value {
+    let mut component = protocol(None, None);
+    component["evidence"]["occurrences"] = json!(lines
+        .iter()
+        .copied()
+        .map(offered_group_place)
+        .collect::<Vec<_>>());
+    component["cryptoProperties"]["protocolProperties"]["cipherSuites"] =
+        json!([{"tlsGroups":groups}]);
+    let mut properties = vec![
+        json!({"name":"oyzu-cbom:groups-from","value":"config"}),
+        json!({"name":"oyzu-cbom:coverage","value":"covered"}),
+    ];
+    properties.extend(
+        groups
+            .iter()
+            .map(|group| json!({"name":"oyzu-cbom:group-allowed","value":group})),
+    );
+    component["properties"] = json!(properties);
+    component
+}
+
+fn check_offered_tls(files: &Files, components: &[Value]) -> Value {
+    let mut saved = bill(Value::Null);
+    saved["components"] = json!(components);
+    let input = files.write("offered.cdx.json", saved.to_string());
+    dated_check(&input, "nist-ir-8547".as_ref(), Some("2036-01-01"))
+}
+
+#[test]
+fn saved_tls_group_offers_follow_the_choices_in_each_setting() {
+    let files = Files::new("saved-tls-offers");
+    let classical = offered_x25519(&[3]);
+    let hybrid = offered_modern("X25519 + ML-KEM-768", 3);
+    let mixed_groups = &["X25519", "X25519MLKEM768"];
+    let report = check_offered_tls(
+        &files,
+        &[
+            offered_tls(&[3], mixed_groups),
+            classical.clone(),
+            hybrid.clone(),
+        ],
+    );
+    assert_eq!(report["status"], 0, "{report}");
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["unknown"], 1, "{tls}");
+    assert!(
+        tls["unknown_at"]
+            .to_string()
+            .contains("offers both classical and hybrid"),
+        "{tls}"
+    );
+    let ecdh = rule(&report, "ecdh-transition");
+    assert_eq!(ecdh["broken"], 0, "{ecdh}");
+    assert!(
+        ecdh["unknown_at"].to_string().contains("nginx.conf:3"),
+        "{ecdh}"
+    );
+    assert!(
+        ecdh["unknown_at"]
+            .to_string()
+            .contains("offers both classical and hybrid"),
+        "{ecdh}"
+    );
+
+    let report = check_offered_tls(&files, &[classical, offered_tls(&[3], &["X25519"])]);
+    assert_eq!(report["status"], 3, "{report}");
+    assert_eq!(rule(&report, "tls-key-exchange-transition")["broken"], 1);
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 0);
+
+    for (names, algorithm) in [
+        (&["X25519MLKEM768"][..], hybrid.clone()),
+        (&["MLKEM768"][..], offered_modern("ML-KEM-768", 3)),
+    ] {
+        let report = check_offered_tls(&files, &[algorithm, offered_tls(&[3], names)]);
+        assert_eq!(report["status"], 0, "{report}");
+        let tls = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(tls["unknown"], 0, "{tls}");
+        assert_eq!(tls["kept"], 2, "{tls}");
+    }
+
+    let report = check_offered_tls(
+        &files,
+        &[
+            offered_tls(&[3, 9], mixed_groups),
+            offered_x25519(&[3, 9]),
+            hybrid,
+        ],
+    );
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["broken_at"], json!(["nginx.conf:9"]), "{tls}");
+    assert!(
+        tls["unknown_at"].to_string().contains("nginx.conf:3"),
+        "{tls}"
+    );
+    assert_eq!(rule(&report, "ecdh-transition")["broken"], 0, "{report}");
+}
+
+#[test]
+fn saved_tls_offers_leave_program_calls_independent() {
+    let files = Files::new("saved-tls-and-call");
+    let mut x25519 = offered_x25519(&[3]);
+    x25519["evidence"]["occurrences"].as_array_mut().unwrap().push(json!({
+        "location":"server.go","line":7,"symbol":"crypto/ecdh.X25519","additionalContext":"own-call"
+    }));
+    let report = check_offered_tls(
+        &files,
+        &[
+            x25519,
+            offered_tls(&[3], &["X25519", "X25519MLKEM768"]),
+            offered_modern("X25519 + ML-KEM-768", 3),
+        ],
+    );
+    assert_eq!(report["status"], 3, "{report}");
+    let ecdh = rule(&report, "ecdh-transition");
+    assert_eq!(ecdh["broken_at"], json!(["server.go:7"]), "{ecdh}");
+    assert_eq!(
+        rule(&report, "tls-key-exchange-transition")["broken"],
+        0,
+        "{report}"
+    );
+}
+
+#[test]
+fn unlinked_or_omitted_tls_group_places_stay_unknown() {
+    let files = Files::new("saved-tls-unlinked");
+    let tls = offered_tls(&[3, 9], &["X25519", "X25519MLKEM768"]);
+    let hybrid = offered_modern("X25519 + ML-KEM-768", 3);
+    let mut without_line = offered_x25519(&[3]);
+    without_line["evidence"]["occurrences"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("line");
+    let mut omitted = offered_x25519(&[3]);
+    omitted["properties"] =
+        json!([{"name":"oyzu-cbom:occurrences","value":"2 in nginx.conf, 1 listed"}]);
+    for classical in [without_line, omitted] {
+        let report = check_offered_tls(&files, &[tls.clone(), classical, hybrid.clone()]);
+        assert_eq!(report["status"], 0, "{report}");
+        for id in ["ecdh-transition", "tls-key-exchange-transition"] {
+            let row = rule(&report, id);
+            assert_eq!(row["broken"], 0, "{row}");
+            assert!(
+                row["unknown_at"]
+                    .to_string()
+                    .contains("cannot tell which TLS groups belong"),
+                "{row}"
+            );
+        }
+    }
+    let note = "nginx.conf:3 (ssl_ecdh_curve): names a group that is not known";
+    let detail = json!({"count":1,"example":"nginx.conf:3 (ssl_ecdh_curve)","note":note});
+    let coverage = json!({"name":"server","type":"application","properties":[
+        {"name":"oyzu-cbom:not-read","value":note},
+        {"name":"oyzu-cbom:not-read-detail","value":detail.to_string()}
+    ]});
+    let report = check_offered_tls(
+        &files,
+        &[
+            coverage,
+            offered_tls(&[3, 9], &["X25519"]),
+            offered_x25519(&[3, 9]),
+        ],
+    );
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["broken_at"], json!(["nginx.conf:9"]), "{tls}");
+    assert!(
+        tls["unknown_at"].to_string().contains("nginx.conf:3"),
+        "{tls}"
+    );
+}
+
+#[test]
+fn saved_other_tls_groups_still_need_read_coverage() {
+    let files = Files::new("tls-offer-evidence");
+    let mut tls = offered_tls(&[3], &["X25519MLKEM768"]);
+    tls["properties"].as_array_mut().unwrap().push(json!({
+        "name":"oyzu-cbom:occurrence-use",
+        "value":json!({"occurrence":0,"uses":["tls-other-groups"]}).to_string(),
+    }));
+    let note = "nginx.conf:3 (ssl_ecdh_curve): some groups were not read";
+    let coverage = json!({"name":"server","type":"application","properties":[
+        {"name":"oyzu-cbom:not-read","value":note},
+        {"name":"oyzu-cbom:not-read-detail",
+            "value":json!({"count":1,"example":"nginx.conf:3 (ssl_ecdh_curve)","note":note}).to_string()}
+    ]});
+    let report = check_offered_tls(
+        &files,
+        &[coverage, tls, offered_modern("X25519 + ML-KEM-768", 3)],
+    );
+    let row = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(row["broken"], 0, "{report}");
+    assert_eq!(row["unknown"], 1, "{report}");
+}
+
+#[test]
+fn saved_tls_transition_uses_occurrence_list_and_coverage_facts() {
+    let files = Files::new("tls-occurrence-coverage");
+    let classical = ["tls-classical-groups"].as_slice();
+    let partial = ["tls-other-groups"].as_slice();
+    let modern = ["tls-other-groups", "tls-groups-complete"].as_slice();
+    for (group, facts, example, count, broken, unknown) in [
+        ("X25519", classical, "server!/other", 2, 1, 0),
+        ("X25519MLKEM768", modern, "server!/other", 2, 0, 0),
+        ("X25519", partial, "server!/other", 2, 0, 1),
+        ("X25519", &[], "server!/other", 1, 1, 0),
+        ("X25519", &[], "server!/nginx.conf", 1, 0, 1),
+        ("X25519", &[], "server!/other", 2, 0, 1),
+    ] {
+        let mut tls = offered_tls(&[3], &[group]);
+        tls["bom-ref"] = json!("tls");
+        if !facts.is_empty() {
+            tls["properties"].as_array_mut().unwrap().push(json!({
+                "name":"oyzu-cbom:occurrence-use",
+                "value":json!({"occurrence":0,"uses":facts}).to_string()
+            }));
+        }
+        let mut algorithm = if group == "X25519" {
+            offered_x25519(&[3])
+        } else {
+            offered_modern("X25519 + ML-KEM-768", 3)
+        };
+        for item in [&mut tls, &mut algorithm] {
+            item["evidence"]["occurrences"][0]["location"] = json!("server!/nginx.conf");
+        }
+        let note = "could not read some settings";
+        let mut document = complete_bill(tls);
+        document["components"][0]["bom-ref"] = json!("tls");
+        document["metadata"]["tools"]["components"] = json!([{"name":"oyzu-cbom"}]);
+        document["components"].as_array_mut().unwrap().extend([
+            algorithm,
+            json!({"type":"file","name":"server","bom-ref":"artifact:1:server","properties":[
+                {"name":"oyzu-cbom:not-read","value":note},
+                {"name":"oyzu-cbom:not-read-detail",
+                    "value":json!({"count":count,"example":example,"note":note}).to_string()}
+            ]}),
+        ]);
+        document["dependencies"] = json!([{"ref":"artifact:1:server","dependsOn":["tls"]}]);
+        let input = files.write("coverage.cdx.json", document.to_string());
+        let report = dated_check(&input, "nist-ir-8547".as_ref(), Some("2036-01-01"));
+        let row = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(row["broken"], broken, "{group} {facts:?}: {report}");
+        assert_eq!(row["unknown"], unknown, "{group} {facts:?}: {report}");
+    }
+}
+
+#[test]
+fn saved_hpke_requires_a_known_key_exchange() {
+    let files = Files::new("hpke-exchange");
+    for (name, parameter, unknown) in [
+        ("HPKE", None, 1),
+        ("HPKE", Some("ML-KEM-768"), 0),
+        ("HPKE", Some("X25519MLKEM768"), 0),
+        ("HPKE-ML-KEM-768", Some("ML-KEM-768"), 0),
+    ] {
+        let mut properties = json!({});
+        if let Some(parameter) = parameter {
+            properties["parameterSetIdentifier"] = json!(parameter);
+        }
+        let saved = files.write(
+            "hpke.cdx.json",
+            complete_bill(algorithm(name, properties)).to_string(),
+        );
+        let report = dated_check(&saved, "nist-ir-8547".as_ref(), Some("2036-01-01"));
+        let row = rule(&report, "ecdh-transition");
+        assert_eq!(row["broken"], 0, "{report}");
+        assert_eq!(row["unknown"], unknown, "{report}");
+    }
+}
+
+#[test]
+fn saved_key_derivation_keeps_public_key_rules_out_of_scope() {
+    let files = Files::new("kdf-transition");
+    for name in ["HKDF-SHA-256", "HMAC-SHA-256", "SHA-256"] {
+        let asset = with_use(algorithm(name, json!({})), "keyderive");
+        let saved = files.write("derivation.cdx.json", complete_bill(asset).to_string());
+        let ran = program()
+            .arg("check")
+            .arg(saved)
+            .args([
+                "--rules",
+                "nist-ir-8547",
+                "--as-of",
+                "2036-01-01",
+                "--strict",
+                "--format",
+                "json",
+            ])
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{name}: {ran:?}");
+        let report: Value = serde_json::from_slice(&ran.stdout).unwrap();
+        for id in [
+            "rsa-transition",
+            "ec-transition",
+            "ecdsa-transition",
+            "eddsa-transition",
+            "ffdh-transition",
+            "ecdh-transition",
+        ] {
+            let row = rule(&report, id);
+            assert_eq!(row["broken"], 0, "{report}");
+            assert_eq!(row["unknown"], 0, "{report}");
+        }
+    }
+    let asset = with_use(algorithm("SHA-1", json!({})), "keyderive");
+    let saved = files.write("derivation.cdx.json", complete_bill(asset).to_string());
+    let set = files.write(
+        "digest.jsonl",
+        r#"{"id":"digest","because":"Limit SHA-1","algorithm":"SHA-1"}"#,
+    );
+    let report = dated_check(&saved, set.as_os_str(), Some("2036-01-01"));
+    assert_eq!(rule(&report, "digest")["broken"], 1, "{report}");
+}
+
+#[test]
+fn grouped_coverage_leaves_possible_tls_settings_open() {
+    let files = Files::new("tls-coverage-scope");
+    for (name, group) in [
+        ("X25519", "X25519"),
+        ("X25519 + ML-KEM-768", "X25519MLKEM768"),
+    ] {
+        let mut other = offered_group_place(3);
+        other["location"] = json!("another.conf");
+        let coverage = json!({"name":"server","type":"application","properties":[
+            {"name":"oyzu-cbom:not-read","value":"2 times, such as in nginx.conf:3 (ssl_ecdh_curve): names a group that is not known"}
+        ]});
+        let mut tls = offered_tls(&[3, 9], &[group]);
+        let mut algorithm = if group == "X25519" {
+            offered_x25519(&[3, 9])
+        } else {
+            offered_modern(name, 3)
+        };
+        if group != "X25519" {
+            algorithm["evidence"]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .push(offered_group_place(9));
+        }
+        for asset in [&mut tls, &mut algorithm] {
+            asset["evidence"]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .push(other.clone());
+        }
+        let report = check_offered_tls(&files, &[coverage, tls, algorithm]);
+        let row = rule(&report, "tls-key-exchange-transition");
+        assert_eq!(row["unknown"], 3, "{row}");
+        assert_eq!(row["broken"], 0, "{row}");
+        assert_eq!(row["kept"], 3, "{row}");
+    }
+}
+
+#[test]
+fn custom_family_rules_judge_classical_tls_offers() {
+    let files = Files::new("tls-family");
+    let hybrid = "X25519MLKEM768";
+    for (family, group, member) in [
+        ("ECDH", "X25519", offered_x25519(&[3])),
+        ("FFDH", "ffdhe3072", {
+            let mut member = algorithm(
+                "DH-ffdhe3072",
+                json!({
+                    "primitive":"key-agree","algorithmFamily":"FFDH","parameterSetIdentifier":"ffdhe3072"
+                }),
+            );
+            member["evidence"]["occurrences"] = json!([offered_group_place(3)]);
+            member
+        }),
+    ] {
+        let both = json!({"id":"custom","because":"Local key agreement policy","family":family,
+            "at_least_level":112,"disallowed_from":"2020-01-01"});
+        let tls = json!({"id":"classical-offers","because":"Local TLS policy",
+            "tls_classical_groups":true,"disallowed_from":"2036-01-01"});
+        for (rows, date, custom_broken) in [
+            (both.to_string(), "2036-01-01", 1),
+            (format!("{both}\n{tls}"), "2035-12-31", 1),
+            (format!("{both}\n{tls}"), "2036-01-01", 0),
+        ] {
+            let set = files.write("own.jsonl", rows);
+            let mut bill = bill(offered_tls(&[3], &[group]));
+            bill["components"]
+                .as_array_mut()
+                .unwrap()
+                .push(member.clone());
+            let saved = files.write("offer.json", bill.to_string());
+            let report = dated_check(&saved, set.as_os_str(), Some(date));
+            assert_eq!(report["status"], 3, "{report}");
+            assert_eq!(rule(&report, "custom")["broken"], custom_broken, "{report}");
+
+            bill["components"] = json!([
+                offered_tls(&[3], &[group, hybrid]),
+                member.clone(),
+                offered_modern("X25519 + ML-KEM-768", 3)
+            ]);
+            let saved = files.write("offer.json", bill.to_string());
+            let report = dated_check(&saved, set.as_os_str(), Some(date));
+            assert_eq!(rule(&report, "custom")["unknown"], 1, "{report}");
+            assert_eq!(report["status"], 0, "{report}");
+        }
+    }
+}
+
+#[test]
+fn live_and_saved_reports_use_the_same_tls_offer() {
+    use oyzu_cbom::{
+        cyclonedx::{self, Artifact},
+        rules::Rules,
+        sarif,
+    };
+    let place = json!({"location":"nginx.conf","line":3,"symbol":"ssl_ecdh_curve",
+            "caller":"column 3","evidence":"config"});
+    let findings = json!({
+        "detectors": [{"name":"cryptography","state":"covered"}],
+        "findings": {"cryptography":[
+            {"name":"TLS","kind":"protocol","groups":["X25519","X25519MLKEM768"],
+                "groups_from":"config","groups_usage":"allowed","occurrences":[place]},
+            {"name":"X25519","kind":"algorithm","primitive":"key-agree","family":"ECDH",
+                "parameter":"X25519","occurrences":[place]},
+            {"name":"X25519 + ML-KEM-768","kind":"algorithm","primitive":"key-agree","occurrences":[place]}
+        ]}
+    });
+    let artifacts = [Artifact {
+        name: "nginx.conf",
+        sha256: None,
+        answer: &findings,
+        is_source: true,
+    }];
+    let rules = Rules::load("nist-ir-8547".as_ref())
+        .unwrap()
+        .as_of(Some("2036-01-01".parse().unwrap()));
+    let saved = cyclonedx::bill(&artifacts);
+    let live = serde_json::to_value(rules.scan(&artifacts, false).unwrap()).unwrap();
+    let checked = serde_json::to_value(
+        rules
+            .check_bytes(saved.to_string().as_bytes(), false)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(live, checked);
+    assert_eq!(live["status"], 0, "{live}");
+    assert_eq!(
+        rule(&live, "tls-key-exchange-transition")["unknown_at"],
+        json!(["nginx.conf:3 (the setting offers both classical and hybrid or ML-KEM groups)"])
+    );
+    let mut report = rules.scan_sarif(&artifacts, false).unwrap();
+    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&mut report));
+    let results = output["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "{output}");
+    assert!(
+        results.iter().all(|finding| finding["level"] == "note"),
+        "{output}"
+    );
+}
+
+#[test]
+fn numbered_tree_settings_keep_their_offer() {
+    let files = Files::new("numbered-tree");
+    let mut settings = [
+        offered_tls(&[2], &["X25519", "X25519MLKEM768"]),
+        offered_x25519(&[2]),
+        offered_modern("X25519 + ML-KEM-768", 2),
+    ];
+    for component in &mut settings {
+        component["evidence"]["occurrences"][0] = json!({
+            "location":"envoy.yaml","line":2,"symbol":"ecdh_curves",
+            "additionalContext":"config from setting 1"
+        });
+    }
+    let report = check_offered_tls(&files, &settings);
+    let row = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(report["status"], 0, "{report}");
+    assert_eq!(
+        row["unknown_at"],
+        json!(["envoy.yaml:2 (the setting offers both classical and hybrid or ML-KEM groups)"])
+    );
+}
+
+#[test]
+fn sarif_reports_a_classical_tls_offer_at_its_setting() {
+    use oyzu_cbom::{cyclonedx::Artifact, rules::Rules, sarif};
+
+    let setting = |line| {
+        json!({"location":"nginx.conf","line":line,"symbol":"ssl_ecdh_curve",
+            "caller":"column 3","evidence":"config"})
+    };
+    let classical = setting(3);
+    let mixed = setting(9);
+    let answer = json!({"detectors":[{"name":"cryptography","state":"covered"}],
+    "findings":{"cryptography":[
+        {"name":"TLS","kind":"protocol","groups":["X25519","X25519MLKEM768"],
+            "groups_from":"config","groups_usage":"allowed","occurrences":[classical,mixed]},
+        {"name":"X25519","kind":"algorithm","primitive":"key-agree","family":"ECDH",
+            "parameter":"X25519","occurrences":[classical,mixed]},
+        {"name":"X25519 + ML-KEM-768","kind":"algorithm","primitive":"key-agree",
+            "occurrences":[mixed]}
+    ]}});
+    let artifacts = [Artifact {
+        name: "nginx.conf",
+        sha256: None,
+        answer: &answer,
+        is_source: true,
+    }];
+    let rules = Rules::load("nist-ir-8547".as_ref())
+        .unwrap()
+        .as_of(Some("2036-01-01".parse().unwrap()));
+    let mut report = rules.scan_sarif(&artifacts, false).unwrap();
+    assert_eq!(report.status(), 3);
+    let output = sarif::log_with_report(&[(&artifacts[0], None)], Some(&mut report));
+    let results = output["runs"][0]["results"].as_array().unwrap();
+    let errors: Vec<_> = results
+        .iter()
+        .filter(|row| row["level"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{output}");
+    assert_eq!(
+        errors[0]["properties"]["brokenRule"],
+        "tls-key-exchange-transition"
+    );
+    assert_eq!(
+        errors[0]["locations"][0]["physicalLocation"]["region"]["startLine"],
+        3
+    );
+    assert!(
+        results.iter().any(|row| row["level"] == "note"
+            && row["locations"][0]["physicalLocation"]["region"]["startLine"] == 9),
+        "{output}"
+    );
+}
+
+#[test]
+fn saved_tls_hybrids_use_exact_aliases() {
+    let files = Files::new("saved-tls-aliases");
+    for (compact, expanded) in [
+        ("X25519MLKEM768", "X25519 + ML-KEM-768"),
+        ("SecP256r1MLKEM768", "secp256r1 + ML-KEM-768"),
+        ("SecP384r1MLKEM1024", "secp384r1 + ML-KEM-1024"),
+    ] {
+        for (named, reported) in [(compact, expanded), (expanded, compact)] {
+            let report = check_offered_tls(
+                &files,
+                &[offered_tls(&[3], &[named]), offered_modern(reported, 3)],
+            );
+            assert_eq!(report["status"], 0, "{report}");
+            assert_eq!(
+                rule(&report, "tls-key-exchange-transition")["unknown"],
+                0,
+                "{report}"
+            );
+            let ecdh = rule(&report, "ecdh-transition");
+            assert_eq!(ecdh["kept"], 2, "{ecdh}");
+            assert_eq!(ecdh["unknown"], 0, "{ecdh}");
+        }
+    }
+    let fake = "X25519 + ML-KEM-512";
+    let report = check_offered_tls(
+        &files,
+        &[offered_tls(&[3], &[fake]), offered_modern(fake, 3)],
+    );
+    let tls = rule(&report, "tls-key-exchange-transition");
+    assert_eq!(tls["unknown"], 2, "{tls}");
+    assert!(
+        tls["unknown_at"]
+            .to_string()
+            .contains("cannot tell which TLS groups belong"),
+        "{tls}"
+    );
+    let standalone = check_offered_tls(&files, &[offered_modern(fake, 3)]);
+    let ecdh = rule(&standalone, "ecdh-transition");
+    assert_eq!(ecdh["unknown"], 1, "{ecdh}");
+    assert_eq!(ecdh["kept"], 0, "{ecdh}");
+}
+
+#[test]
+fn nist_cipher_and_hash_rows_distinguish_legacy_use() {
+    let files = Files::new("nist-symmetric");
+    let set = "nist-ir-8547".as_ref();
+    for (id, name, disallowed, legacy, limited) in [
+        ("tdea-encryption", "3DES", "encrypt", "decrypt", true),
+        ("sha1-generation", "SHA-1", "sign", "verify", false),
+    ] {
+        for (operation, answer, status) in [
+            (json!([disallowed]), "broken", 3),
+            (json!([legacy]), "kept", 0),
+            (json!([]), "unknown", 0),
+        ] {
+            let input = files.write(
+                "bill.json",
+                bill(algorithm(name, json!({"cryptoFunctions":operation}))).to_string(),
+            );
+            let got = dated_check(&input, set, None);
+            assert_eq!(rule(&got, id)[answer], 1, "{got}");
+            assert_eq!(got["status"], status, "{got}");
+        }
+        if limited {
+            let input = files.write(
+                "boundary.json",
+                bill(algorithm(name, json!({"cryptoFunctions":[disallowed]}))).to_string(),
+            );
+            for (date, status) in [("2023-12-31", 0), ("2024-01-01", 3), ("2024-01-02", 3)] {
+                assert_eq!(dated_check(&input, set, Some(date))["status"], status);
+            }
+        }
+    }
+    let mut aggregate = algorithm("SHA-1", json!({"cryptoFunctions":["sign"]}));
+    aggregate["evidence"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"location":"app!/other","additionalContext":"own-call"}));
+    let input = files.write("two-places.json", bill(aggregate).to_string());
+    assert_eq!(
+        rule(&dated_check(&input, set, None), "sha1-generation")["unknown"],
+        2
+    );
+}
+
+#[test]
+fn show_round_trips_the_exact_rules_and_set_options() {
+    let files = Files::new("show");
+    let mut library = algorithm("RC4", json!({}));
+    library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
+    let mut observed = bill(library);
+    observed["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(algorithm("RSA-2048", json!({"classicalSecurityLevel":112})));
+    let input = files.write("bill.json", observed.to_string());
+    for set in ["broken-today", "nist-ir-8547"] {
+        let ran = program().args(["check", "--show", set]).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let original = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/rules")
+            .join(format!("{set}.jsonl"));
+        assert_eq!(ran.stdout, fs::read(original).unwrap());
+        let exported = files.write("copy.jsonl", &ran.stdout);
+        for date in [None, Some("2036-01-01")] {
+            let named = dated_check(&input, set.as_ref(), date);
+            if set == "broken-today" {
+                assert_eq!(rule(&named, "rc4")["unknown"], 1);
+            }
+            assert_eq!(named, dated_check(&input, exported.as_os_str(), date));
+        }
+    }
+    for args in [
+        &["check", "--show", "unknown"][..],
+        &["scan", "--show", "broken-today"],
+        &["check", "--show", "broken-today", "--strict"],
+        &["check", "--show", "broken-today", "--as-of", "2036-01-01"],
+        &["check", "--show", "broken-today", "--rules", "broken-today"],
+    ] {
+        let ran = program().args(args).output().unwrap();
+        assert!(!ran.status.success() && ran.stdout.is_empty(), "{ran:?}");
+    }
+}
+
+#[test]
+fn dates_are_explicit_and_validate_the_calendar() {
+    let files = Files::new("dates");
+    let input = files.write(
+        "bill.json",
+        complete_bill(algorithm("RC4", json!({}))).to_string(),
+    );
+    let path = files.write("dates.jsonl", r#"{"id":"scheduled","because":"Example.","algorithm":"RC4","disallowed_from":"2040-02-29"}"#);
+    assert_eq!(dated_check(&input, path.as_os_str(), None)["status"], 0);
+    for (date, status) in [("2040-02-28", 0), ("2040-02-29", 3), ("2040-03-01", 3)] {
+        assert_eq!(
+            dated_check(&input, path.as_os_str(), Some(date))["status"],
+            status
+        );
+    }
+    let mut library = algorithm("RC4", json!({}));
+    library["evidence"]["occurrences"][0]["additionalContext"] = json!("library-name");
+    let input_unknown = files.write("unknown.json", complete_bill(library).to_string());
+    let future = files.write("future.jsonl", concat!(
+        "{\"unsure\":\"fail\",\"library_evidence\":\"unknown\"}\n",
+        "{\"id\":\"future\",\"because\":\"Example.\",\"algorithm\":\"RC4\",\"disallowed_from\":\"2040-02-29\"}\n",
+    ));
+    assert_eq!(
+        dated_check(&input_unknown, future.as_os_str(), None)["status"],
+        0
+    );
+    assert_eq!(
+        dated_check(&input_unknown, future.as_os_str(), Some("2040-02-29"))["status"],
+        4
+    );
+    for date in [
+        "",
+        "0000-01-01",
+        "2036-1-01",
+        "2036-01-1",
+        "2036-01-00",
+        "2036-04-31",
+        "2036-13-01",
+        "2036-001-01",
+        "2100-02-29",
+        "２０３６-01-01",
+        "2036-01-01Z",
+    ] {
+        let ran = program()
+            .arg("check")
+            .arg(&input)
+            .arg("--rules")
+            .arg(&path)
+            .args(["--as-of", date])
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(2), "{date:?}: {ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("YYYY-MM-DD"),
+            "{date:?}: {ran:?}"
+        );
+    }
+    for command in ["scan", "check"] {
+        let ran = program()
+            .arg(command)
+            .arg(&input)
+            .args(["--as-of", "2036-01-01"])
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("--as-of requires --rules"),
+            "{ran:?}"
+        );
+    }
+    let repeated = program()
+        .arg("check")
+        .arg(&input)
+        .arg("--rules")
+        .arg(&path)
+        .args(["--as-of", "2040-02-28", "--as-of", "2040-02-29"])
+        .output()
+        .unwrap();
+    assert_eq!(repeated.status.code(), Some(2), "{repeated:?}");
+    for content in [
+        r#"{"id":"invalid","because":"Example.","algorithm":"RC4","disallowed_from":"2040-02-30"}"#,
+        r#"{"id":"invalid","because":"Example.","algorithm":"RC4","deprecated_from":"2041-01-01","disallowed_from":"2040-02-29"}"#,
+        r#"{"id":"invalid","because":"Example.","disallowed_from":"2040-02-29"}"#,
+    ] {
+        let path = files.write("bad.jsonl", content);
+        let ran = program()
+            .arg("check")
+            .arg(&input)
+            .arg("--rules")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+        assert!(
+            String::from_utf8_lossy(&ran.stderr).contains("bad.jsonl:1:"),
+            "{ran:?}"
+        );
+    }
+}
+
+#[test]
+fn nist_names_hybrid_and_standalone_offers_without_calling_them_negotiated() {
+    let files = Files::new("hybrid");
+    let input = files.write("nginx.conf", "ssl_ecdh_curve X25519:X25519MLKEM768;\n");
+    let plain = program().arg("scan").arg(&input).output().unwrap();
+    assert!(plain.status.success(), "{plain:?}");
+    let bill = files.write("nginx.json", &plain.stdout);
+    let set = "nist-ir-8547";
+    let report = dated_check(&bill, set.as_ref(), Some("2036-01-01"));
+    assert_eq!(report["status"], 0, "{report}");
+    assert_eq!(
+        report["tls_groups_offered"],
+        json!(["X25519", "X25519MLKEM768"])
+    );
+    for date in [None, Some("2026-12-28"), Some("2036-01-01")] {
+        let mut command = program();
+        command.arg("scan").arg(&input).args(["--rules", set]);
+        if let Some(date) = date {
+            command.args(["--as-of", date]);
+        }
+        let ran = command.output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        assert_eq!(ran.stdout, plain.stdout);
+    }
+    let hybrid = files.write("composite.json", superimposed_hybrid().to_string());
+    let report = dated_check(&hybrid, set.as_ref(), Some("2036-01-01"));
+    assert_eq!(rule(&report, "ecdh-transition")["kept"], 1, "{report}");
+}
+
+fn superimposed_hybrid() -> Value {
+    bill(algorithm(
+        "X25519MLKEM768",
+        json!({
+            "algorithmFamily":"ECDH", "parameterSetIdentifier":"X25519MLKEM768", "classicalSecurityLevel":128
+        }),
+    ))
+}
+
+#[test]
+fn nist_on_a_published_root_and_a_compiled_jar() {
+    let files = Files::new("nist-real");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let set = "nist-ir-8547";
+    for (path, id) in [
+        (
+            "tests/made/rules/DigiCertGlobalRootCA.der",
+            "sha1-generation",
+        ),
+        ("tests/corpus/built/arrays.jar", "sha1-generation"),
+    ] {
+        let ran = program().arg("scan").arg(root.join(path)).output().unwrap();
+        assert!(ran.status.success(), "{ran:?}");
+        let input = files.write("real.json", &ran.stdout);
+        let report = dated_check(&input, set.as_ref(), None);
+        assert_eq!(report["status"], 0, "{path}: {report}");
+        assert!(
+            rule(&report, id)["unknown"].as_u64().unwrap() > 0,
+            "{path}: {report}"
+        );
+        let live = program()
+            .arg("scan")
+            .arg(root.join(path))
+            .args(["--rules", set, "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(live.status.success(), "{path}: {live:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&live.stdout).unwrap(),
+            report
+        );
+    }
+}
+
 #[test]
 fn every_builtin_row_has_three_answers() {
     let files = Files::new("builtin");
@@ -311,6 +1675,10 @@ fn corpus_scan_and_saved_cbom_agree() {
     };
     let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
     let rules = Rules::load("broken-today".as_ref()).unwrap();
+    let nist = Rules::load("nist-ir-8547".as_ref())
+        .unwrap()
+        .as_of(Some("2036-01-01".parse().unwrap()));
+    let mut tallies = [[0_u64; 2]; 5];
     let mut inputs: Vec<_> = fs::read_dir(built)
         .unwrap()
         .map(|entry| entry.unwrap())
@@ -347,7 +1715,26 @@ fn corpus_scan_and_saved_cbom_agree() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(broken(live), broken(checked), "{name}");
+        let live = serde_json::to_value(nist.scan(&artifacts, false).unwrap()).unwrap();
+        let checked = serde_json::to_value(nist.check_bytes(&saved, false).unwrap()).unwrap();
+        assert_eq!(live, checked, "{name}");
+        for (total, id) in tallies.iter_mut().zip([
+            "ecdsa-transition",
+            "ecdh-transition",
+            "sha1-generation",
+            "ffdh-transition",
+            "ec-transition",
+        ]) {
+            let row = rule(&live, id);
+            total[0] += row["broken"].as_u64().unwrap();
+            total[1] += row["unknown"].as_u64().unwrap();
+        }
     }
+    use std::io::Write as _;
+    writeln!(std::io::stdout().lock(),
+        "NIST built corpus (broken, unknown): ECDSA {:?}, ECDH {:?}, SHA-1 generation {:?}, FFDH {:?}, EC {:?}",
+        tallies[0], tallies[1], tallies[2], tallies[3], tallies[4]
+    ).unwrap();
 }
 
 #[test]

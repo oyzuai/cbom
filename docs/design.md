@@ -1304,6 +1304,13 @@ and kept layers. Older kept records can lack these facts. The gate reports answe
 alongside unread parts and can set the exit code or raise a SARIF finding to `error`.
 [Rules and data flow](rules.md)
 
+Dated rules compare the CLI date or the fixed baseline with the dates in the
+rules. The explicit value `today` resolves to UTC when options are read.
+The report records the resolved date and its source in text, JSON and
+SARIF. A finding that matches an upcoming disallowance counts as scheduled
+and cannot affect the exit code. CycloneDX holds the observations from which
+all dates are evaluated.
+
 | Source of TLS versions | Facts used by the gate | Where support stays open |
 | --- | --- | --- |
 | Apache | Apache directives edit lists that start empty. An unconditional setting replaces the previous setting for its configuration, and the results of conditional settings remain possible. Known removals and additions also give answers after a positive `all`. | The library's `all` set, unrecognized or unsupported tokens, templates, and the listener that uses the setting. |
@@ -1332,7 +1339,25 @@ digest. These are the forms the readers can follow:
 | Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
 | Go source | A direct RSA sign or verify call through a resolved import with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. The source reader checks local bindings before attributing a call to an import. | An indirect call, an unresolved package binding, a digest chosen elsewhere, or a choice outside the compiled Go call. |
 | Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
-| OpenSSL and settings | A known digest in an EVP initialization with a directly constructed asymmetric key, or a recognized command or setting that names the signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
+| OpenSSL and settings | A known digest in EVP signing or verification initialization with a directly constructed asymmetric key carries direction. A recognized command or setting can also name a signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
+
+At an OpenSSH key-exchange list, recognized hybrids mark their classical
+component at the occurrence. A standalone offer keeps its own evidence
+even when it shares an asset and line with a hybrid. Explicit TLS group
+settings record whether the complete list is classical-only. Defaults
+and unresolved entries leave the transition answer open. A complete
+mixed list also leaves the answer open because the negotiated group is
+unknown. An unconditional SSH key-exchange list supplies context for the
+other findings in the same configuration file. Standalone fragments
+carry their declared lists with unresolved precedence. Shell invocations
+keep their command positions. When an expansion leaves the argument
+boundary open, the reader records any literal options it can recover
+and leaves their precedence unresolved.
+
+When a CBOM carries an aggregate list of allowed TLS groups and separate
+group findings, the gate joins their configuration occurrences by location,
+line, symbol and context. Unresolved or omitted occurrences leave the offer
+open. Known program calls keep their own evidence.
 
 ## Comparing scans
 

@@ -1893,7 +1893,12 @@ impl<'a> Reader<'a, '_> {
                 } else {
                     digest
                 };
-                self.into.found(digest, None, place(word));
+                let operation = asymmetric.then_some(if word.starts_with("EVP_DigestSign") {
+                    "sign"
+                } else {
+                    "verify"
+                });
+                self.into.found(digest, operation, place(word));
             }
             // The key and the signature scheme can still be elsewhere.
         }

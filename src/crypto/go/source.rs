@@ -1321,7 +1321,7 @@ impl<'a> Source<'a> {
                     let found = Found {
                         at,
                         algorithm: algorithm.for_signature(),
-                        function: function.filter(|_| algorithm.primitive == Some("signature")),
+                        function,
                         checks: Checks::Unseen,
                         symbol: symbol.clone(),
                         line: self.tokens[at].line,

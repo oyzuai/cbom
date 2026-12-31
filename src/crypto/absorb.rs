@@ -423,7 +423,10 @@ mod tests {
         };
         artifact.absorb(decode(kept.clone())).unwrap();
         let finding = artifact.findings[&sha1].render(sha1, 20);
-        assert_eq!(finding["occurrences"][0]["uses"], json!(["signature"]));
+        assert_eq!(
+            finding["occurrences"][0]["uses"],
+            json!(["signature", "sign"])
+        );
         assert_eq!(
             finding["occurrences"][0]["location"],
             "image.tar!/layer!/Signature.class"

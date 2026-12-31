@@ -495,6 +495,16 @@ pub(super) fn ssh(name: &str) -> Option<Algorithms> {
     })
 }
 
+pub(super) fn ssh_hybrid(name: &str) -> bool {
+    matches!(
+        name.strip_suffix("@openssh.com").unwrap_or(name),
+        "sntrup761x25519-sha512"
+            | "mlkem768x25519-sha256"
+            | "mlkem768nistp256-sha256"
+            | "mlkem1024nistp384-sha384"
+    )
+}
+
 /// The name of an SSH cipher or code. These are also written elsewhere.
 pub(super) fn ssh_any(name: &str) -> Option<Algorithms> {
     ssh(name).or_else(|| {

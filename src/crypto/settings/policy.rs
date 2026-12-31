@@ -201,7 +201,7 @@ fn read(reader: &mut Reader, backend: &str, text: &str) {
                 }
                 checked.push('\n');
             }
-            lines::ssh_settings(reader, &checked);
+            lines::ssh_settings(reader, &checked, true);
         }
         "krb5" => vpn::kerberos(reader, text),
         "javasystem" => java::properties(reader, text),

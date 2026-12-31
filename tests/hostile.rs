@@ -181,6 +181,50 @@ fn check_rejects_large_deep_and_high_work_inputs() {
 }
 
 #[test]
+fn dated_and_largest_rule_sets_accept_a_bill_at_the_size_limit() {
+    let dir = folder(&format!("dated-rule-limits-{}", std::process::id()));
+    let input = dir.join("bill.json");
+    let mut file = fs::File::create(&input).unwrap();
+    file.write_all(br#"{"bomFormat":"CycloneDX","specVersion":"1.7","components":[{"type":"cryptographic-asset","name":"RSA-2048","cryptoProperties":{"assetType":"algorithm","algorithmProperties":{"classicalSecurityLevel":112}},"evidence":{"occurrences":["#).unwrap();
+    let places = br#"{"location":"sample","additionalContext":"own-call"},"#.repeat(1000);
+    for _ in 0..399 {
+        file.write_all(&places).unwrap();
+    }
+    file.write_all(br#"{"location":"last","additionalContext":"own-call"}]}}],"compositions":[{"aggregate":"complete"}]}"#).unwrap();
+    let block = vec![b' '; 1 << 20];
+    let mut padding = (256 << 20) - file.metadata().unwrap().len() as usize;
+    while padding != 0 {
+        let count = padding.min(block.len());
+        file.write_all(&block[..count]).unwrap();
+        padding -= count;
+    }
+    drop(file);
+    let answers: Vec<_> = ["broken-today", "nist-ir-8547"]
+        .into_iter()
+        .map(|set| {
+            Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
+                .arg("check")
+                .arg(&input)
+                .args(["--rules", set, "--as-of", "2036-01-01", "--format", "json"])
+                .output()
+                .unwrap()
+        })
+        .collect();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(answers[0].status.code(), Some(0), "{:?}", answers[0]);
+    assert_eq!(answers[1].status.code(), Some(3), "{:?}", answers[1]);
+    let report: Value = serde_json::from_slice(&answers[1].stdout).unwrap();
+    let rsa = report["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "rsa-transition")
+        .unwrap();
+    assert_eq!(rsa["broken"], 399_001);
+    assert_eq!(rsa["broken_at"].as_array().unwrap().len(), 5);
+}
+
+#[test]
 fn check_cleans_place_names_and_preserves_missing_coverage() {
     let dir = folder("rule-text");
     let file = dir.join("bill.json");
@@ -648,7 +692,13 @@ fn tls_settings_report_allowed_groups_on_tls_and_on_their_own() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|place| { place["evidence"] == "config" && places.contains(place) }),
+                .all(|place| {
+                    place["evidence"] == "config" && places.iter().any(|tls| {
+                        ["location", "line", "symbol", "caller", "source", "evidence"]
+                            .into_iter()
+                            .all(|field| tls[field] == place[field])
+                    })
+                }),
             "{file}: {answer}"
         );
         let bill = cyclonedx::bill(&[Artifact {

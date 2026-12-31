@@ -7,7 +7,7 @@
 
 use super::{
     super::{
-        algorithms::{curve, size, ssh, tls, Algorithm},
+        algorithms::{curve, size, tls, Algorithm},
         checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, TlsVersions, WorkParameters, WorkValue,
         NO_SETTINGS,
@@ -606,7 +606,7 @@ impl Reader<'_, '_> {
             .set_groups
             .insert(group);
         if let Some(algorithm) = super::tls_groups::agreement(group) {
-            self.found(algorithm, None, symbol, line, evidence);
+            self.found(algorithm, Some("tls-offer"), symbol, line, evidence);
         }
     }
 
@@ -2642,29 +2642,71 @@ pub(super) fn is_tls(name: &str) -> bool {
     has_any(&tls_part(&low), &["tls", "ssl", "https"]) || low == "viewercertificate"
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SshChoice {
+    Selected,
+    Shadowed,
+    Unresolved,
+}
+
 /// The words of a list for SSH. `+` adds to the program's own, `^` puts first.
-pub(super) fn ssh_list(reader: &mut Reader, name: &str, value: &str, line: u32, how: Evidence) {
-    reader.found(ssh(), None, name, line, how);
+pub(super) fn ssh_list(
+    reader: &mut Reader,
+    name: &str,
+    value: &str,
+    line: u32,
+    how: Evidence,
+    choice: SshChoice,
+) -> bool {
+    let exchange = name.eq_ignore_ascii_case("KexAlgorithms");
+    let mut records_exchange = false;
     if value.starts_with('-') {
         // It leaves the rest of the program's own list.
-        return reader.missed(name, line, LEFT);
+        reader.missed(name, line, LEFT);
+        return false;
     }
-    if value.starts_with(['+', '^']) {
+    let mut complete = !value.starts_with(['+', '^']);
+    if !complete {
         reader.missed(name, line, LEFT);
     }
     for word in value.trim_start_matches(['+', '^']).split([',', ' ']) {
         match word {
             "" => {}
-            _ if word.starts_with('!') => {}
-            _ if word.contains('*') => reader.missed(name, line, LEFT),
+            _ if word.starts_with('!') => {
+                complete = false;
+                if exchange {
+                    reader.missed(name, line, LEFT);
+                }
+            }
+            _ if word.contains('*') => {
+                complete = false;
+                reader.missed(name, line, LEFT);
+            }
             _ => match names::ssh_any(word) {
-                Some(algorithms) => {
+                Some(algorithms)
+                    if !exchange
+                        || algorithms
+                            .iter()
+                            .any(|algorithm| algorithm.primitive == Some("key-agree")) =>
+                {
                     for algorithm in algorithms {
-                        reader.found(algorithm, None, name, line, how);
+                        let kex =
+                            (algorithm.primitive == Some("key-agree")).then_some(match choice {
+                                SshChoice::Shadowed if exchange => "ssh-kex-shadowed",
+                                SshChoice::Unresolved if exchange => "ssh-kex-unresolved",
+                                _ if names::ssh_hybrid(word) => "hybrid-component",
+                                _ => "standalone-key-exchange",
+                            });
+                        records_exchange |= kex.is_some();
+                        reader.found(algorithm, kex, name, line, how);
                     }
                 }
-                None => reader.missed(name, line, reason(word)),
+                _ => {
+                    complete = false;
+                    reader.missed(name, line, reason(word));
+                }
             },
         }
     }
+    records_exchange && complete && exchange
 }

@@ -1,3 +1,4 @@
+{"baseline":"2026-12-28","library_evidence":"unknown"}
 {"id":"md5-signature","because":"MD5 is unsuitable where signatures require collision resistance (RFC 6151 §2).","algorithm":"MD5","use":"signature"}
 {"id":"sha1-signature","because":"Avoid SHA-1 for signatures. NIST SP 800-131A Rev. 2 §9 disallows most generation and allows legacy verification.","algorithm":"SHA-1","use":"signature"}
 {"id":"rc4","because":"Avoid RC4. RFC 7465 §2 prohibits its negotiation in TLS.","algorithm":"RC4"}
