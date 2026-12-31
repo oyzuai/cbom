@@ -509,7 +509,7 @@ fn machine_key<'a>(
                 source: None,
             };
             let of = of.map_or_else(|| "Unknown".to_owned(), Algorithm::full_name);
-            material::key_at(reader.into, &of, "secret-key", false, place);
+            material::key_at(reader.into, &of, "secret-key", false, place, 0);
         }
     }
 }

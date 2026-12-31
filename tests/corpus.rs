@@ -2172,6 +2172,7 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Android cleartext policy and debug overrides are outside the public-key pin report.\n\
          - `validate` checks regular CycloneDX 1.6 and 1.7 JSON files offline. The\n\
          \x20 reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of\n\
          \x20 nesting or 128 bytes per field name. Depth-weighted work is bounded and\n\

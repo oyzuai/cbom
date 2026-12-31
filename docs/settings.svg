@@ -22,7 +22,7 @@
   <rect x="228" y="243" width="194" height="29" rx="4"/><text x="325" y="262" text-anchor="middle">SSH</text>
   <rect x="228" y="280" width="194" height="29" rx="4"/><text x="325" y="299" text-anchor="middle">Shell</text>
   <rect x="228" y="317" width="194" height="29" rx="4"/><text x="325" y="336" text-anchor="middle">SQL</text>
-  <rect x="228" y="354" width="194" height="29" rx="4"/><text x="325" y="373" text-anchor="middle">.NET's web.config</text>
+  <rect x="228" y="354" width="194" height="29" rx="4"/><text x="325" y="373" text-anchor="middle">XML (.NET and Android)</text>
   <rect x="228" y="391" width="194" height="29" rx="4"/><text x="325" y="410" text-anchor="middle">Plain lines, INI, env, TOML</text>
   <rect x="500" y="120" width="190" height="120" rx="6"/>
   <text x="595.0" y="158.0" text-anchor="middle">Table of meanings</text>

@@ -113,6 +113,7 @@ pub(super) struct SettingPath<'a> {
     parents: [&'a str; 2],
     tls: bool,
     named: bool,
+    signature_excluded: bool,
 }
 
 impl<'a> SettingPath<'a> {
@@ -121,7 +122,14 @@ impl<'a> SettingPath<'a> {
             parents: [self.parents[1], name],
             tls: self.tls || is_tls(name),
             named: self.named || is_crypto(name),
+            signature_excluded: self.signature_excluded || excluded_signature_group(name),
         }
+    }
+
+    pub(super) fn line_scope(mut self, section: &str, original: &str) -> Self {
+        self.signature_excluded =
+            excluded_signature_group(section) || qualified_signature_group(original);
+        self
     }
 
     pub(super) fn selects_groups(self, name: &str) -> bool {
@@ -255,6 +263,50 @@ fn ignored(name: &str, low: &str) -> bool {
             .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
 }
 
+pub(super) fn excluded_signature_group(name: &str) -> bool {
+    const NEGATED: &[&str] = &[
+        "ignore",
+        "ignored",
+        "exclude",
+        "excluded",
+        "skip",
+        "deny",
+        "disallow",
+        "banned",
+        "disabled",
+        "forbid",
+        "forbidden",
+        "example",
+        "examples",
+    ];
+    !name.contains('.')
+        && super::signature_names::words(name)
+            .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
+}
+
+pub(super) fn qualified_signature_group(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(group, _)| signature_group_path(group))
+}
+
+pub(super) fn signature_group_path(group: &str) -> bool {
+    let group = group
+        .rsplit_once('.')
+        .filter(|(_, role)| role.eq_ignore_ascii_case("signature"))
+        .map_or(group, |(group, _)| group);
+    // Qualified hosts or packages can use `example` as a label.
+    excluded_signature_group(group)
+        || group.split_once('.').is_some_and(|(first, rest)| {
+            first.eq_ignore_ascii_case("example")
+                && super::signature_names::in_signature_context(
+                    rest.split('.').next().unwrap_or(rest),
+                )
+        })
+        || group
+            .split('.')
+            .any(|part| !part.eq_ignore_ascii_case("example") && excluded_signature_group(part))
+}
+
 fn name_of_choice<'a>(name: &'a str, low: &str) -> &'a str {
     match low {
         "signature" | "kem" => "algorithm",
@@ -272,6 +324,28 @@ fn specific_name(value: &str) -> bool {
             names::plain(value).as_str(),
             "AES" | "DES" | "RSA" | "EC" | "DH" | "DSA" | "SHA"
         )
+}
+
+/// A name that is an algorithm, and an ordinary word or a short form as well.
+fn is_short(value: &str) -> bool {
+    ["AES", "DES", "RSA", "DSA", "SHA"]
+        .iter()
+        .any(|name| value.eq_ignore_ascii_case(name))
+}
+
+fn looks_like_algorithm_choice(leaf: &str, value: &str) -> bool {
+    match leaf {
+        "type" | "method" => is_short(value),
+        "alg" | "algo" | "enc" | "kex" | "mac" | "sign" => {
+            is_short(value)
+                || matches!(leaf, "alg" | "algo" | "kex" | "sign")
+                    && ["EC", "DH"]
+                        .iter()
+                        .any(|name| value.eq_ignore_ascii_case(name))
+                || specific_name(value) && names_any(value)
+        }
+        _ => false,
+    }
 }
 
 /// Whether a value can be algorithms that are joined, as in IPsec's
@@ -359,6 +433,8 @@ pub(super) struct Reader<'a, 'f> {
     pub installed: bool,
     /// How much was said so far.
     pub said: usize,
+    /// The next key recorded from text whose lines share an outer line.
+    pub next_key: usize,
     /// An optional limit and count for the current settings text.
     pub reason_limit: Option<(usize, usize)>,
 }
@@ -582,7 +658,11 @@ impl Reader<'_, '_> {
 
     /// What a setting asks for. Whatever it is, it was read after this.
     pub(super) fn setting(&mut self, setting: &Setting) {
-        self.interpret(setting, SettingMode::Known);
+        self.scoped_setting(setting, false);
+    }
+
+    pub(super) fn scoped_setting(&mut self, setting: &Setting, signature_excluded: bool) {
+        self.interpret(setting, SettingMode::Known, signature_excluded);
     }
 
     pub(super) fn compatible_line(
@@ -609,6 +689,7 @@ impl Reader<'_, '_> {
                 });
         let shown = super::super::name(original);
         let leaf = low(name);
+        let signature_excluded = path.signature_excluded;
         let is_secret = is_secret(&leaf);
         // In a list of ciphers the others are told first.
         let is_listed = leaf.contains("cipher")
@@ -639,6 +720,7 @@ impl Reader<'_, '_> {
                 beside: &alone,
             },
             SettingMode::CompatibleLine,
+            signature_excluded,
         );
         self.unknown_password(said, value, &shown, line);
     }
@@ -667,8 +749,21 @@ impl Reader<'_, '_> {
     /// values do not become commands, addresses or paths to other files.
     pub(super) fn generic(&mut self, path: SettingPath<'_>, name: &str, value: &str, line: u32) {
         let leaf = low(name);
+        let signature_excluded = path.signature_excluded || excluded_signature_group(name);
         // `skip_tls_verify` skips a check, and not a word in a list.
         if ignored(name, &leaf) && !checks::is_setting(&leaf) {
+            if signature_excluded
+                && value.len() <= MAX_VALUE
+                && self.file.budget.spend(16 * value.len()).is_some()
+            {
+                let shown = path.shown(name);
+                if super::signature_names::lookup(value.trim(), &shown).is_some()
+                    || scheme_words(value)
+                        .any(|word| super::signature_names::lookup(word, &shown).is_some())
+                {
+                    self.missed(&shown, line, UNKNOWN);
+                }
+            }
             return;
         }
         if is_secret(&leaf) {
@@ -697,6 +792,9 @@ impl Reader<'_, '_> {
         let purpose = choice
             || is_crypto(name)
             || chooses(name)
+            || signature_list(name)
+            || matches!(leaf.as_str(), "algorithms" | "schemes")
+                && signature_list(&path.shown(name))
             || checks::is_setting(&leaf)
             || super::tls_groups::selector(&leaf, path.tls)
             || path.tls
@@ -711,7 +809,9 @@ impl Reader<'_, '_> {
                         | "enabled"
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
+        let signature = super::signature_names::mentions(value, || path.shown(name));
         if !purpose
+            && !signature
             && (!specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
@@ -733,6 +833,7 @@ impl Reader<'_, '_> {
                 beside: &alone,
             },
             SettingMode::Generic,
+            signature_excluded,
         );
     }
 
@@ -804,6 +905,7 @@ impl Reader<'_, '_> {
             && value.split('/').next().is_some_and(names_any);
         if names_one(value)
             || is_java
+            || looks_like_algorithm_choice(leaf, value)
             || names_any(value) && (is_command || is_joined(value) || is_mixed(value))
         {
             let reason = if is_open(value) { CHOSEN } else { UNKNOWN };
@@ -821,7 +923,7 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn interpret(&mut self, setting: &Setting, mode: SettingMode) {
+    fn interpret(&mut self, setting: &Setting, mode: SettingMode, signature_excluded: bool) {
         let generic = mode == SettingMode::Generic;
         let value = setting.value.trim();
         let value = if mode == SettingMode::Known {
@@ -846,6 +948,7 @@ impl Reader<'_, '_> {
         let tls = setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]);
         if !self.value_fits(value) {
             if generic
+                || super::signature_names::mentions(value, || setting.shown.to_owned())
                 || super::tls_groups::selector(&low, tls)
                 || names_any(setting.name)
                 || names_any(value)
@@ -891,6 +994,35 @@ impl Reader<'_, '_> {
             is_any: mode != SettingMode::Known,
             of: setting,
         };
+        let signature_excluded = signature_excluded || excluded_signature_group(setting.name);
+        if signature_list(setting.name) || signature_list(setting.shown) {
+            return self.schemes(&one, signature_excluded);
+        }
+        if (one.is_cipher_list() || one.is_group_list() || one.is_version())
+            && (self.by_own_name(&one) || self.by_name(&one))
+        {
+            return;
+        }
+        let leaf = setting.name.rsplit('.').next().unwrap_or(setting.name);
+        if !is_name(&low) && (signature_excluded || !ignored(leaf, &self::low(leaf))) {
+            let lookup = |word| super::signature_names::lookup(word, setting.shown);
+            let found = lookup(value);
+            if !matches!(found, Some(Ok(_))) {
+                let mut words = scheme_words(value).peekable();
+                let first_is_newer = words.next().is_some_and(|word| lookup(word).is_some());
+                if words.peek().is_some()
+                    && (first_is_newer
+                        || super::signature_names::in_signature_context(setting.shown)
+                            && words.any(|word| lookup(word).is_some()))
+                {
+                    return self.schemes(&one, signature_excluded);
+                }
+            }
+            if let Some(found) = found {
+                let shown = super::super::name(setting.shown);
+                return self.new_signature(found, &shown, setting.line, value, signature_excluded);
+            }
+        }
         if self.by_own_name(&one) || self.by_name(&one) {
             return;
         }
@@ -910,6 +1042,9 @@ impl Reader<'_, '_> {
             if let Some(algorithms) = names::algorithms(value) {
                 return self.keyed(&one, algorithms);
             }
+        }
+        if mode == SettingMode::CompatibleLine && looks_like_algorithm_choice(&low, value) {
+            return self.missed(setting.shown, setting.line, reason(value));
         }
         if mode != SettingMode::CompatibleLine || !is_name(&low) || one.tls && is_certificate(&low)
         {
@@ -1086,21 +1221,10 @@ impl Reader<'_, '_> {
                 return true;
             }
         }
-        if ends(&[
-            "ciphers",
-            "ciphersuites",
-            "ciphersuite",
-            "cipherstring",
-            "cipherlist",
-        ]) || matches!(
-            low,
-            "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
-        ) {
+        if one.is_cipher_list() {
             self.ciphers(one);
-        } else if super::tls_groups::selector(low, one.tls) {
+        } else if one.is_group_list() {
             self.groups(one);
-        } else if ends(&["signaturealgorithms", "sigalgs"]) {
-            self.schemes(one);
         } else if ends(&[
             "sslpolicy",
             "tlspolicy",
@@ -1221,17 +1345,40 @@ impl Reader<'_, '_> {
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`
-    fn schemes(&mut self, one: &One) {
-        let Setting { shown, line, .. } = *one.of;
-        for word in one.value.split([':', ',', ' ']) {
-            let word = word.trim_start_matches('?');
-            if word.is_empty() {
+    fn schemes(&mut self, one: &One, signature_excluded: bool) {
+        let Setting {
+            name, shown, line, ..
+        } = *one.of;
+        let lookup = |word| super::signature_names::lookup(word, shown);
+        for word in scheme_words(one.value) {
+            let found = lookup(word).or_else(|| {
+                (name != shown)
+                    .then(|| super::signature_names::lookup(word, name))
+                    .flatten()
+            });
+            if let Some(found) = found {
+                self.new_signature(found, shown, line, word, signature_excluded);
                 continue;
             }
             match names::ssh(word).or_else(|| names::algorithms(word)) {
                 Some(algorithms) => self.set(&algorithms, shown, line),
                 None => self.missed(shown, line, reason(word)),
             }
+        }
+    }
+
+    fn new_signature(
+        &mut self,
+        found: Result<Algorithm, ()>,
+        shown: &str,
+        line: u32,
+        word: &str,
+        excluded: bool,
+    ) {
+        match found {
+            Ok(algorithm) if !excluded => self.set(&[algorithm], shown, line),
+            Ok(_) => self.missed(shown, line, UNKNOWN),
+            Err(()) => self.missed(shown, line, reason(word)),
         }
     }
 
@@ -1531,6 +1678,37 @@ impl Reader<'_, '_> {
     }
 }
 
+pub(super) fn signature_list(name: &str) -> bool {
+    let mut parts = name.rsplit(['.', '/', ':']);
+    let leaf = parts.next().unwrap_or(name);
+    let leaf = leaf.split_once('[').map_or(leaf, |(name, _)| name);
+    let has_suffix = |name| {
+        let normalized = low(name);
+        normalized.ends_with("signaturealgorithms") || normalized.ends_with("sigalgs")
+    };
+    if has_suffix(name) || leaf != name && has_suffix(leaf) {
+        return true;
+    }
+    let (before, last) =
+        super::signature_names::words(leaf).fold(("", ""), |(_, last), next| (last, next));
+    last.eq_ignore_ascii_case("signatureschemes")
+        || (before.eq_ignore_ascii_case("signature")
+            || before.is_empty()
+                && parts
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case("signature")))
+            && ["algorithms", "schemes"]
+                .iter()
+                .any(|known| last.eq_ignore_ascii_case(known))
+}
+
+fn scheme_words(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | ',' | ';' | '|'))
+        .map(|word| word.trim_start_matches('?'))
+        .filter(|word| !word.is_empty())
+}
+
 struct One<'a, 's> {
     /// The setting's name in small letters and digits alone.
     low: &'a str,
@@ -1542,6 +1720,26 @@ struct One<'a, 's> {
 }
 
 impl One<'_, '_> {
+    fn is_cipher_list(&self) -> bool {
+        [
+            "ciphers",
+            "ciphersuites",
+            "ciphersuite",
+            "cipherstring",
+            "cipherlist",
+        ]
+        .iter()
+        .any(|end| self.low.ends_with(end))
+            || matches!(
+                self.low,
+                "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
+            )
+    }
+
+    fn is_group_list(&self) -> bool {
+        super::tls_groups::selector(self.low, self.tls)
+    }
+
     /// In a group about cryptography, only what chooses something is about it too.
     fn is_crypto(&self) -> bool {
         self.of.named && CHOICES.iter().any(|end| self.low.ends_with(end))

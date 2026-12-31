@@ -52,6 +52,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File, text: &str) -> Option<b
                             "secret-key",
                             false,
                             place(file, secret.line, label),
+                            0,
                         );
                     }
                 }

@@ -24,10 +24,11 @@ pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
     }
     let text = text.trim_start_matches('\u{feff}');
     // A peer may follow a long comment block. This text is already budgeted.
-    if super::is_wireguard(text.as_bytes(), MAX_ROWS) {
+    let ipsec = format == Format::Ipsec || super::ipsec::has_connections(text);
+    if !ipsec && super::is_wireguard(text.as_bytes(), MAX_ROWS) {
         return super::vpn::wireguard(reader, text);
     }
-    if format == Format::Plain && super::vpn::profile(text) {
+    if !ipsec && format == Format::Plain && super::vpn::profile(text) {
         return super::vpn::openvpn(reader, text);
     }
     if matches!(format, Format::Ini | Format::Env) {
@@ -50,9 +51,10 @@ pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
             rows.iter().map(|(line, row)| (*line, &**row)),
             format,
             unread,
+            ipsec,
         );
     } else {
-        assignments(reader, (1..).zip(text.lines()), format, None);
+        assignments(reader, (1..).zip(text.lines()), format, None, ipsec);
     }
 }
 
@@ -61,6 +63,7 @@ fn assignments<'t>(
     input: impl Iterator<Item = (u32, &'t str)>,
     format: Format,
     trailing: Option<(u32, bool)>,
+    ipsec: bool,
 ) {
     let mut section = "";
     let mut sections = HashSet::new();
@@ -76,10 +79,14 @@ fn assignments<'t>(
     let mut under = "";
     let mut section_lists = false;
     let compatible = matches!(format, Format::Ini | Format::Env);
+    let mut connection = false;
     for (line, row) in input {
         // More lines of a list are indented.
         let is_more = row.starts_with([' ', '\t']);
         let (row, valid) = plain_text(row.trim(), &mut depth);
+        if ipsec && !is_more && !row.is_empty() {
+            connection = valid && super::ipsec::is_connection(row);
+        }
         if is_project && !row.is_empty() {
             in_packages = is_more && in_packages
                 || !row.starts_with('[')
@@ -94,12 +101,17 @@ fn assignments<'t>(
         }
         if !valid {
             unsupported = true;
-            if unread.is_none() && relevant(row) {
+            if unread.is_none()
+                && (relevant(row) || ipsec && super::ipsec::recognizes(assignment(row).0))
+            {
                 unread = Some(line);
             }
             continue;
         }
         if row.is_empty() {
+            continue;
+        }
+        if ipsec && !is_more && connection {
             continue;
         }
         if let Some(heading) = row.strip_prefix('[').and_then(|row| row.strip_suffix(']')) {
@@ -129,10 +141,32 @@ fn assignments<'t>(
             row
         };
         let (name, rest) = assignment(row);
+        let ipsec_setting = ipsec && super::ipsec::recognizes(name);
+        if ipsec && name.eq_ignore_ascii_case("include") {
+            reader.missed(
+                "include",
+                line,
+                "names an IPsec settings file that is not read",
+            );
+            continue;
+        }
+        if ipsec && name.eq_ignore_ascii_case("also") {
+            reader.missed(
+                "also",
+                line,
+                "refers to another IPsec configuration section",
+            );
+            continue;
+        }
+        if ipsec_setting && !connection {
+            reader.missed(name, line, OTHER_SETTINGS);
+            continue;
+        }
         let with_sign = rest.strip_prefix(['=', ':']);
         let value = with_sign.unwrap_or(rest).trim();
         if !plain_name(name)
             || with_sign.is_none() && !one_value(value)
+            || ipsec_setting && !rest.starts_with('=')
             || matches!(
                 name.to_ascii_lowercase().as_str(),
                 "include" | "includedir" | "include_dir" | "include_if_exists" | "include-toplevel"
@@ -140,7 +174,7 @@ fn assignments<'t>(
             || value.starts_with('[')
         {
             unsupported = true;
-            if unread.is_none() && relevant(row) {
+            if unread.is_none() && (relevant(row) || ipsec_setting) {
                 unread = Some(line);
             }
             continue;
@@ -153,7 +187,14 @@ fn assignments<'t>(
         } else if unsigned.is_none() && relevant(row) {
             unsigned = Some(line);
         }
-        rows.push((section, name, value, line, with_sign.is_some()));
+        rows.push((
+            section,
+            name,
+            value,
+            line,
+            with_sign.is_some(),
+            ipsec_setting,
+        ));
     }
     let signed_only = signed || unsupported;
     if let Some(line) = unread
@@ -164,7 +205,7 @@ fn assignments<'t>(
     {
         reader.missed("", line, OTHER_SETTINGS);
     }
-    for (section, original, value, line, with_sign) in rows {
+    for (section, original, value, line, with_sign, ipsec_setting) in rows {
         if signed_only && !with_sign || sections.contains(value) {
             continue;
         }
@@ -180,9 +221,13 @@ fn assignments<'t>(
         let parents = section.split('.').chain(prefix.split('.'));
         let path = parents
             .filter(|part| !part.is_empty())
-            .fold(SettingPath::default(), SettingPath::inside);
+            .fold(SettingPath::default(), SettingPath::inside)
+            .line_scope(section, original);
         let literal = enclosed(value, '\'');
         let value = literal.or_else(|| enclosed(value, '"')).unwrap_or(value);
+        if ipsec_setting && super::ipsec::setting(reader, original, value, line) {
+            continue;
+        }
         if compatible && with_sign {
             let command = COMMANDS.contains(&&*low(name));
             reader.compatible_line(path, original, value, line, command, literal.is_some());

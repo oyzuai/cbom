@@ -1,0 +1,4 @@
+learning_management_system: LMS
+home_subscriber_server: HSS
+python_web_framework: Falcon
+# signature: Falcon-512

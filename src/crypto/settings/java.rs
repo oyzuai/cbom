@@ -68,11 +68,15 @@ const MAX_PARTS: usize = 20;
 pub(super) fn properties(reader: &mut Reader, text: &str) {
     let mut rows = rows(text);
     // What a program says to people names cryptography without using it.
-    let said = rows.iter().filter(|(_, _, value)| is_prose(value)).count();
+    let signature = super::signature_names::in_signature_context;
+    let said = rows
+        .iter()
+        .filter(|(_, name, value)| !signature(name) && is_prose(value))
+        .count();
     if is_bundle(reader.file.path) {
         rows.retain(|(_, _, value)| !is_prose(value) && !value.contains(' '));
     } else if said >= MIN_SAID && said * 2 > rows.len() {
-        rows.retain(|(_, _, value)| !is_prose(value));
+        rows.retain(|(_, name, value)| signature(name) || !is_prose(value));
     }
     // `server.ssl.enabled=false` is for all that begins like it.
     let off: HashSet<&str> = rows
@@ -140,7 +144,7 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         }
         return;
     }
-    if is_prose(value) {
+    if !super::signature_names::in_signature_context(name) && is_prose(value) {
         if names_any(name) || names_any(value) {
             reader.missed(name, line, UNKNOWN);
         }
@@ -159,16 +163,19 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         _ => name,
     };
     let is_group = |part: &str| matches!(part, "ssl" | "tls" | "https" | "starttls");
-    reader.setting(&Setting {
-        name: one,
-        shown: name,
-        value: &value,
-        line,
-        tls: one.split('.').any(is_group),
-        named: false,
-        kind: "",
-        beside: &alone,
-    });
+    reader.scoped_setting(
+        &Setting {
+            name: one,
+            shown: name,
+            value: &value,
+            line,
+            tls: one.split('.').any(is_group),
+            named: false,
+            kind: "",
+            beside: &alone,
+        },
+        super::meaning::qualified_signature_group(one),
+    );
 }
 
 /// Whether a word of a command sets a property: `-Dhttps.protocols=TLSv1.2`.

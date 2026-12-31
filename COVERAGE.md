@@ -238,6 +238,11 @@ the lists under the table say what is known to go wrong.
 | Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Plain settings | Assignments without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| Signature settings | YAML algorithm names | Yes | – | – | 2 of 2 | – | – | – | – | – | – |
+| Signature settings | JSON algorithm names | Yes | – | – | 2 of 2 | – | – | – | – | – | – |
+| Signature settings | Java properties | Yes | – | – | 2 of 2 | – | – | – | – | – | – |
+| Signature settings | Ordinary terms shared by algorithms | Yes | – | – | – | – | – | – | – | – | – |
+| Android network settings | Text XML public-key pin | Yes | – | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Postfix settings | main.cf and master.cf | Yes | – | 1 of 1 | – | – | – | 2 of 2 | – | – | – |
@@ -561,6 +566,8 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Postfix settings | main.cf and master.cf | **Started** | **Started** |
 | Plain settings of other programs | Assignments and sections | **Started** | **Started** |
 | TOML settings of other programs | Tables and arrays | **Started** | **Started** |
+| Signature algorithm settings | YAML, JSON and Java properties | **Started** | **Started** |
+| Android network settings | Text XML | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
@@ -608,6 +615,7 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- Android cleartext policy and debug overrides are outside the public-key pin report.
 - `validate` checks regular CycloneDX 1.6 and 1.7 JSON files offline. The
   reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of
   nesting or 128 bytes per field name. Depth-weighted work is bounded and

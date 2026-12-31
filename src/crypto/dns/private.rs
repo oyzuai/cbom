@@ -188,7 +188,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
         let key = identity(into, file, line, code, modulus, label);
         if let (true, Some(key)) = (local, key) {
             let kind = if tsig { "secret-key" } else { "private-key" };
-            material::key_at(into, &key, kind, false, place(file, line, label));
+            material::key_at(into, &key, kind, false, place(file, line, label), 0);
         }
     }
     whole &= code.is_some();

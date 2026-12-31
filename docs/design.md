@@ -535,8 +535,9 @@ Android has is read too:
   linked evidence even when the shrinker has inlined the core. A key derivation
   descriptor that still names scrypt parameters is linked evidence for scrypt.
 
-- An app can say how its connections are secured (`network-security-config`). That
-  isn't understood yet, and is reported as not read.
+- Android's text network security configuration can name a SHA-256 pin of a TLS
+  public key. The settings reader reports the digest algorithm and TLS. A compiled
+  `network-security-config` resource still gives an unread reason.
 
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 
