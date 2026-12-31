@@ -37,6 +37,11 @@ pub(super) const KEYED: &str =
     "does cryptography, and what it is given or its own default decides which";
 pub(super) const BROKEN: &str = "could not be read to its end, since it is not written correctly";
 pub(super) const TOO_MUCH: &str = "has more settings than are read of one file";
+pub(super) const MAX_BLOCKS: usize = 128;
+
+pub(super) fn setting_value(value: &str) -> &str {
+    value.trim().trim_matches(['"', '\'']).trim()
+}
 pub(super) const OFFERED: &str = "names cryptography that is only used if the other side offers it";
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
@@ -791,7 +796,7 @@ impl Reader<'_, '_> {
         let generic = mode == SettingMode::Generic;
         let value = setting.value.trim();
         let value = if mode == SettingMode::Known {
-            value.trim_matches(['"', '\'']).trim()
+            setting_value(value)
         } else {
             value
         };
@@ -809,9 +814,8 @@ impl Reader<'_, '_> {
             }
         }
         // Names are looked up in tables, which takes more than reading them.
-        let work = value.len().saturating_mul(16);
         let tls = setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]);
-        if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
+        if !self.value_fits(value) {
             if generic
                 || super::tls_groups::selector(&low, tls)
                 || names_any(setting.name)
@@ -917,6 +921,15 @@ impl Reader<'_, '_> {
                 .found_with_work(algorithm, None, place, work.clone());
         }
         true
+    }
+
+    pub(super) fn value_fits(&self, value: &str) -> bool {
+        value.len() <= MAX_VALUE
+            && self
+                .file
+                .budget
+                .spend(value.len().saturating_mul(16))
+                .is_some()
     }
 
     /// Reads what options for Java set in a value, as in `JAVA_OPTS`, and gives
@@ -1194,24 +1207,30 @@ impl Reader<'_, '_> {
 
     fn versions(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
+        let minimum = match one.low {
+            "minprotocol"
+            | "minprotocolversion"
+            | "minimumprotocolversion"
+            | "tlsminversion"
+            | "sslminversion" => Some(true),
+            "maxprotocol"
+            | "maxprotocolversion"
+            | "maximumprotocolversion"
+            | "tlsmaxversion"
+            | "sslmaxversion" => Some(false),
+            _ => None,
+        };
         // `TLS 1.2` is one, too.
         if let Some(version) = names::version(one.value, true) {
-            let facts = match one.low {
-                "minprotocol"
-                | "minprotocolversion"
-                | "minimumprotocolversion"
-                | "tlsminversion"
-                | "sslminversion" => TlsVersions::bound(version, true),
-                "maxprotocol"
-                | "maxprotocolversion"
-                | "maximumprotocolversion"
-                | "tlsmaxversion"
-                | "sslmaxversion" => TlsVersions::bound(version, false),
-                _ => TlsVersions::Unseen,
-            };
+            let facts = minimum.map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
             self.tls_versions(shown, line, facts)
                 .versions
                 .insert(version);
+            return true;
+        }
+        if minimum.is_some() {
+            self.tls_versions(shown, line, TlsVersions::Open(0));
+            self.missed(shown, line, reason(one.value));
             return true;
         }
         let mut is_left = false;

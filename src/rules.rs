@@ -688,28 +688,66 @@ fn hpke_ecdh(choice: &str) -> Option<bool> {
     }
 }
 
-fn place_versions(value: &Value) -> Option<TlsVersions> {
+pub(crate) fn place_versions(value: &Value) -> Option<TlsVersions> {
     let fields = value.as_object()?;
+    let bits = |list: &Value| {
+        list.as_array()?.iter().try_fold(0, |bits, word| {
+            Some(bits | (1 << tls_version(word.as_str()?)?))
+        })
+    };
     if let Some(list) = fields.get("list") {
         if fields.len() != 1 {
             return None;
         }
-        let mut bits = 0;
-        for word in list.as_array()? {
-            bits |= 1 << tls_version(word.as_str()?)?;
-        }
-        return (bits != 0).then_some(TlsVersions::List(bits));
+        return Some(TlsVersions::List(bits(list)?));
+    }
+    if let Some(excluded) = fields.get("excluded") {
+        let excluded = bits(excluded)?;
+        let named = bits(fields.get("named")?)?;
+        let (inferred, count) = match fields.get("allowed") {
+            Some(allowed) => (bits(allowed)?, 3),
+            None => (0, 2),
+        };
+        return (fields.len() == count
+            && (excluded | inferred) != 0
+            && (named | inferred) & excluded == 0
+            && named & inferred == 0)
+            .then_some(TlsVersions::Restricted {
+                named,
+                inferred,
+                excluded,
+            });
     }
     let (mut min, mut max) = (None, None);
+    let mut named = 0;
+    let mut open = false;
     for (key, word) in fields {
-        let version = tls_version(word.as_str()?)?;
         match key.as_str() {
-            "min" => min = Some(version),
-            "max" => max = Some(version),
+            "min" => min = Some(tls_version(word.as_str()?)?),
+            "max" => max = Some(tls_version(word.as_str()?)?),
+            "named" => {
+                let mask = bits(word)?;
+                if mask == 0 {
+                    return None;
+                }
+                named = mask;
+            }
+            "conflict" if fields.len() == 1 && word == true => return Some(TlsVersions::Conflict),
+            "open" if word == true => open = true,
             _ => return None,
         }
     }
-    (min.is_some() || max.is_some()).then_some(TlsVersions::Bounds { min, max })
+    if open {
+        return (min.is_none() && max.is_none()).then_some(TlsVersions::Open(named));
+    }
+    if min.is_some() || max.is_some() {
+        return Some(match TlsVersions::bounds(min, max) {
+            TlsVersions::Bounds { .. } => TlsVersions::Bounds { min, max, named },
+            TlsVersions::Open(bits) => TlsVersions::Open(bits | named),
+            bounds => bounds,
+        });
+    }
+    (named != 0).then_some(TlsVersions::Named(named))
 }
 
 fn property_values<'a>(value: &'a Value, field: &'a str) -> impl Iterator<Item = &'a Value> {

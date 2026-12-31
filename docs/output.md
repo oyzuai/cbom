@@ -442,11 +442,15 @@ other groups. The allowed groups also appear in the TLS asset's properties.
 
 `oyzu-cbom:occurrence-ships` and `oyzu-cbom:occurrence-certificate-check` use
 the same index and a `value` string. `oyzu-cbom:occurrence-versions` uses that
-index and a `versions` object with a complete `list`, a `min`, a `max`, or
-both bounds. The aggregate `oyzu-cbom:version-allowed` properties summarize
-the version names found across places. SARIF includes an occurrence's version
-object in the result's `tls_versions` property. A scan writes occurrence facts
-whether or not it evaluates rules.
+index and a `versions` object. A complete list uses `list`. Partial facts can
+combine a `named` array of explicit allowances with `min` or `max` bounds.
+An observed setting with an unread protocol adds `"open":true`, optionally
+with named allowances. A partial result with explicit exclusions uses
+`named` and `excluded` arrays. A saved `{"conflict":true}` leaves version answers open.
+The aggregate `oyzu-cbom:version-allowed` properties summarize version names found across
+places. SARIF includes an occurrence's version object in the result's
+`tls_versions` property. A scan writes occurrence facts whether or not it
+evaluates rules.
 
 When a scan records configured groups, `oyzu-cbom:not-read-detail` carries
 the coverage note, its count, and its original example as separate fields

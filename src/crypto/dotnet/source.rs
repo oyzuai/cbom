@@ -978,6 +978,7 @@ struct Value {
     /// The address that it can be.
     from: From,
     number: Option<i64>,
+    constant_number: bool,
     is_choice: bool,
     text: Option<Word>,
     /// The bits that can be set in it.
@@ -997,6 +998,7 @@ impl Value {
             of,
             from: From::open(),
             number: None,
+            constant_number: false,
             is_choice: false,
             text: None,
             bits: 0,
@@ -1023,6 +1025,7 @@ impl Value {
     fn number(number: i64, of: Type) -> Self {
         Self {
             number: Some(number),
+            constant_number: true,
             bits: number as i32,
             ..Self::of(of)
         }
@@ -2299,6 +2302,7 @@ impl<'a> Follower<'a> {
         self.depth.set(self.depth.get() - 1);
         let value = Value {
             number: value.number,
+            constant_number: value.constant_number,
             is_choice: value.is_choice,
             text: value.text,
             bits: value.bits,
@@ -2725,6 +2729,47 @@ struct Given {
     iterations: Option<usize>,
     enhanced_entropy: Option<usize>,
     prf: Option<usize>,
+}
+
+impl Given {
+    fn ssl_protocols(&self, words: &Words, method: &str, overload: &Overload) -> Option<i32> {
+        if overload.takes.get(2) != Some(&"System.Security.Authentication.SslProtocols")
+            || self.values.len() != 4
+        {
+            return None;
+        }
+        let mut parameter_names = [
+            "targetHost",
+            "clientCertificates",
+            "enabledSslProtocols",
+            "checkCertificateRevocation",
+        ];
+        if method.starts_with("AuthenticateAsServer") {
+            parameter_names[0] = "serverCertificate";
+            parameter_names[1] = "clientCertificateRequired";
+        }
+        let mut named = self.named.iter().peekable();
+        let mut bound = [None; 4];
+        let mut in_order = true;
+        for (index, value) in self.values.iter().enumerate() {
+            let position = if let Some((_, name)) = named.next_if(|(at, _)| *at == index) {
+                let position = parameter_names
+                    .iter()
+                    .position(|name_at| *name_at == words.text(*name))?;
+                in_order &= position == index;
+                position
+            } else if in_order {
+                index
+            } else {
+                return None;
+            };
+            if bound[position].replace(value).is_some() {
+                return None;
+            }
+        }
+        let value = bound[2].filter(|value| value.constant_number)?;
+        i32::try_from(value.number?).ok()
+    }
 }
 
 #[derive(Default)]
@@ -3289,6 +3334,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// `RSA one = RSA.Create(), two;`, `var (a, b) = …`, `RSA Make() {…}`.
     fn declaration(&mut self) -> bool {
+        let is_const = self.at > 0 && self.code.is_word(self.at - 1, CONST);
         while matches!(
             self.what(),
             What::Name(REF | READONLY | SCOPED | STATIC | ASYNC)
@@ -3372,6 +3418,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         is_type: false,
                         space: None,
                         local: None,
+                        constant_number: is_const && value.constant_number,
                         of,
                         ..value
                     };
@@ -3605,6 +3652,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         Value {
             bits: number.map_or(bits, |number| number as i32),
             number,
+            constant_number: left.constant_number && right.constant_number,
             from,
             ..Value::of(match sign {
                 b'|' | b'&' | b'^' => of,
@@ -3639,6 +3687,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let Some(slot) = &left.slot else { return };
         let mut value = right.clone();
+        value.constant_number &= sign == b'=';
         if sign == ADDS {
             (value.bits, value.number) = (left.bits | right.bits, None);
         }
@@ -3810,13 +3859,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// A value and all that is asked of it.
     fn operand(&mut self, wanted: Option<&Type>) -> Value {
         let mut is_less = false;
+        let mut is_complement = false;
         let mut negated = false;
         let (mut waits, mut is_out, mut is_lent) = (false, false, false);
         loop {
             match self.what() {
                 What::Sign(b'-') => is_less = !is_less,
+                What::Sign(b'~') => is_complement = !is_complement,
                 What::Sign(b'!') => negated = !negated,
-                What::Sign(b'~' | b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
+                What::Sign(b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
                 What::Name(AWAIT) if !matches!(self.ahead(1), What::Sign(b'=' | b';' | b')')) => {
                     waits = true;
                 }
@@ -3877,6 +3928,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         if is_less {
             value.number = value.number.and_then(i64::checked_neg);
+        }
+        if is_complement {
+            value.number = value.number.map(|number| !number);
+            value.bits = value.number.map_or(0, |number| number as i32);
         }
         if negated {
             value.number = if value.is_choice && value.of.is == Is::Outside(BOOL) {
@@ -5576,6 +5631,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 break;
             }
         }
+        let resolved = best.is_some();
         let Some((at, overload)) = best.or(any) else {
             if let Some(library) = libraries::catalog(&API.types[of].path) {
                 if let Some(reader) = &mut self.reader {
@@ -5622,6 +5678,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             arguments: (!given.method_group).then_some(count),
             ends_with_choice: overload.takes.last() == Some(&"bool"),
             takes_value_type: overload.has_value,
+            protocol_argument: None,
             library_options_known,
         };
         if let Some(reader) = &mut self.reader {
@@ -5666,6 +5723,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 .filter(|value| !value.is_choice)
                 .and_then(|value| value.number);
             let work = password_work(&member, iterations, None);
+            if super::is_tls_protocol_setting(&member) || super::is_tls_authentication(&member) {
+                let mut place = reader.place.clone();
+                place.symbol = format!("{}.{name}", of.name);
+                let flags = if super::is_tls_protocol_setting(&member) {
+                    last.filter(|value| value.constant_number).and(number)
+                } else if resolved && count < 4 {
+                    Some(0)
+                } else if resolved {
+                    given.ssl_protocols(self.all.words, name, overload)
+                } else {
+                    None
+                };
+                super::tls_protocols(reader.into, place, flags);
+            }
             reader.member(
                 &member,
                 number,

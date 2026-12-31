@@ -54,7 +54,7 @@ conditions. All conditions on a line must match for that rule to break.
 | `min_level` | The recorded classical security level is lower than this many bits. |
 | `at_least_level` | The recorded classical security level reaches the lower bound of the transition table. A lower or missing level leaves that transition unknown. |
 | `mode`, `curve` | The recorded mode or curve has this name, for example `cbc` or `P-256`. |
-| `protocol_version` | TLS names or allows this SSL, TLS or DTLS version, for example `TLS 1.0`. |
+| `protocol_version` | The occurrence explicitly allows this SSL, TLS or DTLS version, for example `TLS 1.0`. |
 | `tls_classical_groups` | Set to `true` to match an explicit TLS group list in which every choice is identified as classical and in scope. |
 | `use` | The occurrence has this use: `signature`, `key-exchange`, `hash`, `cipher` or `password`. Use `sign` or `encrypt` when the direction matters. |
 | `evidence` | The evidence is `own-call`, `dependency-call`, `source`, `config`, `linked`, `certificate` or `library-name`. |
@@ -88,12 +88,50 @@ when several places share the asset. An algorithm name outside the catalog leave
 algorithm rules open unless the spelling has an unambiguous mapping. A bare
 password-encryption scheme may also leave its constituent algorithms open.
 
-A complete TLS version list answers for the place that names it. A minimum
-excludes lower versions and a maximum excludes higher versions. Each endpoint is
-allowed. Two bounds allow the range between them. A single bound leaves the
-unbounded side open. Defaults, partial lists and combined version summaries from
-older scans leave unspecified support open. Places omitted by the occurrence
-limit and absent coverage are reported alongside the gate.
+A TLS version rule judges each setting the scanner finds. The answer describes
+the setting before the library, runtime policy, and listener selection determine
+what a server can negotiate. Each version at that setting has one of three answers.
+
+- **Allowed** when the setting names it in a list, forces it, or includes it
+  in a range. A readable minimum and maximum allow every version between them.
+  A single bound allows its endpoint. Both `MinProtocol = TLSv1` and `MaxProtocol = TLSv1` break a rule
+  against TLS 1.0.
+- **Excluded** when it is outside a complete list, removed from a list, below
+  a minimum, or above a maximum. Only an exclusion gives a kept result.
+- **Open** when the setting establishes neither answer. A single bound leaves
+  its unbounded side open. Unreadable or contradictory bounds leave versions open
+  except where the setting explicitly allows them.
+
+Bounds can be paired when the reader can establish that they belong to the
+same object on the same path, or to the same configuration section. If
+different settings share a report location, explicit allowances survive and
+the other versions stay open. Defaults and aggregate version summaries from
+older scans also leave unspecified versions open. If the report limits how many
+locations it prints, it keeps an example of each allowed version and reports
+omitted locations and absent coverage alongside the gate.
+
+Python's version-specific `ssl` protocol arguments and OpenSSL's version-specific
+TLS methods select a single version. A complete array passed to Java's
+`setEnabledProtocols` or `SSLParameters.setProtocols` gives the whole list.
+In Apache, `SSLProtocol` and `SSLProxyProtocol` start with an empty list. A bare
+name replaces it. A `+` adds a version and a `-` removes one. Positive `all` adds
+the library's set, so versions it might contain stay open. Apache settings
+can replace earlier settings for the same configuration. nginx accumulates
+protocol lists of the same kind within a block.
+A .NET setter or `SslStream` authentication overload with a known protocol mask
+gives the whole list. A zero mask leaves the choice to the operating system.
+[Python ssl](https://docs.python.org/3.11/library/ssl.html#ssl.PROTOCOL_TLSv1),
+[CPython context wrappers](https://github.com/python/cpython/blob/v3.11.11/Lib/ssl.py#L728-L780),
+[OpenSSL methods](https://docs.openssl.org/3.5/man3/SSL_CTX_new/),
+[Version-specific SSL and DTLS methods](https://docs.openssl.org/1.0.2/man3/SSL_CTX_new/),
+[Java SSLSocket](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLSocket.html#setEnabledProtocols(java.lang.String%5B%5D)),
+[Java SSLParameters](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLParameters.html#setProtocols(java.lang.String%5B%5D)),
+[Apache directive](https://httpd.apache.org/docs/2.4/mod/mod_ssl.html#sslprotocol),
+[Apache parser](https://github.com/apache/httpd/blob/2.4.66/modules/ssl/ssl_engine_config.c#L1346-L1418),
+[nginx TLS directives](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_protocols),
+[HAProxy option parser](https://github.com/haproxy/haproxy/blob/v3.0.0/src/cfgparse-ssl.c#L920-L975),
+[.NET protocol flags](https://learn.microsoft.com/en-us/dotnet/api/system.security.authentication.sslprotocols),
+[`SslStream` protocol overloads](https://learn.microsoft.com/en-us/dotnet/api/system.net.security.sslstream).
 
 Certificate evidence identifies the digest, while a signing or encryption
 rule needs the operation attributable to one place.

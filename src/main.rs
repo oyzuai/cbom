@@ -80,7 +80,7 @@ check --show NAME prints a built-in set in rules-file format.
 --as-of sets the evaluation date. Use YYYY-MM-DD or today (UTC). Without
 it the rules use a fixed baseline. Exit 3 means a rule was broken.
 --strict also exits 4 for unknown answers on rules in force or unread parts.
-With rules, --format json writes the rules report.
+With rules, --format json writes the rules report unless --baseline is given.
 For a plain scan, --format json writes at most 16 KiB. If next is a number,
 repeat the same scan with --json-offset NUMBER to read the next records.
 
@@ -289,9 +289,6 @@ fn options() -> Result<Option<Options>, String> {
     }
     if options.baseline.is_some() && matches!(options.format, Some(Format::Csv | Format::Html)) {
         return Err("CSV and HTML need a scan without --baseline".into());
-    }
-    if options.rules.is_some() && options.baseline.is_some() {
-        return Err("--rules and --baseline select different reports".to_owned());
     }
     if options.strict && options.rules.is_none() {
         return Err("--strict requires --rules".to_owned());
@@ -527,10 +524,16 @@ fn run(options: &Options) -> Result<u8, String> {
         Err(error) => return Err(error),
     };
     let status = checked.as_ref().map_or(0, |report| report.status());
-    if let Some(report) = checked.as_ref().filter(|_| format != Format::Json) {
+    if let Some(report) = checked
+        .as_ref()
+        .filter(|_| format != Format::Json || baseline.is_some())
+    {
         eprint!("{}", report.text());
     }
-    if options.rules.is_some() && !matches!(format, Format::Text | Format::Json) {
+    if options.baseline.is_none()
+        && options.rules.is_some()
+        && !matches!(format, Format::Text | Format::Json)
+    {
         for scan in &scanned {
             summary(&scan.name, &scan.answer);
         }
@@ -568,13 +571,12 @@ fn run(options: &Options) -> Result<u8, String> {
         (Format::Sarif | Format::Reports, _) => {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
             let paths = artifacts.iter().zip(paths).collect::<Vec<_>>();
-            let mut document = if let Some(error) = gate_error.as_deref() {
-                sarif::log_with_gate_error(&paths, error)
-            } else if checked.is_some() {
-                sarif::log_with_report(&paths, checked.as_mut())
-            } else {
-                sarif::log_with_baseline(&paths, report.as_ref())
-            };
+            let mut document = sarif::log_with_reports(
+                &paths,
+                report.as_ref(),
+                checked.as_mut(),
+                gate_error.as_deref(),
+            );
             if let Some(report) = &checked {
                 document["properties"]["oyzu-cbom:rules"] =
                     serde_json::to_value(report).map_err(|error| error.to_string())?;
