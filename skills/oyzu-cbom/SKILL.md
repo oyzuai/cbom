@@ -62,7 +62,10 @@ For MD5, filter for the exact name MD5 in parsed records. Cite location,
 line, caller and evidence where present. Distinguish a call in the project's
 code from a configured choice, a dependency, a certificate or a linked
 library. A name alone does not prove execution or describe the purpose.
-Read only the corresponding user-authorized source to clarify context.
+A Python call with `"usedforsecurity": false` carries the author's explicit
+declaration. It does not prove the actual purpose or exempt the call from
+policy. A missing or null value makes no claim either way. Read only the
+corresponding user-authorized source to clarify context.
 In CycloneDX look at cryptographic assets, evidence occurrences and
 `oyzu-cbom:` properties, including coverage on each input component.
 
