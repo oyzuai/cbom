@@ -31,17 +31,34 @@ def libraries(target):
     """What cargo builds into the program for this target, and what each of them uses."""
     about = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", target))
     packages = {of["id"]: of for of in about["packages"]}
-    uses = {
-        node["id"]: [to["pkg"] for to in node["deps"] if any(kind["kind"] is None for kind in to["dep_kinds"])]
-        for node in about["resolve"]["nodes"]
-    }
-    found, waiting = {}, [about["resolve"]["root"]]
-    while waiting:
-        this = waiting.pop()
-        if this not in found:
-            found[this] = uses[this]
-            waiting += uses[this]
-    return about["resolve"]["root"], packages, found
+    root = about["resolve"]["root"]
+    labels = {f"{of['name']} v{of['version']}": of["id"] for of in packages.values()}
+    if len(labels) != len(packages):
+        raise ValueError("Multiple sources for the same Cargo name and version")
+
+    # Metadata can include features the target never builds. Take both the
+    # packages and their edges from the same normal tree as the notices.
+    tree = output("cargo", "tree", "--locked", "-e", "normal", "--target", target, "--prefix", "depth", "-f", " {p}")
+    rows = tree.splitlines()
+    app = packages[root]
+    if len(rows) < 2 or rows[0] != f"0 {app['name']} v{app['version']} ({HERE})":
+        raise ValueError(f"Unexpected Cargo tree root for {target}")
+
+    path = [root]
+    found = {root: set()}
+    for row in rows[1:]:
+        depth, _, label = row.partition(" ")
+        level = int(depth) if depth.isdecimal() else 0
+        repeated = label.endswith(" (*)")
+        child = labels.get(label.removesuffix(" (*)").removesuffix(" (proc-macro)"))
+        if not 1 <= level <= len(path) or not child or child == root or (repeated and child not in found):
+            raise ValueError(f"Unexpected Cargo tree entry for {target}: {row}")
+        del path[level:]
+        found[path[-1]].add(child)
+        if not repeated:  # Cargo already printed the subtree for a row marked (*).
+            found.setdefault(child, set())
+            path.append(child)
+    return root, packages, found
 
 
 def sbom(archive, digest, target, date):
