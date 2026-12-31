@@ -13,7 +13,7 @@ fn scan_json_bounds_escaped_paths_and_preserves_unread_reasons() {
     fs::write(root.join("bad\u{202e}.jar"), b"PK\x03\x04").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
         .args(["scan", "--format", "json"])
-        .arg(root)
+        .arg(&root)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -24,6 +24,7 @@ fn scan_json_bounds_escaped_paths_and_preserves_unread_reasons() {
     let rows = value["records"].as_array().unwrap();
     assert!(rows.iter().any(|r| r["shortened"] == true));
     assert!(rows.iter().any(|r| r["unread"].is_string()));
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -57,6 +58,7 @@ fn validate_cyclonedx_bounds_work_and_diagnostics() {
     assert!(run().contains("error limit"));
     std::fs::write(&path, format!("{}0{}", "[".repeat(60), "]".repeat(60))).unwrap();
     assert!(run().contains("depth limit"));
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -13290,20 +13292,7 @@ fn packed_lists_at_full_size() {
 fn packed_lists(full: bool) {
     let count = |small, large| if full { large } else { small };
     let markers = count(1 << 14, 1 << 20);
-    // Many files in the same place, and one name for all of them.
-    let zeros = vec![b' '; count(64 << 10, 4 << 20)];
-    let entries = |count: usize, about: &str| {
-        let entries = (0..count).map(|at| format!(r#""{at}.txt":{about}"#));
-        entries.collect::<Vec<_>>().join(",")
-    };
-    let same = entries(
-        count(10_000, 100_000),
-        &format!(r#"{{"size":{},"offset":"0"}}"#, zeros.len()),
-    );
-    let long = "a".repeat(count(64 << 10, 8 << 20));
-    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(markers), "{");
-    let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
-    let files = vec![file; count(20_000, 200_000)].join(",");
+    let size = count(64 << 10, 4 << 20);
     let name = format!("/$bunfs/root/{}.js", "a".repeat(4000));
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
@@ -13320,11 +13309,11 @@ fn packed_lists(full: bool) {
         shared.extend(u32::try_from(number).unwrap().to_le_bytes());
     }
     shared.extend(b"\n---- Bun! ----\n");
-    let names = node(0, b"", "a", b"a()", b"");
+    drop(data);
     let code = if full {
         "a();".repeat(markers)
     } else {
-        format!("a();{}", " ".repeat(zeros.len() - 4))
+        format!("a();{}", " ".repeat(size - 4))
     };
     let same_code = format!(r#"{{"File":{{"n":"a.js","o":[0,{}]}}}}"#, code.len());
     // Bytes that need to be turned into text first, again and again.
@@ -13350,57 +13339,90 @@ fn packed_lists(full: bool) {
     }
     let answer = scan("app", &shared, Limits::default());
     assert!(unread(&answer).contains("same bytes"), "{answer}");
+    // Build one program at a time. The full-size lists used to stay in
+    // memory together until the first run, along with their input strings.
+    let check = |program: Vec<u8>| {
+        is_cheap("app", &program);
+    };
+    check(shared);
     // Values that are small as text and large once they are read.
-    let small = vec![r#"{"":0}"#; count(250_000, 2_000_000)].join(",");
-    let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
-    let empty = [&empty[8..], &empty[..8]].concat();
+    let mut small = r#"{"":0},"#.repeat(count(250_000, 2_000_000));
+    small.pop();
+    check(asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""));
+    check(deno(&NO_MODULES, &format!("[{small}]"), b""));
+    drop(small);
+    check(deno(
+        &NO_MODULES,
+        &format!(
+            "[{}]",
+            vec![same_code.as_str(); count(10_000, 100_000)].join(",")
+        ),
+        code.as_bytes(),
+    ));
+    let long = "a".repeat(count(64 << 10, 8 << 20));
+    check(bun(&[(&format!("/$bunfs/{long}"), b"", 0)]));
+    let empty = [&1_u64.to_le_bytes()[..], b"a", &0_u64.to_le_bytes()].concat();
     let copies = count(375_000, 3_000_000);
-    let many = [&(copies as u64).to_le_bytes()[..], &empty.repeat(copies)].concat();
-    for program in [
-        asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
-        deno(&NO_MODULES, &format!("[{small}]"), b""),
-        deno(
-            &NO_MODULES,
-            &format!(
-                "[{}]",
-                vec![same_code.as_str(); count(10_000, 100_000)].join(",")
-            ),
-            code.as_bytes(),
+    let mut many = Vec::with_capacity(8 + empty.len() * copies);
+    many.extend((copies as u64).to_le_bytes());
+    for _ in 0..copies {
+        many.extend_from_slice(&empty);
+    }
+    check(node(8, b"", "a.js", b"a()", &many));
+    drop(many);
+    // Write directly into the list instead of allocating a string per entry.
+    let entries = |count: usize, about: &str| {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for at in 0..count {
+            write!(text, r#""{at}.txt":{about},"#).unwrap();
+        }
+        text.pop();
+        text
+    };
+    let same = entries(
+        count(10_000, 100_000),
+        &format!(r#"{{"size":{size},"offset":"0"}}"#),
+    );
+    check(asar(
+        &format!(r#"{{"files":{{{same}}}}}"#),
+        &vec![b' '; size],
+    ));
+    check(asar(
+        &format!(
+            r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
+            entries(count(20_000, 200_000), "{}")
         ),
-        bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
-        node(8, b"", "a.js", b"a()", &many),
-        asar(&format!(r#"{{"files":{{{same}}}}}"#), &zeros),
-        asar(
-            &format!(
-                r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
-                entries(count(20_000, 200_000), "{}")
-            ),
-            b"",
+        b"",
+    ));
+    check(asar(
+        &format!("{}{}", "{\"files\":{\"a\":".repeat(markers), "{"),
+        b"",
+    ));
+    check(asar(
+        &format!(
+            r#"{{"files":{{{}}}}}"#,
+            entries(count(200_000, 1_500_000), "{}")
         ),
-        asar(&deep, b""),
-        asar(
-            &format!(
-                r#"{{"files":{{{}}}}}"#,
-                entries(count(200_000, 1_500_000), "{}")
-            ),
-            b"",
-        ),
-        deno(
-            &NO_MODULES,
-            &format!(r#"[{{"Dir":{{"n":"{long}","e":[{files}]}}}}]"#),
-            b"",
-        ),
-        shared,
-        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(markers)].concat(),
+        b"",
+    ));
+    let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
+    let files = vec![file; count(20_000, 200_000)].join(",");
+    check(deno(
+        &NO_MODULES,
+        &format!(r#"[{{"Dir":{{"n":"{long}","e":[{files}]}}}}]"#),
+        b"",
+    ));
+    check([&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(markers)].concat());
+    check(
         [
             &b"\x7fELF"[..],
             &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(markers),
         ]
         .concat(),
-        [&names[..], &names[55..].repeat(markers)].concat(),
-    ] {
-        is_cheap("app", &program);
-    }
+    );
+    let names = node(0, b"", "a", b"a()", b"");
+    check([&names[..], &names[55..].repeat(markers)].concat());
 }
 
 /// A part of a module or a component: what it is, its length and what is in it.
