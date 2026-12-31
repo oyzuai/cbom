@@ -3777,6 +3777,9 @@
       {"name": "ML-DSA-87", "kind": "signature"}
     ],
     "newer-rs": [
+      {"name": "ML-KEM-512", "kind": "key exchange"},
+      {"name": "Dilithium3", "kind": "signature"},
+      {"name": "SPHINCS+-SHA2-128f-simple", "kind": "signature"},
       {"name": "ML-DSA-65", "kind": "signature"},
       {"name": "SLH-DSA-SHAKE-128f", "kind": "signature"},
       {"name": "ML-KEM-768", "kind": "key exchange"},
@@ -6414,7 +6417,7 @@
     {
       "artifact": "newer.rs",
       "stack": "Newer algorithms in Rust",
-      "shape": "RustCrypto, pqcrypto and oqs paths",
+      "shape": "RustCrypto, pqcrypto crates and re-exports, oqs paths",
       "planted": [
         "newer-rs"
       ],
