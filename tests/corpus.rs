@@ -2454,6 +2454,8 @@ the lists under the table say what is known to go wrong.
          \x20 countersigners and RFC 3161 message imprints and signers. It follows up to\n\
          \x20 four levels and 32 nested values. Neither trust nor signing times are verified.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
+         - Cabinet CFDATA checksums cover stored block data and reserved bytes.\n\
+         \x20 Zero means no checksum. A mismatch leaves readable files in the report.\n\
          - Damaged 7z folders leave independent folders readable. CRC checks cover\n\
          \x20 completed decoded files and folders with listed sums. Packed stream and\n\
          \x20 archive header CRCs are not checked.\n\

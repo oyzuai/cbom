@@ -1010,6 +1010,36 @@ fn a_wrong_cabinet_checksum_does_not_hide_the_files() {
 }
 
 #[test]
+fn a_cabinet_reports_a_wrong_checksum_even_if_the_block_cannot_be_decoded() {
+    // The first file fills a block. The next MSZIP block lacks its CK marker.
+    let mut plain = CERTIFICATE.to_vec();
+    plain.resize(32 << 10, b' ');
+    let first = [b"CK", &deflated(&plain)[..]].concat();
+    let mut cab = cabinet(
+        1,
+        &[(&first, plain.len()), (b"NO", 5)],
+        "cert.pem",
+        [&[], &[]],
+    );
+    let entry = u32::from_le_bytes(cab[16..20].try_into().unwrap()) as usize;
+    cab[entry..entry + 4].copy_from_slice(&(plain.len() as u32).to_le_bytes());
+    let second = cab.len() - 10;
+    let correct = 0x0005_0002_u32 ^ 0x4e4f;
+    for sum in [0, correct, correct ^ 1] {
+        cab[second..second + 4].copy_from_slice(&sum.to_le_bytes());
+        let answer = scan("two.cab", &cab);
+        let parts = unread(&answer);
+        assert!(parts.contains("damaged"), "{answer}");
+        assert_eq!(
+            parts.contains("(folder 1, block 2): has a wrong checksum"),
+            sum == correct ^ 1,
+            "{answer}"
+        );
+        is_shown("two.cab", &cab, "cert.pem");
+    }
+}
+
+#[test]
 fn cabinet_checksums_include_reserved_bytes_and_a_short_last_word() {
     let mut cab = cabinet(0, &[(b"hello", 5)], "a.txt", [&[], b"AB"]);
     let start = cab.len() - 15;
