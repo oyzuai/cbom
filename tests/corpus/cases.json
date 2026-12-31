@@ -3892,6 +3892,74 @@
         "name": "PBKDF2",
         "kind": "password"
       }
+    ],
+    "dart-source": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      },
+      {
+        "name": "MD4",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "swift-source": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      }
     ]
   },
   "cases": [
@@ -7674,6 +7742,26 @@
         "RIPEMD-160": "The names of the packages were taken out",
         "X25519": "The names of the packages were taken out"
       }
+    },
+    {
+      "artifact": "dart-source.tar.gz",
+      "stack": "Dart",
+      "shape": "Checkout of source",
+      "planted": [
+        "dart-source"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "swift-source.tar.gz",
+      "stack": "Swift",
+      "shape": "Checkout of source",
+      "planted": [
+        "swift-source"
+      ],
+      "coverage": "covered",
+      "source": true
     },
     {
       "artifact": "android-connects.zip",

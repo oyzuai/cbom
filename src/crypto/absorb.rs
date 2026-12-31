@@ -186,6 +186,9 @@ impl Cryptography {
             short_coverage_paths: _,
             unread_paths,
             go,
+            // These are only read in a checkout.
+            dart: _,
+            swift: _,
             dotnet,
             sidecars,
             shared,

@@ -2302,6 +2302,8 @@ the lists under the table say what is known to go wrong.
          \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
          \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\
          \x20 Python function hands on with `**options`.\n\
+         - How an app in Swift checks servers is told from its Swift files. What C, C++ or\n\
+         \x20 Objective-C in the same checkout sets for that is not read yet.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
