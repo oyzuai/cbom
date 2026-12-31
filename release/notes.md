@@ -1,54 +1,72 @@
-<!-- 0.2.0 -->
-The second release reads more kinds of software, tells you more about what it finds, and
-gives you an answer that you can read in the terminal.
+<!-- 0.3.0 -->
+You can now compare two builds, check the result against your own rules and
+share a report that opens offline in a browser.
 
-### Read the answer right away
+### What changed between builds?
 
-`oyzu-cbom scan ARTIFACT` in a terminal now shows a short report: what was read, checks of
-certificates that are turned off, and the algorithms, protocols, certificates and keys, with
-the old and weak ones first. `--format text` gives you the same report anywhere.
+Scan both builds with the same version of oyzu-cbom. Keep the first bill
+as a baseline and compare each new build against it.
 
-### It reads more
+```sh
+oyzu-cbom scan --output old.cdx.json app-1.2.jar
+oyzu-cbom scan --baseline old.cdx.json --format text app-1.3.jar
+```
 
-- Erlang and Elixir: compiled modules, Hex packages and OTP applications.
-- Browser and editor extensions for Chrome, Firefox and VS Code, with their signatures.
-- AWS Lambda functions and layers.
-- Many more libraries in Java and Kotlin, for passwords, tokens and SSH among others.
-- Programs and source in C and C++ that use NSS, Botan, Crypto++, LibTomCrypt, libssh, GSS-API
-  or PKCS #11.
-- Go code that hands a hash on to its own functions.
-- Certificate checks that are turned off in C, C++ and Rust, and in Apache's settings.
+Already have both bills? Use `oyzu-cbom diff old.cdx.json new.cdx.json`.
+The [comparison](https://github.com/oyzuai/cbom/blob/v0.3.0/docs/output.md#comparing-scans)
+distinguishes new findings from new uses of a known algorithm. If part of the
+new build couldn't be read, check the warnings before assuming a call is gone.
 
-### It tells you more
+### Decide what fails a build
 
-- **Security levels.** Each algorithm has its strength in bits and its NIST quantum level,
-  where one is published, and its object identifier.
-- **Chrome's plan for March 2027.** It marks the certificates that
-  [Chrome's plan for P-256](https://github.com/oyzuai/cbom/blob/v0.2.0/docs/chrome-p256.md)
-  can affect.
-- **Libraries.** The CBOM names the cryptography libraries it recognizes, with their versions
-  if they are known, and which algorithms come from them.
-- **Passwords.** How much work goes into stretching them, such as the rounds of PBKDF2 or the
-  memory of Argon2.
-- **Random numbers.** Which generators are used to make secrets.
-- **Keys.** Each key has an identity of its own, so you can follow it from place to place and
-  see which certificate belongs to it.
+```sh
+oyzu-cbom scan --format reports --output reports --rules broken-today ./server
+```
 
-### Container images
+Give this command a new folder name. It writes CycloneDX and SARIF there
+even when a rule fails (exit 3). A plain scan still only reports findings.
+You can also run `check` on a saved bill. Choose
+[the built-in rules or your own](https://github.com/oyzuai/cbom/blob/v0.3.0/docs/rules.md).
+For the `nist-ir-8547` transition rules, use `--as-of YYYY-MM-DD` or
+`--as-of today` (UTC) to override the fixed evaluation date.
 
-Layers are read at the same time. With `--kept FOLDER`, layers that were read before are
-reused the next time. Share that folder only with people and jobs whose results you trust.
+### More ways to use a bill
 
-### Before you update
+- Open a [filterable HTML report](https://github.com/oyzuai/cbom/blob/v0.3.0/docs/output.md#sharing-a-report-offline),
+  export CSV or Markdown, or read a small page at a time with `scan --format json`.
+- Write CycloneDX 1.6 with `--spec-version 1.6`. The default remains 1.7.
+  Use `validate` to check either version against its bundled JSON schema,
+  or `merge` to combine software and cryptography bills offline.
+- Compare a checkout in pre-commit or retain both reports in
+  [GitLab CI](https://github.com/oyzuai/cbom/blob/v0.3.0/docs/integrations.md).
+  The GitHub action also accepts `rules` and `as-of`.
 
-- In a terminal, the default is now the short report. Output that goes to a file or a pipe is
-  still CycloneDX, so scripts and pipelines keep working. For the document in a terminal, add
-  `--format cyclonedx`.
-- Keys have new names (`bom-ref`) in the CBOM, and their findings have new fingerprints in
-  SARIF. Code scanning can show old alerts on keys as closed and open them again as new ones.
-- Paths have forward slashes on Windows too, as everywhere else.
+### What else it reads
 
-It also has robustness fixes, and the same file now always gives the same report.
+- Scala, Groovy and Clojure source and JVM classes, Dart and Swift source,
+  Visual Basic and ASP.NET pages, and selected calls in Zig, Julia and Solidity.
+  A matching Portable PDB can add a source line to a .NET finding.
+- .NET Native AOT and GraalVM programs, Linux kernel modules, more C and C++
+  TLS clients and Rust TLS settings.
+- DNSSEC, Wi-Fi and VPN settings, named cloud TLS policies, OpenPGP public keys,
+  and Authenticode signers and timestamps. Signature metadata doesn't establish trust.
+- Password hashing parameters from more frameworks, and more library versions
+  from lock files. Where available, upstream defaults are listed separately
+  from choices observed in the program.
 
-How it does next to 20 other tools, and where another one is the better choice, is in
-[How oyzu-cbom compares](https://github.com/oyzuai/cbom/blob/v0.2.0/docs/comparison.md).
+### Fewer false positives
+
+When scanning CycloneDX or SPDX inventories, oyzu-cbom now recognizes
+[artifact checksums](https://github.com/oyzuai/cbom/blob/v0.3.0/docs/settings.md)
+so their hash names don't count as application settings.
+
+In native programs that contain SHA-512, a distant BLAKE2b label no longer
+turns shared constants into a BLAKE2b finding.
+
+### Upgrading from 0.2.0
+
+Redirected scans still write CycloneDX 1.7. New evidence can change the
+serial number and the places a bill lists. Paths now distinguish a literal
+directory ending in `!` from an archive boundary. If you keep a baseline,
+[rescan the old build](https://github.com/oyzuai/cbom/blob/v0.3.0/docs/output.md#upgrading-from-020)
+before attributing differences to a code change.
