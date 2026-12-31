@@ -3134,8 +3134,8 @@ fn a_private_key_leaves_other_rows_to_other_readers() {
 #[test]
 fn bind_reads_tsig_key_algorithms_by_number() {
     for (number, algorithm) in [
-        (157, "HMAC-MD5"),
         (161, "HMAC-SHA-1"),
+        (157, "HMAC-MD5"),
         (162, "HMAC-SHA-224"),
         (163, "HMAC-SHA-256"),
         (164, "HMAC-SHA-384"),
@@ -3151,6 +3151,19 @@ fn bind_reads_tsig_key_algorithms_by_number() {
         );
         assert!(
             answer["findings"].to_string().contains("secret-key"),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
+
+        let text = format!("example. IN KEY 512 3 {number} dGVzdA==\n");
+        let answer = scan("Kexample.key", text.as_bytes(), Limits::default());
+        assert_eq!(
+            state(&answer),
+            "covered",
+            "KEY algorithm {number}: {answer}"
+        );
+        assert!(
+            answer["findings"].to_string().contains(algorithm),
             "{answer}"
         );
         assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
