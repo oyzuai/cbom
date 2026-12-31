@@ -5,6 +5,27 @@ Use `--format text` to get it anywhere. Output sent to a pipe, redirected to a f
 or saved with `--output` defaults to CycloneDX 1.7. `--format cyclonedx` and
 `--format sarif` request the full CycloneDX or SARIF 2.1.0 document in a terminal too.
 
+## Upgrading from 0.2.0
+
+Check `oyzu-cbom --version` on your workstation and in CI. Use 0.3.0 for
+the new commands on this page. Scripts that redirect a scan still get
+CycloneDX 1.7. Keep that format for a baseline. Plain `scan --format json`
+returns a short page of findings instead of a bill.
+
+If you have the old build, scan it again with the same scanner you use for
+the new build. Save that bill separately so you can keep the original for
+your records. This keeps newly recognized calls from looking like a change
+to the application. If you only have the old bill, read the
+[comparison warnings](#comparing-scans) before treating a finding as gone.
+
+For tools that process bills, check two changes in particular.
+
+- [Facts at each occurrence](#facts-at-an-occurrence) can change the serial
+  number and which places appear in a long list. Compare findings with
+  `diff` instead of comparing document bytes.
+- [Paths into archives](#paths-into-archives) still use `!/`. A literal
+  directory called `app!` now appears as `app!~/` below the artifact root.
+
 ## Validate a CycloneDX file offline
 
 ```sh

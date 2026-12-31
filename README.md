@@ -52,6 +52,12 @@ release verification, short scan pages, evidence, rules and comparisons.
 
 ## Quick start
 
+The commands below install **v0.2.0**. For the new comparison, rules and report
+commands in **0.3.0**, see [what changed](release/notes.md) and
+[how to update a baseline](docs/output.md#upgrading-from-020).
+To try them from this checkout with Rust 1.99.1, run `cargo build --release --locked`
+and use the program in `target/release/`.
+
 On Linux or macOS, download it and put it on your path:
 
 ```sh
@@ -106,11 +112,26 @@ oyzu-cbom scan --source .                            # only the source
 oyzu-cbom scan --format sarif --output crypto.sarif ./server
 ```
 
+### Compare builds and share a report
+
+With 0.3.0, save a bill for the last build and use it as a baseline for the next one.
+
+```sh
+oyzu-cbom scan --output old.cdx.json app-1.2.jar
+oyzu-cbom scan --baseline old.cdx.json --format text app-1.3.jar
+oyzu-cbom scan --format html --output inventory.html app-1.3.jar
+```
+
+The [comparison](docs/output.md#comparing-scans) shows what appeared, what
+disappeared and what the scanner couldn't compare. Open `inventory.html`
+offline to filter the new build's findings by name, evidence or security level.
+Check file and package names before sharing a report.
+
 ## What it reads
 
 | Kind | Formats |
 | --- | --- |
-| **Compiled code** | Go, Rust, C and C++, Swift and Objective-C, Java and Kotlin, .NET and .NET Framework, WebAssembly, Flutter |
+| **Compiled code** | Go, Rust, C and C++, Swift and Objective-C, Java, Kotlin, Scala, Groovy and Clojure, .NET and .NET Framework, WebAssembly, Flutter, Erlang and Elixir |
 | **Scripts and bundles** | JavaScript and TypeScript, also minified, Electron, Bun and Deno; Python; PHP; Ruby; Perl; Lua; shell; PowerShell; SQL |
 | **Packages** | jar, war, NuGet, npm, wheel, gem, crate, Composer, deb, rpm, apk, Arch, AppImage, Snap, Flatpak, dmg, pkg, msi and other Windows installers |
 | **Apps and images** | Android (apk, aab, aar), iOS (ipa), Mac apps, Docker and OCI images, iso, qcow2, vmdk |
@@ -140,7 +161,8 @@ It runs on Linux, macOS and Windows. Add `artifact: dist/server` to scan what th
 built. The CBOM is written to `cbom.cdx.json`.
 
 By itself oyzu-cbom only reports, so a scan that finds MD5 still exits with 0.
-To fail a build, give it [your own rules or a built-in set](docs/rules.md).
+With the 0.3.0 CLI, check a saved bill against
+[your own rules or a built-in set](docs/rules.md). A broken rule gives exit 3.
 
 ```sh
 oyzu-cbom scan ./server > cbom.json
@@ -177,7 +199,9 @@ is the better choice.
 
 | Page | What is in it |
 | --- | --- |
-| [Reading the output](docs/output.md) | What each word and property in a CBOM means |
+| [Reading the output](docs/output.md) | How to read, validate and merge bills, or export HTML, CSV and Markdown |
+| [Comparing builds](docs/output.md#comparing-scans) | How to set a baseline and interpret changes |
+| [Rules](docs/rules.md) | Which findings fail a build and how to set the evaluation date |
 | [Coverage](COVERAGE.md) | What is found in each kind of artifact, and where the gaps are |
 | [How it compares](docs/comparison.md) | What 21 tools find in the same programs, and which one fits your need |
 | [How it works](docs/design.md) | How artifacts are unpacked and read, and the limits that keep it safe |

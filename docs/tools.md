@@ -19,21 +19,34 @@ steps:
       code-scanning: true
 ```
 
-It needs nothing else: it fetches the one program for the system it runs on and compares
-it with the digest in `action/release.txt`, which is a part of the action itself. If GitHub
-returns 404 before publication, the action logs both versions and tries the release
-pinned in `action/previous.txt` once. Either download must match its own digest. With `program` it
-takes one that is already there. `action/test.sh PROGRAM` runs its script the way GitHub
-does.
+The action downloads the program for the runner and checks its digest
+against `action/release.txt` in the action itself. To use a local executable
+instead, set `program` to its path.
 
-Set `rules: broken-today`, `rules: nist-ir-8547`, or give the action the path to
-[a rules file](rules.md). Set `as-of` to an ISO date or `today` to select
-the evaluation date. Without `as-of`, the built-in `nist-ir-8547` uses
-its fixed baseline and the rows for 2036 never fail the build.
-It uploads the CBOM and SARIF as workflow artifacts, uploads SARIF to code scanning
-when requested, then returns the rules exit code. Use an action release that supports
-the `rules` input or supply a program built with this feature.
-A supplied program must also support `--as-of` when that input is set.
+Starting with 0.3.0, if GitHub returns 404 for both the download and its
+release page, the action logs both versions and tries the previous release
+once. It checks that download against `action/previous.txt`. A missing file
+on a published release, a failed publication check or a digest mismatch stops
+the action.
+
+### Check rules in GitHub Actions
+
+The v0.2.0 action predates the `rules` and `as-of` inputs. They require both
+the 0.3.0 action and a compatible CLI. If you use the action from this
+checkout while it still bundles v0.2.0, set `program` to the executable
+built from the same checkout.
+
+Set `rules: broken-today`, `rules: nist-ir-8547`, or give the action the path
+to [a rules file](rules.md). Keep custom rules outside the pull request
+checkout so the change under test can't rewrite its checks.
+
+Set `as-of` to an ISO date or `today` (UTC) to select the evaluation date.
+Without `as-of`, the built-in `nist-ir-8547` uses its fixed baseline and the
+rows for 2036 never fail the build. The action uploads the CBOM and SARIF as
+workflow artifacts, uploads SARIF to code scanning when requested, then
+returns the rules exit code. A broken rule gives exit 3.
+
+### Reading SARIF
 
 What GitHub's code scanning wants of SARIF, and gets:
 

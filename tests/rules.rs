@@ -1852,6 +1852,12 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     let expected = include_str!("made/rules/weak-v0.2.0.cdx.json").replace("\r\n", "\n");
     let old: Value = serde_json::from_str(&expected).unwrap();
     let mut normalized: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    // Check each scanner's version before comparing the rest of the two bills.
+    let previous = &old["metadata"]["tools"]["components"][0]["version"];
+    let current = &mut normalized["metadata"]["tools"]["components"][0]["version"];
+    assert_eq!(previous.as_str(), Some("0.2.0"));
+    assert_eq!(current.as_str(), Some(env!("CARGO_PKG_VERSION")));
+    *current = previous.clone();
     // v0.2.0 did not record occurrence use. Adding it also changes the serial.
     assert_ne!(normalized["serialNumber"], old["serialNumber"]);
     normalized["serialNumber"] = old["serialNumber"].clone();
