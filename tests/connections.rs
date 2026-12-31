@@ -630,6 +630,8 @@ fn cpp_allocated_tls_clients_require_the_right_type_and_operation() {
 
 #[test]
 fn native_client_headers_and_connections() {
+    let cpprest_header = "cpprest/http_client.h";
+    let cpprest_https = r#"web::http::client::http_client client(U("https://example.org"))"#;
     for (header, yes, no) in [
         (
             "QSslSocket",
@@ -657,8 +659,8 @@ fn native_client_headers_and_connections() {
             "beast::tcp_stream stream(ioc)",
         ),
         (
-            "cpprest/http_client.h",
-            r#"web::http::client::http_client client(U("https://example.org"))"#,
+            cpprest_header,
+            cpprest_https,
             r#"web::http::client::http_client client(U("http://example.org"))"#,
         ),
         (
@@ -703,6 +705,10 @@ fn native_client_headers_and_connections() {
         ("mongoose.h", "mg_ws_connect(mgr, endpoint, cb, 0, nullptr)"),
         ("libpq-fe.h", "PQconnectdb(config)"),
         ("QWebSocket", "QWebSocket socket; socket.open(endpoint)"),
+        (
+            cpprest_header,
+            "web::http::client::http_client client(endpoint)",
+        ),
     ] {
         check(
             "client.cpp",
@@ -710,4 +716,20 @@ fn native_client_headers_and_connections() {
             &[(&format!("void f() {{ {call}; }}"), OPEN)],
         );
     }
+
+    let program = format!("#include <{cpprest_header}>\nvoid f() {{\n    {cpprest_https};\n}}\n");
+    let result = walk::bytes(
+        program.as_bytes(),
+        "client.cpp",
+        &mut [&mut Cryptography::new([])],
+        Limits::default(),
+    );
+    let findings = result["findings"]["cryptography"].as_array().unwrap();
+    let tls_lines: Vec<_> = findings
+        .iter()
+        .filter(|finding| finding["name"] == "TLS")
+        .flat_map(|finding| finding["occurrences"].as_array().unwrap())
+        .map(|place| place["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(tls_lines, [3], "{result}");
 }
