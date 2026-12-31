@@ -6,10 +6,15 @@ use crate::{
     crypto::linux_kernel::source_code::{csharp_space, csharp_trim, LineEnds},
     Budget,
 };
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 /// Each token takes many times what the text of a short one does.
-const MAX_TOKENS: usize = 4 << 20;
+pub(super) const MAX_TOKENS: usize = 4 << 20;
 /// Texts with code in them, which have texts with code in them.
 const MAX_INNER: usize = 32;
 const MAX_BRANCHES: usize = 64;
@@ -200,6 +205,17 @@ pub(super) enum What {
 pub(super) struct Token {
     pub what: What,
     pub line: u32,
+    pub guard_depth: u8,
+}
+
+impl Token {
+    pub(super) fn new(what: What, line: u32) -> Self {
+        Self {
+            what,
+            line,
+            guard_depth: 0,
+        }
+    }
 }
 
 // Signs of more than one character.
@@ -260,10 +276,62 @@ const SIGNS: &[(&str, u8)] = &[
 /// Where a part that not every build has starts or ends.
 #[derive(Clone, Copy, PartialEq)]
 enum Mark {
-    /// Each says whether what follows it holds.
-    If(bool),
-    Else(bool),
+    If(Guard),
+    Else(Guard),
     End,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Guard {
+    default: bool,
+    fixed: Option<bool>,
+}
+
+struct Branches {
+    starts: Vec<(usize, Option<bool>)>,
+    chosen: Option<usize>,
+    left: Option<bool>,
+    inherited: u8,
+}
+
+impl Branches {
+    fn next(&mut self, start: usize, guard: Guard) {
+        self.chosen = self.chosen.or(guard.default.then_some(self.starts.len()));
+        let active = match (self.left, guard.fixed) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), fixed) => fixed,
+            _ => None,
+        };
+        self.starts.push((start, active));
+        self.left = match (self.left, guard.fixed) {
+            (Some(false), _) | (_, Some(true)) => Some(false),
+            (left, Some(false)) => left,
+            _ => None,
+        };
+    }
+}
+
+struct Branch {
+    // A build symbol may decide whether the branch is active or another can follow it.
+    active: Option<bool>,
+    remaining: Option<bool>,
+    seen_else: bool,
+}
+
+fn both(left: Option<bool>, right: Option<bool>) -> Option<bool> {
+    match (left, right) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), value) | (value, Some(true)) => value,
+        _ => None,
+    }
+}
+
+fn directive_parts(text: &str) -> (&str, &str) {
+    let text = csharp_trim(text);
+    let end = text
+        .find(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .unwrap_or(text.len());
+    text.split_at(end)
 }
 
 struct Scanner<'a, 'b> {
@@ -274,6 +342,8 @@ struct Scanner<'a, 'b> {
     out: Vec<Token>,
     marks: Vec<(usize, Mark)>,
     words: &'b mut Words,
+    branches: Vec<Branch>,
+    for_kernel: bool,
 }
 
 /// The tokens of a file, and why some of them were left out.
@@ -283,21 +353,19 @@ pub(super) fn tokens(
     budget: &Budget,
 ) -> Result<(Vec<Token>, Option<&'static str>), &'static str> {
     let text = text.trim_start_matches('\u{feff}');
-    let mut scanner = Scanner {
-        text,
-        bytes: text.as_bytes(),
-        at: 0,
-        line: 1,
-        out: Vec::new(),
-        marks: Vec::new(),
-        words,
-    };
+    let mut scanner = Scanner::new(text, 1, words, false);
     scanner.run(None, 0, None)?;
     let Scanner { out, marks, .. } = scanner;
     if marks.is_empty() {
         return Ok((out, None));
     }
     together(&out, &marks, words, budget)
+}
+
+pub(super) fn for_kernel(text: &str, words: &mut Words) -> (Vec<Token>, bool) {
+    let mut scanner = Scanner::new(text.trim_start_matches('\u{feff}'), 1, words, true);
+    let whole = scanner.run(None, 0, None).is_ok() && scanner.conditions_closed();
+    (scanner.out, whole)
 }
 
 /// Read Razor code up to its closing bracket. Literals and comments may contain
@@ -308,17 +376,19 @@ pub(super) fn fenced(
     end: u8,
     words: &mut Words,
     budget: &Budget,
+    for_kernel: bool,
 ) -> Result<(usize, Vec<Token>, Option<&'static str>), &'static str> {
-    let mut scanner = Scanner {
-        text,
-        bytes: text.as_bytes(),
-        at: 0,
-        line,
-        out: Vec::new(),
-        marks: Vec::new(),
-        words,
-    };
-    scanner.run(None, 0, Some((end, budget)))?;
+    let mut scanner = Scanner::new(text, line, words, for_kernel);
+    let read = scanner.run(None, 0, Some((end, budget)));
+    if for_kernel {
+        if read == Err(crate::SPENT) {
+            return Err(crate::SPENT);
+        }
+        let whole = read.is_ok() && scanner.conditions_closed();
+        let end = if whole { scanner.at } else { text.len() };
+        return Ok((end, scanner.out, (!whole).then_some(NOT_WHOLE)));
+    }
+    read?;
     let Scanner { at, out, marks, .. } = scanner;
     let (out, left_out) = if marks.is_empty() {
         (out, None)
@@ -338,33 +408,96 @@ fn together(
 ) -> Result<(Vec<Token>, Option<&'static str>), &'static str> {
     let mut out: Vec<Token> = Vec::with_capacity(all.len());
     // For each `#if` around: where its choices start, and which of them holds.
-    let mut open: Vec<(Vec<usize>, Option<usize>)> = Vec::new();
+    let mut open: Vec<Branches> = Vec::new();
     let mut left_out = None;
     let mut from = 0;
     for (at, mark) in marks {
-        out.extend(&all[from..*at]);
+        let depth = open.len() as u8;
+        let guard_depth = open.last().map_or(0, |branch| {
+            if branch
+                .starts
+                .last()
+                .is_some_and(|&(_, active)| active != Some(true))
+            {
+                depth
+            } else {
+                branch.inherited
+            }
+        });
+        if from != *at {
+            out.extend(all[from..*at].iter().map(|token| Token {
+                guard_depth,
+                ..*token
+            }));
+        }
         from = *at;
         match mark {
             Mark::If(_) if open.len() >= MAX_BRANCHES => return Err(NOT_WHOLE),
-            Mark::If(holds) => open.push((vec![out.len()], holds.then_some(0))),
-            Mark::Else(holds) => {
-                let (starts, chosen) = open.last_mut().ok_or(NOT_WHOLE)?;
-                *chosen = chosen.or(holds.then_some(starts.len()));
-                starts.push(out.len());
+            Mark::If(guard) => {
+                let mut branch = Branches {
+                    starts: Vec::new(),
+                    chosen: None,
+                    left: Some(true),
+                    inherited: guard_depth,
+                };
+                branch.next(out.len(), *guard);
+                open.push(branch);
             }
+            Mark::Else(guard) => open.last_mut().ok_or(NOT_WHOLE)?.next(out.len(), *guard),
             Mark::End => {
-                let (mut starts, chosen) = open.pop().ok_or(NOT_WHOLE)?;
-                let first = starts[0];
+                let Branches {
+                    mut starts,
+                    chosen,
+                    left,
+                    inherited,
+                } = open.pop().ok_or(NOT_WHOLE)?;
+                let first = starts[0].0;
                 budget.spend(out.len() - first).ok_or(crate::SPENT)?;
                 let before = out[..first].last().map(|token| token.what);
-                starts.push(out.len());
-                let parts = || starts.windows(2).map(|ends| ends[0]..ends[1]);
-                if parts().all(|part| part.is_empty() || is_whole(before, &out[part])) {
+                starts.push((out.len(), None));
+                let parts = || {
+                    starts
+                        .windows(2)
+                        .map(|ends| (ends[0].0..ends[1].0, ends[0].1))
+                };
+                if parts().all(|(part, active)| {
+                    active == Some(false) || part.is_empty() || is_whole(before, &out[part])
+                }) {
+                    let mut remove = Vec::new();
+                    if left == Some(false)
+                        && out[first..]
+                            .iter()
+                            .any(|token| token.what == What::Name(GLOBAL))
+                    {
+                        let reachable = parts()
+                            .filter_map(|(part, active)| (active != Some(false)).then_some(part));
+                        budget.spend(2 * (out.len() - first)).ok_or(crate::SPENT)?;
+                        remove = agreed_aliases(&mut out, reachable, depth, inherited);
+                    }
+                    remove.extend(parts().filter_map(|(part, active)| {
+                        (active == Some(false) && !part.is_empty()).then_some(part)
+                    }));
+                    if remove.is_empty() {
+                        continue;
+                    }
+                    remove.sort_unstable_by_key(|part| part.start);
+                    let mut read = first;
+                    let mut written = first;
+                    for part in remove {
+                        out.copy_within(read..part.start, written);
+                        written += part.start - read;
+                        read = part.end;
+                    }
+                    out.copy_within(read.., written);
+                    out.truncate(written + out.len() - read);
                     continue;
                 }
-                let kept = chosen.and_then(|chosen| parts().nth(chosen));
-                let kept = kept.unwrap_or(first..first);
-                let mut others = out[first..kept.start].iter().chain(&out[kept.end..]);
+                let kept = chosen
+                    .and_then(|chosen| parts().nth(chosen))
+                    .map_or(first..first, |(part, _)| part);
+                let mut others = parts()
+                    .filter(|(part, active)| *active != Some(false) && *part != kept)
+                    .flat_map(|(part, _)| &out[part]);
                 if others
                     .any(|token| matches!(token.what, What::Name(word) if words.is_telling(word)))
                 {
@@ -380,6 +513,101 @@ fn together(
     }
     out.extend(&all[from..]);
     Ok((out, left_out))
+}
+
+fn branch_aliases(
+    out: &[Token],
+    part: Range<usize>,
+    depth: u8,
+) -> BTreeMap<Word, Option<Range<usize>>> {
+    let mut aliases = BTreeMap::new();
+    let mut at = part.start;
+    while at + 4 <= part.end {
+        let start = at;
+        at += 1;
+        let prefix = &out[start..part.end];
+        if !matches!(
+            (prefix[0].what, prefix[1].what),
+            (What::Name(GLOBAL), What::Name(USING))
+        ) {
+            continue;
+        }
+        let name = 2 + usize::from(prefix[2].what == What::Name(UNSAFE));
+        let (
+            Some(Token {
+                what: What::Name(alias),
+                ..
+            }),
+            Some(Token {
+                what: What::Sign(b'='),
+                ..
+            }),
+        ) = (prefix.get(name), prefix.get(name + 1))
+        else {
+            continue;
+        };
+        let Some(end) = prefix[name + 2..]
+            .iter()
+            .position(|token| token.what == What::Sign(b';'))
+        else {
+            break;
+        };
+        at = start + name + 3 + end;
+        let certain = out[start..at]
+            .iter()
+            .all(|token| token.guard_depth == depth);
+        aliases
+            .entry(*alias)
+            .and_modify(|entry| *entry = None)
+            .or_insert(certain.then_some(start..at));
+    }
+    aliases
+}
+
+fn agreed_aliases(
+    out: &mut [Token],
+    mut parts: impl Iterator<Item = Range<usize>> + Clone,
+    depth: u8,
+    inherited: u8,
+) -> Vec<Range<usize>> {
+    let Some(first) = parts.next() else {
+        return Vec::new();
+    };
+    let mut agreed = branch_aliases(out, first, depth);
+    agreed.retain(|_, range| range.is_some());
+    for part in parts.clone() {
+        if agreed.is_empty() {
+            return Vec::new();
+        }
+        let aliases = branch_aliases(out, part, depth);
+        agreed.retain(|alias, range| {
+            let (Some(range), Some(other)) =
+                (range.as_ref(), aliases.get(alias).and_then(Option::as_ref))
+            else {
+                return false;
+            };
+            out[range.clone()]
+                .iter()
+                .map(|token| token.what)
+                .eq(out[other.clone()].iter().map(|token| token.what))
+        });
+    }
+    for range in agreed.values().flatten() {
+        for token in &mut out[range.clone()] {
+            token.guard_depth = inherited;
+        }
+    }
+    let mut remove = Vec::new();
+    if !agreed.is_empty() {
+        for part in parts {
+            for (alias, range) in branch_aliases(out, part, depth) {
+                if agreed.contains_key(&alias) {
+                    remove.extend(range);
+                }
+            }
+        }
+    }
+    remove
 }
 
 /// Whether this holds for a program that is built for a current .NET, without
@@ -430,7 +658,43 @@ fn is_whole(before: Option<What>, part: &[Token]) -> bool {
         }
 }
 
-impl<'a> Scanner<'a, '_> {
+impl<'a, 'b> Scanner<'a, 'b> {
+    fn new(text: &'a str, line: u32, words: &'b mut Words, for_kernel: bool) -> Self {
+        Self {
+            text,
+            bytes: text.as_bytes(),
+            at: 0,
+            line,
+            out: Vec::new(),
+            marks: Vec::new(),
+            words,
+            branches: Vec::new(),
+            for_kernel,
+        }
+    }
+
+    fn conditions_closed(&self) -> bool {
+        self.branches.is_empty()
+    }
+
+    fn check_text_boundary(&self, start: usize) -> Result<(), &'static str> {
+        if self.for_kernel
+            && self
+                .branches
+                .last()
+                .is_some_and(|branch| branch.active.is_none())
+            && self.text[start..self.at].lines().skip(1).any(|line| {
+                line.trim_start().strip_prefix('#').is_some_and(|rest| {
+                    let (word, _) = directive_parts(rest);
+                    matches!(word, "elif" | "else" | "endif")
+                })
+            })
+        {
+            return Err(NOT_WHOLE);
+        }
+        Ok(())
+    }
+
     fn rest(&self) -> &'a [u8] {
         &self.bytes[self.at.min(self.bytes.len())..]
     }
@@ -443,7 +707,7 @@ impl<'a> Scanner<'a, '_> {
         if self.out.len() >= MAX_TOKENS {
             return Err(TOO_MUCH);
         }
-        self.out.push(Token { what, line });
+        self.out.push(Token::new(what, line));
         Ok(())
     }
 
@@ -495,8 +759,10 @@ impl<'a> Scanner<'a, '_> {
                     continue;
                 }
                 b'/' if self.peek(1) == b'*' => {
+                    let start = self.at;
                     let end = self.text[self.at + 2..].find("*/").ok_or(NOT_WHOLE)?;
                     self.skip(end + 4);
+                    self.check_text_boundary(start)?;
                     continue;
                 }
                 b'#' if is_first && inner.is_none() => {
@@ -519,8 +785,11 @@ impl<'a> Scanner<'a, '_> {
                 }
             }
             match byte {
-                b'"' | b'$' => self.text(depth)?,
-                b'@' if matches!(self.peek(1), b'"' | b'$') => self.text(depth)?,
+                b'"' | b'$' | b'@' if byte != b'@' || matches!(self.peek(1), b'"' | b'$') => {
+                    let start = self.at;
+                    self.text(depth)?;
+                    self.check_text_boundary(start)?;
+                }
                 b'\'' => {
                     self.at += 1;
                     let start = self.at;
@@ -595,18 +864,80 @@ impl<'a> Scanner<'a, '_> {
     fn directive(&mut self) -> Result<(), &'static str> {
         let (word, rest) = self.after_hash();
         let condition = rest.split("//").next().unwrap_or_default().trim();
-        let is_never = condition == "false";
-        let mark = match word {
-            "if" => Mark::If(holds(condition)),
-            "elif" => Mark::Else(holds(condition)),
-            "else" => Mark::Else(true),
-            "endif" => Mark::End,
+        let mut literal = condition;
+        while let Some(inner) = literal
+            .strip_prefix('(')
+            .and_then(|part| part.strip_suffix(')'))
+        {
+            literal = inner.trim();
+        }
+        let fixed = match literal {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        };
+        if !self.for_kernel {
+            let guard = || Guard {
+                default: fixed.unwrap_or_else(|| holds(condition)),
+                fixed,
+            };
+            let mark = match word {
+                "if" => Mark::If(guard()),
+                "elif" => Mark::Else(guard()),
+                "else" => Mark::Else(Guard {
+                    default: true,
+                    fixed: Some(true),
+                }),
+                "endif" => Mark::End,
+                _ => return Ok(()),
+            };
+            self.marks.push((self.out.len(), mark));
+        }
+        let condition = fixed;
+        let branches = &mut self.branches;
+        let active = match word {
+            "if" if branches.len() < MAX_BRANCHES => {
+                let outer = branches.last().map_or(Some(true), |branch| branch.active);
+                let active = both(outer, condition);
+                branches.push(Branch {
+                    active,
+                    remaining: both(outer, condition.map(|value| !value)),
+                    seen_else: false,
+                });
+                active
+            }
+            "elif" | "else" => {
+                let branch = branches
+                    .last_mut()
+                    .filter(|branch| !branch.seen_else)
+                    .ok_or(NOT_WHOLE)?;
+                branch.seen_else = word == "else";
+                let condition = if branch.seen_else {
+                    Some(true)
+                } else {
+                    condition
+                };
+                branch.active = both(branch.remaining, condition);
+                branch.remaining = both(branch.remaining, condition.map(|value| !value));
+                branch.active
+            }
+            "endif" => {
+                branches.pop().ok_or(NOT_WHOLE)?;
+                Some(true)
+            }
+            "if" => return Err(NOT_WHOLE),
             _ => return Ok(()),
         };
-        self.marks.push((self.out.len(), mark));
-        if word == "endif" || !is_never {
-            return Ok(());
+        if self.for_kernel {
+            self.push(What::End, self.line)?;
         }
+        if active == Some(false) {
+            self.inactive()?;
+        }
+        Ok(())
+    }
+
+    fn inactive(&mut self) -> Result<(), &'static str> {
         // On to the line that ends this part, which is read like any other.
         let mut inner = 0_usize;
         loop {
@@ -641,9 +972,7 @@ impl<'a> Scanner<'a, '_> {
         // A line starts and ends with a whole character.
         let line = text.get(self.at..self.at + end).unwrap_or_default();
         self.at += end;
-        let line = csharp_trim(csharp_trim(line).trim_start_matches('#'));
-        let length = line.bytes().take_while(u8::is_ascii_alphabetic).count();
-        line.split_at(length)
+        directive_parts(csharp_trim(line).trim_start_matches('#'))
     }
 
     fn number(&mut self) -> What {

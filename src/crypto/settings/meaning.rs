@@ -7,14 +7,14 @@
 
 use super::{
     super::{
-        algorithms::{curve, size, ssh, tls, Algorithm},
+        algorithms::{curve, size, tls, Algorithm},
         checks::{self, Checks},
         Cryptography, Evidence, File, Finding, Occurrence, TlsVersions, WorkParameters, WorkValue,
         NO_SETTINGS,
     },
     java,
     names::{self, Algorithms, Word},
-    word,
+    word, word_or_group,
 };
 use crate::shortened;
 use std::borrow::Cow;
@@ -37,6 +37,11 @@ pub(super) const KEYED: &str =
     "does cryptography, and what it is given or its own default decides which";
 pub(super) const BROKEN: &str = "could not be read to its end, since it is not written correctly";
 pub(super) const TOO_MUCH: &str = "has more settings than are read of one file";
+pub(super) const MAX_BLOCKS: usize = 128;
+
+pub(super) fn setting_value(value: &str) -> &str {
+    value.trim().trim_matches(['"', '\'']).trim()
+}
 pub(super) const OFFERED: &str = "names cryptography that is only used if the other side offers it";
 pub(super) const ENCRYPTS: &str = "turns on encryption, and does not say with which algorithm";
 
@@ -50,7 +55,11 @@ pub(super) fn is_open(text: &str) -> bool {
 }
 
 pub(super) fn names_any(text: &str) -> bool {
-    text.contains(OPEN_NAMED) || word(text.as_bytes()).is_some()
+    if text.len() > MAX_VALUE {
+        word_or_group(text.as_bytes()).is_some()
+    } else {
+        text.contains(OPEN_NAMED) || word(text.as_bytes()).is_some()
+    }
 }
 
 /// Whether a name is about cryptography. The `sha` of a commit or an image is a
@@ -108,6 +117,7 @@ pub(super) struct SettingPath<'a> {
     parents: [&'a str; 2],
     tls: bool,
     named: bool,
+    signature_excluded: bool,
 }
 
 impl<'a> SettingPath<'a> {
@@ -116,7 +126,14 @@ impl<'a> SettingPath<'a> {
             parents: [self.parents[1], name],
             tls: self.tls || is_tls(name),
             named: self.named || is_crypto(name),
+            signature_excluded: self.signature_excluded || excluded_signature_group(name),
         }
+    }
+
+    pub(super) fn line_scope(mut self, section: &str, original: &str) -> Self {
+        self.signature_excluded =
+            excluded_signature_group(section) || qualified_signature_group(original);
+        self
     }
 
     pub(super) fn selects_groups(self, name: &str) -> bool {
@@ -250,6 +267,50 @@ fn ignored(name: &str, low: &str) -> bool {
             .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
 }
 
+pub(super) fn excluded_signature_group(name: &str) -> bool {
+    const NEGATED: &[&str] = &[
+        "ignore",
+        "ignored",
+        "exclude",
+        "excluded",
+        "skip",
+        "deny",
+        "disallow",
+        "banned",
+        "disabled",
+        "forbid",
+        "forbidden",
+        "example",
+        "examples",
+    ];
+    !name.contains('.')
+        && super::signature_names::words(name)
+            .any(|part| NEGATED.iter().any(|word| part.eq_ignore_ascii_case(word)))
+}
+
+pub(super) fn qualified_signature_group(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(group, _)| signature_group_path(group))
+}
+
+pub(super) fn signature_group_path(group: &str) -> bool {
+    let group = group
+        .rsplit_once('.')
+        .filter(|(_, role)| role.eq_ignore_ascii_case("signature"))
+        .map_or(group, |(group, _)| group);
+    // Qualified hosts or packages can use `example` as a label.
+    excluded_signature_group(group)
+        || group.split_once('.').is_some_and(|(first, rest)| {
+            first.eq_ignore_ascii_case("example")
+                && super::signature_names::in_signature_context(
+                    rest.split('.').next().unwrap_or(rest),
+                )
+        })
+        || group
+            .split('.')
+            .any(|part| !part.eq_ignore_ascii_case("example") && excluded_signature_group(part))
+}
+
 fn name_of_choice<'a>(name: &'a str, low: &str) -> &'a str {
     match low {
         "signature" | "kem" => "algorithm",
@@ -267,6 +328,28 @@ fn specific_name(value: &str) -> bool {
             names::plain(value).as_str(),
             "AES" | "DES" | "RSA" | "EC" | "DH" | "DSA" | "SHA"
         )
+}
+
+/// A name that is an algorithm, and an ordinary word or a short form as well.
+fn is_short(value: &str) -> bool {
+    ["AES", "DES", "RSA", "DSA", "SHA"]
+        .iter()
+        .any(|name| value.eq_ignore_ascii_case(name))
+}
+
+fn looks_like_algorithm_choice(leaf: &str, value: &str) -> bool {
+    match leaf {
+        "type" | "method" => is_short(value),
+        "alg" | "algo" | "enc" | "kex" | "mac" | "sign" => {
+            is_short(value)
+                || matches!(leaf, "alg" | "algo" | "kex" | "sign")
+                    && ["EC", "DH"]
+                        .iter()
+                        .any(|name| value.eq_ignore_ascii_case(name))
+                || specific_name(value) && names_any(value)
+        }
+        _ => false,
+    }
 }
 
 /// Whether a value can be algorithms that are joined, as in IPsec's
@@ -354,6 +437,8 @@ pub(super) struct Reader<'a, 'f> {
     pub installed: bool,
     /// How much was said so far.
     pub said: usize,
+    /// The next key recorded from text whose lines share an outer line.
+    pub next_key: usize,
     /// An optional limit and count for the current settings text.
     pub reason_limit: Option<(usize, usize)>,
 }
@@ -469,6 +554,29 @@ impl Reader<'_, '_> {
         self.into.found(tls(), None, place);
     }
 
+    pub(super) fn go_curves(&mut self, name: &str, value: &str, shown: &str, line: u32) -> bool {
+        let name = low(name);
+        if is_prose(&name) || is_secret(&name) {
+            return false;
+        }
+        let tls = is_tls(shown) || super::tls_groups::selector(&name, false);
+        let value = value.trim().trim_matches(['\'', '"']).trim();
+        let mut words = value
+            .split(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ':'))
+            .filter(|word| !word.is_empty())
+            .peekable();
+        if words.peek().is_none()
+            || !words.all(|word| {
+                names::go_curve(word).is_some()
+                    && (tls || matches!(word, "CurveP256" | "CurveP384" | "CurveP521"))
+            })
+        {
+            return false;
+        }
+        super::tls_groups::offers(self, value, shown, line, false);
+        true
+    }
+
     pub(super) fn at_setting<T>(
         &mut self,
         context: String,
@@ -518,7 +626,7 @@ impl Reader<'_, '_> {
             .set_groups
             .insert(group);
         if let Some(algorithm) = super::tls_groups::agreement(group) {
-            self.found(algorithm, None, symbol, line, evidence);
+            self.found(algorithm, Some("tls-offer"), symbol, line, evidence);
         }
     }
 
@@ -570,7 +678,11 @@ impl Reader<'_, '_> {
 
     /// What a setting asks for. Whatever it is, it was read after this.
     pub(super) fn setting(&mut self, setting: &Setting) {
-        self.interpret(setting, SettingMode::Known);
+        self.scoped_setting(setting, false);
+    }
+
+    pub(super) fn scoped_setting(&mut self, setting: &Setting, signature_excluded: bool) {
+        self.interpret(setting, SettingMode::Known, signature_excluded);
     }
 
     pub(super) fn compatible_line(
@@ -597,6 +709,7 @@ impl Reader<'_, '_> {
                 });
         let shown = super::super::name(original);
         let leaf = low(name);
+        let signature_excluded = path.signature_excluded;
         let is_secret = is_secret(&leaf);
         // In a list of ciphers the others are told first.
         let is_listed = leaf.contains("cipher")
@@ -627,6 +740,7 @@ impl Reader<'_, '_> {
                 beside: &alone,
             },
             SettingMode::CompatibleLine,
+            signature_excluded,
         );
         self.unknown_password(said, value, &shown, line);
     }
@@ -655,8 +769,21 @@ impl Reader<'_, '_> {
     /// values do not become commands, addresses or paths to other files.
     pub(super) fn generic(&mut self, path: SettingPath<'_>, name: &str, value: &str, line: u32) {
         let leaf = low(name);
+        let signature_excluded = path.signature_excluded || excluded_signature_group(name);
         // `skip_tls_verify` skips a check, and not a word in a list.
         if ignored(name, &leaf) && !checks::is_setting(&leaf) {
+            if signature_excluded
+                && value.len() <= MAX_VALUE
+                && self.file.budget.spend(16 * value.len()).is_some()
+            {
+                let shown = path.shown(name);
+                if super::signature_names::lookup(value.trim(), &shown).is_some()
+                    || scheme_words(value)
+                        .any(|word| super::signature_names::lookup(word, &shown).is_some())
+                {
+                    self.missed(&shown, line, UNKNOWN);
+                }
+            }
             return;
         }
         if is_secret(&leaf) {
@@ -669,7 +796,11 @@ impl Reader<'_, '_> {
         }
         if is_name(&leaf) && leaf != "checksum" {
             // `tls_group`, and not where a file is.
-            if is_crypto(name) && value.len() <= MAX_VALUE && !is_place(&leaf, value) {
+            if is_crypto(name)
+                && value.len() <= MAX_VALUE
+                && !is_place(&leaf, value)
+                && !self.go_curves(name, value, &path.shown(name), line)
+            {
                 self.unnamed(path, name, &leaf, value, line);
             }
             return;
@@ -681,6 +812,9 @@ impl Reader<'_, '_> {
         let purpose = choice
             || is_crypto(name)
             || chooses(name)
+            || signature_list(name)
+            || matches!(leaf.as_str(), "algorithms" | "schemes")
+                && signature_list(&path.shown(name))
             || checks::is_setting(&leaf)
             || super::tls_groups::selector(&leaf, path.tls)
             || path.tls
@@ -695,11 +829,15 @@ impl Reader<'_, '_> {
                         | "enabled"
                 )
             || path.named && CHOICES.contains(&leaf.as_str());
+        let signature = super::signature_names::mentions(value, || path.shown(name));
         if !purpose
+            && !signature
             && (!specific_name(value)
                 || names::algorithms(value).is_none() && names::suite(value).is_none())
         {
-            self.unnamed(path, name, &leaf, value, line);
+            if !self.go_curves(name, value, &path.shown(name), line) {
+                self.unnamed(path, name, &leaf, value, line);
+            }
             return;
         }
         let shown = path.shown(name);
@@ -715,6 +853,7 @@ impl Reader<'_, '_> {
                 beside: &alone,
             },
             SettingMode::Generic,
+            signature_excluded,
         );
     }
 
@@ -786,6 +925,7 @@ impl Reader<'_, '_> {
             && value.split('/').next().is_some_and(names_any);
         if names_one(value)
             || is_java
+            || looks_like_algorithm_choice(leaf, value)
             || names_any(value) && (is_command || is_joined(value) || is_mixed(value))
         {
             let reason = if is_open(value) { CHOSEN } else { UNKNOWN };
@@ -803,19 +943,35 @@ impl Reader<'_, '_> {
         }
     }
 
-    fn interpret(&mut self, setting: &Setting, mode: SettingMode) {
+    fn interpret(&mut self, setting: &Setting, mode: SettingMode, signature_excluded: bool) {
         let generic = mode == SettingMode::Generic;
         let value = setting.value.trim();
         let value = if mode == SettingMode::Known {
-            value.trim_matches(['"', '\'']).trim()
+            setting_value(value)
         } else {
             value
         };
         let low = low(setting.name);
-        if matches!(value, "" | "null" | "~" | "{}" | "[]") || is_prose(&low) || is_hash(value) {
+        if matches!(value, "" | "null" | "~" | "{}" | "[]")
+            || is_prose(&low)
+            || value.len() <= MAX_VALUE && is_hash(value)
+        {
             return;
         }
-        if checks::is_setting(&low) {
+        let one = One {
+            low: &low,
+            path: &path(setting.shown),
+            value,
+            tls: setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]),
+            is_any: mode != SettingMode::Known,
+            of: setting,
+        };
+        let checks = checks::is_setting(&low);
+        if value.len() > MAX_VALUE {
+            if let Some(checks) = checks::by_presence(&low) {
+                return self.checked(checks, setting.shown, setting.line, Evidence::Config);
+            }
+        } else if checks {
             if is_open(value) {
                 return self.missed(setting.shown, setting.line, checks::MAYBE);
             }
@@ -825,13 +981,26 @@ impl Reader<'_, '_> {
             }
         }
         // Names are looked up in tables, which takes more than reading them.
-        let work = value.len().saturating_mul(16);
-        let tls = setting.tls || has_any(&tls_part(&low), &["tls", "ssl", "httpsprotocols"]);
-        if value.len() > MAX_VALUE || self.file.budget.spend(work).is_none() {
+        if !self.value_fits(value) {
             if generic
-                || super::tls_groups::selector(&low, tls)
+                || checks
+                || one.is_crypto()
+                || one.tls_list().is_some()
+                || one.is_version()
+                || one.is_ssl_mode()
+                || value.len() <= MAX_VALUE
+                    && (one.is_protocol() && protocol_choice(value).is_some() || one.is_tls_end())
+                || chooses(setting.name)
+                || signature_list(setting.name)
+                || signature_list(setting.shown)
+                || super::signature_names::mentions(value, || setting.shown.to_owned())
                 || names_any(setting.name)
-                || names_any(value)
+                || has_tls_address(value)
+                || value
+                    .split_whitespace()
+                    .filter_map(java::option)
+                    .any(|(name, value)| is_ssl_mode(name) || has_tls_address(value))
+                || word_or_group(value.as_bytes()).is_some()
             {
                 self.missed(setting.shown, setting.line, TOO_MUCH);
             }
@@ -848,7 +1017,7 @@ impl Reader<'_, '_> {
         } else {
             let value = self.options(setting, value);
             self.address(setting, &value);
-            if java::setting(self, setting, &path(setting.shown), &value) {
+            if java::setting(self, setting, one.path, &value) {
                 return;
             }
             value
@@ -867,14 +1036,40 @@ impl Reader<'_, '_> {
             self.tls(setting.shown, setting.line);
             return;
         }
-        let one = One {
-            low: &low,
-            value,
-            tls,
-            is_any: mode != SettingMode::Known,
-            of: setting,
-        };
+        let one = One { value, ..one };
+        let signature_excluded = signature_excluded || excluded_signature_group(setting.name);
+        if signature_list(setting.name) || signature_list(setting.shown) {
+            return self.schemes(&one, signature_excluded);
+        }
+        if (one.is_cipher_list() || one.is_group_list() || one.is_version())
+            && (self.by_own_name(&one) || self.by_name(&one))
+        {
+            return;
+        }
+        let leaf = setting.name.rsplit('.').next().unwrap_or(setting.name);
+        if !is_name(&low) && (signature_excluded || !ignored(leaf, &self::low(leaf))) {
+            let lookup = |word| super::signature_names::lookup(word, setting.shown);
+            let found = lookup(value);
+            if !matches!(found, Some(Ok(_))) {
+                let mut words = scheme_words(value).peekable();
+                let first_is_newer = words.next().is_some_and(|word| lookup(word).is_some());
+                if words.peek().is_some()
+                    && (first_is_newer
+                        || super::signature_names::in_signature_context(setting.shown)
+                            && words.any(|word| lookup(word).is_some()))
+                {
+                    return self.schemes(&one, signature_excluded);
+                }
+            }
+            if let Some(found) = found {
+                let shown = super::super::name(setting.shown);
+                return self.new_signature(found, &shown, setting.line, value, signature_excluded);
+            }
+        }
         if self.by_own_name(&one) || self.by_name(&one) {
+            return;
+        }
+        if self.go_curves(setting.name, value, setting.shown, setting.line) {
             return;
         }
         // Any program that takes such a name means the algorithm.
@@ -890,6 +1085,9 @@ impl Reader<'_, '_> {
             if let Some(algorithms) = names::algorithms(value) {
                 return self.keyed(&one, algorithms);
             }
+        }
+        if mode == SettingMode::CompatibleLine && looks_like_algorithm_choice(&low, value) {
+            return self.missed(setting.shown, setting.line, reason(value));
         }
         if mode != SettingMode::CompatibleLine || !is_name(&low) || one.tls && is_certificate(&low)
         {
@@ -935,6 +1133,15 @@ impl Reader<'_, '_> {
         true
     }
 
+    pub(super) fn value_fits(&self, value: &str) -> bool {
+        value.len() <= MAX_VALUE
+            && self
+                .file
+                .budget
+                .spend(value.len().saturating_mul(16))
+                .is_some()
+    }
+
     /// Reads what options for Java set in a value, as in `JAVA_OPTS`, and gives
     /// the rest of it.
     fn options<'v>(&mut self, setting: &Setting, value: &'v str) -> Cow<'v, str> {
@@ -961,30 +1168,27 @@ impl Reader<'_, '_> {
         if !value.contains("://") {
             return;
         }
-        // Kafka has several.
-        let is_secure = |one: &str| {
-            let scheme = one.trim_start().split_once("://");
-            let scheme = scheme.map(|(scheme, _)| scheme.to_ascii_lowercase());
-            scheme.is_some_and(|scheme| SECURE.contains(&&*scheme))
-        };
-        if value.split(',').take(MAX_ADDRESSES).any(is_secure) {
+        let mut addresses = addresses(value);
+        if addresses
+            .by_ref()
+            .take(MAX_ADDRESSES)
+            .any(is_secure_address)
+        {
             self.tls(shown, line);
+        } else if addresses.any(is_secure_address) {
+            self.missed(shown, line, TOO_MUCH);
         }
-        if value.starts_with("http") {
-            return;
-        }
-        let parts = value.split(['?', '&', ';']).skip(1).take(MAX_ADDRESSES);
-        for (name, value) in parts.filter_map(|part| part.split_once('=')) {
-            let low = low(name);
-            if checks::is_setting(&low) || PARAMETERS.contains(&&*low) {
-                self.setting(&Setting {
-                    name,
-                    value,
-                    tls: true,
-                    beside: &alone,
-                    ..*setting
-                });
+        for (index, name, value) in tls_parameters(value) {
+            if index >= MAX_ADDRESSES {
+                return self.missed(shown, line, TOO_MUCH);
             }
+            self.setting(&Setting {
+                name,
+                value,
+                tls: true,
+                beside: &alone,
+                ..*setting
+            });
         }
     }
 
@@ -1057,48 +1261,15 @@ impl Reader<'_, '_> {
                 return true;
             }
         }
-        if ends(&[
-            "ciphers",
-            "ciphersuites",
-            "ciphersuite",
-            "cipherstring",
-            "cipherlist",
-        ]) || matches!(
-            low,
-            "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
-        ) {
-            self.ciphers(one);
-        } else if super::tls_groups::selector(low, one.tls) {
-            self.groups(one);
-        } else if ends(&["signaturealgorithms", "sigalgs"]) {
-            self.schemes(one);
-        } else if ends(&[
-            "sslpolicy",
-            "tlspolicy",
-            "sslnegotiationpolicy",
-            "securitypolicy",
-        ]) || one.tls && low == "policyname"
-            || low == "profile"
-                && matches!(
-                    one.of.kind,
-                    "google_compute_ssl_policy" | "google_compute_region_ssl_policy"
-                )
-            || low == "minimumprotocolversion"
-                && (value.contains('_') && value.starts_with("TLSv")
-                    || one.of.kind.contains("CloudFront")
-                    || one.of.kind == "aws_cloudfront_distribution")
-            || low == "predefinedtlspolicyname"
-            || low == "ciphersuitesettype"
-                && one
-                    .of
-                    .kind
-                    .eq_ignore_ascii_case("Microsoft.Cdn/profiles/customDomains")
-                && one.of.shown == "properties.tlsSettings.cipherSuiteSetType"
-        {
-            self.policy(one);
+        if let Some(list) = one.tls_list() {
+            match list {
+                TlsList::Ciphers => self.ciphers(one),
+                TlsList::Groups => self.groups(one),
+                TlsList::Policy => self.policy(one),
+            }
         } else if one.is_version() {
             return self.versions(one);
-        } else if low.ends_with("protocol") || low == "scheme" || low.ends_with("sslmode") {
+        } else if one.is_protocol() {
             return self.protocol(one);
         } else if one.is_tls_end() {
             self.tls(one.of.shown, one.of.line);
@@ -1160,18 +1331,27 @@ impl Reader<'_, '_> {
         line: u32,
         evidence: Evidence,
     ) {
-        let mut suites = Vec::new();
-        for (suite, algorithms) in &list.on {
-            suites.extend(*suite);
+        self.cipher_inventory(list, shown, line, evidence)
+            .suites
+            .extend(list.on.iter().filter_map(|(suite, _)| *suite));
+    }
+
+    pub(super) fn cipher_inventory(
+        &mut self,
+        list: &CipherList,
+        shown: &str,
+        line: u32,
+        evidence: Evidence,
+    ) -> &mut Finding {
+        for (_, algorithms) in &list.on {
             for algorithm in algorithms {
                 self.found(*algorithm, None, shown, line, evidence);
             }
         }
-        let tls = self.found(tls(), None, shown, line, evidence);
-        tls.suites.extend(suites);
         for &reason in &list.missed {
             self.missed(shown, line, reason);
         }
+        self.found(tls(), None, shown, line, evidence)
     }
 
     fn groups(&mut self, one: &One) {
@@ -1183,17 +1363,40 @@ impl Reader<'_, '_> {
     }
 
     /// `RSA+SHA256:ed25519:ecdsa_secp256r1_sha256`
-    fn schemes(&mut self, one: &One) {
-        let Setting { shown, line, .. } = *one.of;
-        for word in one.value.split([':', ',', ' ']) {
-            let word = word.trim_start_matches('?');
-            if word.is_empty() {
+    fn schemes(&mut self, one: &One, signature_excluded: bool) {
+        let Setting {
+            name, shown, line, ..
+        } = *one.of;
+        let lookup = |word| super::signature_names::lookup(word, shown);
+        for word in scheme_words(one.value) {
+            let found = lookup(word).or_else(|| {
+                (name != shown)
+                    .then(|| super::signature_names::lookup(word, name))
+                    .flatten()
+            });
+            if let Some(found) = found {
+                self.new_signature(found, shown, line, word, signature_excluded);
                 continue;
             }
             match names::ssh(word).or_else(|| names::algorithms(word)) {
                 Some(algorithms) => self.set(&algorithms, shown, line),
                 None => self.missed(shown, line, reason(word)),
             }
+        }
+    }
+
+    fn new_signature(
+        &mut self,
+        found: Result<Algorithm, ()>,
+        shown: &str,
+        line: u32,
+        word: &str,
+        excluded: bool,
+    ) {
+        match found {
+            Ok(algorithm) if !excluded => self.set(&[algorithm], shown, line),
+            Ok(_) => self.missed(shown, line, UNKNOWN),
+            Err(()) => self.missed(shown, line, reason(word)),
         }
     }
 
@@ -1210,24 +1413,30 @@ impl Reader<'_, '_> {
 
     fn versions(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
+        let minimum = match one.low {
+            "minprotocol"
+            | "minprotocolversion"
+            | "minimumprotocolversion"
+            | "tlsminversion"
+            | "sslminversion" => Some(true),
+            "maxprotocol"
+            | "maxprotocolversion"
+            | "maximumprotocolversion"
+            | "tlsmaxversion"
+            | "sslmaxversion" => Some(false),
+            _ => None,
+        };
         // `TLS 1.2` is one, too.
         if let Some(version) = names::version(one.value, true) {
-            let facts = match one.low {
-                "minprotocol"
-                | "minprotocolversion"
-                | "minimumprotocolversion"
-                | "tlsminversion"
-                | "sslminversion" => TlsVersions::bound(version, true),
-                "maxprotocol"
-                | "maxprotocolversion"
-                | "maximumprotocolversion"
-                | "tlsmaxversion"
-                | "sslmaxversion" => TlsVersions::bound(version, false),
-                _ => TlsVersions::Unseen,
-            };
+            let facts = minimum.map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
             self.tls_versions(shown, line, facts)
                 .versions
                 .insert(version);
+            return true;
+        }
+        if minimum.is_some() {
+            self.tls_versions(shown, line, TlsVersions::Open(0));
+            self.missed(shown, line, reason(one.value));
             return true;
         }
         let mut is_left = false;
@@ -1271,25 +1480,15 @@ impl Reader<'_, '_> {
 
     fn protocol(&mut self, one: &One) -> bool {
         let Setting { shown, line, .. } = *one.of;
-        if let Some(version) = names::version(one.value, false) {
-            self.tls(shown, line).versions.insert(version);
-            return true;
-        }
-        let value = one.value.to_ascii_uppercase();
-        match &*value {
-            "HTTPS" | "TLS" | "SSL" | "SASL_SSL" | "GRPCS" | "WSS" | "MTLS" | "FTPS" | "LDAPS"
-            | "TLS_PASSTHROUGH" => {
+        match protocol_choice(one.value) {
+            Some(ProtocolChoice::Version(version)) => {
+                self.tls(shown, line).versions.insert(version);
+            }
+            Some(ProtocolChoice::Tls) => {
                 self.tls(shown, line);
             }
-            "REQUIRE" | "REQUIRED" | "VERIFY-CA" | "VERIFY-FULL" | "VERIFY_CA"
-            | "VERIFY_IDENTITY" => {
-                self.tls(shown, line);
-            }
-            "PREFER" | "ALLOW" | "PREFERRED" => self.missed(shown, line, OFFERED),
-            _ if value.contains("REDIRECT-TO-HTTPS") || value.contains("HTTPS-ONLY") => {
-                self.tls(shown, line);
-            }
-            _ => return false,
+            Some(ProtocolChoice::Offered) => self.missed(shown, line, OFFERED),
+            None => return false,
         }
         true
     }
@@ -1487,9 +1686,41 @@ impl Reader<'_, '_> {
     }
 }
 
+pub(super) fn signature_list(name: &str) -> bool {
+    let mut parts = name.rsplit(['.', '/', ':']);
+    let leaf = parts.next().unwrap_or(name);
+    let leaf = leaf.split_once('[').map_or(leaf, |(name, _)| name);
+    let has_suffix = |name| {
+        let normalized = low(name);
+        normalized.ends_with("signaturealgorithms") || normalized.ends_with("sigalgs")
+    };
+    if has_suffix(name) || leaf != name && has_suffix(leaf) {
+        return true;
+    }
+    let (before, last) =
+        super::signature_names::words(leaf).fold(("", ""), |(_, last), next| (last, next));
+    last.eq_ignore_ascii_case("signatureschemes")
+        || (before.eq_ignore_ascii_case("signature")
+            || before.is_empty()
+                && parts
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case("signature")))
+            && ["algorithms", "schemes"]
+                .iter()
+                .any(|known| last.eq_ignore_ascii_case(known))
+}
+
+fn scheme_words(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ':' | ',' | ';' | '|'))
+        .map(|word| word.trim_start_matches('?'))
+        .filter(|word| !word.is_empty())
+}
+
 struct One<'a, 's> {
     /// The setting's name in small letters and digits alone.
     low: &'a str,
+    path: &'a str,
     value: &'a str,
     tls: bool,
     /// The program that reads it isn't known.
@@ -1497,19 +1728,93 @@ struct One<'a, 's> {
     of: &'a Setting<'s>,
 }
 
+enum TlsList {
+    Ciphers,
+    Groups,
+    Policy,
+}
+
 impl One<'_, '_> {
+    fn is_cipher_list(&self) -> bool {
+        [
+            "ciphers",
+            "ciphersuites",
+            "ciphersuite",
+            "cipherstring",
+            "cipherlist",
+        ]
+        .iter()
+        .any(|end| self.low.ends_with(end))
+            || matches!(
+                self.low,
+                "cipher" | "sslcipher" | "tlscipher" | "ssltls13ciphers"
+            )
+    }
+
+    fn is_group_list(&self) -> bool {
+        super::tls_groups::selector(self.low, self.tls) || self.path.ends_with("tlsnamedgroups")
+    }
+
     /// In a group about cryptography, only what chooses something is about it too.
     fn is_crypto(&self) -> bool {
         self.of.named && CHOICES.iter().any(|end| self.low.ends_with(end))
             || is_crypto(self.of.name)
     }
 
+    fn tls_list(&self) -> Option<TlsList> {
+        let low = self.low;
+        let ends = |ends: &[&str]| ends.iter().any(|end| low.ends_with(end));
+        Some(if self.is_cipher_list() {
+            TlsList::Ciphers
+        } else if self.is_group_list() {
+            TlsList::Groups
+        } else if ends(&[
+            "sslpolicy",
+            "tlspolicy",
+            "sslnegotiationpolicy",
+            "securitypolicy",
+        ]) || self.tls && low == "policyname"
+            || low == "profile"
+                && matches!(
+                    self.of.kind,
+                    "google_compute_ssl_policy" | "google_compute_region_ssl_policy"
+                )
+            || low == "minimumprotocolversion"
+                && (self.value.contains('_') && self.value.starts_with("TLSv")
+                    || self.of.kind.contains("CloudFront")
+                    || self.of.kind == "aws_cloudfront_distribution")
+            || low == "predefinedtlspolicyname"
+            || low == "ciphersuitesettype"
+                && self
+                    .of
+                    .kind
+                    .eq_ignore_ascii_case("Microsoft.Cdn/profiles/customDomains")
+                && self.of.shown == "properties.tlsSettings.cipherSuiteSetType"
+        {
+            TlsList::Policy
+        } else {
+            return None;
+        })
+    }
+
+    fn is_ssl_mode(&self) -> bool {
+        is_ssl_mode(self.low)
+    }
+
+    fn is_protocol(&self) -> bool {
+        self.low.ends_with("protocol") || self.low == "scheme" || self.is_ssl_mode()
+    }
+
     /// It says how a connection with TLS ends here, so there is one.
     fn is_tls_end(&self) -> bool {
-        let value = self.value.to_ascii_lowercase();
         match self.low {
-            "mode" => self.of.tls && has_any(&value, MODES),
-            "termination" => self.of.tls && matches!(&*value, "edge" | "reencrypt" | "passthrough"),
+            "mode" => self.of.tls && has_any(&self.value.to_ascii_lowercase(), MODES),
+            "termination" => {
+                self.of.tls
+                    && ["edge", "reencrypt", "passthrough"]
+                        .iter()
+                        .any(|mode| self.value.eq_ignore_ascii_case(mode))
+            }
             "clientauthtype" => self.tls,
             _ => false,
         }
@@ -1538,6 +1843,29 @@ impl One<'_, '_> {
                 && (limits || !self.low.ends_with("tls"))
                 && ends.iter().any(|end| self.low.ends_with(end))
     }
+}
+
+enum ProtocolChoice {
+    Version(&'static str),
+    Tls,
+    Offered,
+}
+
+fn protocol_choice(value: &str) -> Option<ProtocolChoice> {
+    if let Some(version) = names::version(value, false) {
+        return Some(ProtocolChoice::Version(version));
+    }
+    let value = value.to_ascii_uppercase();
+    Some(match &*value {
+        "HTTPS" | "TLS" | "SSL" | "SASL_SSL" | "GRPCS" | "WSS" | "MTLS" | "FTPS" | "LDAPS"
+        | "TLS_PASSTHROUGH" | "REQUIRE" | "REQUIRED" | "VERIFY-CA" | "VERIFY-FULL"
+        | "VERIFY_CA" | "VERIFY_IDENTITY" => ProtocolChoice::Tls,
+        "PREFER" | "ALLOW" | "PREFERRED" => ProtocolChoice::Offered,
+        _ if value.contains("REDIRECT-TO-HTTPS") || value.contains("HTTPS-ONLY") => {
+            ProtocolChoice::Tls
+        }
+        _ => return None,
+    })
 }
 
 /// More than all suites that there are.
@@ -1752,6 +2080,31 @@ const MAX_ADDRESSES: usize = 100;
 const SECURE: &[&str] = &[
     "amqps", "imaps", "ldaps", "mqtts", "pop3s", "rediss", "sasl_ssl", "smtps", "ssl", "tls",
 ];
+
+fn has_tls_address(value: &str) -> bool {
+    value.contains("://")
+        && (addresses(value).any(is_secure_address) || tls_parameters(value).next().is_some())
+}
+
+fn addresses(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .trim_start()
+        .strip_prefix("failover:(")
+        .unwrap_or(value)
+        .split(',')
+}
+
+fn is_secure_address(value: &str) -> bool {
+    let value = value.trim_start().as_bytes();
+    SECURE.iter().any(|scheme| {
+        value
+            .split_at_checked(scheme.len())
+            .is_some_and(|(prefix, rest)| {
+                prefix.eq_ignore_ascii_case(scheme.as_bytes()) && rest.starts_with(b"://")
+            })
+    })
+}
+
 /// What addresses of databases say of TLS.
 const PARAMETERS: &[&str] = &[
     "enabledtlsprotocols",
@@ -1765,6 +2118,23 @@ const PARAMETERS: &[&str] = &[
     "tlsversions",
     "usessl",
 ];
+
+fn tls_parameters(value: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+    let value = if value.starts_with("http") { "" } else { value };
+    value
+        .split(['?', '&', ';'])
+        .skip(1)
+        .enumerate()
+        .filter_map(|(index, part)| {
+            let (name, value) = part.split_once('=')?;
+            if name.len() > MAX_VALUE {
+                return None;
+            }
+            let low = low(name);
+            (checks::is_setting(&low) || PARAMETERS.contains(&&*low))
+                .then_some((index, name, value))
+        })
+}
 
 const ALGORITHM: &[&str] = &[
     "algorithm",
@@ -1871,6 +2241,20 @@ pub(super) fn low(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let last = last.chars().filter(char::is_ascii_alphanumeric);
     last.collect::<String>().to_ascii_lowercase()
+}
+
+/// Check the normalized suffix without copying a potentially long name.
+fn is_ssl_mode(name: &str) -> bool {
+    let mut suffix = name
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte != b'/')
+        .filter(u8::is_ascii_alphanumeric);
+    b"sslmode".iter().rev().all(|wanted| {
+        suffix
+            .next()
+            .is_some_and(|byte| byte.eq_ignore_ascii_case(wanted))
+    })
 }
 
 /// A name with those it is in, in the same way.
@@ -2123,20 +2507,23 @@ fn is_hash(value: &str) -> bool {
             && text.bytes().all(|byte| byte.is_ascii_hexdigit())
     };
     is_hex(value)
-        || value.split_once([':', '-']).is_some_and(|(name, rest)| {
-            // As long as what that one gives, in Base64.
-            let length = match &*name.to_ascii_lowercase() {
-                "md5" => 22,
-                "sha1" => 27,
-                "sha256" => 43,
-                "sha384" => 64,
-                "sha512" => 86,
-                _ => return false,
-            };
-            let is_base64 = |byte: u8| byte.is_ascii_alphanumeric() || b"+/_-".contains(&byte);
-            let text = rest.trim_end_matches('=');
-            is_hex(rest) || text.len() == length && text.bytes().all(is_base64)
-        })
+        || value[..value.floor_char_boundary(7)]
+            .find([':', '-'])
+            .is_some_and(|at| {
+                let (name, rest) = (&value[..at], &value[at + 1..]);
+                // As long as what that one gives, in Base64.
+                let length = match &*name.to_ascii_lowercase() {
+                    "md5" => 22,
+                    "sha1" => 27,
+                    "sha256" => 43,
+                    "sha384" => 64,
+                    "sha512" => 86,
+                    _ => return false,
+                };
+                let is_base64 = |byte: u8| byte.is_ascii_alphanumeric() || b"+/_-".contains(&byte);
+                let text = rest.trim_end_matches('=');
+                is_hex(rest) || text.len() == length && text.bytes().all(is_base64)
+            })
 }
 
 /// Whether a text looks like what is kept of a password, in whatever form:
@@ -2400,29 +2787,71 @@ pub(super) fn is_tls(name: &str) -> bool {
     has_any(&tls_part(&low), &["tls", "ssl", "https"]) || low == "viewercertificate"
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SshChoice {
+    Selected,
+    Shadowed,
+    Unresolved,
+}
+
 /// The words of a list for SSH. `+` adds to the program's own, `^` puts first.
-pub(super) fn ssh_list(reader: &mut Reader, name: &str, value: &str, line: u32, how: Evidence) {
-    reader.found(ssh(), None, name, line, how);
+pub(super) fn ssh_list(
+    reader: &mut Reader,
+    name: &str,
+    value: &str,
+    line: u32,
+    how: Evidence,
+    choice: SshChoice,
+) -> bool {
+    let exchange = name.eq_ignore_ascii_case("KexAlgorithms");
+    let mut records_exchange = false;
     if value.starts_with('-') {
         // It leaves the rest of the program's own list.
-        return reader.missed(name, line, LEFT);
+        reader.missed(name, line, LEFT);
+        return false;
     }
-    if value.starts_with(['+', '^']) {
+    let mut complete = !value.starts_with(['+', '^']);
+    if !complete {
         reader.missed(name, line, LEFT);
     }
     for word in value.trim_start_matches(['+', '^']).split([',', ' ']) {
         match word {
             "" => {}
-            _ if word.starts_with('!') => {}
-            _ if word.contains('*') => reader.missed(name, line, LEFT),
+            _ if word.starts_with('!') => {
+                complete = false;
+                if exchange {
+                    reader.missed(name, line, LEFT);
+                }
+            }
+            _ if word.contains('*') => {
+                complete = false;
+                reader.missed(name, line, LEFT);
+            }
             _ => match names::ssh_any(word) {
-                Some(algorithms) => {
+                Some(algorithms)
+                    if !exchange
+                        || algorithms
+                            .iter()
+                            .any(|algorithm| algorithm.primitive == Some("key-agree")) =>
+                {
                     for algorithm in algorithms {
-                        reader.found(algorithm, None, name, line, how);
+                        let kex =
+                            (algorithm.primitive == Some("key-agree")).then_some(match choice {
+                                SshChoice::Shadowed if exchange => "ssh-kex-shadowed",
+                                SshChoice::Unresolved if exchange => "ssh-kex-unresolved",
+                                _ if names::ssh_hybrid(word) => "hybrid-component",
+                                _ => "standalone-key-exchange",
+                            });
+                        records_exchange |= kex.is_some();
+                        reader.found(algorithm, kex, name, line, how);
                     }
                 }
-                None => reader.missed(name, line, reason(word)),
+                _ => {
+                    complete = false;
+                    reader.missed(name, line, reason(word));
+                }
             },
         }
     }
+    records_exchange && complete && exchange
 }

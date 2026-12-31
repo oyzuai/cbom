@@ -2,8 +2,8 @@
 
 use super::{
     material::{Key, KeyId, MAX_KEYS},
-    Cryptography, Finding, Places, Reason, Reasons, MAX_AOT_KEPT, MAX_CERTIFICATES, MAX_KEPT,
-    MAX_NAME, MAX_REASONS, MAX_SEEN, MORE_AOT_PLACES, OTHER_REASONS,
+    Cryptography, Finding, Places, Reason, Reasons, MAX_AOT_KEPT, MAX_CERTIFICATES, MAX_CNG_KEPT,
+    MAX_KEPT, MAX_NAME, MAX_REASONS, MAX_SEEN, MORE_AOT_PLACES, MORE_CNG_PLACES, OTHER_REASONS,
 };
 use crate::wire::{Label, Path, Relative};
 use serde::{de::Error, Deserialize, Deserializer, Serializer};
@@ -137,7 +137,11 @@ impl Cryptography {
     }
 
     pub(crate) fn restore_cache(&mut self) -> Option<()> {
-        if self.is_source || self.kept > MAX_KEPT || self.aot_kept > MAX_AOT_KEPT {
+        if self.is_source
+            || self.kept > MAX_KEPT
+            || self.aot_kept > MAX_AOT_KEPT
+            || self.cng_kept > MAX_CNG_KEPT
+        {
             return None;
         }
         self.node.restore_paths()?;
@@ -151,6 +155,7 @@ impl Cryptography {
             && self.sidecars.empty()
             && !self.is_full
             && !self.unread.has(MORE_AOT_PLACES)
+            && !self.unread.has(MORE_CNG_PLACES)
             && self.dotnet.cacheable()
             && self.java.cacheable()
     }
@@ -197,6 +202,7 @@ impl Cryptography {
             notes,
             kept,
             aot_kept,
+            cng_kept,
             is_full,
         } = other;
         if is_source
@@ -211,8 +217,11 @@ impl Cryptography {
             || self.unread_paths.is_some() != unread_paths.is_some()
             || self.kept.checked_add(kept)? > MAX_KEPT
             || self.aot_kept.checked_add(aot_kept)? > MAX_AOT_KEPT
+            || self.cng_kept.checked_add(cng_kept)? > MAX_CNG_KEPT
             || self.unread.has(MORE_AOT_PLACES)
             || unread.has(MORE_AOT_PLACES)
+            || self.unread.has(MORE_CNG_PLACES)
+            || unread.has(MORE_CNG_PLACES)
             || self.certificates.len() + certificates.len() > MAX_CERTIFICATES
             || self.keys.len() + keys.len() > MAX_KEYS
             || self.unread.free + unread.free >= MAX_REASONS
@@ -237,10 +246,13 @@ impl Cryptography {
         self.shared.absorb(shared);
         self.libraries.absorb(libraries)?;
         let mut aot_duplicate = 0;
+        let mut cng_duplicate = 0;
         for (algorithm, found) in findings {
-            let (same, aot_same) = self.findings.entry(algorithm).or_default().absorb(found)?;
+            let (same, aot_same, cng_same) =
+                self.findings.entry(algorithm).or_default().absorb(found)?;
             duplicate += same;
             aot_duplicate += aot_same;
+            cng_duplicate += cng_same;
         }
         for (key, (certificate, places)) in certificates {
             let known = self
@@ -294,6 +306,7 @@ impl Cryptography {
         self.read += read;
         self.kept += kept.checked_sub(duplicate)?;
         self.aot_kept += aot_kept.checked_sub(aot_duplicate)?;
+        self.cng_kept += cng_kept.checked_sub(cng_duplicate)?;
         Some(())
     }
 }
@@ -343,7 +356,7 @@ impl Places {
 }
 
 impl Finding {
-    fn absorb(&mut self, other: Self) -> Option<(usize, usize)> {
+    fn absorb(&mut self, other: Self) -> Option<(usize, usize, usize)> {
         let Self {
             functions,
             paddings,
@@ -356,6 +369,7 @@ impl Finding {
             is_used_elsewhere,
             places,
             aot_places,
+            cng_places,
         } = other;
         if self.key_exchange_defaults.len() + key_exchange_defaults.len()
             >= super::knowledge::key_exchange::MOST
@@ -365,6 +379,7 @@ impl Finding {
         first(&mut self.key_exchange_defaults, key_exchange_defaults);
         let duplicate = self.places.absorb(places)?;
         let aot_duplicate = self.aot_places.absorb(aot_places)?;
+        let cng_duplicate = self.cng_places.absorb(cng_places)?;
         self.functions.extend(functions);
         self.paddings.extend(paddings);
         self.groups.extend(groups);
@@ -373,7 +388,7 @@ impl Finding {
         self.versions.extend(versions);
         self.protocols.extend(protocols);
         self.is_used_elsewhere |= is_used_elsewhere;
-        Some((duplicate, aot_duplicate))
+        Some((duplicate, aot_duplicate, cng_duplicate))
     }
 }
 
@@ -408,7 +423,10 @@ mod tests {
         };
         artifact.absorb(decode(kept.clone())).unwrap();
         let finding = artifact.findings[&sha1].render(sha1, 20);
-        assert_eq!(finding["occurrences"][0]["uses"], json!(["signature"]));
+        assert_eq!(
+            finding["occurrences"][0]["uses"],
+            json!(["signature", "sign"])
+        );
         assert_eq!(
             finding["occurrences"][0]["location"],
             "image.tar!/layer!/Signature.class"

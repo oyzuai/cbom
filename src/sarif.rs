@@ -60,21 +60,21 @@ pub fn log_with_report(
     artifacts: &[(&Artifact, Option<&str>)],
     checks: Option<&mut RulesReport<'_>>,
 ) -> Value {
-    report(artifacts, None, checks, None)
+    log_with_reports(artifacts, None, checks, None)
 }
 
 pub fn log_with_baseline(
     artifacts: &[(&Artifact, Option<&str>)],
     baseline: Option<&Report>,
 ) -> Value {
-    report(artifacts, baseline, None, None)
+    log_with_reports(artifacts, baseline, None, None)
 }
 
 pub fn log_with_gate_error(artifacts: &[(&Artifact, Option<&str>)], error: &str) -> Value {
-    report(artifacts, None, None, Some(error))
+    log_with_reports(artifacts, None, None, Some(error))
 }
 
-fn report(
+pub fn log_with_reports(
     artifacts: &[(&Artifact, Option<&str>)],
     baseline: Option<&Report>,
     mut checks: Option<&mut RulesReport<'_>>,
@@ -87,6 +87,7 @@ fn report(
     if let Some(baseline) = baseline {
         notifications.extend(baseline.warnings.iter().map(|text| warning(text)));
     }
+    let mut occurrences = BTreeMap::new();
     for (root, (artifact, path)) in artifacts.iter().enumerate() {
         let location = |place: &str| {
             let place = from_here(place, artifact.name, *path);
@@ -98,7 +99,13 @@ fn report(
             let kind = finding["kind"].as_str().unwrap_or("algorithm");
             let description = finding["description"].as_str();
             let id = format!("{kind}/{name}");
-            let reference = baseline.map(|_| reference_of(finding, root + 1));
+            let reference = (baseline.is_some()
+                || checks.is_some() && matches!(kind, "algorithm" | "protocol"))
+            .then(|| reference_of(finding, root + 1));
+            let mut rule_place = reference
+                .as_ref()
+                .filter(|_| checks.is_some() && matches!(kind, "algorithm" | "protocol"))
+                .map(|reference| (reference, occurrences.entry(reference.clone()).or_insert(0)));
             for (index, place) in
                 shown(finding["occurrences"].as_array().into_iter().flatten()).enumerate()
             {
@@ -183,8 +190,12 @@ fn report(
                     "locations": [at],
                     "partialFingerprints": {"primaryLocationLineHash": print},
                     "properties": properties});
-                if let Some(checks) = checks.as_deref_mut() {
-                    let breaks = checks.take_breaks(name, place);
+                if let Some((reference, next)) = &mut rule_place {
+                    let checks = checks
+                        .as_deref_mut()
+                        .expect("report supplied at this finding");
+                    let breaks = checks.take_breaks(reference, **next);
+                    **next += 1;
                     if let Some((id, because)) = breaks.first() {
                         result["level"] = json!("error");
                         result["message"]["text"] =

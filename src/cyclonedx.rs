@@ -488,6 +488,12 @@ pub fn coverage(record: &Value) -> Vec<Value> {
             .filter_map(Value::as_str)
             .map(|part| property("not-read", &crate::terminal_name(part))),
     );
+    if let Some(gaps) = record["details"]["coverage_gaps"].as_array() {
+        out.extend(
+            gaps.iter()
+                .map(|gap| property("not-read-detail", &gap.to_string())),
+        );
+    }
     let covers = record["covers"].as_array().into_iter().flatten();
     out.extend(
         covers
@@ -908,6 +914,7 @@ pub(crate) fn shown<'a>(
     places: impl Iterator<Item = &'a Value> + Clone,
 ) -> impl Iterator<Item = &'a Value> {
     let mut answers = BTreeSet::new();
+    let mut versions = 0;
     let firsts: Vec<_> = places
         .clone()
         .filter(|place| {
@@ -919,6 +926,8 @@ pub(crate) fn shown<'a>(
             let signature = place["uses"]
                 .as_array()
                 .is_some_and(|uses| uses.iter().any(|use_as| use_as == "signature"));
+            changed |= crate::rules::place_versions(&place["versions"])
+                .is_some_and(|facts| facts.adds_allowance(&mut versions));
             (signature && answers.insert("signature")) || changed
         })
         .collect();

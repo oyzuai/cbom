@@ -3,7 +3,7 @@ use oyzu_cbom::{
     crypto::{Cryptography, Symbols},
     cyclonedx::{self, encode as json_bytes, Artifact},
     html, join, path_text, printable,
-    rules::Rules,
+    rules::{Date, Rules},
     sarif, table, terminal_name, text,
     walk::{self, Limits},
     TOOL,
@@ -22,6 +22,9 @@ struct Options {
     diff: bool,
     check: bool,
     rules: Option<PathBuf>,
+    show: Option<PathBuf>,
+    as_of: Option<Result<Date, String>>,
+    date_from_today: bool,
     strict: bool,
     paths: Vec<PathBuf>,
     source: Option<PathBuf>,
@@ -51,9 +54,10 @@ fn usage() -> String {
 
 Usage: {TOOL} scan [--source FOLDER] [--kept FOLDER] [--baseline OLD] [--format FORMAT] [--spec-version 1.6|1.7] [--output FILE] [ARTIFACT...]
        {TOOL} merge FILE... [--output FILE]
-       {TOOL} scan --rules RULES [--strict] [--format FORMAT] [ARTIFACT...]
-       {TOOL} scan --format reports --output NEW_FOLDER [--rules RULES] [ARTIFACT...]
-       {TOOL} check CBOM --rules RULES [--strict] [--format text|json]
+       {TOOL} scan --rules RULES [--strict] [--as-of DATE] [--format FORMAT] [ARTIFACT...]
+       {TOOL} scan --format reports --output NEW_FOLDER [--rules RULES [--as-of DATE]] [ARTIFACT...]
+       {TOOL} check CBOM --rules RULES [--strict] [--as-of DATE] [--format text|json]
+       {TOOL} check --show NAME
        {TOOL} validate FILE [--format text|json]
        {TOOL} diff OLD NEW [--format text|json|markdown|sarif] [--output FILE]
 
@@ -71,9 +75,12 @@ or output file specified, a terminal gets text and redirected output gets
 CycloneDX. With a document format, unread parts also go to standard error.
 Having read nothing is an answer too, so the program ends with 0 then as well.
 
---rules takes broken-today or a rules file. Exit 3 means a rule was broken.
---strict also exits 4 for unknown answers or parts that weren't read.
-With rules, --format json writes the rules report.
+--rules takes broken-today, nist-ir-8547, or a rules file.
+check --show NAME prints a built-in set in rules-file format.
+--as-of sets the evaluation date. Use YYYY-MM-DD or today (UTC). Without
+it the rules use a fixed baseline. Exit 3 means a rule was broken.
+--strict also exits 4 for unknown answers on rules in force or unread parts.
+With rules, --format json writes the rules report unless --baseline is given.
 For a plain scan, --format json writes at most 16 KiB. If next is a number,
 repeat the same scan with --json-offset NUMBER to read the next records.
 
@@ -106,6 +113,9 @@ fn options() -> Result<Option<Options>, String> {
         diff,
         check,
         rules: None,
+        show: None,
+        as_of: None,
+        date_from_today: false,
         strict: false,
         paths: Vec::new(),
         source: None,
@@ -167,6 +177,30 @@ fn options() -> Result<Option<Options>, String> {
                 let rules = arguments.next().ok_or("--rules takes a set name or file")?;
                 options.rules = Some(rules.into());
             }
+            Some("--show") if check => {
+                if options.show.is_some() {
+                    return Err("give --show once".to_owned());
+                }
+                let set = arguments.next().ok_or("--show takes a built-in set name")?;
+                options.show = Some(set.into());
+            }
+            Some("--as-of") if !diff => {
+                if options.as_of.is_some() {
+                    return Err("give --as-of once".to_owned());
+                }
+                let date = arguments.next();
+                let date = date
+                    .as_deref()
+                    .and_then(|date| date.to_str())
+                    .ok_or("--as-of takes a date in YYYY-MM-DD form")?;
+                options.date_from_today = date == "today";
+                let date = if options.date_from_today {
+                    Date::today()
+                } else {
+                    date.parse()
+                };
+                options.as_of = Some(date.map_err(|error| format!("--as-of: {error}")));
+            }
             Some("--strict") if !diff => options.strict = true,
             Some("--output" | "-o") => {
                 let file = arguments.next().ok_or("--output takes a file name")?;
@@ -195,6 +229,7 @@ fn options() -> Result<Option<Options>, String> {
     if validate {
         if options.paths.len() != 1
             || options.rules.is_some()
+            || options.as_of.is_some()
             || options.strict
             || options.source.is_some()
             || options.kept.is_some()
@@ -206,6 +241,32 @@ fn options() -> Result<Option<Options>, String> {
             return Err("validate takes one file and optionally --format text|json".to_string());
         }
         return Ok(Some(options));
+    }
+    if let Some(Err(error)) = options
+        .as_of
+        .as_ref()
+        .filter(|_| options.format != Some(Format::Reports))
+    {
+        return Err(error.clone());
+    }
+    if options.show.is_some() {
+        if !options.check
+            || !options.paths.is_empty()
+            || options.rules.is_some()
+            || options.as_of.is_some()
+            || options.strict
+            || options.source.is_some()
+            || options.kept.is_some()
+            || options.baseline.is_some()
+            || options.output.is_some()
+            || options.format.is_some()
+        {
+            return Err("use check --show NAME on its own".to_owned());
+        }
+        return Ok(Some(options));
+    }
+    if options.as_of.is_some() && options.rules.is_none() {
+        return Err("--as-of requires --rules".to_owned());
     }
     if check {
         if options.paths.len() != 1
@@ -220,7 +281,7 @@ fn options() -> Result<Option<Options>, String> {
             )
         {
             return Err(
-                "check takes one CBOM, --rules, and optionally --strict and --format text|json"
+                "check takes one CBOM, --rules, and optionally --strict, --as-of, and --format text|json"
                     .to_owned(),
             );
         }
@@ -228,9 +289,6 @@ fn options() -> Result<Option<Options>, String> {
     }
     if options.baseline.is_some() && matches!(options.format, Some(Format::Csv | Format::Html)) {
         return Err("CSV and HTML need a scan without --baseline".into());
-    }
-    if options.rules.is_some() && options.baseline.is_some() {
-        return Err("--rules and --baseline select different reports".to_owned());
     }
     if options.strict && options.rules.is_none() {
         return Err("--strict requires --rules".to_owned());
@@ -361,7 +419,22 @@ fn run(options: &Options) -> Result<u8, String> {
         write(options, &bytes)?;
         return Ok(0);
     }
-    let rules = options.rules.as_deref().map(Rules::load).transpose();
+    if let Some(name) = &options.show {
+        write(options, &Rules::show(name)?)?;
+        return Ok(0);
+    }
+    let rules = options
+        .rules
+        .as_deref()
+        .map(|path| -> Result<_, String> {
+            let date = options.as_of.clone().transpose()?;
+            let rules = Rules::load(path)?;
+            Ok(match date {
+                Some(date) if options.date_from_today => rules.as_of_today(date),
+                date => rules.as_of(date),
+            })
+        })
+        .transpose();
     if options.check {
         let rules = rules?.ok_or("check requires --rules")?;
         let report = rules.check(&options.paths[0], options.strict)?;
@@ -413,9 +486,6 @@ fn run(options: &Options) -> Result<u8, String> {
         })
         .collect();
     let reused: usize = scanned.iter().map(|artifact| artifact.reused).sum();
-    if reused != 0 {
-        eprintln!("{TOOL}: reused {reused} image layers from --kept");
-    }
     let mut bill = if baseline.is_some()
         || rules.is_some()
         || matches!(format, Format::CycloneDx | Format::Reports)
@@ -454,8 +524,22 @@ fn run(options: &Options) -> Result<u8, String> {
         Err(error) => return Err(error),
     };
     let status = checked.as_ref().map_or(0, |report| report.status());
-    if let Some(report) = checked.as_ref().filter(|_| format != Format::Json) {
+    if let Some(report) = checked
+        .as_ref()
+        .filter(|_| format != Format::Json || baseline.is_some())
+    {
         eprint!("{}", report.text());
+    }
+    if options.baseline.is_none()
+        && options.rules.is_some()
+        && !matches!(format, Format::Text | Format::Json)
+    {
+        for scan in &scanned {
+            summary(&scan.name, &scan.answer);
+        }
+    }
+    if reused != 0 {
+        eprintln!("{TOOL}: reused {reused} image layers from --kept");
     }
     if matches!(format, Format::CycloneDx | Format::Reports) {
         if let Some(report) = &report {
@@ -487,13 +571,16 @@ fn run(options: &Options) -> Result<u8, String> {
         (Format::Sarif | Format::Reports, _) => {
             let paths = scanned.iter().map(|scanned| scanned.path.as_deref());
             let paths = artifacts.iter().zip(paths).collect::<Vec<_>>();
-            let mut document = if let Some(error) = gate_error.as_deref() {
-                sarif::log_with_gate_error(&paths, error)
-            } else if checked.is_some() {
-                sarif::log_with_report(&paths, checked.as_mut())
-            } else {
-                sarif::log_with_baseline(&paths, report.as_ref())
-            };
+            let mut document = sarif::log_with_reports(
+                &paths,
+                report.as_ref(),
+                checked.as_mut(),
+                gate_error.as_deref(),
+            );
+            if let Some(report) = &checked {
+                document["properties"]["oyzu-cbom:rules"] =
+                    serde_json::to_value(report).map_err(|error| error.to_string())?;
+            }
             if reused != 0 {
                 document["properties"]["oyzu-cbom:kept-layers"] = json!(reused);
                 #[cfg(windows)]
@@ -675,6 +762,7 @@ fn scan(options: &Options, format: Format) -> Result<Vec<Scanned>, String> {
     if options.baseline.is_none()
         && format != Format::Text
         && (format != Format::Json || options.rules.is_some())
+        && (options.rules.is_none() || format == Format::Json)
     {
         for item in &scanned {
             summary(&item.name, &item.answer);
@@ -915,6 +1003,9 @@ mod tests {
             diff: false,
             check: false,
             rules: Some("broken-today".into()),
+            show: None,
+            as_of: None,
+            date_from_today: false,
             strict: false,
             paths: vec![Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/made/rules/DigiCertGlobalRootCA.der")],

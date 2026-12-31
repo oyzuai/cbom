@@ -51,7 +51,7 @@ struct Joined {
 }
 
 impl Joined {
-    /// Not of a program that is always read in part, as in Rust and C.
+    /// A partial binary leaves shipment open when there is no matching finding.
     fn tells_what_is_missing(&self) -> bool {
         !matches!(&*self.stack, "Rust" | "C and C++")
     }
@@ -1209,6 +1209,46 @@ fn small_fields_of_local_java_and_kotlin_types_are_ordinary_code() {
 }
 
 #[test]
+fn java_platform_cipher_calls() {
+    for import in ["import javax.crypto.Cipher;", "import javax.crypto.*;"] {
+        let source = format!(
+            "{import}\nclass A {{ Object cipher() throws Exception {{ return Cipher.getInstance(\"AES\"); }} }}"
+        );
+        let answer = java_source(&source, "A.java");
+        assert_eq!(
+            found_by_line(&answer),
+            BTreeSet::from([(2, "AES-ECB".to_owned())])
+        );
+    }
+}
+
+/// Only what starts or uses cryptography is a reason, and not what a name or a
+/// ticket says about itself.
+#[test]
+fn java_modules_for_sign_on_are_told_where_they_use_cryptography() {
+    let quiet = "import javax.security.auth.kerberos.*;\nimport org.ietf.jgss.*;\n\
+        class A { Object f(KerberosTicket t, GSSContext c) throws Exception {\n\
+        if (c.isEstablished()) { return c.getSrcName().toString(); }\n\
+        return t.getServer().getRealm() + t.getEndTime(); } }";
+    let answer = java_source(quiet, "A.java");
+    assert_eq!(answer["detectors"][0]["state"], "covered", "{answer}");
+    for call in [
+        "GSSManager.getInstance().createContext((GSSCredential) null)",
+        "c.wrap(b, 0, 1, null)",
+        "javax.security.sasl.Sasl.createSaslServer(null, null, null, null, null)",
+    ] {
+        let source = format!(
+            "import org.ietf.jgss.*;\nclass A {{ Object f(GSSContext c, byte[] b) throws Exception {{ return {call}; }} }}"
+        );
+        let answer = java_source(&source, "A.java");
+        assert_eq!(
+            answer["detectors"][0]["state"], "partial",
+            "{call}: {answer}"
+        );
+    }
+}
+
+#[test]
 fn a_known_library_is_told_where_it_is_called() {
     let source = include_str!("corpus/src/java/known/ex/Known.java");
     let expected = uses(source);
@@ -2172,6 +2212,7 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Android cleartext policy and debug overrides are outside the public-key pin report.\n\
          - `validate` checks regular CycloneDX 1.6 and 1.7 JSON files offline. The\n\
          \x20 reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of\n\
          \x20 nesting or 128 bytes per field name. Depth-weighted work is bounded and\n\
@@ -2464,6 +2505,8 @@ the lists under the table say what is known to go wrong.
          \x20 countersigners and RFC 3161 message imprints and signers. It follows up to\n\
          \x20 four levels and 32 nested values. Neither trust nor signing times are verified.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
+         - MSI tables with unexpected numeric fields, including nulls in required\n\
+         \x20 integer columns, are scanned as files. Custom ranges are not inferred.\n\
          - Cabinet CFDATA checksums cover stored block data and reserved bytes.\n\
          \x20 Zero means no checksum. A mismatch leaves readable files in the report.\n\
          - Damaged 7z folders leave independent folders readable. CRC checks cover\n\

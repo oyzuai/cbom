@@ -16,6 +16,8 @@ use super::{
 };
 use std::collections::HashSet;
 
+pub(super) mod arguments;
+
 /// What Java and others in it take from properties, by how a name ends, that
 /// uses nothing: what is refused, how much one key may encrypt, whose
 /// implementation is taken, and what a log has in it.
@@ -66,11 +68,15 @@ const MAX_PARTS: usize = 20;
 pub(super) fn properties(reader: &mut Reader, text: &str) {
     let mut rows = rows(text);
     // What a program says to people names cryptography without using it.
-    let said = rows.iter().filter(|(_, _, value)| is_prose(value)).count();
+    let signature = super::signature_names::in_signature_context;
+    let said = rows
+        .iter()
+        .filter(|(_, name, value)| !signature(name) && is_prose(value))
+        .count();
     if is_bundle(reader.file.path) {
         rows.retain(|(_, _, value)| !is_prose(value) && !value.contains(' '));
     } else if said >= MIN_SAID && said * 2 > rows.len() {
-        rows.retain(|(_, _, value)| !is_prose(value));
+        rows.retain(|(_, name, value)| signature(name) || !is_prose(value));
     }
     // `server.ssl.enabled=false` is for all that begins like it.
     let off: HashSet<&str> = rows
@@ -138,7 +144,7 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         }
         return;
     }
-    if is_prose(value) {
+    if !super::signature_names::in_signature_context(name) && is_prose(value) {
         if names_any(name) || names_any(value) {
             reader.missed(name, line, UNKNOWN);
         }
@@ -157,16 +163,19 @@ pub(super) fn property(reader: &mut Reader, name: &str, value: &str, line: u32) 
         _ => name,
     };
     let is_group = |part: &str| matches!(part, "ssl" | "tls" | "https" | "starttls");
-    reader.setting(&Setting {
-        name: one,
-        shown: name,
-        value: &value,
-        line,
-        tls: one.split('.').any(is_group),
-        named: false,
-        kind: "",
-        beside: &alone,
-    });
+    reader.scoped_setting(
+        &Setting {
+            name: one,
+            shown: name,
+            value: &value,
+            line,
+            tls: one.split('.').any(is_group),
+            named: false,
+            kind: "",
+            beside: &alone,
+        },
+        super::meaning::qualified_signature_group(one),
+    );
 }
 
 /// Whether a word of a command sets a property: `-Dhttps.protocols=TLSv1.2`.
@@ -184,28 +193,31 @@ pub(super) fn vm_options(reader: &mut Reader, text: &str) {
     if reader.file.budget.spend(text.len()).is_none() {
         return reader.missed("", 1, super::meaning::TOO_MUCH);
     }
+    let mut options = std::collections::BTreeMap::new();
+    let mut unqualified = std::collections::BTreeMap::new();
     for (line, row) in (1..).zip(text.lines()) {
-        let row = super::lines::uncommented(row.trim()).trim();
-        if row.is_empty() {
+        let row = row.trim();
+        if row.is_empty() || row.starts_with('#') {
             continue;
         }
-        let argument = row.split_once(':').map_or(row, |(range, rest)| {
-            if range.starts_with(|c: char| c.is_ascii_digit())
-                && range.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            {
-                rest.trim_start()
-            } else {
-                row
-            }
-        });
+        let (range, argument) = arguments::version_prefix(row);
         if let Some((name, value)) = option(argument) {
-            if low(name) == "jdktlsnamedgroups" && value.trim_matches(['\'', '"']).is_empty() {
-                reader.missed(name, line, LEFT);
-            } else {
-                property(reader, name, value, line);
+            if range.is_empty() {
+                unqualified.insert(name, line);
             }
+            options.insert((name, range), (value, line));
         } else if names_any(row) {
             reader.missed("", line, UNKNOWN);
+        }
+    }
+    for ((name, range), (value, line)) in options {
+        if !range.is_empty() && unqualified.get(name).is_some_and(|&later| later > line) {
+            continue;
+        }
+        if low(name) == "jdktlsnamedgroups" && value.trim_matches(['\'', '"']).is_empty() {
+            reader.missed(name, line, LEFT);
+        } else {
+            property(reader, name, value, line);
         }
     }
 }
@@ -291,10 +303,6 @@ pub(super) fn setting(reader: &mut Reader, of: &Setting, path: &str, value: &str
             None if is_open(value) => reader.missed(shown, line, CHOSEN),
             None => reader.missed(shown, line, LEFT),
         }
-        return true;
-    }
-    if ends(&["tlsnamedgroups"]) {
-        reader.groups_of(value, shown, line);
         return true;
     }
     if ends(&["sslalgorithm", "tlsalgorithm"]) {

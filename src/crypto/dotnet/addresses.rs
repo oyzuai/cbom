@@ -277,7 +277,7 @@ const CLASS: u8 = 0x12;
 
 impl Shape {
     /// ECMA-335, II.23.2.
-    pub(super) fn read(signature: &[u8]) -> Option<Self> {
+    fn arguments_start(signature: &[u8]) -> Option<(u8, usize, u8, &[u8])> {
         let first = *signature.first()?;
         // A field takes nothing.
         if first & 0xf == 6 {
@@ -293,6 +293,23 @@ impl Shape {
         if count > rest.len().min(MAX_ARGUMENTS) {
             return None;
         }
+        Some((first, count, returns_first, rest))
+    }
+
+    /// The TypeDefOrRef at a value-type parameter, if it is present in the signature.
+    pub(super) fn value_type_at(signature: &[u8], index: usize) -> Option<usize> {
+        let (_, count, _, mut rest) = Self::arguments_start(signature)?;
+        if index >= count {
+            return None;
+        }
+        for _ in 0..index {
+            skip(&mut rest, 0)?;
+        }
+        number(&mut rest.strip_prefix(&[0x11])?)
+    }
+
+    pub(super) fn read(signature: &[u8]) -> Option<Self> {
+        let (first, count, returns_first, mut rest) = Self::arguments_start(signature)?;
         let mut arguments = Vec::new();
         for _ in 0..count {
             // The ones after it are only there when it is called.
@@ -725,6 +742,8 @@ pub(super) struct Openings {
     pub calls: Vec<Opening>,
     pub password: BTreeMap<(usize, usize), PasswordArguments>,
     pub signature_hashes: Vec<(usize, u32, Option<&'static str>)>,
+    pub protocols: Vec<(usize, u32, Option<i32>)>,
+    pub protocol_arguments_unread: bool,
     /// Something that isn't known is made with an address that uses TLS.
     pub is_handed: bool,
     /// The programs that it starts, with the index of the method.
@@ -748,6 +767,8 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
                 || super::is_password_call(member)
                 || super::key_derivation(member)
                 || super::takes_signature_hash(member)
+                || super::is_tls_protocol_setting(member)
+                || super::is_tls_authentication(member)
         })
     {
         return Some(Openings::default());
@@ -759,6 +780,8 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
     let mut handed = Vec::new();
     let mut password = BTreeMap::new();
     let mut signature_hashes = Vec::new();
+    let mut protocols = Vec::new();
+    let mut protocol_arguments_unread = false;
     for (index, method) in assembly.methods.iter().enumerate() {
         budget.spend(8 * method.code.len())?;
         let mut run = Run {
@@ -776,6 +799,8 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
             handed: &mut handed,
             password: &mut password,
             signature_hashes: &mut signature_hashes,
+            protocols: &mut protocols,
+            protocol_arguments_unread: &mut protocol_arguments_unread,
         };
         run.follow(method.code, method.token)?;
     }
@@ -835,6 +860,8 @@ pub(super) fn openings(assembly: &Assembly, budget: &Budget) -> Option<Openings>
         calls: known.collect(),
         password,
         signature_hashes,
+        protocols,
+        protocol_arguments_unread,
         is_handed: handed.iter().any(|value| program.is_tls(value)),
         commands,
     })
@@ -862,6 +889,8 @@ struct Run<'a, 'b> {
     handed: &'b mut Vec<Value>,
     password: &'b mut BTreeMap<(usize, usize), PasswordArguments>,
     signature_hashes: &'b mut Vec<(usize, u32, Option<&'static str>)>,
+    protocols: &'b mut Vec<(usize, u32, Option<i32>)>,
+    protocol_arguments_unread: &'b mut bool,
 }
 
 impl Run<'_, '_> {
@@ -1178,6 +1207,11 @@ impl Run<'_, '_> {
         let Some(shape) = self.assembly.shapes.get(&token) else {
             // How much it takes from the stack isn't known.
             if let Some(member) = self.assembly.members.get(&token) {
+                if super::is_tls_protocol_setting(member) || super::is_tls_authentication(member) {
+                    *self.protocol_arguments_unread = true;
+                    self.budget.spend(64)?;
+                    self.protocols.push((self.method, token, None));
+                }
                 if opened(&member.namespace, &member.kind, &member.name).is_some() {
                     self.program.kept += 8;
                     self.found.push((self.method, token, Value::open()));
@@ -1197,6 +1231,22 @@ impl Run<'_, '_> {
         given.reverse();
         let value = match self.assembly.members.get(&token) {
             Some(member) => {
+                if super::is_tls_protocol_setting(member) {
+                    self.budget.spend(64)?;
+                    let number = given.last().and_then(|value| value.number);
+                    self.protocols.push((self.method, token, number));
+                }
+                if super::is_tls_authentication(member) {
+                    self.budget.spend(64)?;
+                    let number = match member.protocol_argument {
+                        Some(index) => given
+                            .get(given.len() - shape.arguments.len() + index)
+                            .and_then(|value| value.number),
+                        None if shape.arguments.len() < 4 => Some(0),
+                        None => None,
+                    };
+                    self.protocols.push((self.method, token, number));
+                }
                 if super::takes_signature_hash(member) {
                     self.budget.spend(64)?;
                     let digest = if let Some(index) = super::legacy_signature_index(member) {

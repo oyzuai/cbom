@@ -49,8 +49,8 @@ pub(super) struct Asker<'a, 'p> {
     paddings: HashSet<(u32, u32)>,
     /// What isn't known of each library, and the first file that asks for it.
     unknown: BTreeMap<(Unknown, String), (String, BTreeSet<String>)>,
-    /// Functions that `partial` calls later on.
-    partly: HashSet<At>,
+    /// References covered by a call or setting.
+    covered: HashSet<At>,
     /// What was said of a line by now.
     said: HashSet<(u32, String)>,
     /// The file is one of a library that is reported as a whole.
@@ -86,7 +86,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         used: HashSet::new(),
         paddings: HashSet::new(),
         unknown: BTreeMap::new(),
-        partly: HashSet::new(),
+        covered: HashSet::new(),
         said: HashSet::new(),
         in_library: false,
         derives: Derives::default(),
@@ -98,7 +98,7 @@ pub(super) fn everything(into: &mut Cryptography, program: Program, of_library: 
         asker.used.clear();
         asker.around = None;
         asker.said.clear();
-        asker.partly.clear();
+        asker.covered.clear();
         asker.in_library = of_library[module.place as usize];
         asker.file(module);
         if asker.program.steps == 0 {
@@ -216,7 +216,7 @@ impl Asker<'_, '_> {
             }
         }
         for mention in &module.mentions {
-            if self.partly.contains(&mention.value) {
+            if self.covered.contains(&mention.value) {
                 continue;
             }
             (self.line, self.scope) = (mention.line, mention.scope);
@@ -247,38 +247,49 @@ impl Asker<'_, '_> {
         let Some(name) = set.name.map(|name| self.program.names.text(name)) else {
             return;
         };
-        let minimum = match name {
-            "minimum_version" => true,
-            "maximum_version" => false,
+        let (minimum, symbol) = match name {
+            "minimum_version" => (true, "SSLContext.minimum_version"),
+            "maximum_version" => (false, "SSLContext.maximum_version"),
             _ => return,
         };
         let objects = self.program.terms(self.module, set.object);
-        let known = matches!(objects.as_slice(), [Term::Library { path, .. }] if matches!(
-            self.program.names.text(*path),
-            "ssl.SSLContext()" | "ssl.create_default_context()" | "ssl._create_unverified_context()"
-        ));
+        let context = matches!(objects.as_slice(),
+            [Term::Library { path, .. }]
+                if matches!(
+                    self.program.names.text(*path),
+                    "ssl.SSLContext()"
+                        | "ssl.create_default_context()"
+                        | "ssl._create_unverified_context()"
+                )
+        );
         let values = self.program.terms(self.module, set.value);
-        if let [Term::Library { path, .. }] = values.as_slice() {
-            let path = self.program.names.text(*path);
+        let path = match values.as_slice() {
+            [Term::Library { path, .. }] => self.program.names.text(*path),
+            _ => "",
+        };
+        if !context {
             if path.starts_with("ssl.TLSVersion.") {
-                if known {
-                    if let Some((Means::Tls(Some(version)), length)) = libraries::look_up(path) {
-                        if length == path.len() {
-                            let symbol = path.to_owned();
-                            let place = self.occurrence(&symbol, Evidence::OwnCall);
-                            self.into
-                                .found_versions(place, TlsVersions::bound(version, minimum))
-                                .versions
-                                .insert(version);
-                            return;
-                        }
-                    }
-                }
                 self.missed("sets a TLS version on a context that could not be read");
-                return;
             }
+            return;
         }
-        if known {
+        let version = match libraries::look_up(path) {
+            Some((Means::Tls(Some(version)), length))
+                if path.starts_with("ssl.TLSVersion.") && path.len() == length =>
+            {
+                Some(version)
+            }
+            _ => None,
+        };
+        let place = self.occurrence(symbol, Evidence::OwnCall);
+        let fact = version.map_or(TlsVersions::Open(0), |v| TlsVersions::bound(v, minimum));
+        self.into
+            .found_versions(place, fact)
+            .versions
+            .extend(version);
+        if version.is_some() {
+            self.covered.insert(set.value);
+        } else {
             self.missed("sets a TLS version that could not be read");
         }
     }
@@ -829,7 +840,12 @@ impl Asker<'_, '_> {
         {
             let index = if method == "sign" { 2 } else { 3 };
             for digest in self.hashes((self.module, number), Arg(index, "algorithm"), None) {
-                self.found(digest.for_signature(), None, path, Evidence::OwnCall);
+                self.found(
+                    digest.for_signature(),
+                    libraries::function(&method),
+                    path,
+                    Evidence::OwnCall,
+                );
             }
         }
         if let Some(function) = libraries::function(&method) {
@@ -867,7 +883,7 @@ impl Asker<'_, '_> {
                     }
                     _ => continue,
                 };
-                self.partly.insert(*first);
+                self.covered.insert(*first);
                 if self.arg(at, arg).is_some() {
                     self.with_arguments(&path, means, at, None);
                 } else {
@@ -1088,13 +1104,24 @@ impl Asker<'_, '_> {
                     self.found(algorithm, function, path, evidence);
                 }
             }
-            Means::Tls(_) if is_unchecked(path) => self.checked(Checks::Off, path, own),
-            // What it is given says more, and is told already.
-            Means::Tls(None)
-                if call.is_some_and(|call| {
-                    is_client(path) && self.program.checks(call, path).checks != Checks::Unseen
-                }) => {}
-            Means::Tls(version) => self.place(tls(), None, path, own, version),
+            Means::Tls(version) => {
+                let unchecked = is_unchecked(path);
+                if unchecked {
+                    self.checked(Checks::Off, path, own);
+                }
+                if let Some(facts) = call.and_then(|call| self.tls_method(path, call)) {
+                    let place = self.occurrence(path, own);
+                    self.into.found_versions(place, facts);
+                } else if !unchecked
+                    && (version.is_some()
+                        || !call.is_some_and(|call| {
+                            is_client(path)
+                                && self.program.checks(call, path).checks != Checks::Unseen
+                        }))
+                {
+                    self.place(tls(), None, path, own, version);
+                }
+            }
             Means::Named => self.jose_name(path, &path[path.rfind('.').map_or(0, |at| at + 1)..]),
             Means::Ssh => self.found(ssh(), None, path, own),
             means => match call {
@@ -1104,6 +1131,53 @@ impl Asker<'_, '_> {
                 None => {}
             },
         }
+    }
+
+    fn tls_method(&mut self, path: &str, call: (u32, u32)) -> Option<TlsVersions> {
+        let argument = match path {
+            "ssl.SSLContext" | "_ssl._SSLContext" => Arg(0, "protocol"),
+            "ssl._create_stdlib_context" | "ssl._create_unverified_context" => Arg(0, "protocol"),
+            "ssl.wrap_socket" => Arg(5, "ssl_version"),
+            "ssl.get_server_certificate" => Arg(1, "ssl_version"),
+            "OpenSSL.SSL.Context" => Arg(0, "method"),
+            _ => return None,
+        };
+        let Some(values) = self.arg(call, argument) else {
+            return Some(TlsVersions::Open(0));
+        };
+        if values.as_slice() == [Term::Nothing]
+            && matches!(
+                path,
+                "ssl._create_stdlib_context" | "ssl._create_unverified_context"
+            )
+        {
+            return Some(TlsVersions::Open(0));
+        }
+        if let [Term::Library { path, from: None }] = values.as_slice() {
+            let name = self.program.names.text(*path);
+            if name.starts_with("ssl.PROTOCOL_") || name.starts_with("OpenSSL.SSL.") {
+                if let Some((Means::Tls(Some(version)), _)) =
+                    libraries::look_up(name).filter(|(_, length)| *length == name.len())
+                {
+                    return Some(TlsVersions::list([version]));
+                }
+            }
+            if matches!(
+                name,
+                "ssl.PROTOCOL_TLS"
+                    | "ssl.PROTOCOL_TLS_CLIENT"
+                    | "ssl.PROTOCOL_TLS_SERVER"
+                    | "ssl.PROTOCOL_SSLv23"
+                    | "OpenSSL.SSL.TLS_METHOD"
+                    | "OpenSSL.SSL.TLS_CLIENT_METHOD"
+                    | "OpenSSL.SSL.TLS_SERVER_METHOD"
+                    | "OpenSSL.SSL.SSLv23_METHOD"
+            ) {
+                return Some(TlsVersions::Open(0));
+            }
+        }
+        self.missed("sets a TLS version that could not be read");
+        Some(TlsVersions::Open(0))
     }
 
     // Python 3.9+ hashlib constructors. Only literal False records the
@@ -1460,7 +1534,7 @@ impl Asker<'_, '_> {
                 }
                 if let Some(arg) = arg {
                     for digest in self.hashes(call, arg, None) {
-                        self.found(digest.for_signature(), None, path, own);
+                        self.found(digest.for_signature(), function, path, own);
                     }
                 } else {
                     self.missed(CHOSEN);

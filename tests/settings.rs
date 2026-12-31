@@ -1,7 +1,15 @@
 //! Settings and scripts that are made to fool this tool, to break it, or to get
 //! a password out of it.
 
+#[path = "settings/caddy.rs"]
+mod caddy;
+#[path = "settings/launcher.rs"]
+mod launcher;
 mod limit;
+#[path = "settings/postfix.rs"]
+mod postfix;
+#[path = "settings/stunnel.rs"]
+mod stunnel;
 
 use oyzu_cbom::{
     crypto::Cryptography,
@@ -30,6 +38,90 @@ fn names(answer: &Value) -> Vec<&str> {
     let findings = answer["findings"]["cryptography"].as_array();
     let findings = findings.into_iter().flatten();
     findings.map(|of| of["name"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn openssl_groups_name_the_tls_groups() {
+    let answer = scan("openssl.cnf", "[server]\nGroups = X25519:P-256\n");
+    let tls = answer["findings"]["cryptography"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "TLS")
+        .unwrap();
+    assert_eq!(tls["groups"], serde_json::json!(["P-256", "X25519"]));
+}
+
+#[test]
+fn nested_property_groups_qualify_signature_choices() {
+    for group in ["examples", "example"] {
+        let example = scan(
+            "application.properties",
+            &format!("{group}.signing.signature.algorithm=Falcon-512\n"),
+        );
+        assert!(names(&example).is_empty(), "{example}");
+        assert!(unread(&example).contains("not known"), "{example}");
+    }
+
+    for group in ["settings", "com.example", "example.com"] {
+        let configured = scan(
+            "application.properties",
+            &format!("{group}.signing.signature.algorithm=Falcon-512\n"),
+        );
+        assert_eq!(names(&configured), ["Falcon-512"]);
+        assert_eq!(state(&configured), "covered", "{configured}");
+    }
+}
+
+#[test]
+fn vault_header_selects_the_reader() {
+    for file in ["network_security_config.xml", "settings.rs", "Cargo.toml"] {
+        let answer = scan(file, "$ANSIBLE_VAULT;1.1;AES256\n3132\n");
+        assert_eq!(
+            names(&answer),
+            ["AES-CTR-256", "HMAC-SHA-256", "PBKDF2"],
+            "{file}"
+        );
+        assert!(unread(&answer).contains("is encrypted"), "{file}");
+    }
+}
+
+#[test]
+fn ipsec_reports_configured_public_keys() {
+    // Public test keys from Libreswan 5.3's basic raw RSA fixture.
+    let config = concat!(
+        "config setup\n",
+        "conn configured\n",
+        "    leftauth=rsa\n",
+        "    leftrsasigkey=0s",
+        "AQOm9dY/449sAWr8e3xtV4tJOQ1396zihfGYHkttpT6zlprRmVq8EPKX3vIo+V+SCfDI1BLkYG6cYJgQAX0m",
+        "t4+VYi2H3c3e9tOPNbBQ0Bj1mfgE8f9hW7x/H8AE2OSMrDStesHaPC2MMK7WPFmxOpTT1Spzkb1ZXz5yv0ob",
+        "ncWyK03nDSQ+d/l/LdadKe9wfXptorhhDEsJSgZxhHCFmo9SoYAG/cb8Pif6Fvoyg6nKgNsPSr/36VWOvSlN",
+        "I6bcKrNdYqkhHr6D2Gk8AwpIjtM6EfKGWtEwZb3I9IOH/wSHMwVP4NiM/rMZTN2FQPNNbuhJFAYsH1lZBY8g",
+        "sMpGP8kgfgQwfZqAbD8KiffTr9gVBDf5\n",
+        "    rightrsasigkey=0s",
+        "AQO9bJbr33iJs+13DaF/e+UWwsnkfZIKkJ1VQ7RiEwOFeuAme1QfygmTz/8lyQJMeMqU5T6s0fmo5bt/zCCE",
+        "4CHJ8A3FRLrzSGRhWPYPYw3SZx5Zi+zzUDlx+znaEWS2Ys1f040uwVDtnG4iDDmnzmK1r4qADy5MBVyCx40p",
+        "Ai67I1/b8p61feIgcBpj845drEfwXCZOsdBCYFJKsHclzuCYK0P0x1kaZAGD6k7jGiqSuFWrY91LcEcp3Om0",
+        "YL9DTViPZHOVcKw1ibLCnNRiwF9WX60b5d1Jk2r1I4Lt1OfV8VXyLaImpjZTL5T7mSJcR8xtgDCIljgM9fLt",
+        "N9AJ1QePae+pmc5NGneeOcQ488VRUUjv\n",
+    );
+    for file in ["ipsec.conf", "home.conf"] {
+        let answer = scan(file, config);
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        let mut lines: Vec<u64> = findings
+            .iter()
+            .filter(|finding| finding["type"] == "public-key" && finding["algorithm"] == "RSA-2192")
+            .map(|finding| finding["occurrences"][0]["line"].as_u64().unwrap())
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [4, 5]);
+        assert!(findings
+            .iter()
+            .any(|finding| finding["name"] == "RSA" && finding["primitive"] == "signature"));
+        assert_eq!(state(&answer), "covered", "{answer}");
+        assert!(answer["detectors"][0]["parts"].is_null(), "{answer}");
+    }
 }
 
 /// Everything that this tool can write about a file.

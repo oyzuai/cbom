@@ -37,8 +37,8 @@ use super::{
     marks::{self, Rotations, Table},
     name,
     rust::algorithm,
-    settings, shortened, Cryptography, Evidence, File, Occurrence, WorkValue, LIBRARY, MAX_KEPT,
-    MORE_PLACES,
+    settings, shortened, Cryptography, Evidence, File, Occurrence, TlsVersions, WorkValue, LIBRARY,
+    MAX_KEPT, MORE_PLACES,
 };
 use crate::{Budget, SPENT};
 use class::{Class, Code, Constant, Member};
@@ -140,6 +140,8 @@ const TEXT: &str = "Ljava/lang/String;";
 /// What a call asks for that opens an address: how it gets there.
 const CONNECTION: &str = "Address";
 const TEXTS: &str = "[Ljava/lang/String;";
+const SSL_PARAMETERS: &str = "javax/net/ssl/SSLParameters";
+const SSL_PARAMETERS_PROTOCOLS: &str = "SSLParameters.<init>";
 const GROOVY_ENCODING: &str = "org/codehaus/groovy/runtime/EncodingGroovyMethods";
 const FACTORY_KIND: &str = "(Ljava/lang/String;)V";
 
@@ -831,6 +833,19 @@ const KEYS: &[(&str, &str, &str)] = &[
 
 /// Whether a call is given the name of an algorithm.
 fn asks(owner: &str, name: &str, kind: &str, arguments: usize) -> Option<Asked> {
+    if (owner, name, kind)
+        == (
+            SSL_PARAMETERS,
+            "<init>",
+            "([Ljava/lang/String;[Ljava/lang/String;)V",
+        )
+    {
+        return Some(Asked {
+            on: "SSLContext",
+            argument: arguments.checked_sub(1)?,
+            symbol: SSL_PARAMETERS_PROTOCOLS,
+        });
+    }
     if (owner, name) == (GROOVY_ENCODING, "digest") {
         let (types, _) = types(kind)?;
         return matches!(
@@ -956,15 +971,21 @@ fn password_use(
 
 /// A call that uses TLS as the platform has it, without a name for it.
 fn plain_tls(owner: &str, name: &str) -> Option<&'static str> {
+    if owner == "javax/net/ssl/HttpsURLConnection" {
+        // The address can be chosen when it runs. This is only for `https:`, and
+        // so is what is set for all of them, such as who checks the host's name.
+        return Some("HttpsURLConnection");
+    }
+    default_tls(owner, name)
+}
+
+fn default_tls(owner: &str, name: &str) -> Option<&'static str> {
     Some(match (owner, name) {
         ("javax/net/ssl/SSLContext", "getDefault") => "SSLContext.getDefault",
         ("javax/net/ssl/SSLSocketFactory", "getDefault") => "SSLSocketFactory.getDefault",
         ("javax/net/ssl/SSLServerSocketFactory", "getDefault") => {
             "SSLServerSocketFactory.getDefault"
         }
-        // The address can be chosen when it runs. This is only for `https:`, and
-        // so is what is set for all of them, such as who checks the host's name.
-        ("javax/net/ssl/HttpsURLConnection", _) => "HttpsURLConnection",
         _ => return None,
     })
 }
@@ -1053,6 +1074,41 @@ fn version(name: &str) -> Option<&'static str> {
         "TLSv1.3" => "1.3",
         _ => return None,
     })
+}
+
+fn sets_protocols(symbol: &str) -> bool {
+    symbol.ends_with(".setEnabledProtocols")
+        || matches!(
+            symbol,
+            "SSLParameters.setProtocols" | SSL_PARAMETERS_PROTOCOLS
+        )
+}
+
+fn protocol_list(
+    into: &mut Cryptography,
+    at: &Occurrence,
+    versions: impl IntoIterator<Item = Option<&'static str>>,
+) {
+    let mut read = Vec::new();
+    let mut complete = true;
+    for version in versions {
+        match version {
+            Some(version) => read.push(version),
+            None => complete = false,
+        }
+    }
+    let facts = if !complete {
+        into.missed(
+            &at.location,
+            "sets a list of TLS protocols that could not be read completely",
+        );
+        TlsVersions::named(read.iter().copied()).open()
+    } else if read.is_empty() {
+        TlsVersions::List(0)
+    } else {
+        TlsVersions::list(read.iter().copied())
+    };
+    into.found_versions(at.clone(), facts).versions.extend(read);
 }
 
 /// Whether a text can only be the name of an algorithm or protocol.
@@ -2737,6 +2793,49 @@ impl<'a, 'b> Reading<'a, 'b> {
                     chosen(into, self.file.path);
                     continue;
                 };
+                if sets_protocols(asked.symbol) {
+                    let place = self.seen(asked.symbol, line(*at));
+                    let array = match value {
+                        Value::One(Source::Made(array))
+                            if !flow.scattered.contains(array)
+                                && !method.loose.contains(array)
+                                && !method.given.contains_key(array) =>
+                        {
+                            flow.array_lengths
+                                .get(array)
+                                .copied()
+                                .flatten()
+                                .map(|len| (array, len))
+                        }
+                        _ => None,
+                    };
+                    if let Some((array, len)) = array {
+                        let items = flow.placed.range((*array, 0)..=(*array, i32::MAX));
+                        if self.file.budget.spend(len).is_some()
+                            && items.clone().count() == len
+                            && items
+                                .clone()
+                                .all(|(_, value)| matches!(value, Value::One(_)))
+                        {
+                            protocol_list(
+                                into,
+                                &place,
+                                items
+                                    .enumerate()
+                                    .map(|(i, ((_, index), value))| match value {
+                                        Value::One(Source::Text(text))
+                                            if usize::try_from(*index) == Ok(i) =>
+                                        {
+                                            version(text)
+                                        }
+                                        _ => None,
+                                    }),
+                            );
+                            continue;
+                        }
+                    }
+                    protocol_list(into, &place, [None]);
+                }
                 let from = self.from(into, &method, value, Spot::of(line(*at)));
                 // One that is written here is told with what it is for.
                 if asked.on == CURVE

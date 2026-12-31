@@ -32,6 +32,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
     rc::Rc,
+    sync::Arc,
 };
 
 /// How deep expressions may go. People write a tenth of it.
@@ -53,6 +54,7 @@ const STARTS: &str = "ProcessStartInfo";
 /// The names that BCrypt.Net has had. Its calls are read, and other ways to use it not.
 const BCRYPT: [&str; 2] = ["BCrypt.Net", "BCryptNet"];
 const PROJECT_MEMBERSHIP: &str = "has C# project membership that could not be read";
+const PROJECT_IMPORTS: &str = "has C# project imports whose conditions are not evaluated";
 
 /// What was read of a checkout until all of it is known.
 #[derive(Default)]
@@ -64,6 +66,10 @@ pub(in crate::crypto) struct Files {
     /// The folders that have a project in them.
     projects: BTreeSet<String>,
     compile: BTreeMap<String, CompileItems>,
+    unread_inputs: BTreeSet<String>,
+    unread_inputs_full: bool,
+    directory_build: [BTreeMap<String, BuildFile>; 2],
+    directory_build_full: bool,
     globals: Vec<ProjectUsing>,
     web_projects: BTreeMap<String, u8>,
     directory_targets: BTreeMap<String, u8>,
@@ -74,14 +80,169 @@ pub(in crate::crypto) struct Files {
 
 #[derive(Default)]
 struct CompileItems {
-    files: BTreeMap<String, Option<bool>>,
+    path: String,
+    files: BTreeMap<String, CompileFile>,
     no_defaults: [bool; 2],
+    sdk_defaults: bool,
+    default_extension_unknown: bool,
     unsure: bool,
+    imports_unsure: bool,
+    import_limit: Cell<Option<&'static str>>,
+    target_discovery: TargetDiscovery,
+    build_paths_unknown: [bool; 2],
+}
+
+#[derive(Clone, Copy)]
+enum BuildKind {
+    Props = 0,
+    Targets = 1,
+}
+
+impl BuildKind {
+    fn of(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("Directory.Build.props") {
+            Some(Self::Props)
+        } else if name.eq_ignore_ascii_case("Directory.Build.targets") {
+            Some(Self::Targets)
+        } else {
+            None
+        }
+    }
+
+    fn canonical(self, name: &str) -> bool {
+        name == match self {
+            Self::Props => "Directory.Build.props",
+            Self::Targets => "Directory.Build.targets",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum TargetDiscovery {
+    #[default]
+    Default,
+    Enabled,
+    Disabled,
+    Unknown,
+}
+
+struct BuildFile {
+    canonical: bool,
+    ambiguous_case: bool,
+    membership_unsure: bool,
+    imports_unsure: bool,
+    target_discovery: TargetDiscovery,
+    targets_path_unknown: bool,
+    default_extension_unknown: bool,
+}
+
+#[derive(Default)]
+struct BuildImports<'a> {
+    folders: [Option<&'a str>; 2],
+    membership_unsure: bool,
+    imports_unsure: bool,
+    default_extension_unknown: bool,
+}
+
+enum CompileFile {
+    Included,
+    Removed,
+    Uncertain {
+        removal: Option<Arc<CompileCondition>>,
+        needs_default: bool,
+    },
+}
+
+impl CompileFile {
+    fn condition_bytes(&self) -> usize {
+        match self {
+            Self::Uncertain {
+                removal: Some(guard),
+                ..
+            } => {
+                size_of::<CompileCondition>()
+                    + 2 * size_of::<usize>()
+                    + guard.property.capacity()
+                    + guard.value.capacity()
+            }
+            _ => 0,
+        }
+    }
+}
+
+impl CompileItems {
+    fn has_default(&self, project: &str, path: &str) -> bool {
+        if !self.sdk_defaults || self.default_extension_unknown || self.no_defaults.contains(&true)
+        {
+            return false;
+        }
+        let relative = path
+            .strip_prefix(project)
+            .unwrap_or(path)
+            .trim_start_matches('/');
+        if let Some((directories, _)) = relative.rsplit_once('/') {
+            let first = directories.split('/').next().unwrap_or_default();
+            if first.eq_ignore_ascii_case("bin")
+                || first.eq_ignore_ascii_case("obj")
+                || directories.split('/').any(|part| part.starts_with('.'))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct CompileCondition {
+    property: String,
+    value: String,
+    equal: bool,
+}
+
+impl CompileCondition {
+    fn read(text: &str) -> Option<Self> {
+        if text.len() > 256 {
+            return None;
+        }
+        let (left, right, equal) = if let Some((left, right)) = text.split_once("==") {
+            (left, right, true)
+        } else {
+            let (left, right) = text.split_once("!=")?;
+            (left, right, false)
+        };
+        fn unquote(text: &str) -> Option<&str> {
+            let text = text.trim();
+            let quote = text.chars().next().filter(|c| matches!(*c, '\'' | '"'))?;
+            text.strip_prefix(quote)?.strip_suffix(quote)
+        }
+        let property = unquote(left)?.strip_prefix("$(")?.strip_suffix(')')?;
+        let value = unquote(right)?.to_ascii_lowercase();
+        let plain = |text: &str| {
+            text.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        let label = value.is_empty()
+            || value
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphabetic)
+                && plain(&value)
+                && !matches!(
+                    value.as_str(),
+                    "true" | "false" | "on" | "off" | "yes" | "no" | "nan" | "infinity"
+                );
+        (!property.is_empty() && plain(property) && label).then(|| Self {
+            property: property.to_ascii_lowercase(),
+            value,
+            equal,
+        })
+    }
 }
 
 struct ProjectUsing {
     folder: String,
     from_project: bool,
+    directory_build: Option<BuildKind>,
     using: Using,
 }
 
@@ -92,6 +253,10 @@ impl Files {
             && self.basic_variants.is_empty()
             && self.projects.is_empty()
             && self.compile.is_empty()
+            && self.unread_inputs.is_empty()
+            && !self.unread_inputs_full
+            && self.directory_build.iter().all(BTreeMap::is_empty)
+            && !self.directory_build_full
             && self.web_projects.is_empty()
             && self.directory_targets.is_empty()
             && self.directory_props.is_empty()
@@ -108,6 +273,10 @@ impl Files {
             deferred_bytes: _,
             projects,
             compile,
+            unread_inputs,
+            unread_inputs_full,
+            directory_build,
+            directory_build_full,
             web_projects,
             directory_targets,
             directory_props,
@@ -120,6 +289,10 @@ impl Files {
             || !basic_variants.is_empty()
             || !globals.is_empty()
             || !compile.is_empty()
+            || !unread_inputs.is_empty()
+            || unread_inputs_full
+            || directory_build.iter().any(|files| !files.is_empty())
+            || directory_build_full
             || !words.is_pristine()
             || !basic_names.is_pristine()
             || !basic_projects.is_empty()
@@ -355,6 +528,7 @@ fn source_of(
         .map(str::to_owned)
         .collect();
     if is_library {
+        unread_input(into, file.path);
         into.missed(file.path, LIBRARY);
         return Ok(None);
     }
@@ -414,6 +588,55 @@ fn source_of(
             },
         ),
     }))
+}
+
+pub(in crate::crypto) fn unread_input(into: &mut Cryptography, path: &str) {
+    if !into.is_source {
+        return;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if let Some(kind) = BuildKind::of(name) {
+        let folder = folder(path);
+        let canonical = kind.canonical(name);
+        if !canonical
+            || !into.dotnet.directory_build[kind as usize]
+                .get(folder)
+                .is_some_and(|file| file.canonical)
+        {
+            keep_build_file(
+                into,
+                kind,
+                folder,
+                BuildFile {
+                    canonical,
+                    ambiguous_case: !canonical,
+                    membership_unsure: true,
+                    imports_unsure: true,
+                    target_discovery: TargetDiscovery::Unknown,
+                    targets_path_unknown: true,
+                    default_extension_unknown: true,
+                },
+            );
+        }
+    }
+    if (!matches!(DotnetSource::of(path), Some(DotnetSource::Csharp)) && !is_csharp_project(path))
+        || into.dotnet.unread_inputs_full
+        || into.dotnet.unread_inputs.contains(path)
+    {
+        return;
+    }
+    let bytes = path.len() + 64;
+    if into.has_room(bytes) {
+        into.kept += bytes;
+        into.dotnet.unread_inputs.insert(path.to_owned());
+    } else {
+        into.dotnet.unread_inputs_full = true;
+    }
+}
+
+fn is_csharp_project(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("csproj"))
 }
 
 fn basic_units(
@@ -561,7 +784,7 @@ fn decoded(bytes: &[u8]) -> Option<Cow<'_, str>> {
 
 /// The same with every line ended in one way. C# knows five more, and what is behind
 /// one of these isn't a part of a `//` comment any more.
-fn lines(text: Cow<'_, str>) -> Cow<'_, str> {
+pub(super) fn lines(text: Cow<'_, str>) -> Cow<'_, str> {
     const OTHERS: [char; 3] = ['\u{85}', '\u{2028}', '\u{2029}'];
     let mut pairs = text.as_bytes().windows(2);
     let is_alone = pairs.any(|pair| pair[0] == b'\r' && pair[1] != b'\n');
@@ -762,8 +985,9 @@ fn read_basic_project(
 /// Whether nothing else in it has to do with cryptography.
 pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
     let folder = folder(file.path);
-    let from_project = file.name().ends_with(".csproj");
-    let kept = from_project && into.keep(folder.len() * 2 + 64);
+    let from_project = is_csharp_project(file.name());
+    let directory_build = BuildKind::of(file.name());
+    let kept = from_project && into.keep(file.path.len() + folder.len() * 2 + 64);
     if kept {
         into.dotnet.projects.insert(folder.to_owned());
     }
@@ -791,32 +1015,55 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
             .and_modify(|same| *same &= mask)
             .or_insert(mask);
     }
-    let Ok(text) = text else {
-        if kept {
-            into.dotnet
-                .compile
-                .entry(folder.to_owned())
-                .or_default()
-                .unsure = true;
-            into.missed(file.path, PROJECT_MEMBERSHIP);
-        }
-        return false;
+    let mut compile = CompileItems {
+        path: if kept {
+            file.path.to_owned()
+        } else {
+            String::new()
+        },
+        ..CompileItems::default()
     };
-    let mut compile = CompileItems::default();
-    let has = |tag: &[u8]| {
-        text.as_bytes()
-            .windows(tag.len())
-            .any(|part| part.eq_ignore_ascii_case(tag))
-    };
-    let has_compile = has(b"<Compile")
-        || has(b"<EnableDefault")
-        || has(b"<DefaultItemExcludes")
-        || has(b"<DefaultExcludesInProjectFolder");
-    if has(b"<Using") || has_compile {
-        if let Err(reason) = project_usings(into, file, folder, from_project, text, &mut compile) {
-            compile.unsure |= has_compile;
-            into.missed(file.path, reason);
+    if let Ok(text) = text {
+        let project_items: &[&[u8]] = &[
+            b"<Using",
+            b"<Compile",
+            b"<EnableDefault",
+            b"<DefaultItemExcludes",
+            b"<DefaultExcludesInProjectFolder",
+        ];
+        if from_project
+            || directory_build.is_some()
+            || project_items.iter().any(|tag| {
+                text.as_bytes()
+                    .windows(tag.len())
+                    .any(|part| part.eq_ignore_ascii_case(tag))
+            })
+        {
+            if let Err(reason) =
+                project_usings(into, file, folder, from_project, text, &mut compile)
+            {
+                compile.unsure = true;
+                into.missed(file.path, reason);
+            }
         }
+    } else {
+        compile.unsure = true;
+    }
+    if let Some(kind) = directory_build {
+        keep_build_file(
+            into,
+            kind,
+            folder,
+            BuildFile {
+                canonical: kind.canonical(file.name()),
+                ambiguous_case: !kind.canonical(file.name()),
+                membership_unsure: compile.unsure || compile.no_defaults.contains(&true),
+                imports_unsure: compile.imports_unsure,
+                target_discovery: compile.target_discovery,
+                targets_path_unknown: compile.build_paths_unknown[BuildKind::Targets as usize],
+                default_extension_unknown: compile.default_extension_unknown,
+            },
+        );
     }
     if kept {
         compile.unsure |= into.dotnet.compile.contains_key(folder);
@@ -825,10 +1072,14 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
         }
         into.dotnet.compile.insert(folder.to_owned(), compile);
     } else if !from_project
-        && (compile.unsure || !compile.files.is_empty() || compile.no_defaults.contains(&true))
+        && (compile.unsure
+            || compile.imports_unsure
+            || !compile.files.is_empty()
+            || compile.no_defaults.contains(&true))
     {
         into.missed(file.path, PROJECT_MEMBERSHIP);
     }
+    let Ok(text) = text else { return false };
     // What it only refers to is said by the code that uses it.
     const REFERS: &[&str] = &[
         "<PackageReference ",
@@ -841,6 +1092,145 @@ pub(in crate::crypto) fn project(into: &mut Cryptography, file: &File) -> bool {
             let refers = REFERS.iter().any(|start| line.starts_with(start));
             refers && line.matches('<').count() == 1 || settings::word(line.as_bytes()).is_none()
         })
+}
+
+fn keep_build_file(into: &mut Cryptography, kind: BuildKind, folder: &str, mut file: BuildFile) {
+    if let Some(saved) = into.dotnet.directory_build[kind as usize].get_mut(folder) {
+        if file.canonical {
+            file.ambiguous_case |= saved.ambiguous_case;
+            *saved = file;
+        } else {
+            saved.ambiguous_case = true;
+        }
+        return;
+    }
+    let bytes = folder.len() + 64;
+    if into.has_room(bytes) {
+        into.kept += bytes;
+        into.dotnet.directory_build[kind as usize].insert(folder.to_owned(), file);
+    } else {
+        into.dotnet.directory_build_full = true;
+    }
+}
+
+fn build_imports<'a>(
+    directories: &'a [BTreeMap<String, BuildFile>; 2],
+    untracked: bool,
+    owner: &str,
+    root: &str,
+    items: &CompileItems,
+) -> BuildImports<'a> {
+    if untracked {
+        return BuildImports {
+            membership_unsure: true,
+            ..BuildImports::default()
+        };
+    }
+    let closest = |kind: BuildKind| {
+        let files = &directories[kind as usize];
+        if files.is_empty() {
+            return (None, false);
+        }
+        let mut ambiguous = false;
+        let mut outside = false;
+        let mut at = owner;
+        loop {
+            if let Some(entry @ (_, file)) = files.get_key_value(at) {
+                if outside {
+                    return (None, true);
+                }
+                ambiguous |= file.ambiguous_case;
+                if file.canonical {
+                    return (Some(entry), ambiguous);
+                }
+            }
+            if at.is_empty() {
+                return (None, ambiguous);
+            }
+            outside |= at == root;
+            at = folder(at);
+        }
+    };
+    let props_unknown = items.build_paths_unknown[BuildKind::Props as usize];
+    let (props, props_ambiguous) = if props_unknown {
+        (None, false)
+    } else {
+        closest(BuildKind::Props)
+    };
+    let discovery = match items.target_discovery {
+        TargetDiscovery::Default if props_unknown => TargetDiscovery::Unknown,
+        TargetDiscovery::Default => props.map_or(TargetDiscovery::Default, |(_, file)| {
+            if file.membership_unsure {
+                TargetDiscovery::Unknown
+            } else {
+                file.target_discovery
+            }
+        }),
+        specified => specified,
+    };
+    let targets_unknown = discovery != TargetDiscovery::Disabled
+        && (discovery == TargetDiscovery::Unknown
+            || items.build_paths_unknown[BuildKind::Targets as usize]
+            || props.is_some_and(|(_, file)| file.targets_path_unknown));
+    let (targets, targets_ambiguous) = if targets_unknown || discovery == TargetDiscovery::Disabled
+    {
+        (None, false)
+    } else {
+        closest(BuildKind::Targets)
+    };
+    let selected = [props, targets];
+    BuildImports {
+        folders: selected.map(|file| file.map(|(path, _)| path.as_str())),
+        membership_unsure: props_unknown
+            || targets_unknown
+            || props_ambiguous
+            || targets_ambiguous
+            || selected
+                .iter()
+                .flatten()
+                .any(|(_, file)| file.membership_unsure),
+        imports_unsure: selected
+            .iter()
+            .flatten()
+            .any(|(_, file)| file.imports_unsure),
+        default_extension_unknown: selected
+            .iter()
+            .flatten()
+            .any(|(_, file)| file.default_extension_unknown),
+    }
+}
+
+fn source_build_imports<'a>(
+    projects: &BTreeSet<String>,
+    compile: &BTreeMap<String, CompileItems>,
+    directories: &'a [BTreeMap<String, BuildFile>; 2],
+    untracked: bool,
+    path: &str,
+    owner: Option<&str>,
+) -> BuildImports<'a> {
+    if let Some((owner, items)) =
+        owner.and_then(|owner| compile.get(owner).map(|items| (owner, items)))
+    {
+        return build_imports(
+            directories,
+            untracked,
+            owner,
+            archive_folder(&items.path),
+            items,
+        );
+    }
+    if projects.contains(project_folder(projects, path)) {
+        return BuildImports::default();
+    }
+    let mut build = build_imports(
+        directories,
+        untracked,
+        folder(path),
+        archive_folder(path),
+        &CompileItems::default(),
+    );
+    build.membership_unsure |= build.folders.iter().any(Option::is_some);
+    build
 }
 
 fn project_usings(
@@ -864,7 +1254,7 @@ fn project_usings(
     file.budget
         .spend(text.len().saturating_mul(2))
         .ok_or(SPENT)?;
-    let mut elements = Vec::new();
+    let mut elements: Vec<(&str, bool, Option<Arc<CompileCondition>>, bool)> = Vec::new();
     let mut imports = Vec::new();
     let mut item: Option<(usize, Item)> = None;
     for event in Xml::new(text) {
@@ -881,12 +1271,78 @@ fn project_usings(
                         .iter()
                         .find(|attr| attr.name.eq_ignore_ascii_case(key))
                 };
-                let conditional = value("Condition").is_some()
-                    || name.eq_ignore_ascii_case("Choose")
-                    || name.eq_ignore_ascii_case("Target")
-                    || elements.last().is_some_and(|&(_, conditional)| conditional);
-                let parent = elements.last().map(|&(name, _)| name);
-                elements.push((name, conditional));
+                let condition = value("Condition");
+                let disabled = condition
+                    .is_some_and(|test| test.value.trim().eq_ignore_ascii_case("false"))
+                    || elements.last().is_some_and(|&(_, _, _, disabled)| disabled);
+                let condition =
+                    condition.filter(|test| !test.value.trim().eq_ignore_ascii_case("true"));
+                let branch =
+                    name.eq_ignore_ascii_case("Choose") || name.eq_ignore_ascii_case("Target");
+                let inherited = elements
+                    .last()
+                    .is_some_and(|&(_, conditional, _, _)| conditional);
+                let guard = match (branch, inherited, condition) {
+                    (false, false, Some(condition)) => {
+                        CompileCondition::read(&condition.value).map(Arc::new)
+                    }
+                    (false, true, None) => {
+                        elements.last().and_then(|(_, _, guard, _)| guard.clone())
+                    }
+                    _ => None,
+                };
+                let conditional = branch || inherited || condition.is_some();
+                let parent = elements.last().map(|&(name, _, _, _)| name);
+                elements.push((name, conditional, guard.clone(), disabled));
+                if disabled {
+                    continue;
+                }
+                if parent.is_none() && name.eq_ignore_ascii_case("Project") {
+                    if let Some(sdk) = value("Sdk") {
+                        const STANDARD_SDK: &str = "Microsoft.NET.Sdk";
+                        let name = sdk.value.split('/').next().unwrap_or_default();
+                        compile.sdk_defaults = !sdk.value.contains(';')
+                            && (name.eq_ignore_ascii_case(STANDARD_SDK)
+                                || name.split_at_checked(STANDARD_SDK.len()).is_some_and(
+                                    |(prefix, suffix)| {
+                                        prefix.eq_ignore_ascii_case(STANDARD_SDK)
+                                            && suffix.starts_with('.')
+                                    },
+                                ));
+                        compile.unsure |= !compile.sdk_defaults || conditional;
+                    }
+                }
+                if [
+                    "Import",
+                    "Sdk",
+                    "BaseOutputPath",
+                    "BaseIntermediateOutputPath",
+                    "PublishDir",
+                    "DefaultItemExcludes",
+                    "DefaultItemExcludesInProjectFolder",
+                    "DefaultExcludesInProjectFolder",
+                    "DisableDefaultItemsInProjectFolder",
+                    "UsingNETSdkDefaults",
+                ]
+                .iter()
+                .any(|tag| name.eq_ignore_ascii_case(tag))
+                {
+                    compile.unsure = true;
+                }
+                if name.eq_ignore_ascii_case("DirectoryBuildPropsPath") {
+                    compile.build_paths_unknown[BuildKind::Props as usize] = true;
+                } else if name.eq_ignore_ascii_case("DirectoryBuildTargetsPath") {
+                    compile.build_paths_unknown[BuildKind::Targets as usize] = true;
+                } else if name.eq_ignore_ascii_case("DefaultLanguageSourceExtension") {
+                    compile.default_extension_unknown = true;
+                    compile.unsure = true;
+                } else if name.eq_ignore_ascii_case("ImportDirectoryBuildTargets") {
+                    compile.target_discovery = if conditional {
+                        TargetDiscovery::Unknown
+                    } else {
+                        TargetDiscovery::Enabled
+                    };
+                }
                 if name.eq_ignore_ascii_case("Compile")
                     && parent.is_some_and(|name| name.eq_ignore_ascii_case("ItemGroup"))
                 {
@@ -911,17 +1367,44 @@ fn project_usings(
                                 if excluded.contains(&path) {
                                     continue;
                                 }
-                                if !compile.files.contains_key(&path) && !into.keep(path.len() + 64)
-                                {
+                                let included = include.is_some();
+                                let previous = compile.files.get(&path);
+                                let member = match (conditional, included, previous) {
+                                    (false, true, _) | (_, true, Some(CompileFile::Included)) => {
+                                        CompileFile::Included
+                                    }
+                                    (false, false, _) | (_, false, Some(CompileFile::Removed)) => {
+                                        CompileFile::Removed
+                                    }
+                                    (true, false, None | Some(CompileFile::Included)) => {
+                                        CompileFile::Uncertain {
+                                            removal: guard.clone(),
+                                            needs_default: previous.is_none(),
+                                        }
+                                    }
+                                    _ => CompileFile::Uncertain {
+                                        removal: None,
+                                        needs_default: !included
+                                            && matches!(
+                                                previous,
+                                                Some(CompileFile::Uncertain {
+                                                    needs_default: true,
+                                                    ..
+                                                })
+                                            ),
+                                    },
+                                };
+                                let old = previous.map_or(0, CompileFile::condition_bytes);
+                                let entry = if previous.is_none() {
+                                    path.len() + 64 + size_of::<String>()
+                                } else {
+                                    0
+                                };
+                                let new = entry + member.condition_bytes();
+                                if new > old && !into.make_room(new - old) {
                                     return Err(MORE_PLACES);
                                 }
-                                let included = Some(include.is_some());
-                                let previous = compile.files.get(&path).copied().flatten();
-                                let member = if conditional && previous != included {
-                                    None
-                                } else {
-                                    included
-                                };
+                                into.kept = into.kept - old + new;
                                 compile.files.insert(path, member);
                             }
                         } else {
@@ -959,7 +1442,10 @@ fn project_usings(
                 }
             }
             Event::Text(text, _) => {
-                if let Some(&(tag, conditional)) = elements.last() {
+                if let Some(&(tag, conditional, _, disabled)) = elements.last() {
+                    if disabled {
+                        continue;
+                    }
                     if let Some(index) = ["EnableDefaultItems", "EnableDefaultCompileItems"]
                         .iter()
                         .position(|name| tag.eq_ignore_ascii_case(name))
@@ -971,14 +1457,26 @@ fn project_usings(
                         } else {
                             compile.no_defaults[index] = off;
                         }
-                    } else if tag.eq_ignore_ascii_case("DefaultItemExcludes")
-                        || tag.eq_ignore_ascii_case("DefaultExcludesInProjectFolder")
+                    }
+                    if tag.eq_ignore_ascii_case("ImportDirectoryBuildTargets") {
+                        compile.target_discovery = if conditional {
+                            TargetDiscovery::Unknown
+                        } else if text.trim().eq_ignore_ascii_case("false") {
+                            TargetDiscovery::Disabled
+                        } else if text.trim().is_empty() || text.trim().eq_ignore_ascii_case("true")
+                        {
+                            TargetDiscovery::Enabled
+                        } else {
+                            TargetDiscovery::Unknown
+                        };
+                    } else if tag.eq_ignore_ascii_case("ImportDirectoryBuildProps")
+                        && (conditional || !text.trim().eq_ignore_ascii_case("true"))
                     {
-                        compile.unsure = true;
+                        compile.build_paths_unknown[BuildKind::Props as usize] = true;
                     }
                 }
                 if let Some((depth, import)) = &mut item {
-                    if let Some(&(tag, _)) = elements
+                    if let Some(&(tag, _, _, _)) = elements
                         .get(*depth)
                         .filter(|_| elements.len() == *depth + 1)
                     {
@@ -1006,15 +1504,10 @@ fn project_usings(
                         return Err(UNREAD);
                     }
                     if import.conditional {
-                        if libraries::known(path)
-                            || libraries::unlisted(path)
-                            || path.split('.').any(Words::tells)
-                        {
-                            into.missed(
-                                file.path,
-                                "has C# project imports whose conditions are not evaluated",
-                            );
+                        if !compile.imports_unsure {
+                            into.missed(file.path, PROJECT_IMPORTS);
                         }
+                        compile.imports_unsure = true;
                     } else if path.len() + import.alias.len() + import.static_value.len() > 1 << 10
                     {
                         return Err(UNREAD);
@@ -1025,6 +1518,10 @@ fn project_usings(
                 elements.pop();
             }
         }
+    }
+    let directory_build = BuildKind::of(file.name()).filter(|kind| kind.canonical(file.name()));
+    if !from_project && directory_build.is_none() {
+        return Ok(());
     }
     for import in imports {
         if !into.keep(folder.len() + 64) {
@@ -1051,6 +1548,7 @@ fn project_usings(
         into.dotnet.globals.push(ProjectUsing {
             folder: folder.to_owned(),
             from_project,
+            directory_build,
             using,
         });
     }
@@ -1194,6 +1692,7 @@ struct Value {
     /// The address that it can be.
     from: From,
     number: Option<i64>,
+    constant_number: bool,
     is_choice: bool,
     text: Option<Word>,
     /// The bits that can be set in it.
@@ -1213,6 +1712,7 @@ impl Value {
             of,
             from: From::open(),
             number: None,
+            constant_number: false,
             is_choice: false,
             text: None,
             bits: 0,
@@ -1239,6 +1739,7 @@ impl Value {
     fn number(number: i64, of: Type) -> Self {
         Self {
             number: Some(number),
+            constant_number: true,
             bits: number as i32,
             ..Self::of(of)
         }
@@ -1324,8 +1825,40 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     if all.sources.is_empty() {
         return;
     }
+    for (project, items) in &mut all.compile {
+        let build = build_imports(
+            &all.directory_build,
+            all.directory_build_full,
+            project,
+            archive_folder(&items.path),
+            items,
+        );
+        items.default_extension_unknown |= build.default_extension_unknown;
+        if build.membership_unsure {
+            items.unsure = true;
+            into.missed(&items.path, PROJECT_MEMBERSHIP);
+        }
+    }
     all.add_web_imports(into);
     all.activate_bodies(into);
+    let mut unread_projects = BTreeSet::new();
+    let mut unread_fallbacks = BTreeSet::new();
+    for path in &all.unread_inputs {
+        if is_csharp_project(path) {
+            into.missed(path, PROJECT_MEMBERSHIP);
+            unread_projects.insert(folder(path));
+        } else {
+            let scope = project_folder(&all.projects, path);
+            if !all.projects.contains(scope) {
+                unread_fallbacks.insert(scope);
+            }
+        }
+    }
+    let might_have_unread_project = |scope: &str| {
+        !unread_projects.is_empty()
+            && std::iter::successors(Some(scope), |&at| (!at.is_empty()).then(|| folder(at)))
+                .any(|at| unread_projects.contains(at))
+    };
     for source in all
         .sources
         .iter_mut()
@@ -1366,11 +1899,20 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         })
         .collect();
     let owners = ProjectOwners::new(&all.projects, &all.compile);
+    let incomplete_projects = owners.incomplete_projects(&all, into);
     let mut primary_owners = Vec::with_capacity(sources.len());
     let mut linked: BTreeMap<&str, Vec<ProjectSource<'_>>> = BTreeMap::new();
     for &source in &sources {
         let membership = owners.membership(source);
-        if membership.unsure {
+        if membership.unsure
+            || matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
+                && (all.unread_inputs_full || might_have_unread_project(folder(&source.path)))
+            || membership.projects().any(|owner| {
+                incomplete_projects.contains(owner)
+                    || unread_fallbacks.contains(owner)
+                    || might_have_unread_project(owner)
+            })
+        {
             into.missed(&source.path, PROJECT_MEMBERSHIP);
         }
         let mut projects = membership.projects();
@@ -1384,10 +1926,14 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             group.push((source, owner));
         }
     }
+    let mut words = std::mem::take(&mut all.words);
+    let budget = Rc::new(Budget::new(work.saturating_add(WORK)));
+    let before = into.kept;
+    let scoped = ProjectImports::new(&all, &owners, &budget, into);
+    let import_bytes = into.kept - before;
     let imports = SourceImports {
-        projects: &all.projects,
-        globals: &all.globals,
-        basic_projects: &all.basic_projects,
+        all: &all,
+        imports: &scoped,
         basic_membership: &basic_membership,
         owners: &primary_owners,
         primary_sources: &primary_sources,
@@ -1397,10 +1943,10 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
     let mut budget = follow_sources(
         into,
         &sources,
-        &mut all.words,
+        &mut words,
         &imports,
         &(0..sources.len()).collect::<Vec<_>>(),
-        Rc::new(Budget::new(work.saturating_add(WORK))),
+        budget,
         (!all.basic_variants.is_empty()).then_some(&constant_readers),
     );
     for members in linked.into_values() {
@@ -1415,7 +1961,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
         follow_sources(
             into,
             &files,
-            &mut all.words,
+            &mut words,
             &imports,
             &(0..files.len()).collect::<Vec<_>>(),
             Rc::clone(&budget),
@@ -1508,7 +2054,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             budget = follow_sources(
                 into,
                 &sources,
-                &mut all.words,
+                &mut words,
                 &imports,
                 &reading,
                 budget,
@@ -1557,6 +2103,7 @@ pub(in crate::crypto) fn follow(into: &mut Cryptography) {
             format!("conditional value not resolved at line {line}"),
         );
     }
+    into.kept -= import_bytes;
 }
 
 fn unresolved_callers(
@@ -1577,9 +2124,8 @@ fn unresolved_callers(
 
 #[derive(Clone, Copy)]
 struct SourceImports<'a> {
-    projects: &'a BTreeSet<String>,
-    globals: &'a [ProjectUsing],
-    basic_projects: &'a BTreeMap<String, BasicProject>,
+    all: &'a Files,
+    imports: &'a ProjectImports<'a>,
     basic_membership: &'a [Option<&'a BasicProject>],
     owners: &'a [Option<&'a str>],
     primary_sources: &'a [&'a Source],
@@ -1653,12 +2199,15 @@ fn follow_sources(
         constant_readers,
     );
     follower.addresses.get_mut().notes.is_on = is_started;
+    let before = into.kept;
     if !follower.declare(Some(into)) {
+        into.kept = before;
         for &at in selected {
             into.missed(&sources[at].path, SPENT);
         }
         return follower.budget;
     }
+    let using_bytes = into.kept - before;
     let mut is_spent = vec![false; selected.len()];
     let mut unbound = vec![false; selected.len()];
     for step in [Follower::ciphers, Follower::uses] {
@@ -1691,6 +2240,7 @@ fn follow_sources(
         into.missed(&sources[file].path, format!("{reason} at line {line}"));
     }
     follower.connections(into);
+    into.kept -= using_bytes;
     follower.budget
 }
 
@@ -1711,7 +2261,7 @@ struct ProjectOwners<'a> {
     folders: &'a BTreeSet<String>,
     compile: &'a BTreeMap<String, CompileItems>,
     explicit: BTreeMap<&'a str, Vec<&'a str>>,
-    uncertain: BTreeSet<&'a str>,
+    possible: BTreeMap<&'a str, Vec<(&'a str, Option<&'a CompileCondition>)>>,
 }
 
 struct Membership<'a> {
@@ -1734,15 +2284,25 @@ impl<'a> Membership<'a> {
 impl<'a> ProjectOwners<'a> {
     fn new(folders: &'a BTreeSet<String>, compile: &'a BTreeMap<String, CompileItems>) -> Self {
         let mut explicit: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let mut uncertain = BTreeSet::new();
-        for (folder, items) in compile.iter().filter(|(_, items)| !items.unsure) {
+        let mut possible: BTreeMap<&str, Vec<(&str, Option<&CompileCondition>)>> = BTreeMap::new();
+        for (folder, items) in compile {
             for (path, included) in &items.files {
                 match included {
-                    Some(true) => explicit.entry(path).or_default().push(folder),
-                    None => {
-                        uncertain.insert(path.as_str());
+                    CompileFile::Included => explicit.entry(path).or_default().push(folder),
+                    CompileFile::Uncertain {
+                        removal,
+                        needs_default,
+                    } if !items.unsure
+                        && (!needs_default
+                            || project_folder(folders, path) == folder
+                                && items.has_default(folder, path)) =>
+                    {
+                        possible
+                            .entry(path)
+                            .or_default()
+                            .push((folder, removal.as_deref()));
                     }
-                    Some(false) => {}
+                    _ => {}
                 }
             }
         }
@@ -1750,8 +2310,109 @@ impl<'a> ProjectOwners<'a> {
             folders,
             compile,
             explicit,
-            uncertain,
+            possible,
         }
+    }
+
+    fn incomplete_projects(&self, all: &Files, into: &mut Cryptography) -> BTreeSet<&'a str> {
+        let seen: HashSet<&str> = all
+            .sources
+            .iter()
+            .filter(|source| matches!(source.format, DotnetSource::Csharp))
+            .map(|source| source.path.as_str())
+            .filter(|path| self.explicit.contains_key(path) || self.possible.contains_key(path))
+            .collect();
+        let mut incomplete: BTreeSet<_> = self
+            .compile
+            .iter()
+            .filter_map(|(project, items)| {
+                let missing = !items.unsure
+                    && items.files.iter().any(|(path, item)| {
+                        matches!(
+                            item,
+                            CompileFile::Included
+                                | CompileFile::Uncertain {
+                                    needs_default: false,
+                                    ..
+                                }
+                        ) && !seen.contains(path.as_str())
+                    });
+                if missing || all.unread_inputs_full {
+                    into.missed(&items.path, PROJECT_MEMBERSHIP);
+                }
+                (missing || items.unsure || all.unread_inputs_full).then_some(project.as_str())
+            })
+            .collect();
+        let mut mark_incomplete = |owner: &'a str| {
+            if incomplete.insert(owner) {
+                into.missed(&self.compile[owner].path, PROJECT_MEMBERSHIP);
+            }
+        };
+        let unread = all
+            .unread_inputs
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !is_csharp_project(path))
+            .chain(
+                all.sources
+                    .iter()
+                    .filter(|source| {
+                        matches!(source.format, DotnetSource::Csharp)
+                            && source.unit.left_out.is_some()
+                    })
+                    .map(|source| source.path.as_str()),
+            );
+        for path in unread {
+            for &owner in self.explicit.get(path).into_iter().flatten() {
+                mark_incomplete(owner);
+            }
+            for &(owner, _) in self.possible.get(path).into_iter().flatten() {
+                mark_incomplete(owner);
+            }
+            for (owner, _) in self.default_projects(path) {
+                mark_incomplete(owner);
+            }
+        }
+        for source in all
+            .sources
+            .iter()
+            .filter(|source| matches!(source.format, DotnetSource::Csharp))
+        {
+            let path = &source.path;
+            let nearest = project_folder(self.folders, path);
+            let mut unexamined = false;
+            for (project, items) in self.default_projects(path) {
+                if project != nearest
+                    && !matches!(items.files.get(path), Some(CompileFile::Included))
+                {
+                    if incomplete.insert(project) {
+                        into.missed(&items.path, PROJECT_MEMBERSHIP);
+                    }
+                    unexamined = true;
+                }
+            }
+            if unexamined {
+                into.missed(path, PROJECT_MEMBERSHIP);
+            }
+        }
+        incomplete
+    }
+
+    fn default_projects<'b>(
+        &'b self,
+        path: &'b str,
+    ) -> impl Iterator<Item = (&'a str, &'a CompileItems)> + 'b {
+        // The reported path alone may not identify the archive boundary. Include
+        // outer scopes in coverage checks without assigning them source ownership.
+        std::iter::successors(Some(folder(path)), |at| {
+            (!at.is_empty()).then(|| folder(at))
+        })
+        .filter_map(|at| self.compile.get_key_value(at))
+        .filter(|(project, items)| {
+            items.has_default(project, path)
+                && !matches!(items.files.get(path), Some(CompileFile::Removed))
+        })
+        .map(|(project, items)| (project.as_str(), items))
     }
 
     fn membership<'b>(&'b self, source: &'b Source) -> Membership<'b> {
@@ -1767,20 +2428,258 @@ impl<'a> ProjectOwners<'a> {
         let items = self.compile.get(nearest);
         let explicit = self.explicit.get(path).map_or(&[][..], Vec::as_slice);
         let excluded = items.is_some_and(|items| {
-            items.no_defaults.contains(&true) || items.files.get(path) == Some(&Some(false))
+            items.no_defaults.contains(&true)
+                || matches!(items.files.get(path), Some(CompileFile::Removed))
         });
-        let unsure =
-            items.is_some_and(|items| items.unsure || items.files.get(path) == Some(&None));
-        let use_nearest = !excluded && !unsure && (items.is_some() || explicit.is_empty());
+        let possible = self.possible.get(path);
+        let uncertain_item = possible
+            .is_some_and(|owners| owners.iter().any(|&(owner, _)| owner == nearest))
+            || items.is_some_and(|items| {
+                items.unsure && matches!(items.files.get(path), Some(CompileFile::Uncertain { .. }))
+            });
+        let use_nearest = !excluded
+            && !uncertain_item
+            && items.is_none_or(|items| items.has_default(nearest, path))
+            && (items.is_some() || explicit.is_empty());
         let other = use_nearest && explicit.iter().any(|&owner| owner != nearest);
+        let unknown_default = items.is_some_and(|items| !items.sdk_defaults) && explicit.is_empty();
         Membership {
             nearest: use_nearest.then_some(nearest),
             explicit,
-            unsure: unsure
-                || self.uncertain.contains(path)
+            unsure: uncertain_item
+                || unknown_default
+                || items.is_some_and(|items| items.unsure)
+                || possible.is_some()
                 || excluded && explicit.is_empty()
                 || other
                 || explicit.len() > 1,
+        }
+    }
+}
+
+#[derive(Default)]
+struct DeclaredUsings<'a> {
+    known: Vec<&'a Using>,
+    unresolved: Vec<Using>,
+    unsure: bool,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum GlobalName<'a> {
+    Alias(Word),
+    Space(&'a [Word]),
+    Static(&'a [Word]),
+    Basic(&'a [Word]),
+}
+
+impl<'a> GlobalName<'a> {
+    fn of(using: &'a Using) -> Self {
+        match using {
+            Using::Alias(name, _) => Self::Alias(*name),
+            Using::Space(written) => Self::Space(&written.path),
+            Using::Static(written) => Self::Static(&written.path),
+            Using::Basic(written) => Self::Basic(&written.path),
+        }
+    }
+}
+
+fn using_target(using: &Using) -> &Written {
+    match using {
+        Using::Alias(_, written)
+        | Using::Space(written)
+        | Using::Static(written)
+        | Using::Basic(written) => written,
+    }
+}
+
+type ConditionalImport<'a> = (&'a Using, Option<&'a CompileCondition>);
+
+fn always_imported(candidates: &[ConditionalImport<'_>]) -> bool {
+    let mut seen: BTreeMap<&str, (Option<&str>, BTreeSet<&str>)> = BTreeMap::new();
+    // If two removals cannot happen together, at least one declaration stays.
+    for condition in candidates.iter().filter_map(|&(_, condition)| condition) {
+        let (equal, unequal) = seen.entry(&condition.property).or_default();
+        let value = condition.value.as_str();
+        if condition.equal {
+            if equal.is_some_and(|other| other != value) || unequal.contains(value) {
+                return true;
+            }
+            *equal = Some(value);
+        } else if *equal == Some(value) {
+            return true;
+        } else {
+            unequal.insert(value);
+        }
+    }
+    false
+}
+
+struct ProjectImports<'a> {
+    shared: BTreeMap<&'a str, Vec<&'a ProjectUsing>>,
+    declared: BTreeMap<&'a str, DeclaredUsings<'a>>,
+    limited: Option<&'static str>,
+}
+
+impl<'a> ProjectImports<'a> {
+    fn new(
+        all: &'a Files,
+        owners: &'a ProjectOwners<'_>,
+        budget: &Budget,
+        into: &mut Cryptography,
+    ) -> Self {
+        // Allow for tree nodes with spare slots and for vector growth.
+        const INDEX_NODE_BYTES: usize = 1024;
+        let fallback_limit = Cell::new(None);
+        let scope_limit = |owner: &str| {
+            owners
+                .compile
+                .get(owner)
+                .and_then(|items| items.import_limit.get())
+        };
+        let mut reserve = |owner: Option<&str>, work, bytes| {
+            if budget.unpack(work).is_none() {
+                fallback_limit.set(Some(SPENT));
+            } else if into.has_room(bytes) {
+                into.kept += bytes;
+                return true;
+            } else if let Some(items) = owner.and_then(|owner| owners.compile.get(owner)) {
+                items.import_limit.set(Some(MORE_PLACES));
+            } else {
+                fallback_limit.set(Some(MORE_PLACES));
+            }
+            false
+        };
+        let mut shared: BTreeMap<&str, Vec<&ProjectUsing>> = BTreeMap::new();
+        for import in &all.globals {
+            if budget.is_over() {
+                break;
+            }
+            let node = usize::from(!shared.contains_key(import.folder.as_str()));
+            let owner = import.from_project.then_some(import.folder.as_str());
+            if !reserve(
+                owner,
+                1,
+                node * INDEX_NODE_BYTES + 8 * size_of::<&ProjectUsing>(),
+            ) {
+                continue;
+            }
+            shared.entry(&import.folder).or_default().push(import);
+        }
+        let mut declared: BTreeMap<&str, DeclaredUsings<'_>> = BTreeMap::new();
+        let mut conditional: BTreeMap<(&str, GlobalName<'_>), Vec<ConditionalImport<'_>>> =
+            BTreeMap::new();
+        for source in all
+            .sources
+            .iter()
+            .filter(|source| !source.unit.globals.is_empty())
+        {
+            if budget.is_over() {
+                break;
+            }
+            if !matches!(source.format, DotnetSource::Csharp) {
+                continue;
+            }
+            let members = owners.membership(source);
+            let definite = members.projects().map(|owner| (owner, None, true));
+            let possible = owners
+                .possible
+                .get(source.path.as_str())
+                .into_iter()
+                .flatten()
+                .map(|&(owner, condition)| (owner, condition, false));
+            for (owner, removal, member_is_definite) in definite.chain(possible) {
+                if budget.is_over() {
+                    break;
+                }
+                if scope_limit(owner).is_some() {
+                    continue;
+                }
+                for global in &source.unit.globals {
+                    let using = &global.using;
+                    if member_is_definite && !global.conditional {
+                        let node = usize::from(!declared.contains_key(owner));
+                        if !reserve(
+                            Some(owner),
+                            8,
+                            node * INDEX_NODE_BYTES + 8 * size_of::<&Using>(),
+                        ) {
+                            break;
+                        }
+                        declared.entry(owner).or_default().known.push(using);
+                    } else {
+                        let key = (owner, GlobalName::of(using));
+                        let nodes = if conditional.contains_key(&key) { 1 } else { 3 };
+                        if !reserve(
+                            Some(owner),
+                            16,
+                            nodes * INDEX_NODE_BYTES
+                                + 8 * (size_of::<ConditionalImport<'_>>() + size_of::<Using>()),
+                        ) {
+                            break;
+                        }
+                        let removal = removal.filter(|_| !global.conditional);
+                        conditional.entry(key).or_default().push((using, removal));
+                    }
+                }
+            }
+        }
+        if !conditional.is_empty() && !budget.is_over() {
+            let mut guaranteed = BTreeMap::new();
+            for (&owner, scope) in &declared {
+                for &using in &scope.known {
+                    if scope_limit(owner).is_some() || !reserve(Some(owner), 1, INDEX_NODE_BYTES) {
+                        break;
+                    }
+                    guaranteed.insert((owner, GlobalName::of(using)), using);
+                }
+            }
+            for import in shared
+                .values()
+                .flatten()
+                .copied()
+                .filter(|import| import.from_project)
+            {
+                let owner = import.folder.as_str();
+                if scope_limit(owner).is_some() || !reserve(Some(owner), 1, INDEX_NODE_BYTES) {
+                    continue;
+                }
+                guaranteed.insert(
+                    (import.folder.as_str(), GlobalName::of(&import.using)),
+                    &import.using,
+                );
+            }
+            for ((owner, name), candidates) in conditional {
+                if fallback_limit.get().is_some() || scope_limit(owner).is_some() {
+                    continue;
+                }
+                let scope = declared.entry(owner).or_default();
+                let key = (owner, name);
+                let definite = guaranteed.get(&key).copied();
+                let expected = definite.unwrap_or(candidates[0].0);
+                let agree = candidates
+                    .iter()
+                    .all(|&(using, _)| using_target(using) == using_target(expected));
+                if agree && definite.is_some() {
+                    continue;
+                }
+                if agree && always_imported(&candidates) {
+                    scope.known.push(expected);
+                } else {
+                    scope.unsure = true;
+                    if definite.is_none() {
+                        if let GlobalName::Alias(alias) = key.1 {
+                            scope
+                                .unresolved
+                                .push(Using::Alias(alias, Written::default()));
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            shared,
+            declared,
+            limited: fallback_limit.get(),
         }
     }
 }
@@ -1817,6 +2716,7 @@ impl Files {
                     self.globals.push(ProjectUsing {
                         folder: project.clone(),
                         from_project: true,
+                        directory_build: None,
                         using: Using::Space(Written {
                             path,
                             ..Written::default()
@@ -1830,16 +2730,11 @@ impl Files {
     fn activate_bodies(&mut self, into: &mut Cryptography) {
         let owners = ProjectOwners::new(&self.projects, &self.compile);
         let interesting = |using: &Using| {
-            let written = match using {
-                Using::Space(written)
-                | Using::Static(written)
-                | Using::Basic(written)
-                | Using::Alias(_, written) => written,
-            };
+            let written = using_target(using);
             matches!(written.root, Root::External(_))
                 || written.path.iter().any(|&word| self.words.is_telling(word))
         };
-        let mut folders = BTreeSet::new();
+        let mut build_folders = [BTreeSet::new(), BTreeSet::new()];
         let mut declared_projects = BTreeSet::new();
         for import in self
             .globals
@@ -1848,15 +2743,22 @@ impl Files {
         {
             if import.from_project {
                 declared_projects.insert(import.folder.clone());
-            } else {
-                folders.insert(import.folder.as_str());
+            } else if let Some(kind) = import.directory_build {
+                build_folders[kind as usize].insert(import.folder.as_str());
             }
         }
         for source in &self.sources {
             if matches!(source.format, DotnetSource::Csharp)
-                && source.unit.globals.iter().any(interesting)
+                && source
+                    .unit
+                    .globals
+                    .iter()
+                    .any(|global| interesting(&global.using))
             {
                 declared_projects.extend(owners.membership(source).projects().map(str::to_owned));
+                if let Some(possible) = owners.possible.get(source.path.as_str()) {
+                    declared_projects.extend(possible.iter().map(|&(owner, _)| owner.to_owned()));
+                }
             }
         }
         for source in self
@@ -1864,19 +2766,27 @@ impl Files {
             .iter_mut()
             .filter(|source| source.deferred.is_some())
         {
-            let root = archive_folder(&source.path);
-            let shared = |owner| {
-                let mut at = import_folder(&source.path, owner, &self.projects);
-                while at != root && !folders.contains(at) {
-                    at = folder(at);
-                }
-                folders.contains(at)
-            };
-            let imports = owners
-                .membership(source)
-                .projects()
-                .any(|owner| declared_projects.contains(owner) || shared(Some(owner)));
-            if !imports && !shared(None) {
+            let membership = owners.membership(source);
+            let mut projects = membership.projects().peekable();
+            let fallback = projects.peek().is_none().then_some(None);
+            let imports = projects.map(Some).chain(fallback).any(|owner| {
+                owner.is_some_and(|owner| declared_projects.contains(owner))
+                    || source_build_imports(
+                        &self.projects,
+                        &self.compile,
+                        &self.directory_build,
+                        self.directory_build_full,
+                        &source.path,
+                        owner,
+                    )
+                    .folders
+                    .into_iter()
+                    .zip(&build_folders)
+                    .any(|(folder, interesting)| {
+                        folder.is_some_and(|folder| interesting.contains(folder))
+                    })
+            });
+            if !imports {
                 if let Some(mut body) = source.deferred.take() {
                     into.kept -= body.discard();
                 }
@@ -1953,6 +2863,51 @@ fn untold_library(name: &str) -> String {
 }
 
 impl<'a> Follower<'a> {
+    fn keep_usings(
+        &self,
+        into: Option<&mut Cryptography>,
+        path: &str,
+        usings: &mut Vec<&'a Using>,
+        count: usize,
+        imports: impl IntoIterator<Item = &'a Using>,
+    ) -> bool {
+        let Some(into) = into else {
+            // A conditional lookup uses a temporary declaration scope only.
+            if self.budget.spend(count * size_of::<&Using>()).is_none() {
+                return false;
+            }
+            usings.extend(imports);
+            return true;
+        };
+        let needs = usings.len() + count;
+        let before = usings.capacity();
+        if needs > before {
+            let bytes = |capacity| (capacity - before) * size_of::<&Using>();
+            let grown = needs.max(before * 2);
+            let capacity = if into.has_room(bytes(grown)) {
+                grown
+            } else {
+                needs
+            };
+            if !into.has_room(bytes(capacity))
+                || usings.try_reserve_exact(capacity - usings.len()).is_err()
+            {
+                into.missed(path, MORE_PLACES);
+                return false;
+            }
+            let retained = bytes(usings.capacity());
+            if !into.has_room(retained) {
+                *usings = Vec::new();
+                into.kept -= before * size_of::<&Using>();
+                into.missed(path, MORE_PLACES);
+                return false;
+            }
+            into.kept += retained;
+        }
+        usings.extend(imports);
+        true
+    }
+
     fn new(
         files: &'a [&'a Source],
         words: &'a Words,
@@ -2204,27 +3159,11 @@ impl<'a> Follower<'a> {
     /// Give everything that is declared its place.
     fn declare(&mut self, mut into: Option<&mut Cryptography>) -> bool {
         let SourceImports {
-            projects,
-            globals,
-            basic_projects,
+            all,
+            imports,
             owners,
             ..
         } = self.imports;
-        let mut shared: BTreeMap<&str, Vec<&ProjectUsing>> = BTreeMap::new();
-        for import in globals {
-            shared.entry(&import.folder).or_default().push(import);
-        }
-        let mut declared: BTreeMap<&str, Vec<&Using>> = BTreeMap::new();
-        for (&source, &owner) in self.files.iter().zip(owners) {
-            if matches!(source.format, DotnetSource::Csharp) && !source.unit.globals.is_empty() {
-                if let Some(owner) = owner {
-                    declared
-                        .entry(owner)
-                        .or_default()
-                        .extend(&source.unit.globals);
-                }
-            }
-        }
         let mut razor_imports = [BTreeMap::new(), BTreeMap::new()];
         for source in self.files {
             if let Some(razor) = source.razor {
@@ -2244,35 +3183,88 @@ impl<'a> Follower<'a> {
             {
                 return false;
             }
-            let mut usings: Vec<&Using> = unit.usings.iter().collect();
+            let mut usings = Vec::new();
+            self.keep_usings(
+                into.as_deref_mut(),
+                &source.path,
+                &mut usings,
+                unit.usings.len(),
+                &unit.usings,
+            );
             if source.basic {
-                if let Some(project) = basic_project_of(basic_projects, &source.path) {
+                if let Some(project) = basic_project_of(&all.basic_projects, &source.path) {
                     if self.budget.spend(project.imports.len() * 8).is_some() {
-                        usings.extend(&project.imports);
+                        self.keep_usings(
+                            into.as_deref_mut(),
+                            &source.path,
+                            &mut usings,
+                            project.imports.len(),
+                            &project.imports,
+                        );
                     }
                 }
             }
-            let globals = if matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor)
-                && !source.basic
+            let mut read_bodies = unit.read_bodies;
+            let project =
+                owner.and_then(|owner| all.compile.get(owner).map(|items| (owner, items)));
+            let build = source_build_imports(
+                &all.projects,
+                &all.compile,
+                &all.directory_build,
+                all.directory_build_full,
+                &source.path,
+                owner,
+            );
+            if matches!(source.format, DotnetSource::Csharp | DotnetSource::Razor) && !source.basic
             {
-                owner
-                    .and_then(|owner| declared.get(owner))
-                    .map_or(&[][..], Vec::as_slice)
-            } else {
-                &[]
-            };
-            if self.budget.spend(globals.len()).is_some() {
-                usings.extend(globals);
-            } else if let Some(into) = &mut into {
-                into.missed(&source.path, SPENT);
-            } else {
-                return false;
+                if project.is_none() && build.membership_unsure {
+                    if let Some(into) = &mut into {
+                        into.missed(&source.path, PROJECT_MEMBERSHIP);
+                    }
+                }
+                if build.imports_unsure
+                    || project.is_some_and(|(_, project)| project.imports_unsure)
+                {
+                    if let Some(into) = &mut into {
+                        into.missed(&source.path, PROJECT_IMPORTS);
+                    }
+                }
+                if let Some(reason) = imports
+                    .limited
+                    .or_else(|| project.and_then(|(_, project)| project.import_limit.get()))
+                {
+                    if let Some(into) = &mut into {
+                        into.missed(&source.path, reason);
+                    }
+                }
+                if let Some(globals) = owner.and_then(|owner| imports.declared.get(owner)) {
+                    let count = globals.known.len() + globals.unresolved.len();
+                    if globals.unsure {
+                        if let Some(into) = &mut into {
+                            into.missed(&source.path, PROJECT_MEMBERSHIP);
+                        }
+                    }
+                    if self.budget.spend(count).is_some() {
+                        let scoped = globals.known.iter().copied().chain(&globals.unresolved);
+                        read_bodies |= count != 0
+                            && self.keep_usings(
+                                into.as_deref_mut(),
+                                &source.path,
+                                &mut usings,
+                                count,
+                                scoped,
+                            );
+                    } else {
+                        if let Some(into) = &mut into {
+                            into.missed(&source.path, SPENT);
+                        }
+                    }
+                }
             }
-            let mut at = import_folder(&source.path, owner, projects);
+            let mut at = import_folder(&source.path, owner, &all.projects);
             let root = archive_folder(&source.path);
-            let mut read_bodies = unit.read_bodies || !globals.is_empty();
             loop {
-                let all = shared.get(at).map_or(&[][..], Vec::as_slice);
+                let all = imports.shared.get(at).map_or(&[][..], Vec::as_slice);
                 let razor = source
                     .razor
                     .and_then(|razor| razor_imports[razor.index()].get(at))
@@ -2284,13 +3276,29 @@ impl<'a> Follower<'a> {
                     into.missed(&source.path, SPENT);
                     break;
                 }
-                let before = usings.len();
                 let includes_project = owner == Some(at);
-                usings.extend(all.iter().filter_map(|import| {
-                    (!import.from_project || includes_project).then_some(&import.using)
-                }));
-                usings.extend(razor);
-                read_bodies |= usings.len() != before;
+                let shared = all
+                    .iter()
+                    .filter_map(|import| {
+                        (if import.from_project {
+                            includes_project
+                        } else {
+                            import
+                                .directory_build
+                                .is_some_and(|kind| build.folders[kind as usize] == Some(at))
+                        })
+                        .then_some(&import.using)
+                    })
+                    .chain(razor);
+                let count = shared.clone().count();
+                read_bodies |= count != 0
+                    && self.keep_usings(
+                        into.as_deref_mut(),
+                        &source.path,
+                        &mut usings,
+                        count,
+                        shared,
+                    );
                 if at == root {
                     break;
                 }
@@ -2872,6 +3880,7 @@ impl<'a> Follower<'a> {
         self.depth.set(self.depth.get() - 1);
         let value = Value {
             number: value.number,
+            constant_number: value.constant_number,
             is_choice: value.is_choice,
             text: value.text,
             bits: value.bits,
@@ -3536,6 +4545,47 @@ struct Given {
     prf: Option<usize>,
 }
 
+impl Given {
+    fn ssl_protocols(&self, words: &Words, method: &str, overload: &Overload) -> Option<i32> {
+        if overload.takes.get(2) != Some(&"System.Security.Authentication.SslProtocols")
+            || self.values.len() != 4
+        {
+            return None;
+        }
+        let mut parameter_names = [
+            "targetHost",
+            "clientCertificates",
+            "enabledSslProtocols",
+            "checkCertificateRevocation",
+        ];
+        if method.starts_with("AuthenticateAsServer") {
+            parameter_names[0] = "serverCertificate";
+            parameter_names[1] = "clientCertificateRequired";
+        }
+        let mut named = self.named.iter().peekable();
+        let mut bound = [None; 4];
+        let mut in_order = true;
+        for (index, value) in self.values.iter().enumerate() {
+            let position = if let Some((_, name)) = named.next_if(|(at, _)| *at == index) {
+                let position = parameter_names
+                    .iter()
+                    .position(|name_at| *name_at == words.text(*name))?;
+                in_order &= position == index;
+                position
+            } else if in_order {
+                index
+            } else {
+                return None;
+            };
+            if bound[position].replace(value).is_some() {
+                return None;
+            }
+        }
+        let value = bound[2].filter(|value| value.constant_number)?;
+        i32::try_from(value.number?).ok()
+    }
+}
+
 #[derive(Default)]
 struct Locals {
     values: HashMap<Word, Value>,
@@ -4107,6 +5157,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
 
     /// `RSA one = RSA.Create(), two;`, `var (a, b) = …`, `RSA Make() {…}`.
     fn declaration(&mut self) -> bool {
+        let is_const = self.at > 0 && self.code.is_word(self.at - 1, CONST);
         while matches!(
             self.what(),
             What::Name(REF | READONLY | SCOPED | STATIC | ASYNC)
@@ -4190,6 +5241,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                         is_type: false,
                         space: None,
                         local: None,
+                        constant_number: is_const && value.constant_number,
                         of,
                         ..value
                     }
@@ -4439,6 +5491,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         Value {
             bits: number.map_or(bits, |number| number as i32),
             number,
+            constant_number: left.constant_number && right.constant_number,
             from,
             ..Value::of(match sign {
                 b'|' | b'&' | b'^' => of,
@@ -4527,6 +5580,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         let Some(slot) = &left.slot else { return };
         let mut value = right.clone();
+        value.constant_number &= sign == b'=';
         if sign == ADDS {
             (value.bits, value.number) = (left.bits | right.bits, None);
         }
@@ -4698,13 +5752,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
     /// A value and all that is asked of it.
     fn operand(&mut self, wanted: Option<&Type>) -> Value {
         let mut is_less = false;
+        let mut is_complement = false;
         let mut negated = false;
         let (mut waits, mut is_out, mut is_lent) = (false, false, false);
         loop {
             match self.what() {
                 What::Sign(b'-') => is_less = !is_less,
+                What::Sign(b'~') => is_complement = !is_complement,
                 What::Sign(b'!') => negated = !negated,
-                What::Sign(b'~' | b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
+                What::Sign(b'+' | b'&' | b'*' | b'^' | STEP | RANGE) => {}
                 What::Name(AWAIT) if !matches!(self.ahead(1), What::Sign(b'=' | b';' | b')')) => {
                     waits = true;
                 }
@@ -4765,6 +5821,10 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
         }
         if is_less {
             value.number = value.number.and_then(i64::checked_neg);
+        }
+        if is_complement {
+            value.number = value.number.map(|number| !number);
+            value.bits = value.number.map_or(0, |number| number as i32);
         }
         if negated {
             value.number = if value.is_choice && value.of.is == Is::Outside(BOOL) {
@@ -6795,6 +7855,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 break;
             }
         }
+        let resolved = best.is_some();
         let Some((at, overload)) = best.or(any) else {
             let ty = &API.types[of];
             if super::bcrypt_type(ty.space, ty.name) {
@@ -6852,6 +7913,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
             arguments: (!given.method_group).then_some(count),
             ends_with_choice: overload.takes.last() == Some(&"bool"),
             takes_value_type: overload.has_value,
+            protocol_argument: None,
             library_options_known,
         };
         if let Some(reader) = &mut self.reader {
@@ -6907,6 +7969,20 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     .and_then(int32);
                 password_work(&member, iterations, None)
             };
+            if super::is_tls_protocol_setting(&member) || super::is_tls_authentication(&member) {
+                let mut place = reader.place.clone();
+                place.symbol = format!("{}.{name}", of.name);
+                let flags = if super::is_tls_protocol_setting(&member) {
+                    last.filter(|value| value.constant_number).and(number)
+                } else if resolved && count < 4 {
+                    Some(0)
+                } else if resolved {
+                    given.ssl_protocols(self.all.words, name, overload)
+                } else {
+                    None
+                };
+                super::tls_protocols(reader.into, place, flags);
+            }
             reader.member(
                 &member,
                 number,
@@ -6949,7 +8025,7 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                     .map(|word| self.all.words.text(word));
                 let mut place = reader.place.clone();
                 place.symbol = format!("{}.{}", member.kind, member.name);
-                super::signature_hash(reader.into, place, digest);
+                super::signature_hash(reader.into, place, digest, &member);
             }
         }
         given_back(overload.gives)

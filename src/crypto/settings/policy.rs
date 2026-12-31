@@ -153,6 +153,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             depth: 0,
             installed: false,
             said: 0,
+            next_key: 0,
             reason_limit: None,
         };
         read(&mut reader, backend, &item.text);
@@ -200,7 +201,7 @@ fn read(reader: &mut Reader, backend: &str, text: &str) {
                 }
                 checked.push('\n');
             }
-            lines::ssh_settings(reader, &checked);
+            lines::ssh_settings(reader, &checked, true);
         }
         "krb5" => vpn::kerberos(reader, text),
         "javasystem" => java::properties(reader, text),

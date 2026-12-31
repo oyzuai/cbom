@@ -105,6 +105,12 @@ program=${PROGRAM:-}
 if [ -n "${RULES:-}" ]; then
   help=$("$program" --help 2>/dev/null) || rules_version
   grep -qF -- '--format reports' <<<"$help" || rules_version
+  if [ "$RULES" = nist-ir-8547 ] && ! "$program" check --show nist-ir-8547 >/dev/null 2>&1; then
+    fail "rules requires an oyzu-cbom build that supports nist-ir-8547. Set the program input to that build."
+  fi
+  if [ -n "${AS_OF:-}" ] && ! grep -qF -- '--as-of' <<<"$help"; then
+    fail "as-of requires an oyzu-cbom build that supports --as-of. Set the program input to that build."
+  fi
 fi
 
 artifacts=()
@@ -115,6 +121,11 @@ done <<<"${ARTIFACT:-}"
 [ ${#artifacts[@]} -gt 0 ] || SOURCE=${SOURCE:-.}
 source=()
 [ -z "${SOURCE:-}" ] || source=(--source "$SOURCE")
+date_args=()
+if [ -n "${AS_OF:-}" ]; then
+  [ -n "${RULES:-}" ] || fail "as-of requires rules."
+  date_args=(--as-of "$AS_OF")
+fi
 
 # Written elsewhere first, so that neither is a part of what is read.
 cbom=$work/cbom
@@ -124,7 +135,7 @@ if [ -n "${RULES:-}" ]; then
   gate=0
   cbom=$work/reports/cbom.cdx.json
   sarif=$work/reports/cbom.sarif
-  "$program" scan ${source[@]+"${source[@]}"} --rules "$RULES" \
+  "$program" scan ${source[@]+"${source[@]}"} --rules "$RULES" ${date_args[@]+"${date_args[@]}"} \
     --format reports --output "$work/reports" -- ${artifacts[@]+"${artifacts[@]}"} || gate=$?
 else
   "$program" scan ${source[@]+"${source[@]}"} --output "$cbom" -- ${artifacts[@]+"${artifacts[@]}"}

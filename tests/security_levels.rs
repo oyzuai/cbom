@@ -97,6 +97,40 @@ fn a_planted_java_digest_has_levels_and_an_identifier() {
 }
 
 #[test]
+fn configured_slh_dsa_sets_have_the_published_levels_and_identifiers() {
+    for (hash, first_oid) in [("SHA2", 20), ("SHAKE", 26)] {
+        for (index, (bits, shape, level)) in [
+            (128, 's', 1),
+            (128, 'f', 1),
+            (192, 's', 3),
+            (192, 'f', 3),
+            (256, 's', 5),
+            (256, 'f', 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("SLH-DSA-{hash}-{bits}{shape}");
+            let alias = name.to_ascii_lowercase().replace('-', "_");
+            let text = format!("signature: {alias}\n");
+            let mut detector = Cryptography::new([]);
+            let answer = walk::bytes(
+                text.as_bytes(),
+                "settings.yaml",
+                &mut [&mut detector],
+                Limits::default(),
+            );
+            let algorithms = answer["findings"]["cryptography"].as_array().unwrap();
+            assert_eq!(algorithms.len(), 1, "{answer}");
+            assert_eq!(algorithms[0]["name"], name);
+            assert_eq!(algorithms[0]["occurrences"][0]["evidence"], "config");
+            let oid = format!("2.16.840.1.101.3.4.3.{}", first_oid + index);
+            check(algorithms[0].clone(), None, Some(level), Some(&oid));
+        }
+    }
+}
+
+#[test]
 fn published_levels_and_exact_identifiers_are_written() {
     let mut gcm = finding("AES-GCM-128", "ae", Some("AES"), Some("128"));
     gcm["mode"] = json!("gcm");

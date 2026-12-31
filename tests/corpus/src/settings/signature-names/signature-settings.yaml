@@ -1,0 +1,3 @@
+firmware:
+  signature: slh_dsa_sha2_128s
+  next_signature: SPHINCS+-SHAKE-256s-robust

@@ -1754,7 +1754,6 @@ impl<'a> Reader<'a, '_> {
             return self.curl(at, caller);
         }
         if sets_version(word) {
-            let values = self.argument(at + 1, 1)?;
             let bound = match word {
                 "SSL_set_min_proto_version" | "SSL_CTX_set_min_proto_version" => Some(true),
                 "SSL_set_max_proto_version" | "SSL_CTX_set_max_proto_version" => Some(false),
@@ -1766,27 +1765,36 @@ impl<'a> Reader<'a, '_> {
                 let offset = word.as_ptr().addr() - self.source.as_ptr().addr();
                 occurrence.symbol.push_str(&format!(" (byte {offset})"));
             }
-            let single = values.len() == 1 && self.is_one(at + 1, 1)?;
-            let mut known = false;
-            for value in values {
-                let version = match value {
-                    Value::Name(name) => version(name),
-                    Value::Number(number) => super::names::version(number),
-                    Value::Text(_) | Value::Or => None,
+            let values = self.argument(at + 1, 1).unwrap_or_default();
+            let single = values.len() == 1 && self.is_one(at + 1, 1) == Some(true);
+            let versions = values.into_iter().filter_map(|value| match value {
+                Value::Name(name) => version(name),
+                Value::Number(number) => super::names::version(number),
+                Value::Text(_) | Value::Or => None,
+            });
+            if let Some(minimum) = bound {
+                let mut versions = versions.peekable();
+                let version = if single {
+                    versions.peek().copied()
+                } else {
+                    None
                 };
-                if let Some(version) = version {
-                    let facts = bound
-                        .filter(|_| single)
-                        .map_or(TlsVersions::Unseen, |min| TlsVersions::bound(version, min));
-                    known |= facts != TlsVersions::Unseen;
-                    let finding = self.into.found_versions(occurrence.clone(), facts);
-                    finding.versions.insert(version);
+                let fact = version.map_or(TlsVersions::Open(0), |v| TlsVersions::bound(v, minimum));
+                self.into
+                    .found_versions(occurrence, fact)
+                    .versions
+                    .extend(versions);
+                if version.is_none() {
+                    self.reasons
+                        .insert("sets a TLS version that could not be read");
                 }
-            }
-            if bound.is_some() && !known {
-                self.into.found(tls(), None, occurrence);
-                self.reasons
-                    .insert("sets a TLS version that could not be read");
+            } else {
+                for version in versions {
+                    self.into
+                        .found_versions(occurrence.clone(), TlsVersions::Unseen)
+                        .versions
+                        .insert(version);
+                }
             }
             return Some(());
         }
@@ -1885,7 +1893,12 @@ impl<'a> Reader<'a, '_> {
                 } else {
                     digest
                 };
-                self.into.found(digest, None, place(word));
+                let operation = asymmetric.then_some(if word.starts_with("EVP_DigestSign") {
+                    "sign"
+                } else {
+                    "verify"
+                });
+                self.into.found(digest, operation, place(word));
             }
             // The key and the signature scheme can still be elsewhere.
         }
@@ -1935,7 +1948,24 @@ impl<'a> Reader<'a, '_> {
                 }
             }
             Some(Meaning::Tls(version)) => {
-                let finding = self.into.found(tls(), None, place(word));
+                let facts = if is_call
+                    && self.openssl
+                    && plain
+                    && !self.local.contains(word)
+                    && !self.values.contains_key(word)
+                    && version.is_some()
+                    && ["SSLv", "TLSv", "DTLSv"]
+                        .iter()
+                        .any(|prefix| word.starts_with(prefix))
+                {
+                    TlsVersions::list(version)
+                } else {
+                    if version.is_some() && !self.local.contains(word) {
+                        self.reasons.insert(super::TLS_VERSION);
+                    }
+                    TlsVersions::Open(0)
+                };
+                let finding = self.into.found_versions(place(word), facts);
                 finding.versions.extend(version);
             }
             Some(Meaning::Version(argument)) => {

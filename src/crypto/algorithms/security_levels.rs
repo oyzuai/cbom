@@ -86,6 +86,20 @@ pub(crate) fn of(finding: &Value) -> Details {
     }
 }
 
+pub(crate) fn dh_strength(modulus_bits: u32) -> Option<u16> {
+    // SP 800-57 Part 1 Rev. 5, Table 2, FFC column. This is a modulus-based
+    // estimate. A subgroup too small for the row can lower the actual strength.
+    [
+        (15360, 256),
+        (7680, 192),
+        (3072, 128),
+        (2048, 112),
+        (1024, 80),
+    ]
+    .into_iter()
+    .find_map(|(size, level)| (modulus_bits >= size).then_some(level))
+}
+
 pub(crate) fn ffdhe_strength(group: &str) -> Option<u16> {
     // SP 800-56A Rev. 3 Appendix D, Table 26 (maximum of each supported range).
     Some(match group {

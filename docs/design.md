@@ -256,12 +256,24 @@ it is, and has a reader for each:
   batch files and the classic .NET Framework each have a reader, and one table says what
   a setting means.
   [settings.md](settings.md) describes it, and lists which are still missing.
+  A long value of a TLS setting is reported as not read. The same rule applies
+  when the file reaches its settings budget.
+  Postfix reads logical `main.cf` assignments and `master.cf` service overrides
+  with a shared table for TLS settings. Unbraced and braced overrides use the
+  final value in their own service. Whole parameter references resolve once
+  within that scope. Missing, nested and conditional references, unknown TLS
+  parameters and values, and malformed override syntax leave unread reasons.
+  The stunnel reader uses each service's effective settings, starting with
+  the global defaults. Includes
+  and unfamiliar OpenSSL commands leave unread reasons. Secret settings
+  supply a fixed label without their value.
   The Caddyfile reader walks logical lines and directive blocks with a bounded
-  stack. It reads explicit site and HTTP transport TLS settings, certificate
-  key types, HTTPS upstreams and password hash schemes in the supported scopes
-  listed in [settings.md](settings.md#caddyfile). Coverage reasons record
-  unsupported block layouts, unresolved imports and named route invocations,
-  dynamic directives or TLS choices, and the TLS options it leaves open.
+  stack. It reads site addresses and TLS blocks, HTTPS upstreams, HTTP
+  transport settings, certificate authorities, ECH settings and password
+  hashes. Imports and named route invocations, dynamic directives and values,
+  unsupported block layouts, client certificate policies, ECH publication modules
+  and other TLS options leave unread reasons. Settings from reusable blocks are only active at a
+  use of the block.
   The stored password reader takes numbers from the bcrypt, Argon2 and
   SHA-crypt headers. It recognizes the modular fields before the opaque
   payload. Other encodings give the algorithm where the setting identifies it.
@@ -325,6 +337,13 @@ The findings keep the kernel name alongside the algorithm names used in the bill
 - Python follows the family given to `socket.socket` and the address tuple passed
   to `bind` on the same socket. An unresolved address or a socket whose bind
   could not be followed is reported as partially read.
+- Visual Basic and C# source follow their own string and comment rules. C#
+  interpolation expressions and code from possible conditional branches are
+  searched. In Razor and Web Forms, the same check reads the page's code.
+  Where the boundary between code and text is uncertain, the check searches
+  the whole file and reports partial coverage. A socket whose Linux family is
+  visible and whose algorithm depends on the address passed at run time is
+  reported as partially read.
 - ELF data can contain a populated `sockaddr_alg`. The reader checks the address
   family and the positions of the type and name in the Linux UAPI layout. A call
   to `socket` and separate strings naming a compatible type and algorithm also
@@ -352,8 +371,20 @@ The interface and names come from the [Linux UAPI header](https://github.com/tor
 The source reader resolves a call's owner before looking up the method or constant.
 It follows qualified calls, static imports, Kotlin import and type aliases, explicit
 and inferred receiver types, constructors and `super`, and callable references.
-It also follows fluent methods whose return types are in the table. The class and
-DEX readers use the same owner and member rules for calls and references.
+It also follows fluent calls with known return types and Kotlin properties backed
+by recognized Java getters, including through implicit receivers.
+With an implicit Kotlin receiver, the reader falls back to an import when it
+can rule out an applicable receiver member. It reports the call as unread when
+an import could apply and receiver lookup is inconclusive.
+The class and DEX readers use the same owner and member rules for calls and references.
+
+A name in a package of the Java platform is the platform's type. This applies
+to names in the current package, explicit, wildcard, and module imports, qualified
+and nested names, aliases, and types reached through inheritance. The source reader
+reads method bodies in platform source trees. The modules for Kerberos, SASL and
+XML signatures choose their algorithms by themselves or in a document. The
+source reader reports calls that start or use cryptography in these modules as
+unread. Queries about a name, a ticket or an element don't add a finding.
 
 A cryptography library can offer several algorithms through one call. The reader
 reports a known owner and member as unread when the arguments, provider, negotiated
@@ -575,8 +606,9 @@ Android has is read too:
   linked evidence even when the shrinker has inlined the core. A key derivation
   descriptor that still names scrypt parameters is linked evidence for scrypt.
 
-- An app can say how its connections are secured (`network-security-config`). That
-  isn't understood yet, and is reported as not read.
+- Android's text network security configuration can name a SHA-256 pin of a TLS
+  public key. The settings reader reports the digest algorithm and TLS. A compiled
+  `network-security-config` resource still gives an unread reason.
 
 ![In a bundle, a short name leads through the bundler's own functions to the crypto module, and another to the text that names the algorithm](node-names.svg)
 
@@ -822,9 +854,11 @@ refer to the named evidence in the table, rather than to application calls.
   Known support shims for data, diagnostics and resource lifetime do not add
   an unread report.
   The names come from the [.NET 10.0.1 export list](https://github.com/dotnet/runtime/blob/v10.0.1/src/native/libs/System.Security.Cryptography.Native/entrypoints.c).
-  On Windows, the native reader can name a CNG algorithm when it recovers the
-  provider argument. Names in a frozen object region remain candidates until
-  the reader can tie them to a provider call.
+  On Windows, the native reader can name a CNG algorithm at a call when it
+  recovers the provider argument. A named CNG import can also give `library-name`
+  evidence from complete strings in PE data and length-prefixed Native AOT
+  frozen strings. The reader reports unread provider arguments, including arguments
+  to selectors reached through saved addresses or delay imports, and unread data sections.
 - GraalVM can be recognised by Substrate VM properties in the loaded image or
   by its heap section name. Provider class names in loaded segments can
   distinguish variants such as SHA-224 and SHA-256 as `library-name` evidence.
@@ -1229,8 +1263,11 @@ file identifies its own SunJSSE list. With several JDKs, the finding says
 that it cannot tell which one runs the classes. A class that calls
 `SSLParameters.setNamedGroups` or sets the `jdk.tls.namedGroups` system
 property takes precedence. The reader also recognizes that property in
-`jvm.options` and `*.vmoptions`. It leaves the supplied values to the settings
-reader or reports that the program's choice was not followed.
+`jvm.options`, `*.vmoptions`, and Java launcher argument files. The reader
+accepts Java version prefixes in VM options and quoted or continued arguments
+in launcher files up to the class, JAR or module entry point. Java launch
+settings include coverage reasons for unresolved arguments. The launcher does
+not recursively expand argument files.
 
 For rustls, a crate path in the program gives the crate version, and linked
 crate evidence can identify ring or AWS-LC. The reader follows an implicit
@@ -1338,12 +1375,29 @@ and kept layers. Older kept records can lack these facts. The gate reports answe
 alongside unread parts and can set the exit code or raise a SARIF finding to `error`.
 [Rules and data flow](rules.md)
 
+Dated rules compare the CLI date or the fixed baseline with the dates in the
+rules. The explicit value `today` resolves to UTC when options are read.
+The report records the resolved date and its source in text, JSON and
+SARIF. A finding that matches an upcoming disallowance counts as scheduled
+and cannot affect the exit code. CycloneDX holds the observations from which
+all dates are evaluated.
+
 | Source of TLS versions | Facts used by the gate | Where support stays open |
 | --- | --- | --- |
-| nginx | Explicit versions in protocol lists and OpenSSL protocol bounds. | Unread list members and settings supplied by a template or include. |
-| Node | Bounds from literal options in known argument positions when the connection settings can be resolved. | Calls whose connection settings, callee or runtime defaults could not be resolved. |
-| Python | An explicit version assigned to the minimum or maximum of a resolved SSL context. | A context or version chosen elsewhere and runtime defaults. |
-| OpenSSL and settings | A resolved bound setter or a recognized minimum or maximum configuration field. OpenSSL configuration uses its protocol literals. | Runtime values and version summaries whose role is unresolved. |
+| Apache | Apache directives edit lists that start empty. An unconditional setting replaces the previous setting for its configuration, and the results of conditional settings remain possible. Known removals and additions also give answers after a positive `all`. | The library's `all` set, unrecognized or unsupported tokens, templates, and the listener that uses the setting. |
+| nginx | Protocol lists accumulate by directive kind within each block. OpenSSL protocol bounds are read. A QUIC listener selects TLS 1.3. | Unread list members, values supplied by a template or include, and the listener that uses the setting. |
+| HAProxy | The reader follows `ssl-min-ver`, `ssl-max-ver`, and the exact force and disable options in order within a group. A force option sets both bounds. QUIC selects TLS 1.3. | Unresolved options, defaults, and an SSL hello used only for a health check leave versions open. |
+| Node | Bounds from literal options in known argument positions when the connection settings can be resolved. | Open or overwritten options, unresolved callees and defaults. |
+| Python | `ssl.SSLContext`, `_ssl._SSLContext`, `ssl._create_stdlib_context`, `ssl._create_unverified_context`, `ssl.wrap_socket`, `ssl.get_server_certificate` and `OpenSSL.SSL.Context` take a version-specific method as an argument. Explicit minimum and maximum assignments are reported at their own settings. | Flexible methods, arguments built at runtime and unresolved contexts. Version constants in other expressions supply no allowance. |
+| JVM source and class files | The platform's `SSLSocket`, `SSLServerSocket`, `SSLEngine` and `SSLParameters` protocol setters supply their explicit arrays. A readable array can supply individual names when an entry is unknown. | Arrays that escape or are assembled elsewhere, untraced dispatch, and `SSLContext` algorithms whose enabled protocols depend on the provider. |
+| Android DEX | The same JVM setter names and their TLS summaries. | DEX array length is not followed, so a complete list cannot be established. The reader reports the unresolved array. |
+| C# and .NET assemblies | Constant masks at resolved setters and at the `SslProtocols` overloads of `SslStream.AuthenticateAsClient` and `AuthenticateAsServer`, including their asynchronous forms. C# source binds a named argument to its parameter and uses position for the remaining arguments. | `None` and `SystemDefault` use system policy. The reader reports unread values, mutable C# variables, and unresolved argument bindings. An enum in a comparison supplies no setting. |
+| OpenSSL source and settings | A resolved SSL, TLS or DTLS version-specific method, including its client and server forms, gives a one-version list. Source bounds are reported at their own setters. Configuration bounds are grouped by section, including the ordered edits of `Protocol`. | Flexible methods, runtime options, unresolved receivers and function values, binary imports alone, and settings whose role is unresolved. |
+| Go | Source and compiled TLS use without a protocol version fact. | The scanner does not follow Go configuration fields to per-place version bounds. |
+| PHP and Ruby | Protocol constant and TLS use summaries. | A name in source can be data, a disabled flag or a backend-specific selector. |
+| Rust | Versions represented by linked rustls source paths. | Linked material does not establish which versions the caller enables. |
+| curl | Versions mentioned by command options. | Download options, backend behavior and their overrides do not supply a per-place allowance. |
+| Mosquitto and Postfix | No product-specific version fact. | Generic settings cannot tell which daemon interprets a version, whether it is a bound, or whether it is excluded. |
 
 Signature digests are recorded where the reader has both the operation and its
 digest. These are the forms the readers can follow:
@@ -1356,7 +1410,25 @@ digest. These are the forms the readers can follow:
 | Python | A resolved RSA signing call with the digest named as an argument, or a resolved JOSE signature algorithm. | A receiver of unknown type or a digest obtained only at runtime. |
 | Go source | A direct RSA sign or verify call through a resolved import with a `crypto.Hash` argument, or a typed `x509` certificate or request literal naming its signature algorithm. The source reader checks local bindings before attributing a call to an import. | An indirect call, an unresolved package binding, a digest chosen elsewhere, or a choice outside the compiled Go call. |
 | Node | A resolved sign or verify call naming a digest, including an OpenSSL RSA digest alias, or a resolved JOSE signature algorithm. | A call with an unresolved argument or a choice that depends on the key. |
-| OpenSSL and settings | A known digest in an EVP initialization with a directly constructed asymmetric key, or a recognized command or setting that names the signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
+| OpenSSL and settings | A known digest in EVP signing or verification initialization with a directly constructed asymmetric key carries direction. A recognized command or setting can also name a signature digest. | An unresolved key or digest, including keys passed through variables, function pointers or runtime providers. |
+
+At an OpenSSH key-exchange list, recognized hybrids mark their classical
+component at the occurrence. A standalone offer keeps its own evidence
+even when it shares an asset and line with a hybrid. Explicit TLS group
+settings record whether the complete list is classical-only. Defaults
+and unresolved entries leave the transition answer open. A complete
+mixed list also leaves the answer open because the negotiated group is
+unknown. An unconditional SSH key-exchange list supplies context for the
+other findings in the same configuration file. Standalone fragments
+carry their declared lists with unresolved precedence. Shell invocations
+keep their command positions. When an expansion leaves the argument
+boundary open, the reader records any literal options it can recover
+and leaves their precedence unresolved.
+
+When a CBOM carries an aggregate list of allowed TLS groups and separate
+group findings, the gate joins their configuration occurrences by location,
+line, symbol and context. Unresolved or omitted occurrences leave the offer
+open. Known program calls keep their own evidence.
 
 ## Comparing scans
 

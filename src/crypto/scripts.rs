@@ -496,7 +496,11 @@ fn report(
     } else {
         algorithm
     };
-    let own = algorithm.only_function();
+    let own = if matches!(function, Some("sign" | "verify")) {
+        function
+    } else {
+        algorithm.only_function()
+    };
     into.found(algorithm, own.or(function), place);
 }
 

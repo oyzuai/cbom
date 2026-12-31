@@ -26,6 +26,7 @@ mod derivations;
 mod dns;
 mod dotnet;
 pub use dotnet::sidecar::Symbols;
+pub(crate) use dotnet::{TLS_PROTOCOL_CALL, TLS_PROTOCOL_VALUE};
 mod go;
 mod java;
 mod knowledge;
@@ -70,6 +71,13 @@ const MAX_REASONS: usize = 1_000;
 /// All texts of the artifact that are kept, in bytes.
 const MAX_KEPT: usize = 256 << 20;
 const MAX_AOT_KEPT: usize = 8 << 20;
+const MAX_CNG_KEPT: usize = 8 << 20;
+
+#[derive(Clone, Copy)]
+enum NativeExtra {
+    Aot,
+    Cng,
+}
 /// The longest name of a function, class or certificate that is kept whole.
 const MAX_NAME: usize = 1 << 10;
 
@@ -231,17 +239,57 @@ type PlaceKey = (Occurrence, CallParameters);
 
 /// The use of an algorithm at this place. A digest with no known destination
 /// does not tell whether those bytes are later used as a signature.
-pub(crate) const USES: &[&str] = &["signature", "key-exchange", "hash", "cipher", "password"];
+pub(crate) const USES: &[&str] = &[
+    "signature",
+    "key-exchange",
+    "hash",
+    "cipher",
+    "password",
+    "sign",
+    "verify",
+    "encrypt",
+    "decrypt",
+    "hybrid-component",
+    "standalone-key-exchange",
+    "tls-classical-groups",
+    "tls-other-groups",
+    "tls-groups-complete",
+    "ssh-kex-shadowed",
+    "ssh-kex-unresolved",
+    "tls-offer",
+];
 
-pub(crate) fn use_bit(word: &str) -> u8 {
+pub(crate) fn use_bit(word: &str) -> u32 {
     match word {
-        "signature" | "sign" | "verify" => 1,
+        "signature" => 1,
         "key-exchange" | "keyagree" | "encapsulate" | "decapsulate" => 2,
         "hash" | "digest" => 4,
-        "cipher" | "encrypt" | "decrypt" | "wrap" | "unwrap" => 8,
+        "cipher" | "wrap" | "unwrap" => 8,
         "password" => 16,
+        "sign" => 1 << 5,
+        "verify" => 1 << 6,
+        "encrypt" => 1 << 7,
+        "decrypt" => 1 << 8,
+        "hybrid-component" => 1 << 9,
+        "standalone-key-exchange" => 1 << 10,
+        "tls-classical-groups" => 1 << 11,
+        "tls-other-groups" => 1 << 12,
+        "tls-offer" => 1 << 13,
+        "tls-groups-complete" => 1 << 14,
+        "ssh-kex-shadowed" => 1 << 15,
+        "ssh-kex-unresolved" => 1 << 16,
         _ => 0,
     }
+}
+
+pub(crate) fn use_bits(word: &str) -> u32 {
+    use_bit(word)
+        | use_bit(match word {
+            "sign" | "verify" => "signature",
+            "encrypt" | "decrypt" => "cipher",
+            "hybrid-component" | "standalone-key-exchange" | "tls-offer" => "key-exchange",
+            _ => word,
+        })
 }
 
 pub(crate) const TLS_VERSIONS: &[&str] = &[
@@ -280,14 +328,66 @@ pub(crate) enum TlsVersions {
     #[default]
     Unseen,
     List(u16),
+    Named(u16),
+    Open(u16),
+    Restricted {
+        named: u16,
+        #[serde(default)]
+        inferred: u16,
+        excluded: u16,
+    },
     Bounds {
         min: Option<u8>,
         max: Option<u8>,
+        #[serde(default)]
+        named: u16,
     },
     Conflict,
 }
 
 impl TlsVersions {
+    fn open(self) -> Self {
+        Self::Open(self.explicit())
+    }
+
+    fn explicit(self) -> u16 {
+        match self {
+            Self::List(bits) | Self::Named(bits) | Self::Open(bits) => bits,
+            Self::Restricted { named, .. } => named,
+            Self::Bounds { min, max, named } => min
+                .into_iter()
+                .chain(max)
+                .filter(|version| usize::from(*version) < TLS_VERSIONS.len())
+                .fold(named, |bits, version| bits | (1 << version)),
+            _ => 0,
+        }
+    }
+
+    fn allowed(self) -> u16 {
+        (0..TLS_VERSIONS.len() as u8)
+            .filter(|&version| self.answer(version) == Some(true))
+            .fold(0, |bits, version| bits | (1 << version))
+    }
+
+    pub(crate) fn adds_allowance(self, seen: &mut u16) -> bool {
+        let allowed = self.allowed();
+        let adds = allowed & !*seen != 0;
+        *seen |= allowed;
+        adds
+    }
+
+    fn named(versions: impl IntoIterator<Item = &'static str>) -> Self {
+        let bits = versions
+            .into_iter()
+            .filter_map(tls_version)
+            .fold(0, |bits, version| bits | (1 << version));
+        if bits == 0 {
+            Self::Unseen
+        } else {
+            Self::Named(bits)
+        }
+    }
+
     fn list(versions: impl IntoIterator<Item = &'static str>) -> Self {
         let mut bits = 0;
         for word in versions {
@@ -306,33 +406,72 @@ impl TlsVersions {
     fn bound(version: &'static str, minimum: bool) -> Self {
         let version = tls_version(version);
         if minimum {
-            Self::Bounds {
-                min: version,
-                max: None,
-            }
+            Self::bounds(version, None)
         } else {
-            Self::Bounds {
-                min: None,
-                max: version,
+            Self::bounds(None, version)
+        }
+    }
+
+    pub(crate) fn bounds(min: Option<u8>, max: Option<u8>) -> Self {
+        let bounds = Self::Bounds { min, max, named: 0 };
+        if matches!((min, max), (Some(min), Some(max)) if min > max || (min < 6) != (max < 6)) {
+            bounds.open()
+        } else {
+            bounds
+        }
+    }
+
+    fn with_exclusions(self, excluded: u16) -> Self {
+        if excluded == 0 {
+            self
+        } else {
+            self.restrict(0, excluded)
+        }
+    }
+
+    fn exclusions(self) -> u16 {
+        (0..TLS_VERSIONS.len() as u8)
+            .filter(|&version| self.answer(version) == Some(false))
+            .fold(0, |bits, version| bits | (1 << version))
+    }
+
+    fn restrict(self, enabled: u16, excluded: u16) -> Self {
+        let excluded = self.exclusions() | excluded;
+        let named = (self.explicit() | enabled) & !excluded;
+        // A merged setting keeps only explicit allowances.
+        let inferred = self.allowed() & !(excluded | named);
+        if excluded | inferred == 0 {
+            Self::Open(named)
+        } else {
+            Self::Restricted {
+                named,
+                inferred,
+                excluded,
             }
         }
     }
 
     pub(crate) fn merge(self, other: Self) -> Self {
+        // Different settings at one occurrence retain their explicit allowances.
         match (self, other) {
             (Self::Unseen, facts) | (facts, Self::Unseen) => facts,
             (first, second) if first == second => first,
-            _ => Self::Conflict,
+            (Self::Named(a), Self::Named(b)) => Self::Named(a | b),
+            (first, second) => Self::Open(first.explicit() | second.explicit()),
         }
     }
 
     pub(crate) fn answer(self, wanted: u8) -> Option<bool> {
         let same_protocol = |other: u8| (wanted < 6) == (other < 6);
         match self {
-            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
-                Some(bits & (1 << wanted) != 0)
-            }
-            Self::Bounds { min, max }
+            Self::List(bits) if bits < (1 << TLS_VERSIONS.len()) => Some(bits & (1 << wanted) != 0),
+            Self::Named(bits) | Self::Open(bits) if bits & (1 << wanted) != 0 => Some(true),
+            Self::Restricted { excluded, .. } if excluded & (1 << wanted) != 0 => Some(false),
+            Self::Restricted {
+                named, inferred, ..
+            } if (named | inferred) & (1 << wanted) != 0 => Some(true),
+            Self::Bounds { named, .. } if named & (1 << wanted) != 0 => Some(true),
+            Self::Bounds { min, max, .. }
                 if min
                     .into_iter()
                     .chain(max)
@@ -356,22 +495,154 @@ impl TlsVersions {
 
     fn render(self) -> Option<Value> {
         let word = |version: u8| TLS_VERSIONS.get(usize::from(version)).copied();
+        let names = |bits| {
+            TLS_VERSIONS
+                .iter()
+                .enumerate()
+                .filter_map(|(index, name)| (bits & (1_u16 << index) != 0).then_some(name))
+                .collect::<Vec<_>>()
+        };
         match self {
-            Self::List(bits) if bits != 0 && bits < (1 << TLS_VERSIONS.len()) => {
-                Some(json!({"list": TLS_VERSIONS.iter().enumerate()
-                .filter_map(|(index, name)| (bits & (1 << index) != 0).then_some(name))
-                .collect::<Vec<_>>()}))
+            Self::List(bits) if bits < (1 << TLS_VERSIONS.len()) => {
+                Some(json!({"list": names(bits)}))
             }
-            Self::Bounds { min, max } => {
+            Self::Named(bits) => Some(json!({"named": names(bits)})),
+            Self::Open(0) => Some(json!({"open": true})),
+            Self::Open(bits) => Some(json!({"open": true, "named": names(bits)})),
+            Self::Restricted {
+                named,
+                inferred,
+                excluded,
+            } => {
+                let mut out = json!({"named": names(named), "excluded": names(excluded)});
+                if inferred != 0 {
+                    out["allowed"] = json!(names(inferred));
+                }
+                Some(out)
+            }
+            Self::Bounds { min, max, named } => {
                 let mut out = serde_json::Map::new();
                 for (key, version) in [("min", min), ("max", max)] {
                     if let Some(version) = version.and_then(word) {
                         out.insert(key.to_owned(), json!(version));
                     }
                 }
+                if named != 0 {
+                    out.insert("named".to_owned(), json!(names(named)));
+                }
                 (!out.is_empty()).then_some(Value::Object(out))
             }
+            Self::Conflict => Some(json!({"conflict": true})),
             _ => None,
+        }
+    }
+}
+
+/// Bounds for one protocol family.
+#[derive(Default)]
+struct TlsRange {
+    min: Option<TlsVersions>,
+    max: Option<TlsVersions>,
+    place: Option<Occurrence>,
+}
+
+impl TlsRange {
+    fn bound(&mut self, minimum: bool) -> &mut Option<TlsVersions> {
+        if minimum {
+            &mut self.min
+        } else {
+            &mut self.max
+        }
+    }
+
+    fn versions(&self) -> TlsVersions {
+        match (self.min, self.max) {
+            (Some(TlsVersions::Bounds { min, .. }), Some(TlsVersions::Bounds { max, .. })) => {
+                TlsVersions::bounds(min, max)
+            }
+            (Some(min), Some(max)) => {
+                TlsVersions::Open(0).with_exclusions(min.exclusions() | max.exclusions())
+            }
+            (Some(one), None) | (None, Some(one)) => one,
+            (None, None) => TlsVersions::Open(0),
+        }
+    }
+}
+
+/// Protocol settings belonging to one configuration section.
+#[derive(Default)]
+struct TlsBounds {
+    ranges: [TlsRange; 2],
+    place: Option<Occurrence>,
+    group: Option<u32>,
+    names: BTreeSet<&'static str>,
+    excluded: u16,
+    enabled: u16,
+    unread: bool,
+    included: bool,
+}
+
+impl TlsBounds {
+    fn add(&mut self, minimum: bool, version: Option<&'static str>, place: Occurrence) {
+        let fact = version.map_or(TlsVersions::Open(0), |word| {
+            TlsVersions::bound(word, minimum)
+        });
+        let family = version.map(|word| usize::from(word.starts_with("DTLS ")));
+        for (index, range) in self.ranges.iter_mut().enumerate() {
+            if family.is_some_and(|family| family != index) {
+                continue;
+            }
+            if family.is_some() {
+                range.place.get_or_insert_with(|| place.clone());
+            }
+            *range.bound(minimum) = Some(fact);
+        }
+        self.place.get_or_insert(place);
+    }
+
+    fn clear(&mut self, minimum: bool, place: Occurrence) {
+        for range in &mut self.ranges {
+            *range.bound(minimum) = None;
+        }
+        self.place.get_or_insert(place);
+    }
+
+    fn versions(&self, range: &TlsRange, mask: u16, incomplete: bool) -> TlsVersions {
+        let fact = range.versions();
+        let enabled = self.enabled & mask;
+        let excluded = self.excluded & mask;
+        if self.included {
+            TlsVersions::Open(0)
+        } else if self.unread {
+            let excluded = if incomplete { 0 } else { fact.exclusions() };
+            TlsVersions::Open(0).with_exclusions(excluded)
+        } else if incomplete {
+            TlsVersions::Open(fact.explicit() | enabled)
+        } else if enabled == 0 {
+            fact.with_exclusions(excluded)
+        } else {
+            fact.restrict(enabled, excluded)
+        }
+    }
+
+    fn tell(self, into: &mut Cryptography, incomplete: bool) {
+        let Some(place) = &self.place else { return };
+        if let [Some(tls), Some(dtls)] = self.ranges.each_ref().map(|range| range.place.as_ref()) {
+            let tls_mask = (1 << 6) - 1;
+            for (index, (place, mask)) in
+                [(tls, tls_mask), (dtls, !tls_mask)].into_iter().enumerate()
+            {
+                let facts = self.versions(&self.ranges[index], mask, incomplete);
+                into.found_versions(place.clone(), facts)
+                    .versions
+                    .extend(self.names.iter().copied());
+            }
+        } else {
+            let index = usize::from(self.ranges[1].place.is_some());
+            let facts = self.versions(&self.ranges[index], u16::MAX, incomplete);
+            into.found_versions(place.clone(), facts)
+                .versions
+                .extend(self.names);
         }
     }
 }
@@ -379,7 +650,7 @@ impl TlsVersions {
 #[derive(Clone, Copy, Default, Debug, serde::Serialize, serde::Deserialize)]
 struct PlaceFacts {
     checks: Checks,
-    uses: u8,
+    uses: u32,
     #[serde(default, skip_serializing_if = "tls_unseen")]
     versions: TlsVersions,
 }
@@ -406,7 +677,7 @@ impl PlaceFacts {
         let algorithm = algorithm.without_use();
         let function = function.or(algorithm.only_function());
         if !(self.uses & use_bit("signature") != 0 && function == Some("digest")) {
-            self.uses |= function.map_or(0, use_bit);
+            self.uses |= function.map_or(0, use_bits);
         }
         if algorithm.primitive == Some("key-agree") && function == Some("keyderive") {
             self.uses |= use_bit("key-exchange");
@@ -529,25 +800,55 @@ impl Places {
             named.sort_by_key(|(_, facts)| {
                 std::cmp::Reverse((facts.checks, facts.uses & use_bit("signature") != 0))
             });
-            named.truncate(count);
+            let mut seen = 0;
+            let mut firsts = Vec::new();
+            named.retain(|entry| {
+                if entry.1.versions.adds_allowance(&mut seen) {
+                    firsts.push(*entry);
+                    false
+                } else {
+                    true
+                }
+            });
+            firsts.extend(named.into_iter().take(count.saturating_sub(firsts.len())));
+            firsts.truncate(count);
+            named = firsts;
             named.sort_by_key(|(place, _)| *place);
         }
         named
     }
 
     fn render(&self, out: &mut Value, named: usize) {
-        out["seen"] = json!(self.all.len());
+        self.render_with(out, named, None);
+    }
+
+    fn render_with(&self, out: &mut Value, named: usize, extra: Option<&Self>) {
+        let additional = extra
+            .into_iter()
+            .flat_map(|places| places.all.iter())
+            .filter(|(key, _)| !self.all.contains_key(*key));
+        let seen = self.all.len() + additional.clone().count();
+        out["seen"] = json!(seen);
         let has_group_use = out["functions"].is_array();
         if let Some(word) = self.checks.word().filter(|word| *word != "on") {
             out["certificate_check"] = json!(word);
         }
-        let selected = self.named(named);
-        if selected.len() < self.all.len()
-            && matches!(out["kind"].as_str(), Some("algorithm" | "protocol"))
-        {
+        let mut selected = self.named(named);
+        let room = named.saturating_sub(selected.len());
+        selected.extend(
+            additional
+                .clone()
+                .take(room)
+                .map(|(key, facts)| (key, *facts)),
+        );
+        if selected.len() < seen && matches!(out["kind"].as_str(), Some("algorithm" | "protocol")) {
             let visible: BTreeSet<_> = selected.iter().map(|(key, _)| *key).collect();
             let mut retained = BTreeMap::new();
-            for ((place, work), facts) in self.all.iter().filter(|(key, _)| !visible.contains(key))
+            for ((place, work), facts) in self
+                .all
+                .iter()
+                .chain(additional)
+                .filter(|(key, _)| !visible.contains(key))
             {
                 let password = work.work().iter().any(|(key, _)| *key == "scheme");
                 let key = (
@@ -664,6 +965,8 @@ struct Finding {
     places: Places,
     #[serde(default)]
     aot_places: Places,
+    #[serde(default)]
+    cng_places: Places,
 }
 
 impl Finding {
@@ -774,7 +1077,8 @@ impl Finding {
                 });
             out["key_exchange_defaults"] = Value::Array(defaults.collect());
         }
-        self.places.render(&mut out, named);
+        self.places
+            .render_with(&mut out, named, Some(&self.cng_places));
         out
     }
 }
@@ -872,6 +1176,8 @@ pub struct Cryptography {
     kept: usize,
     #[serde(default)]
     aot_kept: usize,
+    #[serde(default)]
+    cng_kept: usize,
     /// Something had no room, also if some was given back since.
     #[serde(skip)]
     is_full: bool,
@@ -1091,26 +1397,50 @@ impl Cryptography {
         self.found_in(algorithm, function, place, &BTreeSet::new())
     }
 
-    fn found_aot(&mut self, algorithm: Algorithm, place: Occurrence) {
+    fn found_native_extra(
+        &mut self,
+        algorithm: Algorithm,
+        mut place: Occurrence,
+        kind: NativeExtra,
+    ) {
+        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
+        if matches!(kind, NativeExtra::Cng) {
+            place.limit_text();
+            let key = (place.clone(), CallParameters::Work(Box::default()));
+            if self.findings.get(&algorithm).is_some_and(|finding| {
+                [&finding.places, &finding.aot_places, &finding.cng_places]
+                    .iter()
+                    .any(|places| places.all.contains_key(&key))
+            }) {
+                return;
+            }
+        }
         let path = place.location.clone();
-        if self.aot_kept + Places::size(&place, &[]) > MAX_AOT_KEPT {
-            self.missed(&path, MORE_AOT_PLACES);
+        let (kept, limit, unread) = match kind {
+            NativeExtra::Aot => (&mut self.aot_kept, MAX_AOT_KEPT, MORE_AOT_PLACES),
+            NativeExtra::Cng => (&mut self.cng_kept, MAX_CNG_KEPT, MORE_CNG_PLACES),
+        };
+        if *kept + Places::size(&place, &[]) > limit {
+            self.missed(&path, unread);
             return;
         }
-        let (algorithm, function, facts) = PlaceFacts::default().for_algorithm(algorithm, None);
         let finding = self.findings.entry(algorithm).or_default();
         finding.is_used_elsewhere = true;
         finding
             .functions
             .extend(function.filter(|function| *function != "signature"));
-        if !finding.aot_places.add_with_work(
+        let places = match kind {
+            NativeExtra::Aot => &mut finding.aot_places,
+            NativeExtra::Cng => &mut finding.cng_places,
+        };
+        if !places.add_with_work(
             place,
             CallParameters::Work(Box::default()),
             facts,
-            &mut self.aot_kept,
+            kept,
             None,
         ) {
-            self.missed(&path, MORE_AOT_PLACES);
+            self.missed(&path, unread);
         }
     }
 
@@ -1273,15 +1603,35 @@ impl Cryptography {
         facts: PlaceFacts,
         work: CallParameters,
     ) -> (&mut Finding, bool) {
+        let signature_context = algorithm.in_signature;
         let (algorithm, function, facts) = facts.for_algorithm(algorithm, function);
         place.evidence = self.evidence(&place);
         self.sidecars.record(algorithm, &place, &work);
         let finding = self.findings.entry(algorithm).or_default();
         finding.protocols.extend(protocols);
         finding.is_used_elsewhere |= protocols.is_empty();
-        finding
-            .functions
-            .extend(function.filter(|function| *function != "signature"));
+        let listed_function = if signature_context
+            && algorithm.primitive == Some("hash")
+            && matches!(function, Some("sign" | "verify"))
+        {
+            algorithm.only_function()
+        } else {
+            function
+        };
+        finding.functions.extend(listed_function.filter(|function| {
+            !matches!(
+                *function,
+                "signature"
+                    | "hybrid-component"
+                    | "standalone-key-exchange"
+                    | "tls-classical-groups"
+                    | "tls-other-groups"
+                    | "tls-groups-complete"
+                    | "ssh-kex-shadowed"
+                    | "ssh-kex-unresolved"
+                    | "tls-offer"
+            )
+        }));
         let path = place.location.clone();
         let retained = finding.places.add_with_work(
             place,
@@ -1541,6 +1891,7 @@ fn lines(reasons: &Reasons, short_paths: bool) -> Vec<String> {
 const LIBRARY: &str = "is a cryptography library, and the algorithms it offers are not listed";
 const MORE_PLACES: &str = "has more uses of an algorithm than are listed";
 const MORE_AOT_PLACES: &str = "has more native runtime evidence than is listed";
+const MORE_CNG_PLACES: &str = "has more Windows library-name evidence than is listed";
 
 impl Cryptography {
     fn look(&mut self, file: &File) -> Look {
@@ -1653,6 +2004,11 @@ impl Cryptography {
                 | Kind::JavaSource
                 | Kind::DotnetSource(_)
         ) || matches!(kind, Kind::Settings(format) if format.is_code())
+            || self.is_source && matches!(kind, Kind::Other(SCRIPT)) && {
+                let name = file.name().to_ascii_lowercase();
+                let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
+                name.ends_with(".vbs") || name.ends_with(".bas")
+            }
         {
             linux_kernel::source_code::raw(self, file)?;
         }
@@ -1901,11 +2257,17 @@ impl Detector for Cryptography {
     }
 
     fn unread(&mut self, path: &str, reason: &str) {
+        dotnet::unread_input(self, path);
         self.missed(path, reason.to_owned());
     }
 
     fn unread_fixed(&mut self, path: &str, reason: &'static str) {
+        dotnet::unread_input(self, path);
         self.missed(path, reason);
+    }
+
+    fn unscanned_link(&mut self, path: &str) {
+        dotnet::unread_input(self, path);
     }
 
     fn finish(&mut self) -> Outcome {
@@ -1953,10 +2315,15 @@ impl Detector for Cryptography {
             (0, false) if self.is_empty() && self.library_report.is_empty() => (State::NotCovered, None),
             (_, false) => (State::Partial, None),
         };
-        let reason = reason.or_else(|| {
-            (!self.short_coverage_paths && !self.notes.is_empty())
-                .then(|| self.coverage_notes().join(". "))
-        });
+        let reason = if self.short_coverage_paths || self.notes.is_empty() {
+            reason
+        } else {
+            let notes = self.coverage_notes().join(". ");
+            Some(match reason {
+                Some(reason) => format!("{reason} {notes}"),
+                None => notes,
+            })
+        };
         let named = match self.names_all {
             true => MAX_SEEN,
             false => MAX_OCCURRENCES,
@@ -1995,11 +2362,29 @@ impl Detector for Cryptography {
     }
 
     fn details(&mut self) -> Value {
-        if self.library_report.is_empty() {
-            Value::Null
-        } else {
-            json!({"libraries": std::mem::take(&mut self.library_report)})
+        let mut details = Value::Null;
+        if !self.library_report.is_empty() {
+            details["libraries"] = json!(std::mem::take(&mut self.library_report));
         }
+        if !self.unread.is_empty()
+            && self
+                .findings
+                .values()
+                .any(|finding| !finding.set_groups.is_empty())
+        {
+            let notes = lines(&self.unread, self.short_coverage_paths);
+            let gaps: Vec<_> = self
+                .unread
+                .entries
+                .values()
+                .zip(notes)
+                .map(|(reason, note)| {
+                    json!({"count": reason.count, "example": reason.first, "note": note})
+                })
+                .collect();
+            details["coverage_gaps"] = json!(gaps);
+        }
+        details
     }
 }
 
@@ -2190,7 +2575,7 @@ fn script(bytes: &[u8], name: &str, extension: &str) -> Option<&'static str> {
             "source code is not read yet"
         }
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
-        | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
+        | "cmd" | "vbs" | "bas" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
         _ => return None,
     })
@@ -2209,6 +2594,9 @@ fn kind(file: &File) -> Kind {
         return Kind::Other("Windows PDB symbols are not read");
     }
     let bytes = file.bytes;
+    if settings::is_vault(bytes) {
+        return Kind::Settings(settings::Format::Vault);
+    }
     let word = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     // A Mach-O file for several processors starts with the same four bytes,
     // followed by a small count where a class has its version.
@@ -2362,6 +2750,15 @@ fn kind(file: &File) -> Kind {
         }
         "html" | "htm" | "xhtml" | "svg" | "vue" | "svelte" if is_text => Kind::Page,
         "html" | "htm" | "xhtml" | "svg" => Kind::Other("is a page that is not text"),
+        _ if is_text
+            && !matches!(
+                extension,
+                "go" | "java" | "kt" | "kts" | "cs" | "vb" | "fs" | "fsx"
+            )
+            && settings::is_java_arguments(name, bytes) =>
+        {
+            Kind::Settings(settings::Format::JavaArguments)
+        }
         _ if is_text => Kind::Text,
         _ => Kind::Unknown,
     }

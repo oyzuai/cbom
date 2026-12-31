@@ -26,10 +26,14 @@ pinned in `action/previous.txt` once. Either download must match its own digest.
 takes one that is already there. `action/test.sh PROGRAM` runs its script the way GitHub
 does.
 
-Set `rules: broken-today` or give the action the path to [a rules file](rules.md).
+Set `rules: broken-today`, `rules: nist-ir-8547`, or give the action the path to
+[a rules file](rules.md). Set `as-of` to an ISO date or `today` to select
+the evaluation date. Without `as-of`, the built-in `nist-ir-8547` uses
+its fixed baseline and the rows for 2036 never fail the build.
 It uploads the CBOM and SARIF as workflow artifacts, uploads SARIF to code scanning
 when requested, then returns the rules exit code. Use an action release that supports
 the `rules` input or supply a program built with this feature.
+A supplied program must also support `--as-of` when that input is set.
 
 What GitHub's code scanning wants of SARIF, and gets:
 

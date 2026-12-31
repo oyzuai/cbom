@@ -15,6 +15,7 @@ mod dotnet;
 mod haproxy;
 pub(super) mod hive;
 mod iis;
+mod ipsec;
 mod java;
 mod jetty;
 mod liberty;
@@ -23,11 +24,14 @@ mod meaning;
 pub(super) mod names;
 mod nginx;
 pub(super) mod policy;
+mod postfix;
 mod powershell;
 mod puppet;
 mod recipe;
 mod shell;
+mod signature_names;
 mod sql;
+mod stunnel;
 mod suites;
 mod template;
 mod terraform;
@@ -65,16 +69,20 @@ pub(super) enum Format {
     Wlan,
     Stunnel,
     Postfix,
+    PostfixMaster,
     OpenVpn,
     Kerberos,
     Caddy,
     /// `name = value` in lines, as in OpenSSL's settings.
     Lines,
     Plain,
+    Ipsec,
     Ini,
     Env,
     Toml,
-    Ssh,
+    Ssh {
+        fragment: bool,
+    },
     /// `name:hash` in lines.
     Passwords,
     Shell,
@@ -90,7 +98,9 @@ pub(super) enum Format {
     Vault,
     /// `name=value` in lines, as Java has them.
     Properties,
+    AndroidPins,
     JvmOptions,
+    JavaArguments,
     /// XML of Tomcat, and of applications for it.
     Tomcat,
     /// XML of other servers for Java.
@@ -122,14 +132,23 @@ const HIDDEN: &str = "is encrypted, so what is in it can't be read";
 /// Texts in texts.
 const MAX_DEPTH: u8 = 6;
 
+fn ssh_fragment(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(parent, _)| {
+        parent.split('/').any(|part| {
+            part.eq_ignore_ascii_case("ssh_config.d") || part.eq_ignore_ascii_case("sshd_config.d")
+        })
+    })
+}
+
 /// The language of a text, by its name and how it begins.
 pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
+    if is_vault(bytes) {
+        return Some(Format::Vault);
+    }
     let path = path.to_ascii_lowercase();
     let path = path.trim_end_matches(".gz").trim_end_matches(".zst");
     let name = path.rsplit('/').next().unwrap_or(path);
-    if bytes.starts_with(VAULT) {
-        return Some(Format::Vault);
-    }
+    static NETWORK_SECURITY_CONFIG: [u8; 27] = crate::turned(b"network_security_config.xml");
     // `nginx.conf.j2` is what its name says before the end.
     let inner = without_template(name);
     if inner != name {
@@ -179,12 +198,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return Some(Format::Passwords);
     }
     let is_ssh = |name: &str| name == "sshd_config" || name == "ssh_config";
-    if is_ssh(name)
-        || path.contains("sshd_config.d/")
-        || path.contains("ssh_config.d/")
-        || path.ends_with(".ssh/config")
-    {
-        return Some(Format::Ssh);
+    let fragment = ssh_fragment(path);
+    if is_ssh(name) || fragment || path.ends_with(".ssh/config") {
+        return Some(Format::Ssh { fragment });
     }
     if name.starts_with("openssl.c") {
         return Some(Format::Lines);
@@ -196,6 +212,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         return Some(Format::Wlan);
     }
     if name.starts_with("stunnel") && name.ends_with(".conf") {
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
+        if ipsec::has_connections(&text) {
+            return Some(Format::Ipsec);
+        }
         return Some(Format::Stunnel);
     }
     if matches!(name, "krb5.conf" | "kdc.conf") {
@@ -207,8 +227,11 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     {
         return Some(Format::OpenVpn);
     }
-    if name == "main.cf" {
+    if matches!(name, "main.cf" | "main.cf.proto" | "main.cf.tls") {
         return Some(Format::Postfix);
+    }
+    if matches!(name, "master.cf" | "master.cf.proto") {
+        return Some(Format::PostfixMaster);
     }
     if name == "caddyfile" || name.ends_with(".caddyfile") {
         return Some(Format::Caddy);
@@ -251,7 +274,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
         "security" if java::is_security(name, bytes) => Some(Format::Properties),
         // What the system allows, for Java.
         "config" if path.contains("crypto-policies/") => Some(Format::Properties),
-        "xml" | "default" => tomcat::server(name, bytes),
+        "xml" | "default" => tomcat::server(name, bytes).or_else(|| {
+            (name.as_bytes() == crate::mark(&NETWORK_SECURITY_CONFIG))
+                .then_some(Format::AndroidPins)
+        }),
         "cli" => {
             let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
             wildfly::is_script(&text).then_some(Format::WildflyScript)
@@ -270,7 +296,10 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
                 .any(|folder| path.contains(folder))
                 || matches!(name, "httpd.conf" | "apache2.conf");
             if extension.is_empty() && !is_nginx && !is_apache {
-                return None;
+                return std::str::from_utf8(&bytes[..bytes.len().min(MAX_TEXT)])
+                    .ok()
+                    .filter(|text| ipsec::has_connections(text))
+                    .map(|_| Format::Ipsec);
             }
             let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_TEXT)]);
             if extension != "cfg" && nginx::is_nginx(&text, is_nginx) {
@@ -279,6 +308,9 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
                 Some(Format::Apache)
             } else if haproxy::is_haproxy(&text) {
                 Some(Format::Haproxy)
+            } else if ipsec::is_config(name) || extension == "inc" && ipsec::has_connections(&text)
+            {
+                Some(Format::Ipsec)
             } else if matches!(extension, "conf" | "cfg") {
                 Some(Format::Plain)
             } else {
@@ -289,8 +321,16 @@ pub(super) fn format(path: &str, bytes: &[u8]) -> Option<Format> {
     }
 }
 
+pub(super) fn is_java_arguments(name: &str, bytes: &[u8]) -> bool {
+    java::arguments::is_file(name, bytes)
+}
+
 /// How a file begins that Ansible has encrypted.
 const VAULT: &[u8] = b"$ANSIBLE_VAULT;";
+
+pub(super) fn is_vault(bytes: &[u8]) -> bool {
+    bytes.starts_with(VAULT)
+}
 
 const JINJA: &[&str] = &[".j2", ".jinja", ".jinja2"];
 /// Templates of many kinds have these.
@@ -320,11 +360,11 @@ fn filled<'t>(reader: &mut Reader, text: &'t str, format: Format) -> Option<Cow<
     let path = reader.file.path.to_ascii_lowercase();
     let ends = |ends: &[&str]| ends.iter().any(|end| path.ends_with(end));
     if ends(JINJA) {
-        template::fill(reader, text, true).map(Cow::Owned)
+        template::fill(reader, text, true, Some(format)).map(Cow::Owned)
     } else if ends(RUBY) {
-        template::fill_ruby(text).map(Cow::Owned)
+        template::fill_ruby(text, format == Format::Apache).map(Cow::Owned)
     } else if ends(GENERAL) && format != Format::Yaml && text.contains("{{") {
-        template::fill(reader, text, false).map(Cow::Owned)
+        template::fill(reader, text, false, None).map(Cow::Owned)
     } else {
         Some(Cow::Borrowed(text))
     }
@@ -372,7 +412,10 @@ pub(super) fn is_wide(path: &str, bytes: &[u8]) -> bool {
 
 /// A file in a language that is known.
 pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks: &material::Marks) {
-    let generic = matches!(format, Format::Plain | Format::Toml);
+    let strict = matches!(
+        format,
+        Format::Plain | Format::Ipsec | Format::Toml | Format::AndroidPins
+    );
     if marks.ssh {
         for line in file.bytes.split(|byte| *byte == b'\n') {
             material::ssh_key(into, file, line);
@@ -381,10 +424,10 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
     if file.bytes.len() > MAX_TEXT {
         return into.missed(file.path, TOO_MUCH);
     }
-    let text = if generic {
+    let text = if strict {
         match std::str::from_utf8(file.bytes) {
             Ok(text) => Cow::Borrowed(text),
-            Err(_) if format == Format::Toml => return into.missed(file.path, BROKEN),
+            Err(_) if format != Format::Plain => return into.missed(file.path, BROKEN),
             Err(_) => {
                 if meaning::names_any(&String::from_utf8_lossy(file.bytes)) {
                     into.missed(file.path, OTHER_SETTINGS);
@@ -398,6 +441,13 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
             None => String::from_utf8_lossy(file.bytes),
         }
     };
+    if format == Format::AndroidPins
+        && text.chars().any(|c| {
+            matches!(c, '\x00'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{fffe}' | '\u{ffff}')
+        })
+    {
+        return into.missed(file.path, BROKEN);
+    }
     let mut reader = Reader {
         into,
         file,
@@ -408,6 +458,7 @@ pub(super) fn known(into: &mut Cryptography, file: &File, format: Format, marks:
         depth: 0,
         installed: false,
         said: 0,
+        next_key: 0,
         reason_limit: None,
     };
     match filled(&mut reader, &text, format) {
@@ -505,6 +556,7 @@ pub(super) fn started<'a>(
         depth: 0,
         installed: place.installed,
         said: 0,
+        next_key: 0,
         reason_limit: None,
     };
     for (name, value) in place.settings {
@@ -560,6 +612,7 @@ pub(super) fn command(
         depth: 1,
         installed: false,
         said: 0,
+        next_key: 0,
         reason_limit: None,
     };
     if file.budget.spend(text.len()).is_none() {
@@ -586,16 +639,20 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
         Format::Haproxy => haproxy::read(reader, &text),
         Format::Wifi(profile) => wifi::read(reader, &text, profile),
         Format::Wlan => wifi::windows(reader, &text),
-        Format::Stunnel => lines::stunnel(reader, &text),
-        Format::Postfix => lines::postfix(reader, &text),
+        Format::Stunnel => stunnel::read(reader, &text),
+        Format::Postfix | Format::PostfixMaster => {
+            postfix::read(reader, &text, format == Format::PostfixMaster);
+        }
         Format::OpenVpn => vpn::openvpn(reader, &text),
         Format::Kerberos => vpn::kerberos(reader, &text),
         Format::Caddy => caddy::read(reader, &text),
         Format::Lines => lines::openssl(reader, &text),
-        Format::Plain | Format::Ini | Format::Env => lines::plain(reader, &text, format),
+        Format::Plain | Format::Ipsec | Format::Ini | Format::Env => {
+            lines::plain(reader, &text, format)
+        }
         Format::Toml => toml::read(reader, &text),
         Format::Passwords => lines::passwords(reader, &text),
-        Format::Ssh => lines::ssh_settings(reader, &text),
+        Format::Ssh { fragment } => lines::ssh_settings(reader, &text, fragment),
         Format::Shell => shell::read(reader, &text),
         Format::Powershell => powershell::read(reader, &without_marks(&text)),
         Format::Batch => batch::read(reader, &without_marks(&text)),
@@ -606,7 +663,9 @@ fn of(reader: &mut Reader, text: &str, format: Format) {
             reader.missed("", 1, HIDDEN);
         }
         Format::Properties => java::properties(reader, &text),
+        Format::AndroidPins => xml::android_pins(reader, &text),
         Format::JvmOptions => java::vm_options(reader, &text),
+        Format::JavaArguments => java::arguments::read(reader, &text),
         Format::Tomcat => tomcat::read(reader, &text),
         Format::JettyStart => jetty::start(reader, &text),
         Format::Jetty => jetty::read(reader, &text),
@@ -660,6 +719,7 @@ fn embedded(
         depth: reader.depth + 1,
         installed: reader.installed,
         said: 0,
+        next_key: reader.next_key,
         reason_limit: None,
     };
     let known = known.or_else(|| format(name, text.as_bytes()));
@@ -689,6 +749,7 @@ fn embedded(
         }
     }
     reader.said += inner.said;
+    reader.next_key = inner.next_key;
 }
 
 /// The language of a text without a name, by how it begins.
@@ -1042,8 +1103,38 @@ const LONGEST: usize = 20;
 /// `sha_256`, `SHA 256`, `useSha256`. A digest next to its algorithm's name, as
 /// in `sha256:0a1b`, says which file is meant and uses nothing.
 pub(super) fn word(line: &[u8]) -> Option<&'static str> {
+    name_in(line, false)
+}
+
+fn word_or_group(line: &[u8]) -> Option<&'static str> {
+    name_in(line, true)
+}
+
+fn name_in(line: &[u8], groups: bool) -> Option<&'static str> {
     let mut at = 0;
     while at < line.len() {
+        if groups {
+            if line[at] == meaning::OPEN_NAMED as u8 {
+                return Some("variable");
+            }
+            if (at == 0 || group_separator(line[at - 1])) && line[at].is_ascii_alphabetic() {
+                // Group names are short, even when the value is a long list.
+                let rest = &line[at..];
+                let end = rest
+                    .iter()
+                    .take(33)
+                    .take_while(|&&byte| !group_separator(byte))
+                    .count();
+                if end < 33 && rest[..end].iter().any(u8::is_ascii_digit) {
+                    if let Some(group) = std::str::from_utf8(&rest[..end])
+                        .ok()
+                        .and_then(names::group)
+                    {
+                        return Some(group);
+                    }
+                }
+            }
+        }
         let begins = line[at].is_ascii_alphanumeric()
             && (at == 0 || !line[at - 1].is_ascii_alphanumeric() || is_hump(line, at));
         if begins {
@@ -1060,6 +1151,10 @@ pub(super) fn word(line: &[u8]) -> Option<&'static str> {
         at += 1;
     }
     None
+}
+
+fn group_separator(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || b"\"',:;/[](){}=!*?|".contains(&byte)
 }
 
 /// Where a new word starts without anything between: `useSha`.

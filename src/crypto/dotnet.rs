@@ -3,7 +3,7 @@
 
 mod addresses;
 mod api;
-mod basic;
+pub(super) mod basic;
 mod checks;
 mod commands;
 mod declare;
@@ -11,7 +11,7 @@ mod derives;
 pub(super) mod fsharp;
 mod libraries;
 mod numbers;
-mod pages;
+pub(super) mod pages;
 mod portable;
 mod runtime;
 pub(super) mod sidecar;
@@ -20,7 +20,7 @@ mod tokens;
 
 pub(super) use basic::{starts_xml, xml_literal};
 pub(super) use source::{
-    basic_project, follow as finish, project, read as source, DotnetSource, Files,
+    basic_project, follow as finish, project, read as source, unread_input, DotnetSource, Files,
 };
 
 use addresses::Shape;
@@ -30,7 +30,7 @@ use super::{
     algorithms::{bouncy_castle, hash, hmac, named, size, tls, Algorithm},
     checks::MAYBE,
     derivations, name as short, rust, settings, without_end, Cryptography, Evidence, File,
-    Occurrence, WorkValue, LIBRARY,
+    Occurrence, TlsVersions, WorkValue, LIBRARY,
 };
 use crate::{join::within, Budget, SPENT};
 use runtime::Version;
@@ -180,6 +180,7 @@ struct Member {
     /// Whether it takes one of the newer types, such as `HashAlgorithmName`.
     /// Without one, a method is from before there was a choice.
     takes_value_type: bool,
+    protocol_argument: Option<usize>,
     library_options_known: bool,
 }
 
@@ -577,20 +578,29 @@ fn assembly<'a>(image: &Image<'a>, budget: &Budget) -> Option<Assembly<'a>> {
         let owner = start(0x01) + (index - 1) * widths[0x01] + scope;
         let signature = signature(member + parent + string).unwrap_or_default();
         budget.spend(signature.len() / 16)?;
-        members.insert(
-            MEMBER | (row as u32 + 1),
-            Member {
-                namespace: short(text(owner + string)?),
-                kind: short(text(owner)?),
-                name: short(text(member + parent)?),
-                arguments: signature
-                    .get(1..)
-                    .and_then(|rest| Some(compressed(rest)?.1)),
-                ends_with_choice: signature.ends_with(&[0x02]),
-                takes_value_type: signature.contains(&0x11),
-                library_options_known: false,
-            },
-        );
+        let mut reference = Member {
+            namespace: short(text(owner + string)?),
+            kind: short(text(owner)?),
+            name: short(text(member + parent)?),
+            arguments: signature
+                .get(1..)
+                .and_then(|rest| Some(compressed(rest)?.1)),
+            ends_with_choice: signature.ends_with(&[0x02]),
+            takes_value_type: signature.contains(&0x11),
+            protocol_argument: None,
+            library_options_known: false,
+        };
+        if is_tls_authentication(&reference) && reference.arguments == Some(4) {
+            reference.protocol_argument = Shape::value_type_at(signature, 2)
+                .filter(|kind| kind & 3 == 1 && (1..=rows[0x01]).contains(&(kind >> 2)))
+                .and_then(|kind| {
+                    let of = start(0x01) + ((kind >> 2) - 1) * widths[0x01] + scope;
+                    (text(of)? == "SslProtocols"
+                        && text(of + string)? == "System.Security.Authentication")
+                        .then_some(2)
+                });
+        }
+        members.insert(MEMBER | (row as u32 + 1), reference);
     }
     // Each type names its first method, and has all up to the next type's.
     let first = |kind: usize| {
@@ -1248,10 +1258,18 @@ fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
             source,
         }
     };
+    if openings.protocol_arguments_unread {
+        into.missed(file.path, TLS_PROTOCOL_CALL);
+    }
+    for (method, token, value) in openings.protocols {
+        let member = &assembly.members[&token];
+        let symbol = format!("{}.{}", member.kind, member.name);
+        tls_protocols(into, place(method, symbol, None), value);
+    }
     for (method, token, digest) in openings.signature_hashes {
         let member = &assembly.members[&token];
         let symbol = format!("{}.{}", member.kind, member.name);
-        signature_hash(into, place(method, symbol, None), digest);
+        signature_hash(into, place(method, symbol, None), digest, member);
     }
     for (method, offset) in key_derivations {
         let work = openings.password.get(&(method, offset));
@@ -1877,9 +1895,14 @@ fn legacy_signature_index(member: &Member) -> Option<usize> {
     })
 }
 
-fn signature_hash(into: &mut Cryptography, place: Occurrence, digest: Option<&str>) {
+fn signature_hash(
+    into: &mut Cryptography,
+    place: Occurrence,
+    digest: Option<&str>,
+    member: &Member,
+) {
     if let Some(algorithm) = digest.and_then(hash) {
-        into.found(algorithm.for_signature(), None, place);
+        into.found(algorithm.for_signature(), function(&member.name), place);
     } else {
         into.missed(
             &place.location,
@@ -1928,17 +1951,67 @@ fn one_go(name: &str) -> Option<&'static str> {
 }
 
 /// The bits of `SslProtocols`.
-fn versions(bits: i32) -> impl Iterator<Item = &'static str> {
-    [
-        (0x30, "SSL 3.0"),
-        (0xc0, "1.0"),
-        (0x300, "1.1"),
-        (0xc00, "1.2"),
-        (0x3000, "1.3"),
-    ]
-    .into_iter()
-    .filter(move |(bit, _)| bits & bit != 0)
-    .map(|(_, version)| version)
+const SSL_PROTOCOLS: [(i32, &str); 6] = [
+    (0xc, "SSL 2.0"),
+    (0x30, "SSL 3.0"),
+    (0xc0, "1.0"),
+    (0x300, "1.1"),
+    (0xc00, "1.2"),
+    (0x3000, "1.3"),
+];
+
+fn versions(bits: i32) -> impl Iterator<Item = &'static str> + Clone {
+    SSL_PROTOCOLS
+        .into_iter()
+        .filter(move |(bit, _)| bits & bit != 0)
+        .map(|(_, version)| version)
+}
+
+fn is_tls_protocol_setting(member: &Member) -> bool {
+    matches!(
+        (&*member.namespace, &*member.kind, &*member.name),
+        (
+            "System.Net.Security",
+            "SslClientAuthenticationOptions" | "SslServerAuthenticationOptions",
+            "set_EnabledSslProtocols"
+        ) | ("System.Net", "ServicePointManager", "set_SecurityProtocol")
+            | ("System.Net.Http", "HttpClientHandler", "set_SslProtocols")
+    )
+}
+
+fn is_tls_authentication(member: &Member) -> bool {
+    member.namespace == "System.Net.Security"
+        && member.kind == "SslStream"
+        && matches!(
+            &*member.name,
+            "AuthenticateAsClient"
+                | "AuthenticateAsClientAsync"
+                | "AuthenticateAsServer"
+                | "AuthenticateAsServerAsync"
+        )
+}
+
+pub(crate) const TLS_PROTOCOL_CALL: &str =
+    "sets .NET TLS protocols in a call that could not be read";
+pub(crate) const TLS_PROTOCOL_VALUE: &str = "sets .NET TLS protocols that could not be read";
+
+fn tls_protocols(into: &mut Cryptography, place: Occurrence, value: Option<i32>) {
+    let read = value.filter(|bits| {
+        bits & !0x3ffc == 0
+            && SSL_PROTOCOLS
+                .iter()
+                .all(|(mask, _)| bits & mask == 0 || bits & mask == *mask)
+    });
+    if read.is_none() {
+        into.missed(&place.location, TLS_PROTOCOL_VALUE);
+    }
+    let versions = versions(read.unwrap_or(0));
+    let facts = if read.unwrap_or(0) == 0 {
+        TlsVersions::Open(0)
+    } else {
+        TlsVersions::list(versions.clone())
+    };
+    into.found_versions(place, facts).versions.extend(versions);
 }
 
 /// What one of [`CHOOSES`] is asked for, or has when it isn't asked.
@@ -2170,7 +2243,11 @@ fn function(member: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{chosen, implements, steps, versions, Member, Step, CRYPTOGRAPHY};
+    use super::{
+        chosen, implements, signature_hash, steps, takes_signature_hash, versions, Cryptography,
+        Evidence, Member, Occurrence, Step, CRYPTOGRAPHY,
+    };
+    use crate::crypto::use_bits;
 
     #[test]
     fn generic_arguments_keep_every_direct_type_reference() {
@@ -2238,6 +2315,7 @@ mod tests {
             arguments: Some(arguments),
             ends_with_choice: false,
             takes_value_type: false,
+            protocol_argument: None,
             library_options_known: false,
         };
         for (text, expected) in [
@@ -2256,6 +2334,46 @@ mod tests {
         assert!(chosen(&member("HashAlgorithm", 1), None).is_none());
         let default = chosen(&member("HashAlgorithm", 0), None);
         assert_eq!(default.map(|found| found.name), Some("SHA-1"));
+    }
+
+    #[test]
+    fn a_signature_hash_is_made_or_checked_as_its_call_says() {
+        for (name, expected) in [
+            ("SignData", "sign"),
+            ("SignHash", "sign"),
+            ("TrySignData", "sign"),
+            ("TrySignHash", "sign"),
+            ("VerifyData", "verify"),
+            ("VerifyHash", "verify"),
+        ] {
+            let member = Member {
+                namespace: CRYPTOGRAPHY.to_owned(),
+                kind: "RSA".to_owned(),
+                name: name.to_owned(),
+                arguments: Some(5),
+                ends_with_choice: false,
+                takes_value_type: true,
+                protocol_argument: None,
+                library_options_known: false,
+            };
+            assert!(takes_signature_hash(&member), "{name}");
+            let place = Occurrence {
+                evidence: Evidence::OwnCall,
+                location: "app.dll".to_owned(),
+                line: None,
+                symbol: name.to_owned(),
+                caller: None,
+                source: None,
+            };
+            let mut into = Cryptography::default();
+            signature_hash(&mut into, place, Some("SHA1"), &member);
+            let uses: Vec<_> = into
+                .findings
+                .values()
+                .flat_map(|finding| finding.places.all.values().map(|facts| facts.uses))
+                .collect();
+            assert_eq!(uses, [use_bits(expected)], "{name}");
+        }
     }
 
     #[test]

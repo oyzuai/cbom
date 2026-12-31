@@ -47,6 +47,7 @@ struct Level {
     name: Rc<str>,
     tls: bool,
     named: bool,
+    signature_excluded: bool,
     /// What is in it only says what something is called.
     is_label: bool,
     group_inventory: bool,
@@ -95,6 +96,7 @@ impl Tree {
                 name: "".into(),
                 tls: false,
                 named: false,
+                signature_excluded: false,
                 is_label: false,
                 group_inventory: false,
                 thing: 0,
@@ -191,6 +193,8 @@ impl Tree {
             deep: above.deep + 1,
             tls: above.tls || name.is_some_and(meaning::is_tls),
             named: above.named || name.is_some_and(|name| word(name.as_bytes()).is_some()),
+            signature_excluded: above.signature_excluded
+                || name.is_some_and(meaning::signature_group_path),
             is_label: above.is_label || name.is_some_and(|name| LABELS.contains(&name)),
             group_inventory: false,
             name: name.map_or_else(|| above.name.clone(), Into::into),
@@ -718,18 +722,23 @@ impl Tree {
         if script.is_some() || value.trim_end().contains('\n') {
             return super::embedded(reader, name, value, line, leaf.flat, script);
         }
+        let signature_excluded =
+            level.signature_excluded || meaning::qualified_signature_group(setting.name);
         // `--tls-min-version=VersionTLS12`, wherever arguments are written.
         if let Some((name, value)) = value.split_once('=').filter(|(name, _)| is_flag(name)) {
-            return reader.setting(&Setting {
-                name,
-                shown: name,
-                value,
-                named: false,
-                tls: false,
-                ..*setting
-            });
+            return reader.scoped_setting(
+                &Setting {
+                    name,
+                    shown: name,
+                    value,
+                    named: false,
+                    tls: false,
+                    ..*setting
+                },
+                signature_excluded || meaning::qualified_signature_group(name),
+            );
         }
-        reader.setting(setting);
+        reader.scoped_setting(setting, signature_excluded);
     }
 
     /// `aescbc: {keys: [...]}`. The keys are never looked at.

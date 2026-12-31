@@ -2,7 +2,7 @@
 
 use super::{
     super::{
-        algorithms::{ffdhe, named, Algorithm},
+        algorithms::{ffdhe, named, tls, Algorithm},
         Evidence,
     },
     meaning::{is_open, Reader, CHOSEN, LEFT, MAX_VALUE, TOO_MUCH, UNKNOWN},
@@ -18,6 +18,7 @@ pub(super) fn selector(name: &str, tls: bool) -> bool {
         "ecdhcurves",
         "curvepreferences",
         "tlsgroups",
+        "tlsnamedgroups",
         "sslgroups",
         "tlseecdhautocurves",
         "tlsffdheautogroups",
@@ -149,7 +150,7 @@ pub(super) fn group_inventory(reader: &mut Reader, value: &str, shown: &str, lin
             return reader.missed(shown, line, TOO_MUCH);
         }
         if let Some(algorithm) = group(name.trim_start_matches(['?', '*'])).and_then(agreement) {
-            reader.set(&[algorithm], shown, line);
+            reader.found(algorithm, Some("tls-offer"), shown, line, Evidence::Config);
         }
     }
 }
@@ -177,6 +178,7 @@ fn read_offers(
         return false;
     }
     let mut allowed = BTreeSet::new();
+    let mut complete = true;
     let words = value
         .split(|c: char| {
             matches!(c, ':' | '/') || !openssl && (c == ',' || c.is_ascii_whitespace())
@@ -215,11 +217,13 @@ fn read_offers(
                     reader.missed(shown, line, UNKNOWN);
                     return false;
                 }
+                complete = false;
                 reader.missed(shown, line, LEFT);
                 continue;
             }
             word = name;
         } else if word.starts_with(['?', '*', '+', '-']) {
+            complete = false;
             reader.missed(shown, line, UNKNOWN);
             continue;
         }
@@ -238,9 +242,11 @@ fn read_offers(
             None if !openssl
                 && (word.eq_ignore_ascii_case("auto") || word.eq_ignore_ascii_case("default")) =>
             {
+                complete = false;
                 reader.missed(shown, line, LEFT);
             }
             None => {
+                complete = false;
                 reader.missed(shown, line, if is_open(word) { CHOSEN } else { UNKNOWN });
                 if openssl && !optional {
                     return false;
@@ -248,11 +254,30 @@ fn read_offers(
             }
         }
     }
+    if is_selected && complete && !allowed.is_empty() {
+        let classical = allowed.iter().all(|group| {
+            agreement(group)
+                .is_some_and(|algorithm| matches!(algorithm.family, Some("ECDH" | "FFDH")))
+        });
+        let kind = if classical {
+            "tls-classical-groups"
+        } else {
+            "tls-other-groups"
+        };
+        reader.found(tls(), Some(kind), shown, line, Evidence::Config);
+        reader.found(
+            tls(),
+            Some("tls-groups-complete"),
+            shown,
+            line,
+            Evidence::Config,
+        );
+    }
     for group in allowed {
         if is_selected {
             reader.named_group(group, shown, line, Evidence::Config);
         } else if let Some(algorithm) = agreement(group) {
-            reader.set(&[algorithm], shown, line);
+            reader.found(algorithm, Some("tls-offer"), shown, line, Evidence::Config);
         }
     }
     true

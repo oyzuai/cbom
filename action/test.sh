@@ -82,6 +82,13 @@ echo 'Usage: oyzu-cbom scan'
 END
 chmod +x old-program
 run 1 'newer than v0.2.0' ARTIFACT=clean.jar RULES=broken-today PROGRAM=./old-program
+cat >reports-only <<'END'
+#!/usr/bin/env bash
+[ "$1" = --help ] || exit 88
+echo 'Usage: oyzu-cbom scan --format reports'
+END
+chmod +x reports-only
+run 1 'supports --as-of' ARTIFACT=clean.jar RULES=broken-today AS_OF=today PROGRAM=./reports-only
 # Rules change the status only after scan.sh has published both output paths.
 cat >weak.py <<'END'
 import hashlib
@@ -95,6 +102,17 @@ grep -q '"level": "error"' cbom.sarif
 reports=$(sed -n 's/^reports=//p' out)
 cmp cbom.cdx.json "$reports/cbom.cdx.json"
 cmp cbom.sarif "$reports/cbom.sarif"
+printf '%s\n' '{"id":"dated","because":"Retire MD5","algorithm":"MD5","disallowed_from":"2036-01-01"}' >dated.jsonl
+run 0 'gate-status=0' ARTIFACT=weak.py RULES=dated.jsonl AS_OF=2035-12-31
+grep -q '"scheduled": 1' cbom.sarif
+run 0 'gate-status=3' ARTIFACT=weak.py RULES=dated.jsonl AS_OF=2036-01-01
+grep -q '"level": "error"' cbom.sarif
+grep -q '"as_of": "2036-01-01"' cbom.sarif
+grep -q '"as_of_source": "option"' cbom.sarif
+run 0 'gate-status=1' ARTIFACT=weak.py RULES=dated.jsonl AS_OF=2036-02-30
+[ -s cbom.cdx.json ] && [ -s cbom.sarif ]
+grep -q '"executionSuccessful": false' cbom.sarif
+run 1 'as-of requires rules.' ARTIFACT=weak.py AS_OF=today
 run 0 'gate-status=1' ARTIFACT=weak.py RULES=missing.jsonl
 grep -q '"level": "note"' cbom.sarif
 reports=$(sed -n 's/^reports=//p' out)

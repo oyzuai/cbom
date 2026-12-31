@@ -1,6 +1,7 @@
 //! PHP, Ruby, Perl and Lua: how names are followed, and files that are made to
 //! fool this tool or to take up its time.
 
+#[cfg(unix)]
 mod limit;
 
 use oyzu_cbom::{
@@ -8,7 +9,9 @@ use oyzu_cbom::{
     walk::{self, Limits},
 };
 use serde_json::Value;
-use std::{fs, io::Write, path::Path, process::Command, time::Instant};
+use std::io::Write;
+#[cfg(unix)]
+use std::{fs, path::Path, process::Command, time::Instant};
 
 fn scan(name: &str, bytes: &[u8]) -> Value {
     let mut detector = Cryptography::new([]);
@@ -299,6 +302,7 @@ fn a_phar_is_opened_whatever_it_is_called() {
 }
 
 /// The whole program reads this in little time and memory, and has an answer.
+#[cfg(unix)]
 fn is_cheap(name: &str, bytes: &[u8]) {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("scripts-{}-{name}", std::process::id()));
