@@ -1682,6 +1682,11 @@ impl Cryptography {
                 | Kind::JavaSource
                 | Kind::DotnetSource(_)
         ) || matches!(kind, Kind::Settings(format) if format.is_code())
+            || self.is_source && matches!(kind, Kind::Other(SCRIPT)) && {
+                let name = file.name().to_ascii_lowercase();
+                let name = name.trim_end_matches(".gz").trim_end_matches(".zst");
+                name.ends_with(".vbs") || name.ends_with(".bas")
+            }
         {
             linux_kernel::source_code::raw(self, file)?;
         }
@@ -2219,7 +2224,7 @@ fn script(bytes: &[u8], name: &str, extension: &str) -> Option<&'static str> {
             "source code is not read yet"
         }
         "sh" | "bash" | "zsh" | "ksh" | "csh" | "fish" | "ps1" | "psm1" | "psd1" | "bat"
-        | "cmd" | "vbs" | "wsf" | "awk" | "tcl" => SCRIPT,
+        | "cmd" | "vbs" | "bas" | "wsf" | "awk" | "tcl" => SCRIPT,
         _ if bytes.starts_with(b"#!") => SCRIPT,
         _ => return None,
     })

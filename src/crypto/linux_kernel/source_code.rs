@@ -2,7 +2,7 @@
 
 use super::{checksum, class, CHOSEN, FAMILY};
 use crate::crypto::{
-    dotnet::{starts_xml, xml_literal},
+    dotnet::{basic, pages, starts_xml, xml_literal, DotnetSource},
     name, Cryptography, File, MORE_PLACES,
 };
 use crate::{Budget, SPENT};
@@ -113,10 +113,37 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     }
     let text = String::from_utf8_lossy(file.bytes);
     file.budget.spend(text.len()).ok_or(SPENT)?;
+    let text = text.trim_start_matches('\u{feff}');
+    let complete = match DotnetSource::of(file_name) {
+        Some(page @ (DotnetSource::Web | DotnetSource::Handler | DotnetSource::Razor)) => {
+            pages::kernel(into, file, text, page)?
+        }
+        Some(DotnetSource::Csharp) => pages::kernel_csharp(into, file, [text])?,
+        Some(DotnetSource::OtherPage) => false,
+        _ => scan_raw(
+            into,
+            file,
+            text,
+            Some(extension),
+            &mut TextReadings::default(),
+        )?,
+    };
+    if complete {
+        return Ok(());
+    }
+    into.missed(
+        file.path,
+        "has .NET source whose code boundaries could not be read",
+    );
+    // Recover from an uncertain page boundary by reading possible C# arms
+    // and looking once without treating comments or quotes as delimiters.
+    file.budget.spend(text.len()).ok_or(SPENT)?;
+    scan_raw(into, file, text, None, &mut TextReadings::default())?;
+    file.budget.spend(text.len()).ok_or(SPENT)?;
     let mut readings = TextReadings::default();
     let result = (|| {
         loop {
-            scan_raw(into, file, &text, extension, &mut readings)?;
+            scan_raw(into, file, text, Some("cs"), &mut readings)?;
             if readings.pending.is_empty() || into.kernel_sources.contains(&name(file.path)) {
                 break;
             }
@@ -135,13 +162,30 @@ pub(in crate::crypto) fn raw(into: &mut Cryptography, file: &File) -> Result<(),
     result
 }
 
+pub(in crate::crypto) fn basic_pieces<'a>(
+    into: &mut Cryptography,
+    file: &File,
+    pieces: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, &'static str> {
+    let mut text = String::new();
+    for piece in pieces {
+        file.budget.spend(piece.len() + 1).ok_or(SPENT)?;
+        text.push_str(piece);
+        text.push('\n');
+    }
+    scan_raw(into, file, &text, Some("vb"), &mut TextReadings::default())
+}
+
 fn scan_raw(
     into: &mut Cryptography,
     file: &File,
     text: &str,
-    extension: &str,
+    extension: Option<&str>,
     readings: &mut TextReadings,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
+    let unmasked = extension.is_none();
+    let extension = extension.unwrap_or_default();
+    let mut complete = true;
     let rust = extension == "rs";
     let csharp = extension == "cs";
     let lines = match extension {
@@ -150,10 +194,11 @@ fn scan_raw(
         _ => LineEnds::Ascii,
     };
     let basic = matches!(extension, "vb" | "vbs" | "bas");
-    let shell = matches!(
-        extension,
-        "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
-    ) || matches!(lines, LineEnds::Ascii) && text.starts_with("#!");
+    let shell =
+        matches!(
+            extension,
+            "sh" | "bash" | "zsh" | "fish" | "ps1" | "cmd" | "bat"
+        ) || !unmasked && !basic && matches!(lines, LineEnds::Ascii) && text.starts_with("#!");
     let sql = extension == "sql";
     // In these a quote closes on its own line. In the others a text can go on.
     let one_line = matches!(
@@ -218,6 +263,7 @@ fn scan_raw(
         if let Some(after) = rest
             .strip_prefix("\\\r\n")
             .or_else(|| rest.strip_prefix("\\\n"))
+            .filter(|_| !basic && !unmasked)
         {
             rest = after;
             line_start = true;
@@ -278,15 +324,15 @@ fn scan_raw(
             }
         }
         line_start = false;
-        if rest.starts_with("//") && !shell
+        if rest.starts_with("//") && !shell && !basic && !unmasked
             || rest.starts_with("--") && sql
             || byte == b'#' && shell
-            || byte == b'\'' && basic
+            || basic && rest.starts_with(basic::APOSTROPHES)
         {
             rest = &rest[lines.offset(bytes)..];
             continue;
         }
-        if rest.starts_with("/*") && !shell {
+        if rest.starts_with("/*") && !shell && !basic && !unmasked {
             rest = after_comment(&rest[2..], rust);
             continue;
         }
@@ -315,7 +361,15 @@ fn scan_raw(
                 return None;
             }
         }
-        if let Some(after) = raw_text(rest, rust) {
+        if basic && rest.starts_with(basic::QUOTES) {
+            let Some((body, after)) = basic::quoted(rest) else {
+                complete = false;
+                return None;
+            };
+            rest = after;
+            return Some(Text(body));
+        }
+        if let Some(after) = raw_text(rest, rust).filter(|_| !basic && !unmasked) {
             rest = after;
             return Some(Other);
         }
@@ -338,7 +392,7 @@ fn scan_raw(
             rest = &rest[1..];
             continue;
         }
-        if matches!(byte, b'\'' | b'"' | 96) {
+        if !basic && !unmasked && matches!(byte, b'\'' | b'"' | 96) {
             let start = if bytes.starts_with(&[byte; 3]) { 3 } else { 1 };
             let ends = one_line && start == 1 && byte != 96;
             let end = match closing_quote(&bytes[start..], byte, start, ends, csharp) {
@@ -365,7 +419,12 @@ fn scan_raw(
                 })
                 .unwrap_or(bytes.len())
         };
-        let mut end = word_len(bytes);
+        let mut end = if basic || unmasked {
+            rest.find(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'))
+                .unwrap_or(rest.len())
+        } else {
+            word_len(bytes)
+        };
         if end != 0 {
             // `10'000` in C++
             while one_line
@@ -397,7 +456,7 @@ fn scan_raw(
         }
         let end = match bytes {
             [b':' | b'=' | b'!' | b'<' | b'>', b'=', ..] | [b'=', b'>', ..] | [b':', b':', ..] => 2,
-            _ => 1,
+            _ => rest.chars().next()?.len_utf8(),
         };
         let (known, after) = rest.split_at(end);
         rest = after;
@@ -408,7 +467,7 @@ fn scan_raw(
     if spent {
         return Err(SPENT);
     }
-    Ok(())
+    Ok(complete)
 }
 
 #[derive(Clone, Copy)]

@@ -107,13 +107,15 @@
     "reads": ["crypto/linux_kernel"],
     "names": ["program", "program.tar", "a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.js",
       "a.rb", "a.pl", "a.php", "a.lua", "a.sh", "a.sql"],
-    "source": ["a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.java", "a.kt", "a.cs"],
+    "source": ["a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.java", "a.kt", "a.cs",
+      "a.vb", "a.vbs", "a.bas", "a.razor", "a.cshtml", "a.aspx"],
     "seeds": ["tests/corpus/built/linux-kernel-*.tar", "tests/corpus/src/linux-kernel/*.*",
       "tests/corpus/built/c-*.zst"],
     "starts": ["\u007fELF"],
     "words": ["AF_ALG", "sockaddr_alg", "salg_name", "sockaddr_alg_new", "SockaddrALG",
       "skcipher\u0000", "aead\u0000", "cbc(aes)", "authenc(hmac(sha256),cbc(aes))",
-      "rfc4106(gcm(aes))", "cbc-aes-aesni", "import socket", "golang.org/x/sys/unix"]
+      "rfc4106(gcm(aes))", "cbc-aes-aesni", "import socket", "golang.org/x/sys/unix",
+      "AddressFamily", "@functions", "#if"]
   },
   {
     "name": "library-metadata",
