@@ -5,10 +5,12 @@
 
 mod checks;
 mod class;
+pub(super) mod clojure;
 mod commands;
 pub(super) mod dex;
 mod dispatch;
 mod flow;
+pub(super) mod groovy;
 mod kotlin;
 mod libraries;
 mod mapping;
@@ -17,7 +19,11 @@ mod numbers;
 mod parse;
 mod password;
 mod program;
+#[cfg(test)]
+mod reachability_trial;
 pub(super) mod runtime;
+pub(super) mod scala;
+mod script;
 mod source;
 
 pub(super) use source::read as source;

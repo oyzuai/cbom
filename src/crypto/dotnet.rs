@@ -8,10 +8,13 @@ mod checks;
 mod commands;
 mod declare;
 mod derives;
+pub(super) mod fsharp;
 mod libraries;
 mod numbers;
 mod pages;
+mod portable;
 mod runtime;
+pub(super) mod sidecar;
 mod source;
 mod tokens;
 
@@ -875,8 +878,19 @@ fn step(code: &[u8], at: usize) -> Option<(usize, Step)> {
 }
 
 pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
+    let result = read_il(into, file);
+    into.sidecars.site = None;
+    result
+}
+
+fn read_il(into: &mut Cryptography, file: &File) -> Result<(), &'static str> {
     let image = Image::read(file.bytes).ok_or(DAMAGED)?;
     let assembly = assembly(&image, file.budget).ok_or(DAMAGED)?;
+    let sidecar = portable::identifier(&image);
+    let lines = portable::embedded(&image, file.budget).unwrap_or_else(|why| {
+        into.missed(file.path, why);
+        Default::default()
+    });
     if let Some((name, [major, minor, build, revision])) = assembly.identity {
         use super::libraries::{add, Kind, Origin};
         let version = format!("{major}.{minor}.{build}.{revision}");
@@ -1038,6 +1052,11 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
         let mut variables = BTreeMap::new();
         let mut bits = 0;
         for (offset, step) in steps_at(method.code) {
+            reader.into.sidecars.site = None;
+            if matches!(step, Step::Member(_)) {
+                reader.into.sidecars.site = sidecar.map(|id| (id, method.token, offset));
+                reader.place.source = lines.at(method.token, offset, file.budget);
+            }
             broken |= step == Step::Broken;
             if let Step::Member(token) = step {
                 if let Some(cipher) = made.get(&token) {
@@ -1187,6 +1206,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 _ => None,
             };
         }
+        reader.into.sidecars.site = None;
         if !reads_derivation && identity_password_method(&assembly, method) {
             reader.into.missed(
                 file.path,
@@ -1214,7 +1234,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
     library_gaps.report(into, file.path);
     let openings = openings.ok_or(SPENT)?;
     let mut caller = (usize::MAX, String::new());
-    let mut place = |index: usize, symbol: String| {
+    let mut place = |index: usize, symbol: String, source| {
         if index != caller.0 {
             caller = (index, assembly.methods[index].caller());
         }
@@ -1224,13 +1244,13 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             line: None,
             symbol,
             caller: Some(caller.1.clone()),
-            source: None,
+            source,
         }
     };
     for (method, token, digest) in openings.signature_hashes {
         let member = &assembly.members[&token];
         let symbol = format!("{}.{}", member.kind, member.name);
-        signature_hash(into, place(method, symbol), digest);
+        signature_hash(into, place(method, symbol, None), digest);
     }
     for (method, offset) in key_derivations {
         let work = openings.password.get(&(method, offset));
@@ -1244,10 +1264,13 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
             .and_then(|work| work.iterations)
             .filter(|&count| count > 0)
             .map(i64::from);
+        let token = assembly.methods[method].token;
+        let source = lines.at(token, offset, file.budget);
+        into.sidecars.site = sidecar.map(|id| (id, token, offset));
         into.give_work(
             pbkdf2,
             pbkdf2.with(digest),
-            place(method, "KeyDerivation.Pbkdf2".to_owned()),
+            place(method, "KeyDerivation.Pbkdf2".to_owned(), source),
             Box::new([("iterations", WorkValue::number(iterations))]),
         );
     }
@@ -1268,14 +1291,18 @@ pub(super) fn read(into: &mut Cryptography, file: &File) -> Result<(), &'static 
                 work = WorkValue::AtRuntime;
             }
             let symbol = format!("{}.{}", member.kind, member.name);
+            let token = assembly.methods[at.0].token;
+            let source = lines.at(token, at.1, file.budget);
+            into.sidecars.site = sidecar.map(|id| (id, token, at.1));
             into.give_work(
                 algorithm,
                 algorithm,
-                place(at.0, symbol),
+                place(at.0, symbol, source),
                 Box::new([(key, work)]),
             );
         }
     }
+    into.sidecars.site = None;
     if openings.is_handed {
         into.missed(file.path, HANDED);
     }

@@ -233,6 +233,18 @@ static PUBLIC_NAMES: LazyLock<Names> = LazyLock::new(|| {
     let mut paths: Vec<_> = public
         .map(|(path, says)| ((*path).to_owned(), *says))
         .collect();
+    // pqcrypto 0.16.1 and 0.18.1 re-export parameter modules from these crates.
+    for &(path, label) in super::table::PATHS {
+        let Some((provider, module)) = path.split_once("::") else {
+            continue;
+        };
+        let group = match provider {
+            "pqcrypto_kyber" | "pqcrypto_mlkem" => "kem",
+            "pqcrypto_dilithium" | "pqcrypto_mldsa" | "pqcrypto_sphincsplus" => "sign",
+            _ => continue,
+        };
+        paths.push((format!("pqcrypto::{group}::{module}"), label));
+    }
     let sign = Some("sign");
     for ring in ["ring", "aws_lc_rs"] {
         for (name, is) in [
@@ -311,6 +323,26 @@ static PUBLIC_NAMES: LazyLock<Names> = LazyLock::new(|| {
     Names::new(paths)
 });
 
+fn pqcrypto_parameter(path: &str) -> bool {
+    let mut parts = path.split("::");
+    match parts.next() {
+        Some("pqcrypto") if matches!(parts.next(), Some("kem" | "sign")) => (),
+        Some(
+            "pqcrypto_mlkem"
+            | "pqcrypto_mldsa"
+            | "pqcrypto_kyber"
+            | "pqcrypto_dilithium"
+            | "pqcrypto_sphincsplus",
+        ) => (),
+        _ => return false,
+    }
+    parts.next().is_some_and(|part| {
+        ["mlkem", "mldsa", "kyber", "dilithium", "sphincs"]
+            .iter()
+            .any(|p| part.starts_with(p))
+    })
+}
+
 /// What a whole path says, which starts with the name of a crate.
 fn says_of(mut path: &str) -> BTreeSet<Says> {
     // Crates hand on those that they are made of: `aes_gcm::aes::Aes128`. The
@@ -331,7 +363,8 @@ fn says_of(mut path: &str) -> BTreeSet<Says> {
         let is_type = part.starts_with(|c: char| c.is_ascii_uppercase());
         NEUTRAL.contains(&part) && (is_type || Some(part) != last)
     };
-    if !is_ring && rest.split("::").any(is_neutral) {
+    // kem here names a module inside pqcrypto, not the neutral kem crate.
+    if first != "pqcrypto" && !is_ring && rest.split("::").any(is_neutral) {
         return BTreeSet::new();
     }
     says(&PUBLIC_NAMES, path)
@@ -589,6 +622,15 @@ impl<'a> Source<'a> {
                     {
                         let path = path.join("::");
                         let _ = self.budget.spend(path.len());
+                        if matches!(
+                            path.as_str(),
+                            "pqcrypto" | "pqcrypto::kem" | "pqcrypto::sign"
+                        ) || path.starts_with("pqcrypto::kem::")
+                            || path.starts_with("pqcrypto::sign::")
+                            || pqcrypto_parameter(&path)
+                        {
+                            self.open = Some("cannot resolve pqcrypto wildcard imports");
+                        }
                         self.globs.insert(path);
                     }
                     at += 1;
@@ -845,7 +887,7 @@ impl<'a> Source<'a> {
         for path in self.resolve(&written.parts, at) {
             let _ = self.budget.spend(path.len());
             let says = says_of(&path);
-            if !says.is_empty() {
+            if !says.is_empty() || (out.is_empty() && pqcrypto_parameter(&path)) {
                 name = path;
                 out.extend(says);
             }
@@ -1112,7 +1154,27 @@ fn uses(source: &mut Source) -> Option<Vec<Use>> {
             source.open = Some(BY_NAME);
         }
         let (mut says, mut symbol) = source.says(&written, at);
+        if says.is_empty() && pqcrypto_parameter(&symbol) {
+            source.open = Some("names an unknown parameter set");
+        }
         let qualified = symbol.clone();
+        let candidate = written.parts.last().copied().unwrap_or("");
+        if ["MlKem", "MlDsa", "Sha2_", "Shake", "Kyber", "Dilithium"]
+            .iter()
+            .any(|prefix| {
+                candidate
+                    .strip_prefix(prefix)
+                    .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+            })
+            && source.is_of_crate(&written, at, |root| {
+                matches!(root, "ml_kem" | "ml_dsa" | "slh_dsa" | "oqs")
+            })
+            && !says.iter().any(
+                |s| matches!(s,Says::Is(name,_) if !matches!(*name,"ML-KEM"|"ML-DSA"|"SLH-DSA")),
+            )
+        {
+            source.open = Some("names an unknown parameter set");
+        }
         if says.is_empty() {
             // What is in its angle brackets counts by itself.
             at += match written.inside.first() {
@@ -1387,6 +1449,14 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Result<()
         let first = import.target.split("::").next().unwrap_or_default();
         crate::crypto::libraries::import(into, file, crate::crypto::libraries::Kind::Cargo, first);
         if is_telling(first) && !is_known(first) && !source.modules.contains(first) {
+            // These re-exports have source paths only. Keep the warning for
+            // imports outside the supported modules.
+            if first == "pqcrypto" {
+                file.budget.spend(import.target.len()).ok_or(crate::SPENT)?;
+                if !says_of(&import.target).is_empty() {
+                    continue;
+                }
+            }
             let unknown = &mut into.rust.unknown;
             unknown
                 .entry(first.to_owned())

@@ -3,6 +3,7 @@
 
 mod calls;
 mod format;
+pub(super) mod source;
 mod terms;
 
 use self::{
@@ -49,6 +50,7 @@ pub(super) fn read(into: &mut Cryptography, file: &File<'_>) -> Look {
         let instruction = Instruction::read(&mut code, &module, literals.len(), file.budget)?;
         let [a, b, c, d, e, f, ..] = instruction.args;
         let mut site = Site {
+            source: false,
             into,
             file,
             caller: &caller,
@@ -586,6 +588,7 @@ mod tests {
             budget: &budget,
         };
         action(&mut Site {
+            source: false,
             into: &mut into,
             file: &file,
             caller: "test:call/1",

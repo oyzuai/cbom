@@ -5952,6 +5952,15 @@ impl<'a, 'b, 'c> Walker<'a, 'b, 'c> {
                 uses.member(of.name, name);
             }
             reader.place.line = Some(line);
+            if of.space.starts_with(super::BOUNCY_CASTLE) {
+                crate::crypto::libraries::resolved_type(
+                    reader.into,
+                    &self.all.budget,
+                    &reader.place,
+                    &format!("{}.{name}", of.name),
+                    &of.path,
+                );
+            }
             let last = given.values.last();
             let number = last.and_then(|last| i32::try_from(last.number?).ok());
             let text = given.values.iter().rev().find_map(|value| value.text);
