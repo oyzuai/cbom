@@ -373,12 +373,57 @@ impl Tree {
         off
     }
 
+    /// Match only a resource's own EndpointConfiguration.Types list.
+    fn gateway_owner(&self, leaf: &Leaf) -> Option<usize> {
+        let types = &self.levels[leaf.level];
+        let config = &self.levels[types.up];
+        let owner = &self.levels[config.up];
+        let kind = self.things[owner.thing].kind.as_str();
+        match (kind, &*owner.name, &*config.name, &*types.name, &*leaf.name) {
+            (
+                "AWS::ApiGateway::DomainName"
+                | "AWS::ApiGateway::RestApi"
+                | "AWS::ApiGateway::DomainNameV2",
+                "Properties",
+                "EndpointConfiguration",
+                "Types",
+                "Types",
+            )
+            | (
+                "aws_api_gateway_domain_name" | "aws_api_gateway_rest_api",
+                "",
+                "endpoint_configuration",
+                "types",
+                "types",
+            ) => Some(config.up),
+            _ => None,
+        }
+    }
+
     /// Tells what all the settings mean.
     pub(super) fn tell(&self, reader: &mut Reader) {
         let outer = reader.caller.clone();
         // Only what can say more about a setting beside it.
+        let mut endpoints = HashMap::new();
         let mut beside: HashMap<(usize, String), Cow<str>> = HashMap::new();
+        let mut previous = None;
         for leaf in &self.leaves {
+            if matches!(&*leaf.name, "Types" | "types") {
+                if let Some(owner) = self.gateway_owner(leaf) {
+                    // Multiple declarations or list items leave the choice unknown.
+                    endpoints
+                        .entry(owner)
+                        .and_modify(|e| *e = "")
+                        .or_insert(leaf.value.as_str());
+                }
+            }
+            // Only the first value is kept for a neighboring setting. Endpoint
+            // lists above still need to see every entry, including duplicates.
+            let key = (leaf.level, &*leaf.name);
+            if previous == Some(key) {
+                continue;
+            }
+            previous = Some(key);
             let low = low(&leaf.name);
             if BESIDE.iter().any(|names| names.contains(&&*low))
                 || FILES.contains(&&*low)
@@ -400,6 +445,11 @@ impl Tree {
         }
         let off = self.off();
         let mut said = vec![false; self.things.len()];
+        // A list can repeat one long field name for every item. Keep only
+        // its spelling and display path, never its value or source location.
+        let mut previous = None;
+        let mut field = String::new();
+        let mut display = String::new();
         let mut at = 0;
         while let Some(leaf) = self.leaves.get(at) {
             let more = &self.leaves[at + 1..];
@@ -445,13 +495,19 @@ impl Tree {
                     let pair = (&*leaf.name == "value")
                         .then(|| find(&["name", "key"]))
                         .flatten();
-                    let shown = match pair {
-                        Some(name) => name.replace([OPEN, OPEN_NAMED], "?"),
-                        None => self.shown(leaf),
-                    };
+                    let key = (leaf.level, &*leaf.name);
+                    if previous != Some(key) {
+                        field = low(&leaf.name);
+                        display = self.shown(leaf);
+                        previous = Some(key);
+                    }
+                    let named = pair.map(|name| (low(name), name.replace([OPEN, OPEN_NAMED], "?")));
+                    let (normalized, shown) = named
+                        .as_ref()
+                        .map_or((&field, &display), |(key, path)| (key, path));
                     let mut setting = Setting {
                         name: pair.unwrap_or(&leaf.name),
-                        shown: &shown,
+                        shown,
                         value: &leaf.value,
                         line: leaf.line,
                         tls: level.tls,
@@ -463,10 +519,15 @@ impl Tree {
                         let value = beside.get(&(level, name.to_owned()));
                         value.map(|value| &**value)
                     };
-                    let script = self.script(leaf, &within);
-                    if super::tls_groups::selector(&low(setting.name), level.tls)
-                        && script.is_none()
+                    if matches!(&*leaf.name, "SecurityPolicy" | "security_policy")
+                        && endpoints
+                            .get(&leaf.level)
+                            .is_some_and(|e| super::cloud::gateway(reader, &setting, e))
                     {
+                        continue;
+                    }
+                    let script = self.script(leaf, &field, &within);
+                    if super::tls_groups::selector(normalized, level.tls) && script.is_none() {
                         let values = (count > 1).then(|| {
                             list.iter()
                                 .map(|leaf| leaf.value.as_str())
@@ -485,12 +546,12 @@ impl Tree {
                                     setting.line,
                                 );
                             } else {
-                                self.one(reader, &setting, leaf, script);
+                                self.one(reader, &setting, leaf, script, normalized);
                             }
                         });
                         break;
                     } else {
-                        self.one(reader, &setting, leaf, script);
+                        self.one(reader, &setting, leaf, script, normalized);
                     }
                 }
             }
@@ -513,6 +574,7 @@ impl Tree {
     fn script<'a>(
         &self,
         leaf: &Leaf,
+        field: &str,
         beside: &dyn Fn(usize, &str) -> Option<&'a str>,
     ) -> Option<Format> {
         let of = |shell: &str| {
@@ -525,7 +587,7 @@ impl Tree {
             }
         };
         let level = &self.levels[leaf.level];
-        match &*low(&leaf.name) {
+        match field {
             "pwsh" | "powershell" => Some(Format::Powershell),
             // `task: PowerShell@2`, with its script in `inputs`.
             "script" | "inline" if &*level.name == "inputs" => {
@@ -568,10 +630,45 @@ impl Tree {
         }
     }
 
-    fn one(&self, reader: &mut Reader, setting: &Setting, leaf: &Leaf, script: Option<Format>) {
+    fn one(
+        &self,
+        reader: &mut Reader,
+        setting: &Setting,
+        leaf: &Leaf,
+        script: Option<Format>,
+        low: &str,
+    ) {
         let Setting {
             name, value, line, ..
         } = *setting;
+        // A workflow step identifies the signer, never a successful signing.
+        if name == "uses" && &*self.levels[leaf.level].name == "steps" {
+            if let Some((action, _)) = value
+                .split_once('@')
+                .filter(|(_, version)| !version.is_empty())
+            {
+                if matches!(
+                    action,
+                    "actions/attest"
+                        | "actions/attest-build-provenance"
+                        | "actions/attest-sbom"
+                        | "sigstore/gh-action-sigstore-python"
+                ) {
+                    return reader.missed(action, line, super::shell::SIGNING_KEY);
+                }
+            }
+        }
+        if name == "aud"
+            && value == "sigstore"
+            && &*self.levels[leaf.level].name == "SIGSTORE_ID_TOKEN"
+            && reader.file.name() == ".gitlab-ci.yml"
+        {
+            reader.into.note(
+                reader.file.path,
+                "declares a GitLab Sigstore identity token, which alone does not show signing",
+            );
+            return;
+        }
         // What encrypts the things that Kubernetes keeps is known by its name.
         if setting.kind == "EncryptionConfiguration" && self.provider(reader, leaf) {
             return;
@@ -582,9 +679,8 @@ impl Tree {
         if value.starts_with("$ANSIBLE_VAULT;") {
             return super::vault(reader, value, line);
         }
-        let low = low(name);
         let level = &self.levels[leaf.level];
-        match (setting.kind, &*low, &*level.name) {
+        match (setting.kind, low, &*level.name) {
             (_, "location", "Parameters")
                 if matches!(&*self.levels[level.up].name, "Transform" | "Fn::Transform") =>
             {
@@ -609,9 +705,16 @@ impl Tree {
             _ => {}
         }
         // The name of the file that it goes into says more.
-        let file = (setting.beside)(&FILES[..4]).unwrap_or(&level.name);
-        let is_file = low == "content" && file.contains(['.', '/']);
-        let name = if is_file { file } else { name };
+        let name = if low == "content" {
+            let file = (setting.beside)(&FILES[..4]).unwrap_or(&level.name);
+            if file.contains(['.', '/']) {
+                file
+            } else {
+                name
+            }
+        } else {
+            name
+        };
         if script.is_some() || value.trim_end().contains('\n') {
             return super::embedded(reader, name, value, line, leaf.flat, script);
         }

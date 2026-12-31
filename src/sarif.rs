@@ -159,6 +159,10 @@ pub fn log_with_reports(
                     properties["tls_versions"] = place["versions"].clone();
                 }
                 let mut message = format!("{name}: {symbol} ({evidence}{by})");
+                if place["usedforsecurity"] == false {
+                    properties["usedforsecurity"] = json!(false);
+                    message.push_str(". The author declares this hash is not for security");
+                }
                 if let Some(description) = description {
                     message = format!("{message}. {description}");
                     properties["generator_for_secrets"] = json!(false);
@@ -471,7 +475,7 @@ fn location(path: &str, absolute: bool) -> Value {
 /// A text that shows as it is: brackets would make a link of it (SARIF 3.11.6)
 /// and braces a gap to fill in (3.11.5), and names in it come from the artifact.
 fn plain(text: &str) -> String {
-    crate::printable(text)
+    crate::terminal_name(text)
         .chars()
         .fold(String::new(), |mut out, letter| {
             match letter {

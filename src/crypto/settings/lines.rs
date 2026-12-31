@@ -23,6 +23,13 @@ pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
         return reader.missed("", 1, TOO_MUCH);
     }
     let text = text.trim_start_matches('\u{feff}');
+    // A peer may follow a long comment block. This text is already budgeted.
+    if super::is_wireguard(text.as_bytes(), MAX_ROWS) {
+        return super::vpn::wireguard(reader, text);
+    }
+    if format == Format::Plain && super::vpn::profile(text) {
+        return super::vpn::openvpn(reader, text);
+    }
     if matches!(format, Format::Ini | Format::Env) {
         if text.lines().take(MAX_ROWS + 1).count() > MAX_ROWS
             || reader.file.budget.spend(text.len()).is_none()
@@ -44,8 +51,6 @@ pub(super) fn plain(reader: &mut Reader, text: &str, format: Format) {
             format,
             unread,
         );
-    } else if super::is_wireguard(text.as_bytes()) {
-        reader.missed("", 1, OTHER_SETTINGS);
     } else {
         assignments(reader, (1..).zip(text.lines()), format, None);
     }

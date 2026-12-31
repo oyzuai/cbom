@@ -46,7 +46,11 @@ fn table<'a>(object: &object::File<'a>, name: &str, budget: &Share) -> Option<Co
 }
 
 /// The file and line of each of these addresses, for those that have one.
-pub(super) fn of(object: &object::File, wanted: &[u64], budget: &Budget) -> BTreeMap<u64, String> {
+pub(in crate::crypto) fn of(
+    object: &object::File,
+    wanted: &[u64],
+    budget: &Budget,
+) -> BTreeMap<u64, String> {
     let mut found = BTreeMap::new();
     if !wanted.is_empty() {
         // What is damaged has fewer lines, and nothing else is missing then.

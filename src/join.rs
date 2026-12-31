@@ -27,7 +27,8 @@ const MAX_WORK: usize = 1 << 28;
 const SPENT: &str = "has more places than can be compared with what ships";
 /// Files that are both what was written and what ships, or are named after it.
 const CODE: &[&str] = &[
-    "class", "cjs", "js", "jsx", "lua", "mjs", "php", "pl", "pm", "py", "pyc", "rb", "ts", "tsx",
+    "class", "cjs", "clj", "cljc", "js", "jsx", "lua", "mjs", "php", "pl", "pm", "py", "pyc", "rb",
+    "ts", "tsx",
 ];
 /// Those of C, C++ and Objective-C, where the end of the name tells files apart.
 const C: &[&str] = &[

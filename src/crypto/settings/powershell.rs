@@ -2178,6 +2178,7 @@ pub(super) fn windows(
         "signtool" => {
             if low.first().is_some_and(|verb| verb == "sign") {
                 or(&["fd"]);
+                reader.missed(shown, line, shell::SIGNING_KEY);
                 if let Some(value) = after(&["td"]) {
                     uses(reader, shown, value, line);
                 }
