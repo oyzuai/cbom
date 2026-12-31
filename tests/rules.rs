@@ -181,16 +181,26 @@ fn rule<'a>(report: &'a Value, id: &str) -> &'a Value {
 }
 
 fn round_trip(files: &Files, args: &[&std::ffi::OsStr]) -> (Value, Value) {
+    round_trip_with_rules(files, args, "broken-today".as_ref())
+}
+
+fn round_trip_with_rules(
+    files: &Files,
+    args: &[&std::ffi::OsStr],
+    rules: &std::ffi::OsStr,
+) -> (Value, Value) {
     let plain = program().arg("scan").args(args).output().unwrap();
     assert!(plain.status.success(), "{plain:?}");
     let path = files.write("saved.cdx.json", &plain.stdout);
     let live = program()
-        .args(["scan", "--rules", "broken-today", "--format", "json"])
+        .args(["scan", "--format", "json", "--rules"])
+        .arg(rules)
         .args(args)
         .output()
         .unwrap();
     let saved = program()
-        .args(["check", "--rules", "broken-today", "--format", "json"])
+        .args(["check", "--format", "json", "--rules"])
+        .arg(rules)
         .arg(path)
         .output()
         .unwrap();
@@ -524,6 +534,28 @@ fn rules_leave_scan_bytes_and_default_exit_alone() {
     assert!(results
         .iter()
         .any(|result| result["level"] == "note" && result["ruleId"] == "algorithm/MD5"));
+    let compared = scan(&[
+        "--baseline",
+        "scan.cdx.json",
+        "--rules",
+        "broken-today",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(compared.status.code(), Some(3), "{compared:?}");
+    let report: Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert!(
+        report["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|result| {
+                result["level"] == "error"
+                    && result["ruleId"] == "algorithm/RC4"
+                    && result["baselineState"] == "unchanged"
+            }),
+        "{report}"
+    );
 }
 
 #[test]
@@ -617,6 +649,500 @@ fn saved_report(document: Value) -> Value {
 }
 
 #[test]
+fn named_tls_versions_break_rules_at_the_setting() {
+    let files = Files::new("named-tls");
+    let mut answers = Vec::new();
+    for (name, source, tls10, tls11) in [
+        (
+            "legacy.py",
+            "import ssl\ncontext = ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n",
+            "broken",
+            "kept",
+        ),
+        (
+            "stdlib.py",
+            "import ssl\ncontext = ssl._create_stdlib_context(ssl.PROTOCOL_TLSv1)\n",
+            "broken",
+            "kept",
+        ),
+        (
+            "httpd.conf",
+            "SSLProtocol TLSv1 TLSv1.1\n",
+            "kept",
+            "broken",
+        ),
+        ("httpd.conf", "SSLProtocol TLSv1\n", "broken", "kept"),
+        (
+            "Legacy.java",
+            "import javax.net.ssl.SSLSocket;\nclass Legacy { void configure(SSLSocket s) { s.setEnabledProtocols(new String[]{\"TLSv1\"}); } }\n",
+            "broken",
+            "kept",
+        ),
+        (
+            "Legacy.cs",
+            "using System.Net.Security;\nusing System.Security.Authentication;\nclass Legacy { void Configure(SslClientAuthenticationOptions o) { o.EnabledSslProtocols = SslProtocols.Tls; } }\n",
+            "broken",
+            "kept",
+        ),
+        (
+            "legacy.c",
+            "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(TLSv1_method()); }\n",
+            "broken",
+            "kept",
+        ),
+    ] {
+        let path = files.write(name, source);
+        let (saved, live) = round_trip(&files, &["--source".as_ref(), path.as_os_str()]);
+        assert_eq!(saved, live, "{name}");
+        answers.push((
+            name,
+            rule(&live, "tls10")[tls10].as_u64().unwrap() > 0,
+            rule(&live, "tls11")[tls11].as_u64().unwrap() > 0,
+            live["status"] == 3,
+        ));
+    }
+    assert!(
+        answers
+            .iter()
+            .all(|(_, tls10, tls11, exit)| *tls10 && *tls11 && *exit),
+        "{answers:?}"
+    );
+}
+
+#[test]
+fn a_named_version_is_reported_in_sarif() {
+    let files = Files::new("tls-named-sarif");
+    let config = files.write("httpd.conf", "SSLProtocol all +TLSv1\n");
+    let output = program()
+        .args(["scan", "--rules", "broken-today", "--format", "sarif"])
+        .arg(config)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let sarif: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let errors: Vec<_> = sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|result| result["level"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{sarif}");
+    assert_eq!(
+        errors[0]["properties"]["tls_versions"],
+        json!({"named":["TLS 1.0"]}),
+    );
+}
+
+#[test]
+fn compiler_built_tls_settings_carry_their_versions() {
+    let files = Files::new("compiled-tls-settings");
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/built");
+    for (artifact, version, setter, field) in [
+        (
+            "planted.jar",
+            "TLS 1.3",
+            "SSLSocket.setEnabledProtocols",
+            "list",
+        ),
+        (
+            "Planted.dll",
+            "TLS 1.2",
+            "SslServerAuthenticationOptions.set_EnabledSslProtocols",
+            "list",
+        ),
+    ] {
+        let rules = files.write(
+            "versions.jsonl",
+            json!({
+                "id":"version", "because":"Read the chosen version.", "protocol_version":version,
+            })
+            .to_string(),
+        );
+        let input = built.join(artifact);
+        let (saved, live) = round_trip_with_rules(&files, &[input.as_os_str()], rules.as_os_str());
+        assert_eq!(saved, live, "{artifact}");
+        assert!(
+            rule(&live, "version")["broken"].as_u64().unwrap() > 0,
+            "{artifact}: {live}"
+        );
+
+        let cbom: Value =
+            serde_json::from_slice(&fs::read(files.0.join("saved.cdx.json")).unwrap()).unwrap();
+        let facts = cbom["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|component| {
+                component["properties"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|property| {
+                        if property["name"] != "oyzu-cbom:occurrence-versions" {
+                            return false;
+                        }
+                        let fact: Value =
+                            serde_json::from_str(property["value"].as_str().unwrap()).unwrap();
+                        let index = fact["occurrence"].as_u64().unwrap() as usize;
+                        component["evidence"]["occurrences"][index]["symbol"] == setter
+                            && fact["versions"][field] == json!([version])
+                    })
+            });
+        assert!(facts, "{artifact}: {setter}");
+    }
+}
+
+#[test]
+fn tls_names_in_exclusions_and_other_expressions_do_not_break_rules() {
+    let files = Files::new("tls-exclusions");
+    for (name, source) in [
+        (
+            "options.py",
+            "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS)\nc.options |= ssl.OP_NO_TLSv1\n",
+        ),
+        (
+            "options.c",
+            "#include <openssl/ssl.h>\nvoid f(SSL_CTX *c) { SSL_CTX_set_options(c, SSL_OP_NO_TLSv1); }\n",
+        ),
+        ("httpd.conf", "SSLProtocol all -TLSv1\n"),
+        (
+            "Mask.cs",
+            "using System.Net.Security;\nusing System.Security.Authentication;\nclass Mask { void Configure(SslClientAuthenticationOptions o, SslProtocols flags) { o.EnabledSslProtocols = flags & ~SslProtocols.Tls; } }\n",
+        ),
+        (
+            "Compare.cs",
+            "using System.Security.Authentication;\nclass Compare { bool IsOld(SslProtocols p) { if (p == SslProtocols.Tls) return true; return false; } }\n",
+        ),
+        (
+            "Log.java",
+            "class Log { void f() { System.out.println(\"TLSv1\"); } }\n",
+        ),
+        (
+            "java.security",
+            "jdk.tls.disabledAlgorithms=TLSv1, TLSv1.1\n",
+        ),
+    ] {
+        let path = files.write(name, source);
+        let (saved, live) = round_trip(&files, &["--source".as_ref(), path.as_os_str()]);
+        assert_eq!(saved, live, "{name}");
+        for id in ["tls10", "tls11"] {
+            assert_eq!(rule(&live, id)["broken"], 0, "{name}: {live}");
+        }
+    }
+}
+
+#[test]
+fn unread_tls_settings_remain_open() {
+    let files = Files::new("tls-shared-places");
+    for (name, source, kept) in [
+        (
+            "Shared.java",
+            "import javax.net.ssl.SSLSocket;\nclass Shared { void configure(SSLSocket s, String[] defaults) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(defaults); } }\n",
+            0,
+        ),
+        (
+            "shared.py",
+            "import ssl\ndef configure(use_default, version):\n    return ssl.SSLContext(version) if use_default else ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)\n",
+            0,
+        ),
+        (
+            "shared.c",
+            "#include <openssl/ssl.h>\nvoid configure(SSL_CTX *c, int fallback) { SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION); SSL_CTX_set_min_proto_version(c, fallback); }\n",
+            1,
+        ),
+        (
+            "haproxy.cfg",
+            "frontend f\n    bind :443 ssl ssl-min-ver TLSv1.2 ssl-min-ver \"${VERSION}\"\n",
+            0,
+        ),
+        (
+            "Shared.cs",
+            "using System.Net.Security;\nusing System.Security.Authentication;\nclass Shared { void Configure(SslClientAuthenticationOptions o, SslProtocols p) { o.EnabledSslProtocols = SslProtocols.Tls12; o.EnabledSslProtocols = p; } }\n",
+            0,
+        ),
+    ] {
+        let input = files.write(name, source);
+        let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
+        assert_eq!(saved, live, "{name}");
+        let row = rule(&live, "tls10");
+        assert_eq!(row["kept"], kept, "{name}: {row}");
+        assert!(row["unknown"].as_u64().unwrap() > 0, "{name}: {row}");
+    }
+}
+
+#[test]
+fn saved_tls_facts_keep_named_allowances_at_an_open_place() {
+    for version in [json!({"list":["TLS 1.0"]}), json!({"min":"TLS 1.0"})] {
+        for pair in [
+            [version.clone(), json!({"open":true})],
+            [json!({"open":true}), version],
+        ] {
+            let mut input = bill(protocol(None, None));
+            input["components"][0]["properties"] = json!(pair.map(|versions| json!({
+                "name":"oyzu-cbom:occurrence-versions",
+                "value":json!({"occurrence":0,"versions":versions}).to_string(),
+            })));
+            let report = saved_report(input);
+            assert_eq!(rule(&report, "tls10")["broken"], 1, "{report}");
+            assert_eq!(rule(&report, "tls11")["unknown"], 1, "{report}");
+        }
+    }
+}
+
+#[test]
+fn the_tls_occurrence_limit_keeps_an_example_for_each_version() {
+    let files = Files::new("tls-occurrence-limit");
+    let mut source = "import ssl\n".to_owned();
+    source.push_str(&"ssl.SSLContext(ssl.PROTOCOL_TLSv1_2)\n".repeat(40));
+    source.push_str("ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n");
+    let input = files.write("contexts.py", source);
+    let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
+    assert_eq!(saved, live);
+    let tls10 = rule(&live, "tls10");
+    assert_eq!(tls10["broken"], 1, "{live}");
+    assert!(
+        tls10["broken_at"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("contexts.py:42"),
+        "{tls10}"
+    );
+    let cbom: Value =
+        serde_json::from_slice(&fs::read(files.0.join("saved.cdx.json")).unwrap()).unwrap();
+    let tls = cbom["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|asset| asset["name"] == "TLS")
+        .unwrap();
+    let visible = tls["evidence"]["occurrences"].as_array().unwrap();
+    assert_eq!(visible.len(), 20);
+    assert!(
+        visible.iter().any(|place| place["line"] == 42),
+        "{visible:?}"
+    );
+}
+
+#[test]
+fn shared_tls_lists_keep_each_named_version() {
+    let files = Files::new("tls-list-allowances");
+    for (name, source, kept) in [
+        (
+            "nginx.conf",
+            "server {\n ssl_protocols TLSv1;\n ssl_protocols TLSv1.2;\n}\n",
+            1,
+        ),
+        (
+            "Lists.java",
+            "import javax.net.ssl.SSLSocket;\nclass Lists { void configure(SSLSocket s) { s.setEnabledProtocols(new String[]{\"TLSv1.2\"}); s.setEnabledProtocols(new String[]{\"TLSv1\"}); } }\n",
+            0,
+        ),
+        (
+            "lists.py",
+            "import ssl\ndef configure(b):\n    return ssl.SSLContext(ssl.PROTOCOL_TLSv1_2) if b else ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n",
+            0,
+        ),
+    ] {
+        let input = files.write(name, source);
+        let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
+        assert_eq!(saved, live, "{name}");
+        assert_eq!(rule(&live, "tls10")["broken"], 1, "{name}: {live}");
+        assert_eq!(rule(&live, "tls10")["kept"], 0, "{name}: {live}");
+        assert_eq!(rule(&live, "tls11")["kept"], kept, "{name}: {live}");
+    }
+}
+
+#[test]
+fn templated_haproxy_options_leave_tls_versions_open() {
+    let files = Files::new("haproxy-protocol-template");
+    let input = files.write(
+        "haproxy.cfg",
+        "frontend f\n  bind :443 ssl force-tlsv12 \"${EXTRA}\"\n",
+    );
+    let rule_file = files.write(
+        "tls.jsonl",
+        concat!(
+            "{\"id\":\"tls10\",\"because\":\"Check TLS 1.0\",\"protocol_version\":\"TLS 1.0\"}\n",
+            "{\"id\":\"tls12\",\"because\":\"Check TLS 1.2\",\"protocol_version\":\"TLS 1.2\"}\n",
+        ),
+    );
+    let (saved, live) = round_trip_with_rules(&files, &[input.as_os_str()], rule_file.as_os_str());
+    assert_eq!(saved, live);
+    let tls10 = rule(&live, "tls10");
+    assert_eq!(tls10["kept"], 0, "{live}");
+    assert_eq!(tls10["unknown"], 1, "{live}");
+    assert!(
+        tls10["unknown_at"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("haproxy.cfg:2"),
+        "{live}"
+    );
+    let tls12 = rule(&live, "tls12");
+    assert_eq!(tls12["broken"], 0, "{live}");
+    assert_eq!(tls12["kept"], 0, "{live}");
+    assert_eq!(tls12["unknown"], 1, "{live}");
+    assert!(
+        tls12["unknown_at"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("haproxy.cfg:2"),
+        "{live}"
+    );
+}
+
+#[test]
+fn dotnet_runtime_protocol_values_are_reported_as_open() {
+    let files = Files::new("dotnet-open-versions");
+    for expression in [
+        "o.EnabledSslProtocols = p;",
+        "o.EnabledSslProtocols |= SslProtocols.Tls;",
+        "var v = SslProtocols.Tls; for (int i = 0; i != 3; i++) { o.EnabledSslProtocols = v; v = p; }",
+    ] {
+        let input = files.write("Options.cs", format!("using System.Net.Security;\nusing System.Security.Authentication;\nclass Options {{ void Configure(SslClientAuthenticationOptions o, SslProtocols p) {{ {expression} }} }}\n"));
+        let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
+        assert_eq!(saved, live);
+        let row = rule(&live, "tls10");
+        assert_eq!(row["broken"], 0, "{expression}: {live}");
+        assert_eq!(row["kept"], 0, "{expression}: {live}");
+        let cbom = fs::read_to_string(files.0.join("saved.cdx.json")).unwrap();
+        assert!(
+            cbom.contains("sets .NET TLS protocols that could not be read"),
+            "{expression}: {cbom}"
+        );
+    }
+}
+
+#[test]
+fn ssl_stream_authentication_reads_its_protocol_argument() {
+    let files = Files::new("ssl-stream-versions");
+    let input = files.write(
+        "Stream.cs",
+        r#"using System.Net.Security;
+using System.Security.Authentication;
+class Stream {
+    void Configure(SslStream s) {
+        s.AuthenticateAsClient("example.com", null, SslProtocols.Tls, true);
+        s.AuthenticateAsClientAsync("example.com", null, SslProtocols.Tls, true);
+        s.AuthenticateAsServer(null, false, SslProtocols.Tls, true);
+        s.AuthenticateAsServerAsync(null, false, SslProtocols.Tls, true);
+    }
+}"#,
+    );
+    let (saved, live) = round_trip(&files, &["--source".as_ref(), input.as_os_str()]);
+    assert_eq!(saved, live);
+    assert_eq!(rule(&live, "tls10")["broken"], 4, "{live}");
+}
+
+#[test]
+fn openssl_version_specific_methods_give_the_whole_list() {
+    let files = Files::new("openssl-legacy-versions");
+    for (prefix, version) in [
+        ("SSLv2", "SSL 2.0"),
+        ("SSLv3", "SSL 3.0"),
+        ("DTLSv1", "DTLS 1.0"),
+        ("DTLSv1_2", "DTLS 1.2"),
+    ] {
+        let source = ["method", "client_method", "server_method"]
+            .map(|end| format!("const SSL_METHOD *a_{end}(void) {{ return {prefix}_{end}(); }}\n"))
+            .concat();
+        let input = files.write("legacy.c", format!("#include <openssl/ssl.h>\n{source}"));
+        let rules = files.write(
+            "legacy.jsonl",
+            format!(
+                "{}\n{}\n",
+                json!({"id":"version","because":"Read the chosen method.","protocol_version":version}),
+                json!({"id":"other","because":"Check a version outside the list.","protocol_version":"TLS 1.3"})
+            ),
+        );
+        let (saved, live) = round_trip_with_rules(
+            &files,
+            &["--source".as_ref(), input.as_os_str()],
+            rules.as_os_str(),
+        );
+        assert_eq!(saved, live);
+        assert_eq!(rule(&live, "version")["broken"], 3, "{prefix}: {live}");
+        assert_eq!(rule(&live, "version")["unknown"], 0, "{prefix}: {live}");
+        assert_eq!(rule(&live, "other")["kept"], 3, "{prefix}: {live}");
+    }
+}
+
+#[test]
+fn apache_protocol_edits_can_produce_a_complete_list() {
+    let files = Files::new("apache-complete-protocols");
+    for expression in ["-all +TLSv1.2", "+TLSv1.2", "all TLSv1.2"] {
+        let input = files.write("httpd.conf", format!("SSLProtocol {expression}\n"));
+        let (saved, live) = round_trip(&files, &[input.as_os_str()]);
+        assert_eq!(saved, live);
+        assert_eq!(rule(&live, "tls10")["kept"], 1, "{expression}: {live}");
+    }
+}
+
+#[test]
+fn flexible_tls_settings_leave_versions_open() {
+    let files = Files::new("flexible-tls");
+    for (name, source) in [
+        (
+            "generic.py",
+            "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS)\n",
+        ),
+        (
+            "client.py",
+            "import ssl\nc = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n",
+        ),
+        (
+            "generic.c",
+            "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(TLS_method()); }\n",
+        ),
+        (
+            "compat.c",
+            "#include <openssl/ssl.h>\nSSL_CTX *context(void) { return SSL_CTX_new(SSLv23_method()); }\n",
+        ),
+        (
+            "Default.cs",
+            "using System.Net.Security;\nusing System.Security.Authentication;\nclass Default { void Configure(SslClientAuthenticationOptions o) { o.EnabledSslProtocols = SslProtocols.None; } }\n",
+        ),
+        ("httpd.conf", "SSLProtocol all\n"),
+    ] {
+        let path = files.write(name, source);
+        let (saved, live) = round_trip(&files, &["--source".as_ref(), path.as_os_str()]);
+        assert_eq!(saved, live, "{name}");
+        let row = rule(&live, "tls10");
+        assert_eq!(row["broken"], 0, "{name}: {row}");
+        assert_eq!(row["kept"], 0, "{name}: {row}");
+        assert!(row["unknown"].as_u64().unwrap() > 0, "{name}: {row}");
+    }
+}
+
+#[test]
+fn saved_tls_lists_keep_allowances_and_conflicting_bounds_stay_open() {
+    let allowed = json!({"named":["TLS 1.0"]});
+    for (other, broken) in [
+        (None, 1),
+        (Some(json!({"max":"TLS 1.3"})), 1),
+        (Some(json!({"list":["TLS 1.2"]})), 1),
+        (Some(json!({"min":"TLS 1.2"})), 1),
+    ] {
+        let mut input = bill(protocol(None, None));
+        let properties: Vec<_> = std::iter::once(allowed.clone())
+            .chain(other)
+            .map(|versions| {
+                json!({"name":"oyzu-cbom:occurrence-versions",
+                       "value":json!({"occurrence":0,"versions":versions}).to_string()})
+            })
+            .collect();
+        input["components"][0]["properties"] = json!(properties);
+        let report = saved_report(input);
+        let row = rule(&report, "tls10");
+        assert_eq!(row["broken"], broken, "{row}");
+        assert_eq!(row["kept"], 0, "{row}");
+        assert_eq!(row["unknown"], 1 - broken, "{row}");
+        let row = rule(&report, "tls11");
+        assert_eq!(row["unknown"], 1, "{row}");
+    }
+}
+
+#[test]
 fn same_line_tls_findings_keep_their_rule_and_location() {
     let files = Files::new("same-line-tls");
     for (name, contents, line, version_kind) in [
@@ -671,6 +1197,66 @@ fn same_line_tls_findings_keep_their_rule_and_location() {
             assert!(location["artifactLocation"]["uri"].as_str().unwrap().ends_with(name), "{result}");
         }
     }
+}
+
+#[test]
+fn saved_version_facts_combine_in_every_order() {
+    let facts = [
+        json!({"list":["TLS 1.0"]}),
+        json!({"min":"TLS 1.2"}),
+        json!({"open":true}),
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut asset = protocol(None, None);
+        asset["properties"] = json!(order.map(|index| json!({
+            "name":"oyzu-cbom:occurrence-versions",
+            "value":json!({"occurrence":0,"versions":facts[index]}).to_string()
+        })));
+        let report = saved_report(bill(asset));
+        assert_eq!(rule(&report, "tls10")["broken"], 1, "{report}");
+        assert_eq!(rule(&report, "tls11")["unknown"], 1, "{report}");
+    }
+}
+
+#[test]
+fn saved_version_conflicts_leave_other_facts_available() {
+    let mut asset = protocol(None, None);
+    let hidden = json!({
+        "location":"hidden","versions":{"conflict":true},"certificate_check":"off","ships":"yes"
+    });
+    asset["properties"].as_array_mut().unwrap().extend([
+        json!({"name":"oyzu-cbom:occurrence-versions",
+            "value":json!({"occurrence":0,"versions":{"conflict":true}}).to_string()}),
+        json!({"name":"oyzu-cbom:occurrence-certificate-check",
+            "value":json!({"occurrence":0,"value":"off"}).to_string()}),
+        json!({"name":"oyzu-cbom:occurrence-ships",
+            "value":json!({"occurrence":0,"value":"yes"}).to_string()}),
+        json!({"name":"oyzu-cbom:occurrences","value":"2 in 1 file, 1 listed"}),
+        json!({"name":"oyzu-cbom:retained-evidence",
+            "value":json!({"prefix":"","places":{(hidden.to_string()):1}}).to_string()}),
+    ]);
+    let rules = oyzu_cbom::rules::Rules::parse(
+        br#"{"id":"check","because":"Check this fact","certificate_check":"off"}
+{"id":"shipped-check","because":"Check shipped settings","certificate_check":"off","ships":"yes"}
+{"id":"version","because":"Check configured versions","protocol_version":"TLS 1.0"}"#,
+    )
+    .unwrap();
+    let report = serde_json::to_value(
+        rules
+            .check_bytes(bill(asset).to_string().as_bytes(), false)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rule(&report, "check")["broken"], 2, "{report}");
+    assert_eq!(rule(&report, "shipped-check")["broken"], 2, "{report}");
+    assert_eq!(rule(&report, "version")["unknown"], 2, "{report}");
 }
 
 #[test]

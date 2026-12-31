@@ -978,12 +978,15 @@ fn wait(into: &mut Cryptography, file: &File, waiting: Vec<Waiting>, size: usize
 
 impl Found {
     fn report(self, into: &mut Cryptography, place: Occurrence) {
-        if self.checks != Checks::Unseen {
-            into.found_checked(self.checks, place);
+        if self.versions != TlsVersions::Unseen {
+            if self.checks != Checks::Unseen {
+                into.found_checked(self.checks, place.clone());
+            }
+            into.found_versions(place, self.versions);
             return;
         }
-        if self.versions != TlsVersions::Unseen {
-            into.found_versions(place, self.versions);
+        if self.checks != Checks::Unseen {
+            into.found_checked(self.checks, place);
             return;
         }
         let finding = into.found_with_work(self.algorithm, self.function, place, self.work);
@@ -2126,7 +2129,7 @@ impl Reader<'_> {
         let Some((slot, &(open, _))) = options.iter().enumerate().find(|&(_, &(start, end))| {
             self.program.text(start) == b"{" && self.program.pair(start) + 1 == end
         }) else {
-            return TlsVersions::Unseen;
+            return TlsVersions::Open(0);
         };
         let uncertain = |(start, end), known: fn(&Value) -> bool| {
             let values = self.program.value_of(start, end);
@@ -2223,13 +2226,15 @@ impl Reader<'_> {
             Err(())
         };
         match (bound(b"minVersion"), bound(b"maxVersion")) {
-            (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => TlsVersions::Conflict,
+            (Ok(None), Ok(None)) | (Err(_), Err(_)) => TlsVersions::Open(0),
             _ if is_request => {
                 self.missed
                     .insert("uses TLS options that could not be read".to_owned());
                 TlsVersions::Conflict
             }
-            (Ok(min), Ok(max)) => TlsVersions::Bounds { min, max },
+            (Err(_), Ok(max)) => TlsVersions::bounds(None, max).open(),
+            (Ok(min), Err(_)) => TlsVersions::bounds(min, None).open(),
+            (Ok(min), Ok(max)) => TlsVersions::bounds(min, max),
         }
     }
 

@@ -4828,7 +4828,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy25-nested.jar",
@@ -4920,7 +4921,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy30-nested.jar",
@@ -4979,7 +4981,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy40-nested.jar",
@@ -5264,7 +5267,8 @@
       "planted": [
         "dotnet"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["sets .NET TLS protocols that could not be read"],
       "also": {
         "AES": "The call beside the choice of CBC",
         "RSA": "The calls that sign and encrypt, without the size"
@@ -5277,7 +5281,8 @@
       "planted": [
         "dotnet"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["sets .NET TLS protocols that could not be read"],
       "also": {
         "AES": "The call beside the choice of CBC",
         "RSA": "The calls that sign and encrypt, without the size"
@@ -5290,7 +5295,8 @@
       "planted": [
         "dotnet"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["sets .NET TLS protocols that could not be read"],
       "also": {
         "AES": "The call beside the choice of CBC",
         "RSA": "The calls that sign and encrypt, without the size"
@@ -5569,6 +5575,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5590,6 +5597,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5611,6 +5619,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5632,6 +5641,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "its format is not known"
       ],
@@ -5654,6 +5664,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "is text that names cryptography"
       ],
@@ -5676,6 +5687,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "has code of its own"
       ],
@@ -5698,6 +5710,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5719,6 +5732,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5740,6 +5754,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "scripts are not read yet",
         "is text that names cryptography, and what it sets is not read yet",
@@ -5764,6 +5779,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "(script): its format is not known",
         "an algorithm is chosen when it runs",
         "has code of its own",
@@ -5788,6 +5804,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "has code of its own"
       ],
@@ -5810,6 +5827,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "has code of its own"
       ],
@@ -5832,6 +5850,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "its format is not known",
         "(list): is text that names cryptography, and what it sets is not read yet"
@@ -5856,6 +5875,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5877,6 +5897,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5898,6 +5919,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5919,6 +5941,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5940,6 +5963,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5961,6 +5985,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -7135,7 +7160,8 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "sets a list of TLS protocols that could not be read completely"
       ],
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it",
@@ -7793,7 +7819,8 @@
         "an algorithm is chosen when it runs",
         "connects to an address that is only known when it runs",
         "uses org.bouncycastle.jsse.BCSSLParameters",
-        "uses org.bouncycastle.jsse.BCSSLSocket"
+        "uses org.bouncycastle.jsse.BCSSLSocket",
+        "sets a list of TLS protocols that could not be read completely"
       ]
     },
     {
@@ -7989,7 +8016,7 @@
     {
       "stack": "C#",
       "source": "csharp",
-      "artifact": "joined.dll"
+        "artifact": "joined.dll"
     },
     {
       "stack": "Go",

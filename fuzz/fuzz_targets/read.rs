@@ -10,9 +10,7 @@ use oyzu_cbom::{
     compare,
     crypto::Cryptography,
     cyclonedx::{self, Artifact},
-    join,
-    rules::Rules,
-    sarif, text, walk,
+    join, rules::Rules, sarif, text, walk,
 };
 use serde_json::Value;
 use std::{

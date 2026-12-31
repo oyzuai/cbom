@@ -4,12 +4,22 @@ use super::{
     super::{checks::Checks, Evidence, TlsVersions},
     meaning::{
         alone, is_open, low, names_any, ssl_protocol_version, Reader, Setting, BROKEN, CHOSEN,
-        LEFT, OPEN, TOO_MUCH, UNKNOWN,
+        LEFT, MAX_BLOCKS, OPEN, OPEN_NAMED, TOO_MUCH, UNKNOWN,
     },
-    names, tls_groups,
+    names,
+    template::TEMPLATE_OUTPUT,
+    tls_groups,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_DEPTH: usize = 200;
+const PROTOCOLS: &[&str] = &[
+    "ssl_protocols",
+    "proxy_ssl_protocols",
+    "grpc_ssl_protocols",
+    "uwsgi_ssl_protocols",
+    "zone_sync_ssl_protocols",
+];
+
 const MAX_GROUP_SETTINGS: usize = 1 << 16;
 
 /// Whether a text is one, by its blocks or what it says of TLS. Where its name
@@ -75,15 +85,25 @@ const OTHERS: &[&str] = &[
 ];
 
 pub(super) fn read(reader: &mut Reader, text: &str) {
+    let template_output = text.split_once(TEMPLATE_OUTPUT);
+    if let Some((before, _)) = template_output {
+        let line = 1 + before.bytes().filter(|&byte| byte == b'\n').count() as u32;
+        reader.missed("", line, CHOSEN);
+    }
+    let template_output = template_output.is_some();
     let mut words: Vec<String> = Vec::new();
     let mut line = 1;
     let mut start = (1, 0);
     let mut last_version_line = None;
+    let mut scopes = vec![(0, ProtocolScope::default())];
     let (mut row_at, mut column) = (0, 1);
-    let mut blocks = vec![0];
     let mut next_block = 0;
-    let mut groups = Groups::default();
+    let mut groups = Groups {
+        includes: template_output,
+        ..Groups::default()
+    };
     let mut letters = text.char_indices().peekable();
+    let mut stopped = false;
     while let Some((at, letter)) = letters.next() {
         match letter {
             '\n' => {
@@ -92,35 +112,68 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
             }
             _ if letter.is_whitespace() => {}
             '#' => while letters.next_if(|(_, letter)| *letter != '\n').is_some() {},
+            TEMPLATE_OUTPUT | OPEN | OPEN_NAMED
+                if words.is_empty()
+                    && letters.peek().is_none_or(|&(_, next)| {
+                        next.is_whitespace() || matches!(next, ';' | '}' | TEMPLATE_OUTPUT)
+                    }) =>
+            {
+                if letter != TEMPLATE_OUTPUT {
+                    reader.missed("", line, CHOSEN);
+                    scopes.last_mut().unwrap().1.included = true;
+                    groups.includes = true;
+                }
+            }
             ';' | '{' | '}' => {
                 let name = words.first().map_or("", String::as_str);
                 if letter == '{' && name.ends_with("_by_lua_block") {
                     // Where the code ends can only be told by reading it.
-                    return groups.stop(
-                        reader,
+                    reader.missed(
                         name,
                         line,
                         "has Lua in it, which is not read yet, and neither is what follows",
                     );
+                    stopped = true;
+                    break;
                 }
-                let block = *blocks.last().expect("root block");
-                if letter != ';' || !groups.read(&words, start.0, column, block, blocks.len()) {
-                    directive(reader, &words, start, column, &mut last_version_line);
-                } else if groups.settings.len() == MAX_GROUP_SETTINGS {
-                    return groups.stop(reader, "", start.0, TOO_MUCH);
+                let depth = scopes.len();
+                let (block, scope) = scopes.last_mut().unwrap();
+                if letter == ';' && groups.read(&words, start.0, column, *block, depth) {
+                    if groups.settings.len() == MAX_GROUP_SETTINGS {
+                        reader.missed("", start.0, TOO_MUCH);
+                        stopped = true;
+                        break;
+                    }
+                } else if !protocols(reader, &mut scope.protocols, &words, start.0, letter != ';') {
+                    directive(
+                        reader,
+                        &words,
+                        start,
+                        column,
+                        &mut last_version_line,
+                        &mut scope.included,
+                        template_output,
+                    );
                 }
                 words.clear();
                 match letter {
-                    '{' if blocks.len() == MAX_DEPTH => {
-                        return groups.stop(reader, "", line, TOO_MUCH);
-                    }
                     '{' => {
+                        if scopes.len() == MAX_BLOCKS {
+                            reader.missed("", line, TOO_MUCH);
+                            stopped = true;
+                            break;
+                        }
                         next_block += 1;
-                        blocks.push(next_block);
+                        scopes.push((next_block, ProtocolScope::default()));
                     }
-                    '}' if blocks.len() == 1 => return groups.stop(reader, "", line, BROKEN),
+                    '}' if scopes.len() == 1 => {
+                        reader.missed("", line, BROKEN);
+                        stopped = true;
+                        break;
+                    }
                     '}' => {
-                        blocks.pop();
+                        let (block, protocols) = scopes.pop().unwrap();
+                        tell(reader, block, protocols, template_output);
                     }
                     _ => {}
                 }
@@ -164,18 +217,97 @@ pub(super) fn read(reader: &mut Reader, text: &str) {
                     letters.next();
                 }
                 if !closed {
-                    return groups.stop(reader, "", start.0, BROKEN);
+                    reader.missed("", start.0, BROKEN);
+                    stopped = true;
+                    break;
                 }
                 words.push(variables(&word));
                 debug_assert!(at < text.len());
             }
         }
     }
-    if !words.is_empty() || blocks.len() > 1 {
-        directive(reader, &words, start, column, &mut last_version_line);
-        return groups.stop(reader, "", line, BROKEN);
+    if !stopped && (!words.is_empty() || scopes.len() > 1) {
+        let scope = &mut scopes.last_mut().unwrap().1;
+        if !protocols(reader, &mut scope.protocols, &words, start.0, true) {
+            directive(
+                reader,
+                &words,
+                start,
+                column,
+                &mut last_version_line,
+                &mut scope.included,
+                template_output,
+            );
+            reader.missed("", line, BROKEN);
+        }
+        stopped = true;
     }
-    groups.tell(reader, true);
+    for (block, protocols) in scopes {
+        tell(reader, block, protocols, stopped || template_output);
+    }
+    groups.tell(reader, !stopped);
+}
+
+type Protocols = BTreeMap<&'static str, (u32, BTreeSet<&'static str>, bool)>;
+
+#[derive(Default)]
+struct ProtocolScope {
+    protocols: Protocols,
+    included: bool,
+}
+
+fn protocols(
+    reader: &mut Reader,
+    scope: &mut Protocols,
+    words: &[String],
+    line: u32,
+    incomplete: bool,
+) -> bool {
+    let Some((name, values)) = words.split_first() else {
+        return false;
+    };
+    let Some(&kind) = PROTOCOLS.iter().find(|&&kind| kind == name.as_str()) else {
+        return false;
+    };
+    let (_, seen, open) = scope
+        .entry(kind)
+        .or_insert_with(|| (line, BTreeSet::new(), false));
+    if incomplete || values.is_empty() {
+        reader.missed(kind, line, BROKEN);
+        *open = true;
+    }
+    for word in values {
+        if let Some(version) = ssl_protocol_version(word, false) {
+            seen.insert(version);
+        } else {
+            reader.missed(kind, line, if is_open(word) { CHOSEN } else { UNKNOWN });
+            *open = true;
+        }
+    }
+    true
+}
+
+fn tell(reader: &mut Reader, block: usize, scope: ProtocolScope, incomplete: bool) {
+    let ProtocolScope {
+        protocols,
+        included,
+    } = scope;
+    if !protocols.is_empty() {
+        let caller = reader.caller.take();
+        reader.caller = Some(match caller.as_deref() {
+            Some(outer) => format!("{outer}, nginx block {block}"),
+            None => format!("nginx block {block}"),
+        });
+        for (name, (line, seen, open)) in protocols {
+            let facts = if open || incomplete || included {
+                TlsVersions::named(seen.iter().copied()).open()
+            } else {
+                TlsVersions::list(seen.iter().copied())
+            };
+            reader.tls_versions(name, line, facts).versions.extend(seen);
+        }
+        reader.caller = caller;
+    }
 }
 
 const UPSTREAM_SSL: &[&str] = &["proxy_ssl", "grpc_ssl", "uwsgi_ssl", "zone_sync_ssl"];
@@ -252,11 +384,6 @@ impl Groups {
         true
     }
 
-    fn stop(self, reader: &mut Reader, name: &str, line: u32, reason: &'static str) {
-        self.tell(reader, false);
-        reader.missed(name, line, reason);
-    }
-
     fn tell(mut self, reader: &mut Reader, complete: bool) {
         self.settings
             .sort_by_key(|setting| (setting.block, setting.family, setting.command));
@@ -327,7 +454,11 @@ fn variables(word: &str) -> String {
         out.push(OPEN);
     }
     out.push_str(rest);
-    out
+    if out.contains(TEMPLATE_OUTPUT) {
+        out.replace(TEMPLATE_OUTPUT, "\0")
+    } else {
+        out
+    }
 }
 
 fn directive(
@@ -336,6 +467,8 @@ fn directive(
     (line, offset): (u32, usize),
     column: usize,
     last_version_line: &mut Option<u32>,
+    included: &mut bool,
+    template_output: bool,
 ) {
     let Some((name, values)) = words.split_first() else {
         return;
@@ -364,35 +497,10 @@ fn directive(
     };
     match base {
         "include" => {
+            *included = true;
             if !own_include(&value) {
                 reader.includes(&value, line);
             }
-        }
-        "ssl_protocols" => {
-            let mut list = Vec::new();
-            let mut complete = !values.is_empty();
-            for word in values {
-                match ssl_protocol_version(word, false) {
-                    Some(version) => list.push(version),
-                    _ => {
-                        complete = false;
-                        reader.missed(name, line, if is_open(word) { CHOSEN } else { UNKNOWN });
-                    }
-                }
-            }
-            if values.is_empty() {
-                reader.missed(name, line, BROKEN);
-            }
-            let facts = if complete {
-                TlsVersions::list(list.iter().copied())
-            } else {
-                TlsVersions::Conflict
-            };
-            let symbol = version_symbol(name, reader.at(line), offset, last_version_line);
-            reader
-                .tls_versions(&symbol, line, facts)
-                .versions
-                .extend(list);
         }
         "ssl_ciphers" => setting(name, &value),
         "ssl_ecdh_curve" => reader.missed(name, line, BROKEN),
@@ -405,7 +513,16 @@ fn directive(
                     let value = if let [arg] = args { arg.as_str() } else { "" };
                     let symbol =
                         version_symbol(command, reader.at(line), offset, last_version_line);
-                    reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
+                    if let Some(version) =
+                        ssl_protocol_version(value, true).filter(|_| template_output)
+                    {
+                        reader
+                            .tls_versions(&symbol, line, TlsVersions::Open(0))
+                            .versions
+                            .insert(version);
+                    } else {
+                        reader.openssl_bound(&symbol, line, value, command_name == "minprotocol");
+                    }
                 } else {
                     setting(command, &args.join(" "));
                 }
@@ -428,8 +545,11 @@ fn directive(
                 reader.tls("listen ssl", line);
             }
             if values.iter().any(|value| value == "quic") {
-                // There is no other version for it.
-                reader.tls("listen quic", line).versions.insert("1.3");
+                // QUIC uses TLS 1.3 (RFC 9001, section 4.2).
+                reader
+                    .tls_versions("listen quic", line, TlsVersions::list(["1.3"]))
+                    .versions
+                    .insert("1.3");
             }
         }
         // To another server, whose certificate nginx only looks at if it is told to.

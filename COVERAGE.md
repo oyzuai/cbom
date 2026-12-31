@@ -97,7 +97,7 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 2.5.23 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 2.5.23 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 2.5.23 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 2.5.23 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 2.5.23 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 URL text property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
@@ -105,14 +105,14 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 3.0.22 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 3.0.22 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 3.0.22 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 3.0.22 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 3.0.22 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 curve constructor | Yes | – | – | 1 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 digest extension | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 interpolated cipher name | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 4.0.24 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 4.0.24 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 4.0.24 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 chained message digest | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
@@ -138,9 +138,9 @@ the lists under the table say what is known to go wrong.
 | Scala | Scala 2.13.15 lazy value | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Scala | Scala 2.13.15 structural method lookup | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
 | Scala | Scala 2.13.15 clean compiled class | Yes | – | – | – | – | – | – | – | – | – |
-| .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
-| .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
-| .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | Assembly | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | NuGet package | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | Single-file program | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | .NET | Assembly with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | .NET | Assembly that starts other programs | Yes | 1 of 1 | 11 of 11 | 1 of 1 | – | 1 of 1 | – | – | – | – |

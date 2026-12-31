@@ -330,11 +330,11 @@ fn filled<'t>(reader: &mut Reader, text: &'t str, format: Format) -> Option<Cow<
     let path = reader.file.path.to_ascii_lowercase();
     let ends = |ends: &[&str]| ends.iter().any(|end| path.ends_with(end));
     if ends(JINJA) {
-        template::fill(reader, text, true).map(Cow::Owned)
+        template::fill(reader, text, true, Some(format)).map(Cow::Owned)
     } else if ends(RUBY) {
-        template::fill_ruby(text).map(Cow::Owned)
+        template::fill_ruby(text, format == Format::Apache).map(Cow::Owned)
     } else if ends(GENERAL) && format != Format::Yaml && text.contains("{{") {
-        template::fill(reader, text, false).map(Cow::Owned)
+        template::fill(reader, text, false, None).map(Cow::Owned)
     } else {
         Some(Cow::Borrowed(text))
     }

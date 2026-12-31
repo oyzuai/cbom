@@ -5,23 +5,42 @@ use super::{
     super::Evidence,
     meaning::{is_crypto, Reader, CHOSEN, OPEN, OPEN_NAMED, UNKNOWN},
     names::{self, Algorithms},
+    Format,
 };
+
+pub(super) const BRANCH_START: char = '\u{2}';
+pub(super) const BRANCH_END: char = '\u{3}';
+pub(super) const TEMPLATE_OUTPUT: char = '\u{4}';
 
 /// The text with a mark for whatever Helm, Jinja or GitHub put into it, and what
 /// the functions of the template do themselves. `None` if one of them never ends.
-pub(super) fn fill(reader: &mut Reader, text: &str, is_jinja: bool) -> Option<String> {
+pub(super) fn fill(
+    reader: &mut Reader,
+    text: &str,
+    is_jinja: bool,
+    format: Option<Format>,
+) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let (mut rest, mut line) = (text, 1);
+    let settings = matches!(format, Some(Format::Apache | Format::Nginx));
+    let mut captured = 0_usize;
     while let Some(at) = rest.find('{') {
         let (before, tail) = rest.split_at(at);
-        line += lines(before);
-        out.push_str(before);
+        let count = lines(before);
+        line += count;
+        if captured == 0 {
+            out.push_str(before);
+        } else {
+            out.extend((0..count).map(|_| '\n'));
+        }
         let end = match tail.as_bytes().get(1) {
             Some(b'{') => "}}",
             Some(b'%') => "%}",
             Some(b'#') if is_jinja => "#}",
             _ => {
-                out.push('{');
+                if captured == 0 {
+                    out.push('{');
+                }
                 rest = &tail[1..];
                 continue;
             }
@@ -35,7 +54,20 @@ pub(super) fn fill(reader: &mut Reader, text: &str, is_jinja: bool) -> Option<St
             out.pop();
         }
         let does = action.trim_start_matches('-').trim_start();
+        let keyword = does
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .next();
         match end {
+            "%}" if settings && matches!(keyword, Some("macro" | "call")) => {
+                if captured == 0 && keyword == Some("call") {
+                    out.push(TEMPLATE_OUTPUT);
+                }
+                captured += 1;
+            }
+            "%}" if settings && matches!(keyword, Some("endmacro" | "endcall")) => {
+                captured = captured.saturating_sub(1);
+            }
+            _ if captured != 0 => {}
             "}}" => {
                 for (function, algorithms) in calls(does) {
                     for algorithm in algorithms {
@@ -49,7 +81,18 @@ pub(super) fn fill(reader: &mut Reader, text: &str, is_jinja: bool) -> Option<St
                 });
             }
             "#}" => {}
-            _ => out.extend(does.starts_with("el").then_some(OPEN)),
+            "%}" => {
+                out.extend(match (format, keyword) {
+                    (Some(Format::Apache), Some("if" | "for")) => Some(BRANCH_START),
+                    (Some(Format::Apache), Some("endif" | "endfor")) => Some(BRANCH_END),
+                    (Some(Format::Apache | Format::Nginx), Some("include")) => {
+                        Some(TEMPLATE_OUTPUT)
+                    }
+                    (Some(Format::Apache), _) => None,
+                    _ => does.starts_with("el").then_some(OPEN),
+                });
+            }
+            _ => {}
         }
         // The lines after it keep their numbers.
         let count = lines(action);
@@ -57,12 +100,15 @@ pub(super) fn fill(reader: &mut Reader, text: &str, is_jinja: bool) -> Option<St
         line += count;
         rest = &tail[length + 4..];
     }
+    if captured != 0 {
+        return None;
+    }
     out.push_str(rest);
     Some(out)
 }
 
 /// The same for what Ruby puts into a text, as Chef and Puppet have it: `<%= a %>`.
-pub(super) fn fill_ruby(text: &str) -> Option<String> {
+pub(super) fn fill_ruby(text: &str, branches: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("<%") {
@@ -72,6 +118,19 @@ pub(super) fn fill_ruby(text: &str) -> Option<String> {
         let does = &tail[2..length];
         match does.strip_prefix('=') {
             Some(value) => out.push(if is_crypto(value) { OPEN_NAMED } else { OPEN }),
+            None if branches => {
+                let code = does.trim().trim_matches('-').trim();
+                let keyword = code
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next();
+                out.extend(match keyword {
+                    Some("if" | "unless" | "case" | "for" | "while" | "until" | "begin") => {
+                        Some(BRANCH_START)
+                    }
+                    Some("end") => Some(BRANCH_END),
+                    _ => None,
+                });
+            }
             None if does.trim_start_matches('-').trim_start().starts_with("els") => out.push(OPEN),
             None => {}
         }
