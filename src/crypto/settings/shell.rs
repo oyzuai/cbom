@@ -1830,14 +1830,22 @@ fn connect(reader: &mut Reader, call: &Call) {
 
 fn gpg(reader: &mut Reader, call: &Call) {
     let before = reader.said;
-    if call.has(&[
-        "--sign",
-        "--detach-sign",
-        "--clearsign",
-        "--clear-sign",
-        "-s",
-        "-b",
-    ]) {
+    // Read common armored forms only in command position. Later words
+    // like -ab could be an output filename or another option's argument.
+    let armored_sign = matches!(
+        call.first(),
+        Some("-ab" | "-ba" | "-as" | "-sa" | "-abs" | "-asb" | "-bas" | "-bsa" | "-sab" | "-sba")
+    );
+    if armored_sign
+        || call.has(&[
+            "--sign",
+            "--detach-sign",
+            "--clearsign",
+            "--clear-sign",
+            "-s",
+            "-b",
+        ])
+    {
         call.missed(reader, SIGNING_KEY)
     }
     for option in [

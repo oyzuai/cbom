@@ -2396,6 +2396,7 @@ the lists under the table say what is known to go wrong.
          \x20 Shell and CI steps include cosign, GPG, SignTool, codesign, jarsigner,\n\
          \x20 minisign, OpenSSL dgst and GitHub attestation actions. GitLab script\n\
          \x20 commands are read independently of Sigstore identity tokens.\n\
+         \x20 GPG also recognizes initial -ab, -as and -abs in any letter order.\n\
          \x20 These findings do not verify a signature, certificate or log inclusion.\n\
          - What stands between the files that .NET, Bun, Deno or Node pack into a program\n\
          \x20 and the names that an old Windows program keeps for debugging are not files,\n\
