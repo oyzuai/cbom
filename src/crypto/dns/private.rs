@@ -1,7 +1,9 @@
 //! BIND DNSSEC private-key format.
 
 use super::{
-    algorithm, bind, found, missed, place, zone::signature_names, Cryptography, File, SPENT,
+    algorithm, bind, found, missed, place,
+    zone::{bind_key_names, signature_names},
+    Cryptography, File, SPENT,
 };
 use crate::crypto::{algorithms::size, material};
 
@@ -186,7 +188,7 @@ pub(in crate::crypto) fn private_key(into: &mut Cryptography, file: &File) -> Op
         let key = identity(into, file, line, code, modulus, label);
         if let (true, Some(key)) = (local, key) {
             let kind = if tsig { "secret-key" } else { "private-key" };
-            material::key_at(into, &key, kind, false, place(file, line, label));
+            material::key_at(into, &key, kind, false, place(file, line, label), 0);
         }
     }
     whole &= code.is_some();
@@ -270,15 +272,7 @@ fn identity(
     modulus: Option<&[u8]>,
     label: &str,
 ) -> Option<String> {
-    let names = match code {
-        Some(157) => &["HMAC-MD5"][..],
-        Some(161) => &["HMAC-SHA-1"][..],
-        Some(162) => &["HMAC-SHA-224"][..],
-        Some(163) => &["HMAC-SHA-256"][..],
-        Some(164) => &["HMAC-SHA-384"][..],
-        Some(165) => &["HMAC-SHA-512"][..],
-        _ => code.map(signature_names).unwrap_or_default(),
-    };
+    let names = code.map(bind_key_names).unwrap_or_default();
     let mut key = None;
     if let Some((primary, more)) = names.split_first() {
         let rsa = *primary == "RSASSA-PKCS1";

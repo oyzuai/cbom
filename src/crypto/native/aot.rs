@@ -1,8 +1,8 @@
 //! Evidence that survives .NET Native AOT and GraalVM Native Image.
 
 use super::{
-    names::{spelled, WINDOWS_NAMES},
-    Cryptography, Evidence, File, Names, Occurrence,
+    names::{spelled, windows, WINDOWS_NAMES},
+    Cryptography, Evidence, File, Names, NativeExtra, Occurrence,
 };
 use crate::{
     contains,
@@ -280,13 +280,13 @@ fn section<'a>(
 
 fn data_at<'a>(
     object: &object::File<'a>,
-    file: &File,
     address: u64,
     length: usize,
     embedded: &[Range<usize>],
+    mut spend: impl FnMut(usize) -> Option<()>,
 ) -> Result<Option<&'a [u8]>, &'static str> {
     for segment in object.segments() {
-        file.budget.spend_aot(32).ok_or(SPENT)?;
+        spend(32).ok_or(SPENT)?;
         let Some(at) = address.checked_sub(segment.address()) else {
             continue;
         };
@@ -344,7 +344,12 @@ pub(super) fn read(
             file.path,
             "has .NET Native AOT code, whose application calls are not read",
         );
-        if let Err(why) = read_dotnet(dotnet, into, file, object, names, &mut linked) {
+        let result = if object.format() == BinaryFormat::Pe {
+            read_frozen_cng(dotnet, into, file, object, names)
+        } else {
+            shims(into, file, names, &dotnet.loaded, &mut linked)
+        };
+        if let Err(why) = result {
             into.missed(file.path, why);
         }
     }
@@ -364,7 +369,7 @@ pub(super) fn read(
         (Evidence::LibraryName, candidates),
     ] {
         for (algorithm, symbol) in findings {
-            into.found_aot(
+            into.found_native_extra(
                 algorithm,
                 Occurrence {
                     evidence,
@@ -374,44 +379,55 @@ pub(super) fn read(
                     caller: None,
                     source: None,
                 },
+                NativeExtra::Aot,
             );
         }
     }
     Ok(())
 }
 
-fn read_dotnet(
+fn read_frozen_cng(
     dotnet: Dotnet,
     into: &mut Cryptography,
     file: &File,
     object: &object::File,
     names: &Names,
-    found: &mut BTreeSet<(Algorithm, String)>,
 ) -> Result<(), &'static str> {
-    if object.format() == BinaryFormat::Elf {
-        return shims(into, file, names, &dotnet.loaded, found);
-    }
-    if !names.bcrypt_open {
+    if names.cng.is_empty() {
         return Ok(());
     }
-    let mut bytes = None;
-    if let Some(region) = dotnet.frozen.filter(|_| !dotnet.is_unsure) {
-        if let Ok(size) = usize::try_from(region.end - region.start) {
-            bytes = data_at(object, file, region.start, size, &dotnet.embedded)?;
+    const UNREAD: &str = "has a Native AOT frozen object region that is not available in the file";
+    let work = Budget::of(file.bytes.len().saturating_mul(4).saturating_add(1));
+    let region = dotnet.frozen.filter(|_| !dotnet.is_unsure).ok_or(UNREAD)?;
+    let size = usize::try_from(region.end - region.start).map_err(|_| UNREAD)?;
+    let bytes = data_at(object, region.start, size, &dotnet.embedded, |count| {
+        work.spend(count)
+    })?
+    .ok_or(UNREAD)?;
+    let names = cng_candidates(&work, bytes)?;
+    if !names.is_empty() {
+        into.note(
+            file.path,
+            "has Native AOT CNG names without a known provider argument",
+        );
+    }
+    for name in names {
+        for (algorithm, _) in windows(name) {
+            into.found_native_extra(
+                algorithm,
+                Occurrence {
+                    evidence: Evidence::LibraryName,
+                    location: file.path.to_owned(),
+                    line: None,
+                    symbol: name.to_owned(),
+                    caller: None,
+                    source: None,
+                },
+                NativeExtra::Cng,
+            );
         }
     }
-    match bytes {
-        Some(bytes) => {
-            if !cng_candidates(file, bytes)?.is_empty() {
-                into.note(
-                    file.path,
-                    "has Native AOT CNG names without a known provider argument",
-                );
-            }
-            Ok(())
-        }
-        None => Err("has a Native AOT frozen object region that is not available in the file"),
-    }
+    Ok(())
 }
 
 fn shims(
@@ -851,11 +867,11 @@ fn runtime_exports_with_an_unknown_algorithm_are_reported() {
     }
 }
 
-fn cng_candidates(file: &File, bytes: &[u8]) -> Result<BTreeSet<&'static str>, &'static str> {
-    file.budget.spend_aot(bytes.len()).ok_or(SPENT)?;
+fn cng_candidates(budget: &Budget, bytes: &[u8]) -> Result<BTreeSet<&'static str>, &'static str> {
+    budget.spend(bytes.len()).ok_or(SPENT)?;
     let mut names = BTreeSet::new();
     for hit in CNG.find_iter(bytes) {
-        file.budget.spend_aot(16).ok_or(SPENT)?;
+        budget.spend(16).ok_or(SPENT)?;
         names.insert(WINDOWS_NAMES[hit.pattern().as_usize()].0);
     }
     Ok(names)
@@ -957,12 +973,7 @@ fn frozen_cng_names_include_the_windows_aliases() {
             .into_iter()
             .chain(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes))
             .collect();
-        let file = File {
-            path: "app",
-            bytes: &bytes,
-            budget: &crate::Budget::of(1024),
-        };
-        let candidates = cng_candidates(&file, &bytes).unwrap();
+        let candidates = cng_candidates(&Budget::of(1024), &bytes).unwrap();
         assert_eq!(candidates, BTreeSet::from([name]));
         let expected = windows(name).first().unwrap().0;
         assert!(
@@ -1092,13 +1103,14 @@ impl Sbom {
         let data = match (section, self.start, self.length) {
             (Some(bytes), _, _) => Some(bytes),
             (None, Some(start), Some(length)) => {
-                let size = data_at(object, file, length, 8, embedded)?
+                let spend = |count| file.budget.spend_aot(count);
+                let size = data_at(object, length, 8, embedded, spend)?
                     .and_then(|bytes| bytes.first_chunk().copied())
                     .map(u64::from_le_bytes)
                     .and_then(|size| usize::try_from(size).ok())
                     .filter(|size| *size <= MAX_COMPRESSED)
                     .ok_or(UNREAD)?;
-                data_at(object, file, start, size, embedded)?
+                data_at(object, start, size, embedded, spend)?
             }
             _ => None,
         };

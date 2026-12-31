@@ -3,6 +3,7 @@
 //! another that isn't in the file.
 
 use super::super::algorithms::{names_secret, test_name, GeneratorPart};
+use super::super::linux_kernel::source_code::LineEnds;
 use super::tokens::{is_before_value, unescaped, Dialect, Kind, Token};
 use crate::{mark, turned, Budget};
 use std::{
@@ -406,10 +407,7 @@ impl<'a> Program<'a> {
         let before = self.tokens[index as usize - 1].end as usize;
         let between = &self.bytes[before..next.start as usize];
         self.budget.spend(between.len()).is_none()
-            || between.iter().any(|byte| matches!(byte, b'\n' | b'\r'))
-            || between
-                .windows(3)
-                .any(|c| matches!(c, [0xe2, 0x80, 0xa8 | 0xa9]))
+            || LineEnds::JavaScript.offset(between) < between.len()
     }
 
     pub fn pair(&self, index: u32) -> u32 {

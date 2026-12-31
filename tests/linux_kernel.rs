@@ -74,6 +74,52 @@ fn ordinary_socket_sources_are_covered() {
 }
 
 #[test]
+fn ordinary_source_with_unicode_spacing_is_covered() {
+    for (path, source) in [
+        (
+            "example.cs",
+            "class Example\u{a0}{ // note\u{85} string Name = \"socket\"; }\u{2028}\u{3000}\u{2029}",
+        ),
+        (
+            "example.js",
+            "// note\u{85} continued\u{2028} const name = 'socket';\u{2029}",
+        ),
+        (
+            "example.ts",
+            "// note\u{2029} const name: string = 'socket';\u{2028}",
+        ),
+    ] {
+        let answer = scan(path, source);
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{path}: {answer}");
+        assert_eq!(answer["findings"]["cryptography"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn source_finds_a_hash_after_a_unicode_line_end() {
+    for (path, source) in [
+        (
+            "example.cs",
+            "using\u{a0}System.Security.Cryptography;\nclass Example { object Hash() { // comment\u{85} return SHA256.Create(); } }",
+        ),
+        (
+            "example.js",
+            "const crypto = require('node:crypto'); // comment\u{2028} crypto.createHash('sha256');",
+        ),
+        (
+            "example.ts",
+            "import * as crypto from 'node:crypto'; // comment\u{2029} crypto.createHash('sha256');",
+        ),
+    ] {
+        let answer = scan(path, source);
+        assert_eq!(answer["detectors"][0]["state"], "covered", "{path}: {answer}");
+        let findings = answer["findings"]["cryptography"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{path}: {answer}");
+        assert_eq!(findings[0]["name"], "SHA-256", "{path}: {answer}");
+    }
+}
+
+#[test]
 fn linux_kernel_control_arguments() {
     let checksum = scan(
         "checksum.py",
@@ -139,6 +185,32 @@ fn a_large_script_that_names_a_socket_is_still_read() {
         answer["findings"]["cryptography"][0]["name"], "MD5",
         "{answer}"
     );
+}
+
+#[test]
+fn dotnet_socket_sources() {
+    for (path, source) in [
+        (
+            "Kernel.vb",
+            include_str!("corpus/src/linux-kernel/Kernel.vb"),
+        ),
+        (
+            "Kernel.cs",
+            include_str!("corpus/src/linux-kernel/Kernel.cs"),
+        ),
+        (
+            "Kernel.razor",
+            include_str!("corpus/src/linux-kernel/Kernel.razor"),
+        ),
+    ] {
+        let answer = scan(path, source);
+        assert!(
+            answer["detectors"][0]["parts"]
+                .to_string()
+                .contains("asks the kernel"),
+            "{path}: {answer}"
+        );
+    }
 }
 
 #[test]

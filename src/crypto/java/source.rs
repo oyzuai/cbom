@@ -3687,6 +3687,14 @@ impl<'a> Follower<'a> {
         let mut does = libraries::by_call(path, called).unwrap_or_default();
         does.extend(by_class(path).map(|(algorithm, _)| algorithm));
         let place = self.seen(program, &libraries::symbol(path, called), spot);
+        if super::OTHERS.iter().any(|(owner, method, _, symbol)| {
+            (*owner, *method) == (path, called) && super::sets_protocols(symbol)
+        }) {
+            into.missed(
+                &place.location,
+                "hands on a TLS protocol setter whose arguments could not be read",
+            );
+        }
         for algorithm in does {
             into.found(algorithm, None, place.clone());
         }
@@ -4076,6 +4084,17 @@ impl<'a> Follower<'a> {
                 if let Some(symbol) = plain_tls(path, member) {
                     let place = self.seen(program, symbol, spot);
                     into.found(tls(), None, place);
+                    return;
+                }
+                if (path, member) == (super::SSL_PARAMETERS, "<init>") {
+                    if let [_, protocols] = arguments {
+                        let asked = Asked {
+                            on: "SSLContext",
+                            argument: 1,
+                            symbol: super::SSL_PARAMETERS_PROTOCOLS,
+                        };
+                        self.ask(into, &asked, (file, call), *protocols, spot);
+                    }
                     return;
                 }
                 if let Some(asked) = asks(path, member, TAKES, 1) {
@@ -4809,6 +4828,27 @@ impl<'a> Follower<'a> {
         value: Id,
         spot: Spot,
     ) {
+        if super::sets_protocols(asked.symbol) {
+            let at = self.seen(&into.java.program, asked.symbol, spot);
+            let unit = self.unit(file);
+            if let Node::List(items) = unit.node(value) {
+                if self.budget.spend(unit.list(items).len()).is_some() {
+                    let versions = unit
+                        .list(items)
+                        .iter()
+                        .map(|item| {
+                            match self.constant(&into.java.program, (file, *item), MAX_CONSTANTS) {
+                                Some(Constant::Text(text)) => super::version(&text),
+                                _ => None,
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    super::protocol_list(into, &at, versions);
+                    return;
+                }
+            }
+            super::protocol_list(into, &at, [None]);
+        }
         let from = self.from(into, value, spot);
         if asked.on != UNTOLD {
             let parameters = self.parameters(&into.java.program, file, call);

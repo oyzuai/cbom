@@ -13,7 +13,7 @@ fn scan_json_bounds_escaped_paths_and_preserves_unread_reasons() {
     fs::write(root.join("bad\u{202e}.jar"), b"PK\x03\x04").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_oyzu-cbom"))
         .args(["scan", "--format", "json"])
-        .arg(root)
+        .arg(&root)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -24,6 +24,7 @@ fn scan_json_bounds_escaped_paths_and_preserves_unread_reasons() {
     let rows = value["records"].as_array().unwrap();
     assert!(rows.iter().any(|r| r["shortened"] == true));
     assert!(rows.iter().any(|r| r["unread"].is_string()));
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -57,6 +58,7 @@ fn validate_cyclonedx_bounds_work_and_diagnostics() {
     assert!(run().contains("error limit"));
     std::fs::write(&path, format!("{}0{}", "[".repeat(60), "]".repeat(60))).unwrap();
     assert!(run().contains("depth limit"));
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -1129,6 +1131,227 @@ fn plain_files_keep_assignments_and_only_report_unread_cryptography() {
         &[reason("block.conf", 2)],
     );
     setting_result("block.conf", "a {\n port = 1;\n}\n", &[], &[]);
+}
+
+#[test]
+fn newer_signature_names_need_full_names_or_signature_context() {
+    for hash in ["SHA2", "SHAKE"] {
+        for strength in [128, 192, 256] {
+            for shape in ['s', 'f'] {
+                let canonical = format!("SLH-DSA-{hash}-{strength}{shape}");
+                let alias = canonical.replace('-', "_").to_ascii_lowercase();
+                setting_result(
+                    "signing.yaml",
+                    &format!("choice: {alias}\n"),
+                    &[&canonical],
+                    &[],
+                );
+                setting_result(
+                    "signing.json",
+                    &json!({"signature": canonical}).to_string(),
+                    &[&canonical],
+                    &[],
+                );
+                setting_result(
+                    "signing.properties",
+                    &format!("signature.algorithm={canonical}\n"),
+                    &[&canonical],
+                    &[],
+                );
+            }
+        }
+    }
+    for (name, finding) in [
+        ("id-slh-dsa-sha2-128f", "SLH-DSA-SHA2-128f"),
+        (
+            "id-hash-slh-dsa-sha2-128s-with-sha256",
+            "HashSLH-DSA-SHA2-128s",
+        ),
+        ("SPHINCS+", "SPHINCS+"),
+        ("sphincsplus", "SPHINCS+"),
+        ("sphincs-sha2-128f-simple", "SPHINCS+-SHA2-128f-simple"),
+        ("SPHINCS+_SHAKE_256s_robust", "SPHINCS+-SHAKE-256s-robust"),
+        (
+            "sphincsplus-haraka-192f-robust",
+            "SPHINCS+-Haraka-192f-robust",
+        ),
+        ("XMSS-SHA2_10_256", "XMSS-SHA2_10_256"),
+        ("xmssmt-shake_60/12_512", "XMSSMT-SHAKE_60/12_512"),
+        ("xmssmt-shake256_40/8_192", "XMSSMT-SHAKE256_40/8_192"),
+        ("LMS_SHA256_M32_H10", "LMS-SHA256_M32_H10"),
+        ("lms-shake-m24-h25", "LMS-SHAKE_M24_H25"),
+        ("Falcon-512", "Falcon-512"),
+        ("falcon-padded-1024", "Falcon-padded-1024"),
+        ("fn_dsa", "FN-DSA"),
+    ] {
+        setting_result(
+            "signing.json",
+            &json!({"choice": name}).to_string(),
+            &[finding],
+            &[],
+        );
+    }
+    setting_result(
+        "providers.yaml",
+        "slh_dsa:\n  parameter_set: SHAKE_128S\nsphincsplus:\n  variant: sha2-192f\n",
+        &["SLH-DSA-SHAKE-128s", "SPHINCS+-SHA2-192f-simple"],
+        &[],
+    );
+    for name in ["LMS", "HSS", "Falcon"] {
+        setting_result(
+            "ordinary.properties",
+            &format!("service={name}\nalgorithm={name}\n"),
+            &[],
+            &[],
+        );
+        setting_result(
+            "signing.yaml",
+            &format!("signature: {name}\n"),
+            &[name],
+            &[],
+        );
+        setting_result(
+            "signing.json",
+            &json!({"key_algorithm": name}).to_string(),
+            &[name],
+            &[],
+        );
+    }
+    let clean = "learning_management_system: LMS\nhome_subscriber_server: HSS\npython_web_framework: Falcon\n# signature: Falcon-512\n";
+    setting_result("ordinary.yaml", clean, &[], &[]);
+    // Other things have these names too: a language model, a shared database, a label.
+    let names = "model: falcon-7b\nrocket: Falcon-9\ndatabase: lms_shared\nshard: lms-shard-1\n";
+    setting_result("names.yaml", names, &[], &[]);
+    let labels = "matchExpressions:\n  - key: lms\n  - key: falcon\n  - key: hss\n";
+    setting_result("labels.yaml", labels, &[], &[]);
+    for value in [
+        "SLH-DSA-SHA2-128x",
+        "SPHINCS",
+        "sPhInCs",
+        "SPHINCS+-SHAKE-128s-unknown",
+        "XMSS-unknown",
+        "LMS_SHA256_M32_H8",
+        "HSS-unknown",
+        "Falcon-768",
+        "FN-DSA-unknown",
+    ] {
+        for (file, text) in [
+            ("unknown.yaml", format!("signature: {value}\n")),
+            ("unknown.json", json!({"signature": value}).to_string()),
+            (
+                "unknown.properties",
+                format!("signature.algorithm={value}\n"),
+            ),
+        ] {
+            let answer = scan(file, text.as_bytes(), Limits::default());
+            assert!(
+                unread(&answer).contains("not known"),
+                "{file} {value}: {answer}"
+            );
+            assert!(!unread(&answer).contains(value), "{file}: {answer}");
+            assert!(
+                answer["findings"]["cryptography"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "{file}: {answer}"
+            );
+        }
+    }
+    let long = format!("signature: SLH-DSA-{}\n", "SHA2_".repeat(12_000));
+    let answer = scan("long.yaml", long.as_bytes(), Limits::default());
+    assert!(unread(&answer).contains("more settings than are read"));
+}
+
+#[test]
+fn android_text_pins_report_the_tls_public_key_digest() {
+    let name = "res/xml/network_security_config.xml";
+    let pin = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let before = "<network-security-config><domain-config><domain>example.test</domain><pin-set>";
+    let after = "</pin-set></domain-config></network-security-config>";
+    let text = format!("{before}<pin digest='SHA&#45;256'>{pin}</pin>{after}");
+    let answer = setting_result(name, &text, &["SHA-256", "TLS"], &[]);
+    assert!(!answer.to_string().contains(pin));
+    for attribute in ["digest='SHA-512'", "digest='&unknown;'", ""] {
+        let text = format!("{before}<pin {attribute}>{pin}</pin>{after}");
+        let answer = scan(name, text.as_bytes(), Limits::default());
+        assert_ne!(state(&answer), "covered", "{answer}");
+        assert!(!answer.to_string().contains(pin));
+    }
+    let clean = format!("<network-security-config><base-config cleartextTrafficPermitted='true'><trust-anchors><certificates src='system'/></trust-anchors></base-config><!-- <pin digest='SHA-256'>{pin}</pin> --></network-security-config>");
+    setting_result(name, &clean, &[], &[]);
+    let broken = format!("{before}<pin digest='SHA-256'>{pin}</pin>");
+    assert!(
+        unread(&scan(name, broken.as_bytes(), Limits::default())).contains("not written correctly")
+    );
+    let nested = format!(
+        "<network-security-config>{}</network-security-config>",
+        "<domain-config>".repeat(25_000)
+    );
+    assert!(unread(&scan(name, nested.as_bytes(), Limits::default()))
+        .contains("more settings than are read"));
+}
+
+#[test]
+fn signature_lists_keep_newer_and_classical_names() {
+    for (key, value, expected) in [
+        (
+            "sigalgs",
+            "Falcon-1024:rsa_pkcs1_sha1:ed25519",
+            &["Falcon-1024", "RSASSA-PKCS1", "SHA-1", "Ed25519"][..],
+        ),
+        (
+            "signature_algorithms",
+            "HSS,md5WithRSA,sha1WithRSA",
+            &["HSS", "MD5", "RSASSA-PKCS1", "SHA-1"][..],
+        ),
+        (
+            "signature_schemes",
+            "XMSS ed25519 rsa_pkcs1_sha1",
+            &["XMSS", "Ed25519", "RSASSA-PKCS1", "SHA-1"][..],
+        ),
+        (
+            "signature",
+            "LMS:md5WithRSA",
+            &["LMS", "RSASSA-PKCS1", "MD5"][..],
+        ),
+        ("choice", "XMSS,ed25519", &["XMSS", "Ed25519"][..]),
+    ] {
+        setting_result(
+            "choices.yaml",
+            &format!("{key}: '{value}'\n"),
+            expected,
+            &[],
+        );
+    }
+}
+
+#[test]
+fn android_pin_policy_reports_trust_and_the_recorded_date() {
+    let file = "network_security_config.xml";
+    for (attributes, reason) in [
+        (
+            "src='system' overridePins='true'",
+            "can override public-key pins",
+        ),
+        (
+            "src='user' overridePins='false'",
+            "trusts user certificates",
+        ),
+    ] {
+        let text = format!("<network-security-config><base-config><trust-anchors><certificates {attributes}/></trust-anchors></base-config></network-security-config>");
+        let answer = scan(file, text.as_bytes(), Limits::default());
+        assert!(unread(&answer).contains(reason), "{answer}");
+    }
+    for date in ["1999-12-31", "2099-12-31"] {
+        let text = format!("<network-security-config><domain-config><domain>example.test</domain><pin-set expiration='{date}'><pin digest='sHa-256'>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin></pin-set></domain-config></network-security-config>");
+        let answer = setting_result(file, &text, &["SHA-256", "TLS"], &[]);
+        assert!(
+            answer
+                .to_string()
+                .contains(&format!("pin-set expiration is {date}")),
+            "{answer}"
+        );
+    }
 }
 
 #[test]
@@ -3134,8 +3357,8 @@ fn a_private_key_leaves_other_rows_to_other_readers() {
 #[test]
 fn bind_reads_tsig_key_algorithms_by_number() {
     for (number, algorithm) in [
-        (157, "HMAC-MD5"),
         (161, "HMAC-SHA-1"),
+        (157, "HMAC-MD5"),
         (162, "HMAC-SHA-224"),
         (163, "HMAC-SHA-256"),
         (164, "HMAC-SHA-384"),
@@ -3151,6 +3374,19 @@ fn bind_reads_tsig_key_algorithms_by_number() {
         );
         assert!(
             answer["findings"].to_string().contains("secret-key"),
+            "{answer}"
+        );
+        assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
+
+        let text = format!("example. IN KEY 512 3 {number} dGVzdA==\n");
+        let answer = scan("Kexample.key", text.as_bytes(), Limits::default());
+        assert_eq!(
+            state(&answer),
+            "covered",
+            "KEY algorithm {number}: {answer}"
+        );
+        assert!(
+            answer["findings"].to_string().contains(algorithm),
             "{answer}"
         );
         assert!(!answer.to_string().contains("dGVzdA=="), "{answer}");
@@ -12812,7 +13048,18 @@ fn distinct_native_names_that_share_their_bytes_are_bounded() {
     let mut program = library(62, &parts);
     // Enough work is allowed to read all the names.
     program.resize(6 << 20, 0);
-    is_reported("tool", &program, "has more names than can be kept");
+    let reason = "has more names than can be kept";
+    is_reported("tool", &program, reason);
+
+    // The CLI runs under the usual memory limit. A readable sibling must
+    // leave a partial report that still names the program it could not read.
+    let archive = zip(&[("tool", &program), ("later.sh", b"sha256sum file\n")]);
+    let said = is_cheap("tools.zip", &archive);
+    assert!(said.contains("read in part"), "{said}");
+    assert!(
+        said.contains(&format!("tools.zip!/tool: {reason}")),
+        "{said}"
+    );
 }
 
 /// Names that end late, or are not text, or don't end.
@@ -13266,20 +13513,7 @@ fn packed_lists_at_full_size() {
 fn packed_lists(full: bool) {
     let count = |small, large| if full { large } else { small };
     let markers = count(1 << 14, 1 << 20);
-    // Many files in the same place, and one name for all of them.
-    let zeros = vec![b' '; count(64 << 10, 4 << 20)];
-    let entries = |count: usize, about: &str| {
-        let entries = (0..count).map(|at| format!(r#""{at}.txt":{about}"#));
-        entries.collect::<Vec<_>>().join(",")
-    };
-    let same = entries(
-        count(10_000, 100_000),
-        &format!(r#"{{"size":{},"offset":"0"}}"#, zeros.len()),
-    );
-    let long = "a".repeat(count(64 << 10, 8 << 20));
-    let deep = format!("{}{}", "{\"files\":{\"a\":".repeat(markers), "{");
-    let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
-    let files = vec![file; count(20_000, 200_000)].join(",");
+    let size = count(64 << 10, 4 << 20);
     let name = format!("/$bunfs/root/{}.js", "a".repeat(4000));
     let mut shared = bun(&[(&name, b"", 0)]);
     // A list whose files all have the first one's name.
@@ -13296,11 +13530,11 @@ fn packed_lists(full: bool) {
         shared.extend(u32::try_from(number).unwrap().to_le_bytes());
     }
     shared.extend(b"\n---- Bun! ----\n");
-    let names = node(0, b"", "a", b"a()", b"");
+    drop(data);
     let code = if full {
         "a();".repeat(markers)
     } else {
-        format!("a();{}", " ".repeat(zeros.len() - 4))
+        format!("a();{}", " ".repeat(size - 4))
     };
     let same_code = format!(r#"{{"File":{{"n":"a.js","o":[0,{}]}}}}"#, code.len());
     // Bytes that need to be turned into text first, again and again.
@@ -13326,57 +13560,90 @@ fn packed_lists(full: bool) {
     }
     let answer = scan("app", &shared, Limits::default());
     assert!(unread(&answer).contains("same bytes"), "{answer}");
+    // Build one program at a time. The full-size lists used to stay in
+    // memory together until the first run, along with their input strings.
+    let check = |program: Vec<u8>| {
+        is_cheap("app", &program);
+    };
+    check(shared);
     // Values that are small as text and large once they are read.
-    let small = vec![r#"{"":0}"#; count(250_000, 2_000_000)].join(",");
-    let empty = [&0_u64.to_le_bytes()[..], &1_u64.to_le_bytes(), b"a"].concat();
-    let empty = [&empty[8..], &empty[..8]].concat();
+    let mut small = r#"{"":0},"#.repeat(count(250_000, 2_000_000));
+    small.pop();
+    check(asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""));
+    check(deno(&NO_MODULES, &format!("[{small}]"), b""));
+    drop(small);
+    check(deno(
+        &NO_MODULES,
+        &format!(
+            "[{}]",
+            vec![same_code.as_str(); count(10_000, 100_000)].join(",")
+        ),
+        code.as_bytes(),
+    ));
+    let long = "a".repeat(count(64 << 10, 8 << 20));
+    check(bun(&[(&format!("/$bunfs/{long}"), b"", 0)]));
+    let empty = [&1_u64.to_le_bytes()[..], b"a", &0_u64.to_le_bytes()].concat();
     let copies = count(375_000, 3_000_000);
-    let many = [&(copies as u64).to_le_bytes()[..], &empty.repeat(copies)].concat();
-    for program in [
-        asar(&format!(r#"{{"files":{{}},"x":[{small}]}}"#), b""),
-        deno(&NO_MODULES, &format!("[{small}]"), b""),
-        deno(
-            &NO_MODULES,
-            &format!(
-                "[{}]",
-                vec![same_code.as_str(); count(10_000, 100_000)].join(",")
-            ),
-            code.as_bytes(),
+    let mut many = Vec::with_capacity(8 + empty.len() * copies);
+    many.extend((copies as u64).to_le_bytes());
+    for _ in 0..copies {
+        many.extend_from_slice(&empty);
+    }
+    check(node(8, b"", "a.js", b"a()", &many));
+    drop(many);
+    // Write directly into the list instead of allocating a string per entry.
+    let entries = |count: usize, about: &str| {
+        use std::fmt::Write;
+        let mut text = String::new();
+        for at in 0..count {
+            write!(text, r#""{at}.txt":{about},"#).unwrap();
+        }
+        text.pop();
+        text
+    };
+    let same = entries(
+        count(10_000, 100_000),
+        &format!(r#"{{"size":{size},"offset":"0"}}"#),
+    );
+    check(asar(
+        &format!(r#"{{"files":{{{same}}}}}"#),
+        &vec![b' '; size],
+    ));
+    check(asar(
+        &format!(
+            r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
+            entries(count(20_000, 200_000), "{}")
         ),
-        bun(&[(&format!("/$bunfs/{long}"), b"", 0)]),
-        node(8, b"", "a.js", b"a()", &many),
-        asar(&format!(r#"{{"files":{{{same}}}}}"#), &zeros),
-        asar(
-            &format!(
-                r#"{{"files":{{"{long}":{{"files":{{{}}}}}}}}}"#,
-                entries(count(20_000, 200_000), "{}")
-            ),
-            b"",
+        b"",
+    ));
+    check(asar(
+        &format!("{}{}", "{\"files\":{\"a\":".repeat(markers), "{"),
+        b"",
+    ));
+    check(asar(
+        &format!(
+            r#"{{"files":{{{}}}}}"#,
+            entries(count(200_000, 1_500_000), "{}")
         ),
-        asar(&deep, b""),
-        asar(
-            &format!(
-                r#"{{"files":{{{}}}}}"#,
-                entries(count(200_000, 1_500_000), "{}")
-            ),
-            b"",
-        ),
-        deno(
-            &NO_MODULES,
-            &format!(r#"[{{"Dir":{{"n":"{long}","e":[{files}]}}}}]"#),
-            b"",
-        ),
-        shared,
-        [&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(markers)].concat(),
+        b"",
+    ));
+    let file = r#"{"File":{"n":"a.js","o":[0,0]}}"#;
+    let files = vec![file; count(20_000, 200_000)].join(",");
+    check(deno(
+        &NO_MODULES,
+        &format!(r#"[{{"Dir":{{"n":"{long}","e":[{files}]}}}}]"#),
+        b"",
+    ));
+    check([&b"\x7fELF"[..], &b"\n---- Bun! ----\n".repeat(markers)].concat());
+    check(
         [
             &b"\x7fELF"[..],
             &b"d3n0l4nd\x02\0\0\0\0\0\0\0{}".repeat(markers),
         ]
         .concat(),
-        [&names[..], &names[55..].repeat(markers)].concat(),
-    ] {
-        is_cheap("app", &program);
-    }
+    );
+    let names = node(0, b"", "a", b"a()", b"");
+    check([&names[..], &names[55..].repeat(markers)].concat());
 }
 
 /// A part of a module or a component: what it is, its length and what is in it.
@@ -15280,6 +15547,32 @@ fn a_lookup_that_is_kept_in_a_register_can_ask_for_any_name() {
     assert!(told(include_bytes!("made/lookups-table-arm64.exe")));
     // `ask(&__imp_GetProcAddress)`, which calls it from there.
     assert!(told(include_bytes!("made/lookups-slot-amd64.exe")));
+}
+
+#[test]
+fn a_go_list_used_at_many_places_leaves_room_for_the_rest() {
+    let mut source =
+        String::from("package p\nimport (\"crypto/md5\"; \"crypto/tls\")\nvar s = []uint16{");
+    source +=
+        &"tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, "
+            .repeat(1_000);
+    source += "}\nfunc f(c *tls.Config) { md5.New(); ";
+    source += &"c.CipherSuites = s; ".repeat(10_000);
+    source += "}\n";
+    let mut detector = Cryptography::of_source([]);
+    let report = walk::bytes(
+        source.as_bytes(),
+        "a.go",
+        &mut [&mut detector],
+        Limits::default(),
+    );
+    let findings = report["findings"]["cryptography"].as_array().unwrap();
+    for name in ["MD5", "AES-GCM-128"] {
+        assert!(findings.iter().any(|item| item["name"] == name), "{name}");
+    }
+    let parts = report["detectors"][0]["parts"].to_string();
+    assert!(parts.contains("settings were not all read"), "{parts}");
+    assert!(!parts.contains("more uses"), "{parts}");
 }
 
 #[test]

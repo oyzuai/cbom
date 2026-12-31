@@ -107,13 +107,15 @@
     "reads": ["crypto/linux_kernel"],
     "names": ["program", "program.tar", "a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.js",
       "a.rb", "a.pl", "a.php", "a.lua", "a.sh", "a.sql"],
-    "source": ["a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.java", "a.kt", "a.cs"],
+    "source": ["a.c", "a.cpp", "a.rs", "a.go", "a.py", "a.java", "a.kt", "a.cs",
+      "a.vb", "a.vbs", "a.bas", "a.razor", "a.cshtml", "a.aspx"],
     "seeds": ["tests/corpus/built/linux-kernel-*.tar", "tests/corpus/src/linux-kernel/*.*",
       "tests/corpus/built/c-*.zst"],
     "starts": ["\u007fELF"],
     "words": ["AF_ALG", "sockaddr_alg", "salg_name", "sockaddr_alg_new", "SockaddrALG",
       "skcipher\u0000", "aead\u0000", "cbc(aes)", "authenc(hmac(sha256),cbc(aes))",
-      "rfc4106(gcm(aes))", "cbc-aes-aesni", "import socket", "golang.org/x/sys/unix"]
+      "rfc4106(gcm(aes))", "cbc-aes-aesni", "import socket", "golang.org/x/sys/unix",
+      "AddressFamily", "@functions", "#if"]
   },
   {
     "name": "library-metadata",
@@ -188,6 +190,26 @@
       "APK Sig Block 42", "\u001a\u0087\tq", "\u00f0Sh\u0005", "\u0003\u0000\b\u0000",
       "\u0002\u0000\f\u0000", "pro\u0000010\u0000", "oat\n", "vdex", "Ljavax/crypto/Cipher;",
       "Ljava/lang/String;", "getInstance"]
+  },
+  {
+    "name": "mobile",
+    "runs": 8000,
+    "reads": ["crypto/mobile"],
+    "names": [],
+    "source": ["a.dart", "a.swift", "src.tar"],
+    "seeds": ["tests/corpus/built/dart-source.tar.gz",
+      "tests/corpus/built/swift-source.tar.gz"],
+    "words": ["import 'package:crypto/crypto.dart' as c;", "export 'src/a.dart' show A;",
+      "md5.convert(", "part of ", "'''", "r\"", "${", "$a", "=> ", "..a()", "?..",
+      "typedef A = B;", "badCertificateCallback = ", "SecurityContext(", "import CryptoKit\n",
+      "import CommonCrypto\n", "Insecure.MD5.hash(data: ", "AES.GCM.seal(",
+      "SecKeyCreateRandomKey(", "extension A {", "typealias A = B\n", "func a(_ b: C) -> D {",
+      "\\(", "#\"", "\"\"\"\n", "/a(b)/", "#if DEBUG\n", "#endif\n", "{ [weak self] a, b in",
+      "guard let a = b else { return }\n", "switch a { case .b(let c): ", "`a`",
+      "func urlSession(_ s: A, didReceive c: B, completionHandler: @escaping ",
+      "(URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {",
+      "URLCredential(trust: t)", "SecTrustEvaluateWithError(t, &e)",
+      "completionHandler(.useCredential, ", "ustar\u0000"]
   },
   {
     "name": "dotnet",
@@ -294,8 +316,9 @@
     "names": ["nginx/nginx.conf", "httpd.conf", "haproxy.cfg", "sshd_config", "openssl.cnf",
       ".env", "a.yaml", "a.json", "a.tf", "a.bicep", "a.sh", "Dockerfile", "a.ps1", "a.bat",
       "a.reg", "SYSTEM", "SOFTWARE", "a.sql", "a.properties", "java.security", "server.xml", "standalone.xml",
+      "network_security_config.xml",
       "jetty.ini", "a.cli", "app.config", "applicationHost.config", "a.pp", "recipes/default.rb",
-      "a.conf.j2", "a.conf.erb", "a.conf", "a.cfg", "a.ini", "templates/a.yaml", ".htpasswd", "shadow", "my.cnf", "a.txt",
+      "a.conf.j2", "a.conf.erb", "a.conf", "a.cfg", "a.ini", "ipsec.conf", "templates/a.yaml", ".htpasswd", "shadow", "my.cnf", "a.txt",
       "envoy.yaml", "stunnel.conf", "postfix/main.cf", "Caddyfile", "jvm.options", "app.vmoptions",
       ".htaccess", "crypto-policies/java.config", "a.sigstore.json", "a.bundle", "a.sig", "etc/crypto-policies/config",
       "etc/crypto-policies/back-ends/gnutls.config", "etc/crypto-policies/back-ends/nss.config",
@@ -304,6 +327,7 @@
       "tests/corpus/built/*.cnf", "tests/corpus/built/*.cfg", "tests/corpus/built/*.sql",
       "tests/corpus/built/*.sh", "tests/corpus/built/*.json", "tests/corpus/built/*.config",
       "tests/corpus/built/Dockerfile", "tests/corpus/built/sshd_config",
+      "tests/corpus/built/network_security_config.xml", "tests/corpus/built/signature-settings.properties",
       "tests/corpus/built/*-settings.tar.gz", "tests/corpus/built/java-servers.tar.gz",
       "tests/corpus/built/ansible.tar.gz", "tests/corpus/built/azure.tar.gz",
       "tests/corpus/built/chart.tgz", "tests/corpus/built/machines.tar.gz",
@@ -316,7 +340,9 @@
       "<![CDATA[", "]]>", "&#x41;", "Windows Registry Editor Version 5.00", "CREATE ",
       "PASSWORD(", "pgp_sym_encrypt(", "jdk.tls.disabledAlgorithms=", "HIGH:!aNULL:!MD5",
       "-Djdk.tls.namedGroups=", "ssl-default-bind-curves ", "config = Groups:", "X25519MLKEM768", "ffdhe2048",
-      "ECDHE-RSA-AES128-GCM-SHA256", "sha2 0.11.3: MIT OR Apache-2.0\n", "&a", "*a", "$ANSIBLE_VAULT;1.1;AES256", "\u00ff\u00fe"]
+      "ECDHE-RSA-AES128-GCM-SHA256", "sha2 0.11.3: MIT OR Apache-2.0\n", "&a", "*a", "$ANSIBLE_VAULT;1.1;AES256", "\u00ff\u00fe",
+      "<network-security-config>", "<pin-set>", "<pin digest=", "SLH-DSA-SHAKE-128s", "LMS_SHA256_M32_H10",
+      "conn ", "leftrsasigkey=0s", "rightsigkey=dns:0x", "authby=rsasig"]
   },
   {
     "name": "toml",
@@ -395,7 +421,7 @@
       "a.der", "a.key", "id_rsa", "a.p12", "a.jks", "authorized_keys", "a.gpg", "a.asc", "pubring.kbx", "a.sig", "a.age", "unknown.bin",
       "a.pub", "a.ppk"],
     "source": ["code.c", "code.h", "code.cpp", "code.m", "code.mm", "code.sol", "code.zig", "main.go", "go.mod",
-      "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "A.scala", "build.sbt", "a.clj", "a.cljc", "deps.edn", "project.clj", "pom.xml", "A.cs", "A.csproj", "A.vb", "Hash.fs", "Hash.fsx", "src/a.rs"],
+      "go.sum", "A.java", "A.kt", "A.kts", "A.groovy", "build.gradle", "Jenkinsfile", "A.scala", "build.sbt", "a.clj", "a.cljc", "deps.edn", "project.clj", "pom.xml", "A.cs", "A.csproj", "A.vb", "Hash.fs", "Hash.fsx", "src/a.rs", "a.dart", "a.swift"],
     "seeds": ["tests/corpus/built/*"],
     "words": []
   }

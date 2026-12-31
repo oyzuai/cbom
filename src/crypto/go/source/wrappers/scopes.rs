@@ -75,7 +75,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         (mate != u32::MAX).then_some(mate as usize)
     }
 
-    fn next(&self, at: usize) -> usize {
+    pub(super) fn next(&self, at: usize) -> usize {
         self.mate(at).filter(|&mate| mate > at).unwrap_or(at) + 1
     }
 
@@ -112,7 +112,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         Some((from, to))
     }
 
-    fn line_break(&self, at: usize) -> bool {
+    pub(super) fn line_break(&self, at: usize) -> bool {
         if at == 0 || at >= self.source.tokens.len() {
             return true;
         }
@@ -162,7 +162,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         Some(at.min(end))
     }
 
-    fn left(&self, mut at: usize, work: &Work<'_>) -> Option<usize> {
+    pub(super) fn left(&self, mut at: usize, work: &Work<'_>) -> Option<usize> {
         while at > 0 && !self.line_break(at) {
             work.spend(1)?;
             let before = at - 1;
@@ -224,7 +224,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
     }
 
     /// The token after a type. Prefixes each lead to one element or result type.
-    fn type_end(&self, mut at: usize, work: &Work<'_>) -> Option<Option<usize>> {
+    pub(super) fn type_end(&self, mut at: usize, work: &Work<'_>) -> Option<Option<usize>> {
         let source = self.source;
         loop {
             work.spend(1)?;
@@ -308,8 +308,8 @@ impl<'s, 'a> Syntax<'s, 'a> {
                 .is_some_and(|import| import.path == "crypto")
     }
 
-    fn named(&self, parts: &[Span]) -> Vec<(usize, usize, bool)> {
-        let (mut named, mut hash) = (false, false);
+    fn named(&self, parts: &[Span]) -> Vec<(usize, usize, Option<Span>)> {
+        let (mut named, mut ty) = (false, None);
         parts
             .iter()
             .enumerate()
@@ -319,9 +319,9 @@ impl<'s, 'a> Syntax<'s, 'a> {
                 if to > from + 1 {
                     named = !matches!(name, "func" | "struct" | "interface" | "chan" | "map")
                         && !self.source.is(from + 1, b'.');
-                    hash = named && self.hash_type((from + 1, to));
+                    ty = named.then_some((from + 1, to));
                 }
-                named.then_some((from, index, hash))
+                named.then_some((from, index, ty))
             })
             .collect()
     }
@@ -355,7 +355,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
                         let start = head + 1;
                         receiver = (self.name(start).is_some()
                             && (self.name(start + 1).is_some() || self.source.is(start + 1, b'*')))
-                        .then_some(start);
+                        .then_some((start, end));
                         let ty = start + usize::from(receiver.is_some());
                         let bracket = ty + usize::from(self.source.is(ty, b'*')) + 1;
                         if self.source.is(bracket, b'[') {
@@ -405,6 +405,7 @@ impl<'s, 'a> Syntax<'s, 'a> {
         };
         Some(Some(Signature {
             body,
+            result: (result, body),
             declaration,
             receiver,
             type_params,
@@ -424,27 +425,33 @@ impl<'s, 'a> Syntax<'s, 'a> {
 
 pub(super) struct Signature {
     pub body: usize,
+    pub result: Span,
     pub declaration: Option<usize>,
-    receiver: Option<usize>,
+    receiver: Option<Span>,
     type_params: Vec<usize>,
     type_params_start: usize,
-    params: Vec<(usize, usize, bool)>,
-    results: Vec<(usize, usize, bool)>,
+    params: Vec<(usize, usize, Option<Span>)>,
+    results: Vec<(usize, usize, Option<Span>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
     Alias(Span),
+    PackageVar(Span),
     Parameter { function: usize, index: usize },
     Type,
+    NamedType,
     Open,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Local {
+    pub declaration: usize,
     start: usize,
     pub value: Value,
     pub hash: bool,
+    pub ty: Option<Span>,
+    pub initial: Option<Span>,
 }
 
 #[derive(Default)]
@@ -453,19 +460,46 @@ struct Block<'a> {
     end: usize,
     head: Option<usize>,
     switch_name: Option<usize>,
+    function: usize,
+    looped: bool,
     names: HashMap<&'a str, Vec<usize>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteOrder {
+    Unordered,
+    Earlier,
+    SameBlock,
+    Later,
+}
+
+struct Rebinding {
+    at: usize,
+    after: usize,
+    value: Option<Span>,
 }
 
 pub(super) struct Scopes<'a> {
     blocks: Vec<Block<'a>>,
     at: Vec<u32>,
     locals: Vec<Local>,
+    rebindings: HashMap<usize, Vec<Rebinding>>,
+    has_goto: bool,
+    pub(super) limited_writes: Option<usize>,
     declarations: HashSet<usize>,
     pub(super) functions: Vec<usize>,
 }
 
 impl<'a> Scopes<'a> {
     pub(super) fn read(syntax: &Syntax<'_, 'a>, work: &Work<'_>) -> Option<Self> {
+        Self::with_rebindings(syntax, work, false)
+    }
+
+    pub(super) fn for_settings(syntax: &Syntax<'_, 'a>, work: &Work<'_>) -> Option<Self> {
+        Self::with_rebindings(syntax, work, true)
+    }
+
+    fn with_rebindings(syntax: &Syntax<'_, 'a>, work: &Work<'_>, track: bool) -> Option<Self> {
         let source = syntax.source;
         let end = source.tokens.len();
         let mut scopes = Self {
@@ -475,6 +509,9 @@ impl<'a> Scopes<'a> {
             }],
             at: vec![0; end],
             locals: Vec::new(),
+            rebindings: HashMap::new(),
+            has_goto: false,
+            limited_writes: None,
             declarations: HashSet::new(),
             functions: Vec::new(),
         };
@@ -485,6 +522,7 @@ impl<'a> Scopes<'a> {
         let mut definition_equals = HashSet::new();
         for at in 0..end {
             work.spend(1)?;
+            scopes.has_goto |= track && syntax.name(at) == Some("goto");
             while stack.len() > 1 && at >= scopes.blocks[*stack.last()?].end {
                 stack.pop();
             }
@@ -504,8 +542,8 @@ impl<'a> Scopes<'a> {
                                 block,
                                 name,
                                 signature.type_params_start,
-                                Value::Type,
-                                false,
+                                Value::NamedType,
+                                None,
                             )?;
                         }
                     }
@@ -527,6 +565,7 @@ impl<'a> Scopes<'a> {
                             end = close + 1;
                         }
                         block = scopes.block(&mut stack, end, Some(body))?;
+                        scopes.blocks[block].looped |= syntax.name(at) == Some("for");
                     }
                 }
             }
@@ -545,8 +584,8 @@ impl<'a> Scopes<'a> {
                     let parent = block;
                     block = scopes.block(&mut stack, end, Some(colon))?;
                     if let Some(name_at) = scopes.blocks[parent].switch_name {
-                        let hash = syntax.hash_type((at + 1, colon));
-                        scopes.declare(syntax, block, name_at, colon + 1, Value::Open, hash)?;
+                        let ty = Some((at + 1, colon));
+                        scopes.declare(syntax, block, name_at, colon + 1, Value::Open, ty)?;
                     }
                 }
             }
@@ -555,17 +594,26 @@ impl<'a> Scopes<'a> {
                     block = scopes.block(&mut stack, close, None)?;
                     scopes.blocks[block].switch_name = switches.remove(&at);
                     if let Some(signature) = signatures.remove(&at) {
-                        for (name, index, hash) in signature.params {
+                        scopes.blocks[block].function = block;
+                        scopes.blocks[block].looped = false;
+                        for (name, index, ty) in signature.params {
                             let value = signature.declaration.map_or(Value::Open, |function| {
                                 Value::Parameter { function, index }
                             });
-                            scopes.declare(syntax, block, name, at + 1, value, hash)?;
+                            scopes.declare(syntax, block, name, at + 1, value, ty)?;
                         }
-                        for (name, _, hash) in signature.results {
-                            scopes.declare(syntax, block, name, at + 1, Value::Open, hash)?;
+                        for (name, _, ty) in signature.results {
+                            scopes.declare(syntax, block, name, at + 1, Value::Open, ty)?;
                         }
-                        if let Some(name) = signature.receiver {
-                            scopes.declare(syntax, block, name, at + 1, Value::Open, false)?;
+                        if let Some((name, end)) = signature.receiver {
+                            scopes.declare(
+                                syntax,
+                                block,
+                                name,
+                                at + 1,
+                                Value::Open,
+                                Some((name + 1, end)),
+                            )?;
                         }
                     }
                 }
@@ -602,10 +650,12 @@ impl<'a> Scopes<'a> {
                 && at > 0
             {
                 let previous = source.what(at - 1);
-                if matches!(previous, Some(What::Sign(b'=' | b'!'))) {
+                let short = previous == Some(What::Sign(b':'));
+                if matches!(previous, Some(What::Sign(b'=' | b'!')))
+                    || (!short && scopes.limited_writes.is_some())
+                {
                     continue;
                 }
-                let short = previous == Some(What::Sign(b':'));
                 let compound = matches!(
                     previous,
                     Some(What::Sign(
@@ -654,7 +704,18 @@ impl<'a> Scopes<'a> {
                             .name(name)
                             .and_then(|word| scopes.in_block(block, word, at))
                         {
-                            writes.push((name, Some(binding)));
+                            if scopes.limited_writes.is_some() {
+                                continue;
+                            }
+                            let value = (values.len() == parts.len()
+                                && syntax.name(at + 1) != Some("range"))
+                            .then(|| values[index]);
+                            let write = track.then_some(Rebinding {
+                                at: name,
+                                after: end,
+                                value,
+                            });
+                            writes.push((name, Some(binding), write));
                         } else {
                             let value = if values.len() == parts.len()
                                 && syntax.name(at + 1) != Some("range")
@@ -663,17 +724,47 @@ impl<'a> Scopes<'a> {
                             } else {
                                 Value::Open
                             };
-                            scopes.declare(syntax, block, name, end, value, false)?;
+                            scopes.declare(syntax, block, name, end, value, None)?;
                         }
                     }
                 } else {
-                    for part in parts {
-                        let (name, after) = syntax.bare(part, work)?;
+                    let assigned = if track && !compound {
+                        let after = syntax.statement(at + 1, scopes.end(block, at), work)?;
+                        let values = syntax.split((at + 1, after), work)?;
+                        (values.len() == parts.len()).then_some((after, values))
+                    } else {
+                        None
+                    };
+                    for (index, part) in parts.into_iter().enumerate() {
+                        let (name, mut after) = syntax.bare(part, work)?;
+                        let direct = after == name + 1;
+                        while after > name && source.is(after - 1, b']') {
+                            work.spend(1)?;
+                            let Some(open) = syntax.mate(after - 1).filter(|&open| open >= name)
+                            else {
+                                break;
+                            };
+                            after = open;
+                        }
                         if after == name + 1 && syntax.name(name).is_some() {
-                            writes.push((name, None));
+                            let write = (track && direct).then(|| {
+                                let (after, value) =
+                                    assigned.as_ref().map_or((at + 1, None), |(after, values)| {
+                                        (*after, Some(values[index]))
+                                    });
+                                Rebinding {
+                                    at: name,
+                                    after,
+                                    value,
+                                }
+                            });
+                            writes.push((name, None, write));
                         }
                     }
                 }
+            }
+            if scopes.limited_writes.is_some() {
+                continue;
             }
             if source.is(at, b'&') && !source.is(at + 1, b'&') {
                 let from = at + 1;
@@ -684,7 +775,12 @@ impl<'a> Scopes<'a> {
                 };
                 let (name, after) = syntax.bare((from, to), work)?;
                 if after == name + 1 && syntax.name(name).is_some() {
-                    writes.push((name, None));
+                    let write = track.then_some(Rebinding {
+                        at: name,
+                        after,
+                        value: None,
+                    });
+                    writes.push((name, None, write));
                 }
             }
             if let Some(What::Sign(sign @ (b'+' | b'-'))) = source.what(at) {
@@ -693,22 +789,45 @@ impl<'a> Scopes<'a> {
                     && syntax.name(at - 1).is_some()
                     && (at < 2 || !source.is(at - 2, b'.'))
                 {
-                    writes.push((at - 1, None));
+                    let write = track.then_some(Rebinding {
+                        at: at - 1,
+                        after: at + 2,
+                        value: None,
+                    });
+                    writes.push((at - 1, None, write));
                 }
             }
             if writes.len() > MAX_ENTRIES {
-                return None;
+                if !track {
+                    return None;
+                }
+                scopes.limited_writes.get_or_insert(at);
+                writes.clear();
             }
         }
-        for (at, binding) in writes {
+        if scopes.limited_writes.is_some() {
+            return Some(scopes);
+        }
+        for (at, binding, write) in writes {
             work.spend(1)?;
             let binding = match (binding, syntax.name(at)) {
                 (None, Some(name)) => scopes.find(at, name, work)?,
                 _ => binding,
             };
             if let Some(id) = binding {
-                scopes.locals[id].value = Value::Open;
+                let local = &mut scopes.locals[id];
+                local.value = Value::Open;
+                if let Some(write) = write {
+                    scopes
+                        .rebindings
+                        .entry(local.declaration)
+                        .or_default()
+                        .push(write);
+                }
             }
+        }
+        for writes in scopes.rebindings.values_mut() {
+            writes.sort_unstable_by_key(|write| (write.after, write.at));
         }
         Some(scopes)
     }
@@ -718,10 +837,13 @@ impl<'a> Scopes<'a> {
         if id == MAX_ENTRIES {
             return None;
         }
+        let parent = *stack.last()?;
         self.blocks.push(Block {
-            parent: *stack.last()?,
+            parent,
             end,
             head,
+            function: self.blocks[parent].function,
+            looped: self.blocks[parent].looped,
             ..Block::default()
         });
         stack.push(id);
@@ -743,7 +865,7 @@ impl<'a> Scopes<'a> {
         at: usize,
         start: usize,
         value: Value,
-        hash: bool,
+        ty: Option<Span>,
     ) -> Option<()> {
         let Some(name) = syntax.name(at).filter(|&name| name != "_") else {
             return Some(());
@@ -758,7 +880,19 @@ impl<'a> Scopes<'a> {
             .or_default()
             .push(self.locals.len());
         let start = if block == 0 { 0 } else { start };
-        self.locals.push(Local { start, value, hash });
+        let initial = match value {
+            Value::Alias(span) | Value::PackageVar(span) => Some(span),
+            _ => None,
+        };
+        self.locals.push(Local {
+            declaration: at,
+            start,
+            value,
+            hash: !matches!(value, Value::Type | Value::NamedType)
+                && ty.is_some_and(|span| syntax.hash_type(span)),
+            ty,
+            initial,
+        });
         Some(())
     }
 
@@ -778,9 +912,16 @@ impl<'a> Scopes<'a> {
             let value = if syntax.factory_type((value_at, last)) {
                 Value::Type
             } else {
-                Value::Open
+                Value::NamedType
             };
-            return self.declare(syntax, block, first, first + 1, value, false);
+            return self.declare(
+                syntax,
+                block,
+                first,
+                first + 1,
+                value,
+                Some((value_at, last)),
+            );
         }
         let mut equal = first;
         while equal < last && !source.is(equal, b'=') {
@@ -794,16 +935,20 @@ impl<'a> Scopes<'a> {
         } else {
             Vec::new()
         };
-        let hash = names
+        let ty = names
             .last()
-            .is_some_and(|&(from, to)| syntax.hash_type((from + 1, to)));
+            .and_then(|&(from, to)| (to > from + 1).then_some((from + 1, to)));
         for (index, &(name, _)) in names.iter().enumerate() {
-            let value = if values.len() == names.len() && (block != 0 || kind == "const") {
-                Value::Alias(values[index])
+            let value = if values.len() == names.len() {
+                if block == 0 && kind == "var" {
+                    Value::PackageVar(values[index])
+                } else {
+                    Value::Alias(values[index])
+                }
             } else {
                 Value::Open
             };
-            self.declare(syntax, block, name, last, value, hash)?;
+            self.declare(syntax, block, name, last, value, ty)?;
         }
         Some(())
     }
@@ -828,8 +973,75 @@ impl<'a> Scopes<'a> {
         }
     }
 
+    pub(super) fn package_declares(&self, name: &str) -> bool {
+        self.blocks[0].names.contains_key(name)
+    }
+
     pub(super) fn local(&self, at: usize, name: &str, work: &Work<'_>) -> Option<Option<Local>> {
-        Some(self.find(at, name, work)?.map(|id| self.locals[id]))
+        Some(self.find(at, name, work)?.map(|id| {
+            let mut local = self.locals[id];
+            if self.limited_writes.is_some()
+                && matches!(local.value, Value::Alias(_) | Value::PackageVar(_))
+            {
+                local.value = Value::Open;
+            }
+            local
+        }))
+    }
+
+    /// Follows assignments in the same lexical block. Other reaching writes are open.
+    pub(super) fn reaching(&self, local: Local, at: usize) -> Option<Span> {
+        let Some(writes) = self.rebindings.get(&local.declaration) else {
+            return local.initial;
+        };
+        if self.has_goto {
+            return None;
+        }
+        let before = writes.partition_point(|write| write.after <= at);
+        match writes[..before].last() {
+            Some(write) if self.at[write.at] == self.at[at] => write.value,
+            None if self.at[local.declaration] == self.at[at] => local.initial,
+            _ => None,
+        }
+    }
+
+    pub(super) fn write_order(&self, at: usize, after: usize, read: usize) -> WriteOrder {
+        let write_block = self.at[at] as usize;
+        let read_block = self.at[read] as usize;
+        let function = self.blocks[read_block].function;
+        if self.has_goto
+            || function == 0
+            || function != self.blocks[write_block].function
+            || self.blocks[read_block].looped
+        {
+            WriteOrder::Unordered
+        } else if after > read {
+            WriteOrder::Later
+        } else if write_block == read_block {
+            WriteOrder::SameBlock
+        } else {
+            WriteOrder::Earlier
+        }
+    }
+
+    pub(super) fn possible_values(
+        &self,
+        local: Local,
+        at: usize,
+        work: &Work<'_>,
+    ) -> Option<impl Iterator<Item = Span> + '_> {
+        let writes = self
+            .rebindings
+            .get(&local.declaration)
+            .map_or(&[][..], Vec::as_slice);
+        let before = writes.partition_point(|write| write.after <= at);
+        work.spend(before + usize::from(local.initial.is_some()))?;
+        Some(
+            local
+                .initial
+                .into_iter()
+                .chain(writes[..before].iter().filter_map(|write| write.value)),
+        )
     }
 
     pub(super) fn declares(&self, at: usize) -> bool {

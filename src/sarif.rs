@@ -60,21 +60,21 @@ pub fn log_with_report(
     artifacts: &[(&Artifact, Option<&str>)],
     checks: Option<&mut RulesReport<'_>>,
 ) -> Value {
-    report(artifacts, None, checks, None)
+    log_with_reports(artifacts, None, checks, None)
 }
 
 pub fn log_with_baseline(
     artifacts: &[(&Artifact, Option<&str>)],
     baseline: Option<&Report>,
 ) -> Value {
-    report(artifacts, baseline, None, None)
+    log_with_reports(artifacts, baseline, None, None)
 }
 
 pub fn log_with_gate_error(artifacts: &[(&Artifact, Option<&str>)], error: &str) -> Value {
-    report(artifacts, None, None, Some(error))
+    log_with_reports(artifacts, None, None, Some(error))
 }
 
-fn report(
+pub fn log_with_reports(
     artifacts: &[(&Artifact, Option<&str>)],
     baseline: Option<&Report>,
     mut checks: Option<&mut RulesReport<'_>>,

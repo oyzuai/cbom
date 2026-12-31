@@ -494,6 +494,32 @@ fn installer_tables_show_unexpected_numbers() {
 }
 
 #[test]
+fn installer_tables_respect_numeric_nullability() {
+    // All-zero bytes are null. Numeric zero has the high bit set.
+    let media = [
+        ("DiskId", NUMBER | 0x2000, 0),
+        ("LastSequence", NUMBER, 0x8001),
+    ];
+    is_reported(
+        "a.msi",
+        &msi(&[], &[("Media", 8, &media)]),
+        "(tables)/Media",
+    );
+    // The fixture writer emits 16-bit cells. Two zero cells form one null
+    // 32-bit FileSize, so these are eight rows on disk.
+    let file = msi(&[], &[("File", 16, &[("FileSize", 0x104, 0)])]);
+    is_reported("a.msi", &file, "(tables)/File");
+    for value in [0, 0x8000] {
+        let file = msi(
+            &[],
+            &[("File", 8, &[("Attributes", NUMBER | 0x1000, value)])],
+        );
+        let answer = scan("a.msi", &file);
+        assert!(!unread(&answer).contains("(tables)/"), "{answer}");
+    }
+}
+
+#[test]
 fn small_tables_cannot_ask_for_much() {
     let script = [
         ("Action", TEXT, 1),

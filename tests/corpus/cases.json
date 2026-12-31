@@ -1429,12 +1429,35 @@
         "evidence": "config"
       }
     ],
+    "signature-yaml": [
+      {"name": "SLH-DSA-SHA2-128s", "kind": "signature", "evidence": "config"},
+      {"name": "SPHINCS+-SHAKE-256s-robust", "kind": "signature", "evidence": "config"}
+    ],
+    "signature-json": [
+      {"name": "XMSS-SHA2_10_256", "kind": "signature", "evidence": "config"},
+      {"name": "LMS-SHA256_M32_H10", "kind": "signature", "evidence": "config"}
+    ],
+    "signature-properties": [
+      {"name": "Falcon-512", "kind": "signature", "evidence": "config"},
+      {"name": "FN-DSA", "kind": "signature", "evidence": "config"}
+    ],
+    "android-pins": [
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"},
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
+    ],
     "generic-toml": [
       {
         "name": "SHA-256",
         "kind": "digest",
         "evidence": "config"
       }
+    ],
+    "postfix-main": [
+      {"name": "TLS", "kind": "protocol", "evidence": "config"},
+      {"name": "SHA-256", "kind": "digest", "evidence": "config"}
+    ],
+    "postfix-master": [
+      {"name": "TLS", "kind": "protocol", "evidence": "config"}
     ],
     "stunnel": [
       {
@@ -3892,6 +3915,74 @@
         "name": "PBKDF2",
         "kind": "password"
       }
+    ],
+    "dart-source": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "RIPEMD-160",
+        "kind": "digest"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "TLS",
+        "kind": "protocol"
+      },
+      {
+        "name": "MD4",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      }
+    ],
+    "swift-source": [
+      {
+        "name": "AES-GCM",
+        "kind": "cipher"
+      },
+      {
+        "name": "ChaCha20-Poly1305",
+        "kind": "cipher"
+      },
+      {
+        "name": "ECDSA-P-384",
+        "kind": "signature"
+      },
+      {
+        "name": "Ed25519",
+        "kind": "signature"
+      },
+      {
+        "name": "X25519",
+        "kind": "key exchange"
+      },
+      {
+        "name": "HKDF",
+        "kind": "password"
+      },
+      {
+        "name": "SHA-512",
+        "kind": "digest"
+      },
+      {
+        "name": "MD5",
+        "kind": "digest"
+      },
+      {
+        "name": "SHA-256",
+        "kind": "digest"
+      },
+      {
+        "name": "HMAC-SHA-256",
+        "kind": "digest"
+      }
     ]
   },
   "cases": [
@@ -4753,7 +4844,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy25-nested.jar",
@@ -4845,7 +4937,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy30-nested.jar",
@@ -4904,7 +4997,8 @@
       "planted": [
         "tls"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["sets a list of TLS protocols that could not be read completely"]
     },
     {
       "artifact": "groovy40-nested.jar",
@@ -5189,7 +5283,8 @@
       "planted": [
         "dotnet"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["sets .NET TLS protocols that could not be read"],
       "also": {
         "AES": "The call beside the choice of CBC",
         "RSA": "The calls that sign and encrypt, without the size"
@@ -5202,7 +5297,8 @@
       "planted": [
         "dotnet"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["sets .NET TLS protocols that could not be read"],
       "also": {
         "AES": "The call beside the choice of CBC",
         "RSA": "The calls that sign and encrypt, without the size"
@@ -5215,7 +5311,8 @@
       "planted": [
         "dotnet"
       ],
-      "coverage": "covered",
+      "coverage": "partial",
+      "unread": ["sets .NET TLS protocols that could not be read"],
       "also": {
         "AES": "The call beside the choice of CBC",
         "RSA": "The calls that sign and encrypt, without the size"
@@ -5494,6 +5591,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5515,6 +5613,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5536,6 +5635,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5557,6 +5657,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "its format is not known"
       ],
@@ -5579,6 +5680,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "is text that names cryptography"
       ],
@@ -5601,6 +5703,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "has code of its own"
       ],
@@ -5623,6 +5726,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5644,6 +5748,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5665,6 +5770,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "scripts are not read yet",
         "is text that names cryptography, and what it sets is not read yet",
@@ -5689,6 +5795,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "(script): its format is not known",
         "an algorithm is chosen when it runs",
         "has code of its own",
@@ -5713,6 +5820,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "has code of its own"
       ],
@@ -5735,6 +5843,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "has code of its own"
       ],
@@ -5757,6 +5866,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs",
         "its format is not known",
         "(list): is text that names cryptography, and what it sets is not read yet"
@@ -5781,6 +5891,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5802,6 +5913,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5823,6 +5935,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5844,6 +5957,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5865,6 +5979,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -5886,6 +6001,7 @@
       ],
       "coverage": "partial",
       "unread": [
+        "sets .NET TLS protocols that could not be read",
         "an algorithm is chosen when it runs"
       ],
       "also": {
@@ -6615,6 +6731,41 @@
       "coverage": "covered"
     },
     {
+      "artifact": "signature-settings.yaml",
+      "stack": "Signature settings",
+      "shape": "YAML algorithm names",
+      "planted": ["signature-yaml"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "signature-settings.json",
+      "stack": "Signature settings",
+      "shape": "JSON algorithm names",
+      "planted": ["signature-json"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "signature-settings.properties",
+      "stack": "Signature settings",
+      "shape": "Java properties",
+      "planted": ["signature-properties"],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "clean-signature-settings.yaml",
+      "stack": "Signature settings",
+      "shape": "Ordinary terms shared by algorithms",
+      "planted": [],
+      "coverage": "covered"
+    },
+    {
+      "artifact": "network_security_config.xml",
+      "stack": "Android network settings",
+      "shape": "Text XML public-key pin",
+      "planted": ["android-pins"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "clean-settings.toml",
       "stack": "TOML settings",
       "shape": "Tables without cryptography",
@@ -6634,13 +6785,21 @@
       ]
     },
     {
+      "artifact": "postfix.tar.gz",
+      "stack": "Postfix settings",
+      "shape": "main.cf and master.cf",
+      "planted": ["postfix-main@main.cf", "postfix-master@master.cf"],
+      "coverage": "covered"
+    },
+    {
       "artifact": "stunnel.conf",
       "stack": "stunnel settings",
       "shape": "Groups and cipher suites",
       "planted": [
         "stunnel"
       ],
-      "coverage": "covered"
+      "coverage": "partial",
+      "unread": ["uses stunnel protocol versions that depend on the runtime"]
     },
     {
       "artifact": "stunnel-clean.conf",
@@ -7052,7 +7211,8 @@
       ],
       "coverage": "partial",
       "unread": [
-        "an algorithm is chosen when it runs"
+        "an algorithm is chosen when it runs",
+        "sets a list of TLS protocols that could not be read completely"
       ],
       "also": {
         "HMAC-SHA-256": "PBKDF2 uses it",
@@ -7676,6 +7836,26 @@
       }
     },
     {
+      "artifact": "dart-source.tar.gz",
+      "stack": "Dart",
+      "shape": "Checkout of source",
+      "planted": [
+        "dart-source"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
+      "artifact": "swift-source.tar.gz",
+      "stack": "Swift",
+      "shape": "Checkout of source",
+      "planted": [
+        "swift-source"
+      ],
+      "coverage": "covered",
+      "source": true
+    },
+    {
       "artifact": "android-connects.zip",
       "stack": "Android",
       "shape": "App that connects with OkHttp, made smaller together, beside its mapping file",
@@ -7690,7 +7870,8 @@
         "an algorithm is chosen when it runs",
         "connects to an address that is only known when it runs",
         "uses org.bouncycastle.jsse.BCSSLParameters",
-        "uses org.bouncycastle.jsse.BCSSLSocket"
+        "uses org.bouncycastle.jsse.BCSSLSocket",
+        "sets a list of TLS protocols that could not be read completely"
       ]
     },
     {
@@ -7792,7 +7973,7 @@
       "artifact": "aot-layout-dotnet-windows.exe",
       "stack": "Compiled ahead",
       "shape": "Native AOT PE layout model with a CNG import and a frozen string",
-      "planted": [],
+      "planted": ["aot-library-name"],
       "coverage": "partial",
       "unread": [".NET Native AOT", "chooses an algorithm when it runs"]
     },
@@ -7886,7 +8067,7 @@
     {
       "stack": "C#",
       "source": "csharp",
-      "artifact": "joined.dll"
+        "artifact": "joined.dll"
     },
     {
       "stack": "Go",

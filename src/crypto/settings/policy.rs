@@ -153,6 +153,7 @@ pub(in crate::crypto) fn finish(into: &mut Cryptography) {
             depth: 0,
             installed: false,
             said: 0,
+            next_key: 0,
             reason_limit: None,
         };
         read(&mut reader, backend, &item.text);

@@ -51,7 +51,7 @@ struct Joined {
 }
 
 impl Joined {
-    /// Not of a program that is always read in part, as in Rust and C.
+    /// A partial binary leaves shipment open when there is no matching finding.
     fn tells_what_is_missing(&self) -> bool {
         !matches!(&*self.stack, "Rust" | "C and C++")
     }
@@ -2212,6 +2212,7 @@ the lists under the table say what is known to go wrong.
          ## Known limits\n\
          \n\
          These go beyond single artifacts, and the answer doesn't name them each time.\n\n\
+         - Android cleartext policy and debug overrides are outside the public-key pin report.\n\
          - `validate` checks regular CycloneDX 1.6 and 1.7 JSON files offline. The\n\
          \x20 reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of\n\
          \x20 nesting or 128 bytes per field name. Depth-weighted work is bounded and\n\
@@ -2342,6 +2343,8 @@ the lists under the table say what is known to go wrong.
          \x20 PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,\n\
          \x20 Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a\n\
          \x20 Python function hands on with `**options`.\n\
+         - How an app in Swift checks servers is told from its Swift files. What C, C++ or\n\
+         \x20 Objective-C in the same checkout sets for that is not read yet.\n\
          - PHP's functions for files, such as `file_get_contents`, also open addresses. One\n\
          \x20 that isn't known is only reported if its name is that of an address.\n\
          - JavaScript that a page or program puts into a `Blob` to run it as a worker is\n\
@@ -2363,6 +2366,9 @@ the lists under the table say what is known to go wrong.
          \x20 there can be more. A module in a script is found in base64, hex, a list of\n\
          \x20 numbers or the bytes themselves, also compressed as zlib or gzip. One that was\n\
          \x20 packed in another way is only told by the code that runs it.\n\
+         - Native symbol names share a 128 MiB allowance for retained entries in each\n\
+         \x20 object. A Windows import can be kept both as a call and in the library index.\n\
+         \x20 A report that exceeds this allowance names the program as incompletely read.\n\
          - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and\n\
          \x20 only where they are put in place right before the call.\n\
          - A name that Java code puts into a field by reflection, by the field's name,\n\
@@ -2499,6 +2505,8 @@ the lists under the table say what is known to go wrong.
          \x20 countersigners and RFC 3161 message imprints and signers. It follows up to\n\
          \x20 four levels and 32 nested values. Neither trust nor signing times are verified.\n\
          - Archives are opened down to 8 levels. What is further down is named as not read.\n\
+         - MSI tables with unexpected numeric fields, including nulls in required\n\
+         \x20 integer columns, are scanned as files. Custom ranges are not inferred.\n\
          - Cabinet CFDATA checksums cover stored block data and reserved bytes.\n\
          \x20 Zero means no checksum. A mismatch leaves readable files in the report.\n\
          - Damaged 7z folders leave independent folders readable. CRC checks cover\n\

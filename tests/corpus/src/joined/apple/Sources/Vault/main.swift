@@ -1,0 +1,5 @@
+let keys = Keys()
+try keys.seal()
+try keys.sign()
+try keys.agree()
+keys.digest()

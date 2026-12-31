@@ -1,0 +1,8 @@
+<p>Local socket</p>
+
+@functions {
+    [System.Runtime.InteropServices.DllImport("libc")]
+    private static extern int socket(int family, int kind, int protocol);
+
+    private static int Open() => socket(38, 5, 0);
+}

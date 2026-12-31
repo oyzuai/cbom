@@ -267,24 +267,54 @@ The Visual Basic reader (`src/crypto/dotnet/basic.rs`) lowers statements and
 declarations to the tokens used by the .NET source resolver. It ignores case,
 reads bracketed identifiers, explicit and implicit line continuations, `'` and
 `REM` comments, straight and curly string delimiters, doubled quotation marks,
-`&` concatenation and base-prefixed integers. For a qualified name it tries
-the namespaces brought into scope by imports, including SDK defaults. It reads
+`&` concatenation, base-prefixed integers and numeric literal type characters.
+Integers outside the reader's signed 64-bit range leave a gap. For a qualified
+name it tries the namespaces brought into scope by imports, including SDK defaults. It reads
 aliases and unconditional `Import Include` items in the nearest `.vbproj`.
 The project's root namespace is used for caller names in the join.
 
-It reads properties and their accessors, attributes on declarations and
-parameters, inheritance and interface lists, iterators, operator bodies and event
-accessors. The expression reader follows casts, `If(...)`, lambdas, initializers
-and the expressions in loop bounds, cases, locks and exception filters. It reads
-`Else If` as `ElseIf` and carries a `With` receiver into relative member accesses.
+It reads properties and their accessors, continued attributes on declarations,
+attribute lists on parameters, inheritance and interface lists, generic
+constraint declarations, enum declarations with an underlying integer type,
+iterators, operator bodies and event accessors. It follows casts, `If(...)`,
+single-line `If … Then … Else …` statements, lambdas with typed results and
+block lambdas in arguments,
+initializers and expressions in array bounds, loops, cases, locks and exception
+filters. It reads jagged arrays, nullable declarations, and attribute lists with
+repeated assembly or module targets. Array declarations, `ReDim`, `ReDim Preserve`
+and `Erase` are read. An array
+resize replaces the previous value. `Preserve` carries over a prefix of a tracked
+one-dimensional array when the new bound resolves, including through a named
+constant. A bound that remains open is reported. Resizes through members
+whose value cannot be tracked leave a gap if that value affects the scan. A
+resize in a block whose runtime path is open leaves the resulting value open.
+The reader also reads `Else If` as `ElseIf` and carries a `With` receiver into
+relative member accesses.
 It sends Visual Basic commands through the same command reader as C#.
+
+The source reader tries the branches of `#If`, `#ElseIf` and `#Else` with the
+surrounding lines in place. Repeated tests of the same condition share a value
+within a file, including when enclosed in parentheses. Boolean literals and Boolean or integer values from simple
+file-local `#Const` declarations can select an arm. Other project-defined
+conditions stay open and are reported at the directive. The reader tries to
+cover every reachable arm before it explores more combinations, up to 16
+alternatives per file. Each alternative uses its
+own imports and declarations. Callers that read a conditional constant can
+be followed again with its other values within the scan's budget. Findings stay
+at their original lines when a later alternative runs out of work. Incompatible blocks, unchecked combinations
+and unresolved conditional bindings leave a gap.
+Visual Basic inside ASP.NET pages still reports conditional compilation as unread.
 
 When a block is malformed, the reader reports it and resumes at a subsequent
 declaration whose lexical boundary is known. Calls keep the path, member and
-line where they were written. Strings and XML text are never parsed as member
-declarations. Late binding, query expressions, XML literals, conditional
-compilation and expressions whose syntax or owner cannot be followed are reported
-as unread. MSBuild conditions and imported project files are not evaluated.
+line where they were written. Strings and XML text stay out of member
+declarations. Late binding, members on generic type parameters, query
+expressions, collection initializers with `From`, XML literals, interpolated
+strings, dictionary-style `!` access and nested single-line `If` statements
+are reported as unread. The reader keeps the statements it understood before a
+nested single-line `If`. Expressions whose
+syntax or owner cannot be followed also leave a gap. MSBuild conditions and
+imported project files are not evaluated.
 
 The page reader (`src/crypto/dotnet/pages.rs`) extracts statements and
 expressions from `<% %>`, `<%= %>`, `<%: %>` and `<%# %>`, including in
@@ -365,6 +395,83 @@ them (`import … as`).
 
 For Android's key store, the mode is a call of its own, `setBlockModes("GCM")`. Which
 cipher it is for is said by the generator that is given the same settings.
+
+## How Dart and Swift source is read
+
+![Each file is split into words, and its classes, functions and values are noted. Tables say what the names of each library mean. Once all files are known, the imports say which library a name is from. What a client connects to is followed to how it begins: https is TLS, http is nothing, and what is not known here is reported](mobile-source.svg)
+
+The two write most things alike, so `src/crypto/mobile/` reads both and only keeps the
+libraries apart. Neither is parsed to the end. A file has to have its texts, comments and
+brackets in order; one that hasn't is reported as not read. What a name can be is followed
+inside of its file: variables, fields, parameters, defaults, and what a function gives
+back. A parameter that other files can fill is open, unless its name keeps it private.
+
+In Dart:
+
+- A name is only that of a package if the file can see it: by its own imports, with
+  `as`, `show` and `hide`, by the file it is a `part` of, or by what an imported file
+  passes on with `export`. `pubspec.yaml` says which folder `package:shop/…` is. If a
+  name of a library is used and only a file that isn't in the checkout can bring it, the
+  file is read in part. The verbs of HTTP, such as `get`, don't count for that.
+- Constants with a text, such as `const digest = 'SHA-256'`, are known in all files.
+
+A type that gets another name (`typedef A = AES`, `typealias A = AES`) is still that type
+in the same file. Another file may use that name too: then the algorithm is told where the
+name is given, or, when it takes more to tell which it is, the file is read in part.
+
+In Swift:
+
+- CryptoKit, swift-crypto and CryptoSwift need the import, in the file or for the whole
+  module with `@_exported`. What C offers can come through a header that no Swift file
+  names, so CommonCrypto and the Security framework don't.
+- A type in the same module takes the place of a library's type with that name. A function
+  doesn't, since both can be there and take different things: then the file is read in part.
+  That is also so for a method `md5()` of the project beside the one of CryptoSwift.
+- The name of the caller begins with the module, as in the program. That is the folder in
+  `Sources`, or the one beside the Xcode project that has the project's name. A target that
+  is called something else has a caller without a module.
+
+A type alone, as in `let digest: SHA256`, is no use of it. A package or module whose name
+sounds like cryptography and that no table knows is reported, since its calls are not told.
+
+What a client of the web connects to says whether it uses TLS. `mobile/address.rs` follows
+the address to how it begins: `https:` is TLS at the line of the call, `http:` and files
+are nothing, and an address that isn't known here is reported as not read. This is for
+`URLSession`, Alamofire, web views and `AsyncImage` in Swift, and for `dart:io`, `http`,
+`dio`, web sockets and pictures in Dart. The type of what a method is called on isn't
+followed, so a common name such as `get` counts if the file has the import and the address
+or the name before it (`client.get`) fits. `Data(contentsOf:)` mostly reads files, and only
+an `https:` address that is seen is told there. For Moya, addresses are in types of the
+app, so it only gets the reason.
+
+Code that turns the check of certificates off is looked for in `mobile/checks.rs`. Dart
+asks a function of the program about each wrong certificate (`badCertificateCallback`),
+and the walk that Java and C# use says what it answers. Swift hands the server to the
+program: a function that takes it (`URLCredential(trust:)`) and never has the system look
+at it (`SecTrustEvaluate…`) lets everyone through. What the system says has to decide, in an
+`if`, `guard`, `switch` or `? :` before the credential is made or used. If it doesn't, or if
+something else is asked, it is only said that it may. A credential that is always handed over,
+with an answer beside it (`handler(ok ? .useCredential : .cancel…, credential)`), is one of
+those: who calls the method can use it anyway. So is asking about another server, or if the
+program has a function of its own that is called like the one of the system. An
+`evaluate(_:forHost:)` for Alamofire is read in the same way. A name counts only if
+every use of it is known to do nothing but read it. The server has to come from what the
+system asks with (`challenge`) or from a constant of the function: a property can have
+another one each time. If the program sets by which certificates or rules servers are checked
+(`SecTrustSetAnchorCertificates`, `SecTrustSetPolicies`), it is only said that it may, since
+these aren't followed. A credential can also come from elsewhere: a property, a function of
+the app, or a method that is called by its name. So nothing is said about one that is handed
+over only if it is `nil`, or is made right there or as a constant or variable of the same
+function, by `URLCredential(trust:)`, `(user:…)` or `(identity:…)`. The first of these is
+looked at as above. Any other one may take every server, and that is said, however the
+answer beside it is written. What a module outside of the checkout
+declares isn't known: it could have such a function or macro too. For this only the Swift files of a
+checkout are read. C, C++ and Objective-C beside them (an `.m` file, a bridging header, a C
+target of a package) can also set how servers are checked, and that isn't seen until
+Objective-C source is read. Nor is Swift that a script writes while the app is built.
+
+What is found in Dart can't be placed in the built app, because Dart's compiler keeps no
+names of callers. Such source `ships` as `unknown`, also when the app has the algorithm.
 
 ## Versions named by lock files
 

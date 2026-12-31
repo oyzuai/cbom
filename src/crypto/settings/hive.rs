@@ -371,6 +371,7 @@ pub(in crate::crypto) fn read(into: &mut Cryptography, file: &File) -> Status {
         depth: 0,
         installed: false,
         said: 0,
+        next_key: 0,
         reason_limit: None,
     };
     if system {

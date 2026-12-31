@@ -97,7 +97,7 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 2.5.23 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 2.5.23 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 2.5.23 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 2.5.23 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 2.5.23 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 2.5.23 URL text property | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
@@ -105,14 +105,14 @@ the lists under the table say what is known to go wrong.
 | Groovy | Groovy 3.0.22 curve constructor | In part, and it says so | – | – | 0 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 digest extension | In part, and it says so | – | 0 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 3.0.22 interpolated cipher name | In part, and it says so | 0 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 3.0.22 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 3.0.22 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 3.0.22 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 3.0.22 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 JCA factory | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 curve constructor | Yes | – | – | 1 of 1 | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 digest extension | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 interpolated cipher name | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
-| Groovy | Groovy 4.0.24 TLS protocol property | Yes | – | – | – | – | – | 1 of 1 | – | – | – |
+| Groovy | Groovy 4.0.24 TLS protocol property | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Groovy | Groovy 4.0.24 nested classes, which the compiler gives forwarding methods | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Clean Groovy 4.0.24 jar | Yes | – | – | – | – | – | – | – | – | – |
 | Groovy | Groovy 4.0.24 chained message digest | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
@@ -138,9 +138,9 @@ the lists under the table say what is known to go wrong.
 | Scala | Scala 2.13.15 lazy value | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Scala | Scala 2.13.15 structural method lookup | In part, and it says so | – | – | – | – | – | 0 of 1 | – | – | – |
 | Scala | Scala 2.13.15 clean compiled class | Yes | – | – | – | – | – | – | – | – | – |
-| .NET | Assembly | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
-| .NET | NuGet package | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
-| .NET | Single-file program | Yes | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | Assembly | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | NuGet package | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
+| .NET | Single-file program | In part, and it says so | 7 of 7 | 4 of 4 | 3 of 3 | 1 of 1 | 2 of 2 | 1 of 1 | – | – | – |
 | .NET | Assembly without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | .NET | Assembly with algorithms of its own | Yes | 2 of 2 | 5 of 5 | 1 of 1 | 1 of 1 | 3 of 3 | – | – | – | – |
 | .NET | Assembly that starts other programs | Yes | 1 of 1 | 11 of 11 | 1 of 1 | – | 1 of 1 | – | – | – | – |
@@ -238,9 +238,15 @@ the lists under the table say what is known to go wrong.
 | Plain settings | Assignments and sections | Yes | 1 of 1 | – | – | – | – | – | – | – | – |
 | Plain settings | Assignments without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | TOML settings | Tables and arrays | Yes | – | 1 of 1 | – | – | – | – | – | – | – |
+| Signature settings | YAML algorithm names | Yes | – | – | 2 of 2 | – | – | – | – | – | – |
+| Signature settings | JSON algorithm names | Yes | – | – | 2 of 2 | – | – | – | – | – | – |
+| Signature settings | Java properties | Yes | – | – | 2 of 2 | – | – | – | – | – | – |
+| Signature settings | Ordinary terms shared by algorithms | Yes | – | – | – | – | – | – | – | – | – |
+| Android network settings | Text XML public-key pin | Yes | – | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | TOML settings | Tables without cryptography | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | nginx | In part, and it says so | 4 of 4 | 3 of 3 | 1 of 1 | 3 of 3 | – | 1 of 1 | – | – | – |
-| stunnel settings | Groups and cipher suites | Yes | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
+| Postfix settings | main.cf and master.cf | Yes | – | 1 of 1 | – | – | – | 2 of 2 | – | – | – |
+| stunnel settings | Groups and cipher suites | In part, and it says so | 1 of 1 | 1 of 1 | – | 2 of 2 | – | 1 of 1 | – | – | – |
 | stunnel settings | Process settings | Yes | – | – | – | – | – | – | – | – | – |
 | Server settings | OpenSSL | Yes | 4 of 4 | 4 of 4 | 5 of 5 | 3 of 3 | – | 1 of 1 | – | – | – |
 | Server settings | OpenSSH | In part, and it says so | 2 of 2 | 4 of 4 | 3 of 3 | 3 of 3 | – | 1 of 1 | – | – | – |
@@ -306,6 +312,8 @@ the lists under the table say what is known to go wrong.
 | Flutter | Android app (apk) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | iOS app (ipa) | In part, and it says so | 1 of 1 | 2 of 2 | – | 1 of 1 | – | 1 of 1 | – | – | – |
 | Flutter | Android app with its names taken out (--obfuscate) | In part, and it says so | 0 of 1 | 1 of 2 | – | 0 of 1 | – | 1 of 1 | – | – | – |
+| Dart | Checkout of source | Yes | 1 of 1 | 3 of 3 | – | 1 of 1 | – | 1 of 1 | – | – | – |
+| Swift | Checkout of source | Yes | 2 of 2 | 4 of 4 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Android | App that connects with OkHttp, made smaller together, beside its mapping file | In part, and it says so | – | – | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | Erlang source of the BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Elixir and Erlang | BEAM module | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
@@ -319,7 +327,7 @@ the lists under the table say what is known to go wrong.
 | Elixir and Erlang | Hex package with a BEAM module and source | Yes | 1 of 1 | 1 of 1 | – | – | – | 1 of 1 | – | – | – |
 | Kotlin | Jar | Yes | 1 of 1 | 3 of 3 | 2 of 2 | 1 of 1 | 1 of 1 | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
-| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | – | – | – | – | – | – | – | – |
+| Compiled ahead | Native AOT PE layout model with a CNG import and a frozen string | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | GraalVM ELF layout model with no sections | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | GraalVM PE layout model with a heap section | In part, and it says so | – | 1 of 1 | – | – | – | – | – | – | – |
 | Compiled ahead | Native AOT ELF layout model with an ordinary string | In part, and it says so | – | – | – | – | – | – | – | – | – |
@@ -484,11 +492,12 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Rust | Programs, libraries, crates, TLS provider selection | **Started** | **Started** |
 | C, C++ | Programs, libraries, archives, source ZIPs | **Started** | **Started** |
 | Linux kernel cryptography | ELF programs and kernel modules | **Started** | **Started** |
-| Swift, Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
+| Swift | Programs, libraries, frameworks | **Started** | **Started** |
+| Objective-C | Programs, libraries, frameworks | **Started** | Not yet |
 | Zig | Source and Linux ELF with Zig function names | **Started** | **Started** |
 | PHP | Composer packages, phar, apps | **Started** | **Started** |
 | Ruby | Gems, apps | **Started** | **Started** |
-| Dart, Flutter | Compiled apps, snapshots | **Started** | Not yet |
+| Dart, Flutter | Compiled apps, snapshots | **Started** | **Started** |
 | Elixir, Erlang | BEAM files, releases, Hex packages | **Started** | **Started** |
 | Haskell, OCaml, Nim, Crystal, D, Ada | Native programs | Not yet | Not yet |
 | Perl | CPAN packages | **Started** | **Started** |
@@ -554,8 +563,11 @@ source is joined to what ships is in [docs/source.md](docs/source.md).
 | Build and CI files | Sigstore bundles, signing commands | **Started** | **Started** |
 | Settings of nginx, Apache, HAProxy, Envoy, OpenSSL and SSH | Files | **Started** | **Started** |
 | stunnel settings | Files | **Started** | **Started** |
+| Postfix settings | main.cf and master.cf | **Started** | **Started** |
 | Plain settings of other programs | Assignments and sections | **Started** | **Started** |
 | TOML settings of other programs | Tables and arrays | **Started** | **Started** |
+| Signature algorithm settings | YAML, JSON and Java properties | **Started** | **Started** |
+| Android network settings | Text XML | **Started** | **Started** |
 | Settings of the classic .NET Framework | web.config, app.config, machine.config | **Started** | **Started** |
 | Settings of Java, Spring, Kafka and Tomcat | Properties, java.security, server.xml, context.xml, web.xml | **Started** | **Started** |
 | Settings of Jetty, WildFly, JBoss EAP and Liberty | XML, start.d, scripts for jboss-cli | **Started** | **Started** |
@@ -603,6 +615,7 @@ Numbers are those of the [issues](https://github.com/oyzuai/cbom/issues).
 
 These go beyond single artifacts, and the answer doesn't name them each time.
 
+- Android cleartext policy and debug overrides are outside the public-key pin report.
 - `validate` checks regular CycloneDX 1.6 and 1.7 JSON files offline. The
   reader stops above 32 MiB, 500,000 JSON structural tokens, 32 levels of
   nesting or 128 bytes per field name. Depth-weighted work is bounded and
@@ -733,6 +746,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   PHP, Ruby, Perl, Lua, C, C++, Rust, shell scripts and the settings that YAML,
   Dockerfiles and the like have. A library that leaves the check out by itself isn't told, nor what a
   Python function hands on with `**options`.
+- How an app in Swift checks servers is told from its Swift files. What C, C++ or
+  Objective-C in the same checkout sets for that is not read yet.
 - PHP's functions for files, such as `file_get_contents`, also open addresses. One
   that isn't known is only reported if its name is that of an address.
 - JavaScript that a page or program puts into a `Blob` to run it as a worker is
@@ -754,6 +769,9 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   there can be more. A module in a script is found in base64, hex, a list of
   numbers or the bytes themselves, also compressed as zlib or gzip. One that was
   packed in another way is only told by the code that runs it.
+- Native symbol names share a 128 MiB allowance for retained entries in each
+  object. A Windows import can be kept both as a call and in the library index.
+  A report that exceeds this allowance names the program as incompletely read.
 - The arguments of a call in native code are told on x86-64 and 64-bit ARM, and
   only where they are put in place right before the call.
 - A name that Java code puts into a field by reflection, by the field's name,
@@ -890,6 +908,8 @@ These go beyond single artifacts, and the answer doesn't name them each time.
   countersigners and RFC 3161 message imprints and signers. It follows up to
   four levels and 32 nested values. Neither trust nor signing times are verified.
 - Archives are opened down to 8 levels. What is further down is named as not read.
+- MSI tables with unexpected numeric fields, including nulls in required
+  integer columns, are scanned as files. Custom ranges are not inferred.
 - Cabinet CFDATA checksums cover stored block data and reserved bytes.
   Zero means no checksum. A mismatch leaves readable files in the report.
 - Damaged 7z folders leave independent folders readable. CRC checks cover

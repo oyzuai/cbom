@@ -98,8 +98,8 @@ fn decoded(name: &[u16]) -> String {
 #[derive(Clone, Copy)]
 enum Column {
     Text,
-    Number,
-    LongNumber,
+    Number { nullable: bool },
+    LongNumber { nullable: bool },
 }
 
 struct Tables {
@@ -158,9 +158,9 @@ impl Tables {
         };
         const COLUMNS: [(&str, Column); 4] = [
             ("Table", Column::Text),
-            ("Number", Column::Number),
+            ("Number", Column::Number { nullable: false }),
             ("Name", Column::Text),
-            ("Type", Column::Number),
+            ("Type", Column::Number { nullable: false }),
         ];
         let own = COLUMNS.map(|(name, kind)| (name.to_owned(), kind));
         tables.columns.insert("_Columns".into(), own.to_vec());
@@ -182,11 +182,12 @@ impl Tables {
                 || !matches!(kind & 0xfff, 0x104 | 0x502 | 0x900 | 0xd00..=0xfff);
             // Those that aren't there would only take room.
             if tables.content.contains_key(&table) && !tables.columns.contains_key(&table) {
+                let nullable = kind & 0x1000 != 0;
                 let column = match (kind & 0xfff, kind & 0xff) {
-                    (0x900, _) => Column::Number,
+                    (0x900, _) => Column::Number { nullable },
                     (kind, _) if kind & 0x800 != 0 => Column::Text,
-                    (_, 4) => Column::LongNumber,
-                    _ => Column::Number,
+                    (_, 4) => Column::LongNumber { nullable },
+                    _ => Column::Number { nullable },
                 };
                 let name = String::from_utf8_lossy(text(&row, "Name")).into_owned();
                 let columns = columns.entry(table).or_default();
@@ -251,7 +252,7 @@ impl Tables {
             let (values, next) = rest.split_at(count * width);
             rest = next;
             let mut values = values.chunks_exact(width);
-            if matches!(column, Column::Text) {
+            let (Column::Number { nullable } | Column::LongNumber { nullable }) = column else {
                 if values.any(|bytes| {
                     let mut reference = [0; 4];
                     reference[..width].copy_from_slice(bytes);
@@ -260,17 +261,21 @@ impl Tables {
                     return false;
                 }
                 continue;
-            }
+            };
             let Some(range) = numeric_range(table, name, width) else {
                 return false;
             };
             if values.any(|bytes| {
                 let value = match column {
-                    Column::LongNumber => i64::from(u32_at(bytes, 0)) - 0x8000_0000,
+                    Column::LongNumber { .. } => i64::from(u32_at(bytes, 0)) - 0x8000_0000,
                     _ => i64::from(u16_at(bytes, 0)) - 0x8000,
                 };
                 // All-zero fields represent null.
-                bytes.iter().any(|&byte| byte != 0) && !range.contains(&value)
+                if bytes.iter().all(|&byte| byte == 0) {
+                    !nullable
+                } else {
+                    !range.contains(&value)
+                }
             }) {
                 return false;
             }
@@ -281,8 +286,8 @@ impl Tables {
     fn size(&self, column: Column) -> usize {
         match column {
             Column::Text => self.wide,
-            Column::Number => 2,
-            Column::LongNumber => 4,
+            Column::Number { .. } => 2,
+            Column::LongNumber { .. } => 4,
         }
     }
 
@@ -321,8 +326,8 @@ impl Tables {
                         out.hold((place.1 - place.0) as u64 + 64)?;
                         Cell::Text(&self.strings[place.0..place.1])
                     }
-                    Column::Number => Cell::Number(i64::from(value) - 0x8000),
-                    Column::LongNumber => Cell::Number(i64::from(value) - 0x8000_0000),
+                    Column::Number { .. } => Cell::Number(i64::from(value) - 0x8000),
+                    Column::LongNumber { .. } => Cell::Number(i64::from(value) - 0x8000_0000),
                 };
                 cells.insert(name, cell);
             }

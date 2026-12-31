@@ -30,7 +30,9 @@ inputs:
     description: >-
       Optional built-in set or path to a rules file. Uploads both reports before
       failing the job if a rule is broken or evaluation fails. Set program to
-      a build that supports --format reports when the bundled release is v0.2.0
+      a build that supports --format reports when the bundled release is v0.2.0.
+      In CI, use a trusted rules file from the base branch. Keep it outside
+      the pull request checkout and the files being scanned.
   program:
     description: An oyzu-cbom that is already there, to use in place of a released one
 outputs:
