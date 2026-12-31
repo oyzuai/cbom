@@ -31,12 +31,14 @@ inputs:
       Optional broken-today or nist-ir-8547 set, or a rules file path. Uses the
       rules' recorded baseline. Uploads both reports before failing the job
       if a rule is broken or evaluation fails. Set program to a build that
-      supports --format reports when the bundled release is v0.2.0
+      supports --format reports when the bundled release is v0.2.0.
+      In CI, use a trusted rules file from the base branch. Keep it outside
+      the pull request checkout and the files being scanned.
   as-of:
     description: >-
       Evaluation date for rules, as YYYY-MM-DD or today (UTC). With no date,
-      nist-ir-8547 uses its fixed baseline and the 2036 rows never fail the build
-      Use a program build that supports --as-of when setting this input
+      nist-ir-8547 uses its fixed baseline and the 2036 rows never fail the build.
+      Use a program build that supports --as-of when setting this input.
   program:
     description: An oyzu-cbom that is already there, to use in place of a released one
 outputs:
